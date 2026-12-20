@@ -41,9 +41,12 @@ contract!(Scene {
     #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
     tiles: Vec<Tile>,
 });
+contract!(Cutaway { center: Point, radius: f32 });
 contract!(Camera {
     eye: Point, target: Point, up: Point,
     fov_y: f32, near: f32, far: f32, focus: f32, blur: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cutaway: Option<Cutaway>,
 });
 contract!(Actor { id: String, model: String, at: Point, yaw: f32, scale: Point, tint: Point });
 contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> });

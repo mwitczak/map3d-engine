@@ -11,6 +11,12 @@ simulation tick (u32), elapsed seconds and complete actor poses. Drawing never
 steps time. Color and multiplicative tint are sRGB triples in [0,1]. Surface
 roughness and metallic are in [0,1]. Geometry numbers use finite f32.
 
+An optional camera `cutaway` keeps a subject visible without moving the lens.
+Supply a world-space `center` and a positive `radius`, both in metres.
+The camera hides elevated static surfaces above the center inside the cylinder
+from the center to the eye. Actors and shadow casting stay intact. Omit the
+field for normal occlusion. Rust callers use `cutaway: None` in camera literals.
+
 Materials and models have separate global string registries. IDs are nonempty,
 case sensitive. A pack source contains exact UTF-8 JSON text, lowercase SHA-256
 of that text and signed i32 priority. Higher priority wins. Reject equal-priority

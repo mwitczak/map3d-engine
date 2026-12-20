@@ -67,6 +67,7 @@ export interface Camera {
   far: number;
   focus: number;
   blur: number;
+  cutaway?: { center: Point; radius: number };
 }
 export interface Actor {
   id: string;

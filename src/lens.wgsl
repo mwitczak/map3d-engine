@@ -4,6 +4,7 @@ struct View {
     eye: vec4f,
     sun: vec4f,
     lens: vec4f,
+    cutaway: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

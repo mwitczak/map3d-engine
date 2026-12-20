@@ -30,6 +30,7 @@ struct View {
     eye: [f32; 4],
     sun: [f32; 4],
     lens: [f32; 4],
+    cutaway: [f32; 4],
 }
 
 struct Targets { depth: TextureView, hdr: TextureView, group: BindGroup }
@@ -63,6 +64,15 @@ fn dynamic(device: &Device, size: u64) -> Buffer {
         label: Some("actors"), size, mapped_at_creation: false,
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
     })
+}
+
+fn cutaway(c: &Camera) -> Result<[f32; 4]> {
+    let Some(area) = &c.cutaway else { return Ok([0.; 4]); };
+    let center = Vec3::from(area.center);
+    if !center.is_finite() || !area.radius.is_finite() || area.radius <= 0. {
+        return Err("invalid camera cutaway".into());
+    }
+    Ok(center.extend(area.radius).to_array())
 }
 
 fn matrix(c: &Camera, aspect: f32) -> Result<Mat4> {
@@ -205,6 +215,7 @@ impl Engine {
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
             sun: sun.extend(radius / SHADOW as f32).to_array(),
             lens: [c.near, c.far, c.focus, c.blur],
+            cutaway: cutaway(c)?,
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
         let bytes = bytemuck::cast_slice(&self.actors);
@@ -239,7 +250,8 @@ impl Engine {
             pass.draw(0..*count, 0..1);
             if !bytes.is_empty() {
                 pass.set_vertex_buffer(0, self.moving.slice(..));
-                pass.draw(0..self.actors.len() as u32, 0..1);
+                // Instance 1 identifies moving geometry for the camera cutaway.
+                pass.draw(0..self.actors.len() as u32, 1..2);
             }
         }
         {
@@ -257,5 +269,26 @@ impl Engine {
         }
         self.queue.submit(Some(encoder.finish()));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutaway_is_opt_in_and_requires_a_finite_positive_radius() {
+        let frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        let mut c = frame.camera;
+        assert_eq!(cutaway(&c).unwrap(), [0.; 4]);
+        assert!(serde_json::to_value(&c).unwrap().get("cutaway").is_none());
+        c.cutaway = Some(crate::Cutaway { center: [1., -2., 3.], radius: 2. });
+        assert_eq!(cutaway(&c).unwrap(), [1., -2., 3., 2.]);
+        for radius in [0., -1., f32::INFINITY, f32::NAN] {
+            c.cutaway.as_mut().unwrap().radius = radius;
+            assert_eq!(cutaway(&c).unwrap_err(), "invalid camera cutaway");
+        }
+        c.cutaway = Some(crate::Cutaway { center: [0., 0., f32::NAN], radius: 1. });
+        assert_eq!(cutaway(&c).unwrap_err(), "invalid camera cutaway");
     }
 }

@@ -4,6 +4,7 @@ struct View {
     eye: vec4f,
     sun: vec4f,
     lens: vec4f,
+    cutaway: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -15,13 +16,15 @@ struct Surface {
     @location(1) n: vec3f,
     @location(2) color: vec3f,
     @location(3) params: vec2f,
+    @location(4) @interpolate(flat) moving: u32,
 }
 @vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
     return view.lightVP * vec4f(p, 1);
 }
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
-              @location(2) color: vec3f, @location(3) params: vec2f) -> Surface {
-    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params);
+              @location(2) color: vec3f, @location(3) params: vec2f,
+              @builtin(instance_index) moving: u32) -> Surface {
+    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params, moving);
 }
 
 fn sunlight(p: vec3f, n: vec3f) -> f32 {
@@ -38,6 +41,14 @@ fn visibility(nd: f32, k: f32) -> f32 {
 
 // Cook-Torrance with GGX, Schlick Fresnel and a hemispherical sky.
 @fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    // Clip only elevated scenery between the subject and eye. Keep actors and shadows intact.
+    let area = view.cutaway;
+    if (s.moving == 0u && area.w > 0.0 && s.p.z > area.z) {
+        let axis = view.eye.xyz - area.xyz;
+        let delta = s.p - area.xyz;
+        let t = dot(delta, axis) / max(dot(axis, axis), 1e-8);
+        if (t > 0.0 && t < 1.0 && length(delta - axis * t) < area.w) { discard; }
+    }
     let n = select(-s.n, s.n, front);
     let l = view.sun.xyz;
     let v = normalize(view.eye.xyz - s.p);
