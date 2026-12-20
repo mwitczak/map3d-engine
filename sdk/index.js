@@ -2,6 +2,14 @@ import init, { open, bake as compileScene, decision as choose } from './wasm/mic
 
 let ready;
 const canvases = new WeakSet();
+
+// WASM would replace an unpaired surrogate with U+FFFD, aliasing another tile.
+function checkTileId(id) {
+  if (typeof id !== 'string' || /[\uD800-\uDFFF]/u.test(id)) {
+    throw new TypeError('Expected a valid tile ID');
+  }
+}
+
 export async function createRenderer(canvas, { onDeviceLost } = {}) {
   await initialize();
   const context = canvas.getContext('webgpu');
@@ -33,9 +41,38 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
     if (lost) throw lost;
     return renderer;
   }
+  const pending = new Map();
+  async function update(tile, replace) {
+    const current = live();
+    const id = tile.id;
+    checkTileId(id);
+    const ticket = {};
+    pending.set(id, ticket);
+    try {
+      const upload = await current.prepare_tile(id, JSON.stringify(tile), replace);
+      if (pending.get(id) !== ticket || lost) {
+        upload.free();
+        live();
+        throw new Error('Tile edit superseded');
+      }
+      current.commit_tile(upload);
+    } finally {
+      if (pending.get(id) === ticket) pending.delete(id);
+    }
+  }
   observe();
   return {
-    load(scene) { live().load(JSON.stringify(scene)); },
+    load(scene) {
+      live().load(JSON.stringify(scene));
+      pending.clear();
+    },
+    addTile(tile) { return update(tile, false); },
+    replaceTile(tile) { return update(tile, true); },
+    removeTile(id) {
+      checkTileId(id);
+      pending.delete(id);
+      return live().remove_tile(id);
+    },
     draw(frame) {
       const current = live();
       // The WebGPU backend unwraps getCurrentTexture, so restore an unconfigured
@@ -52,6 +89,7 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
       if (!renderer) return;
       const current = renderer;
       renderer = undefined;
+      pending.clear();
       canvases.delete(canvas);
       try {
         if (!context.getConfiguration || (device && context.getConfiguration()?.device === device)) {

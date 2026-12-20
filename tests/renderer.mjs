@@ -5,8 +5,8 @@ function check(value, message) {
   if (!value) throw new Error(message);
 }
 
-function rejects(action, expected) {
-  try { action(); } catch (error) {
+async function rejects(action, expected) {
+  try { await action(); } catch (error) {
     check(expected.test(String(error)), String(error));
     return;
   }
@@ -39,23 +39,66 @@ try {
   );
   context.unconfigure();
   check(renderer.draw(frame), 'Recover an unconfigured surface');
+  const picture = () => {
+    check(renderer.draw(frame), 'Missing presentation');
+    return canvas.toDataURL();
+  };
+  const original = picture();
+  const tile = structuredClone(scene.tiles[0]);
+  const item = tile.instances.pop();
+  await renderer.replaceTile(tile);
+  const partial = picture();
+  check(original !== partial, 'Replacement should remove the small tower');
+  const extra = { id: 'east', meshes: [], instances: [item] };
+  await renderer.addTile(extra);
+  check(picture() === original, 'Split tiles preserve the image');
+  await rejects(() => renderer.replaceTile(scene.tiles[0]), /invalid feature ID/);
+  await rejects(() => renderer.replaceTile({
+    ...extra, instances: [{ ...item, model: 'missing' }],
+  }), /unknown model/);
+  check(picture() === original, 'Rejected edits leave the image intact');
+  const late = renderer.replaceTile(extra);
+  check(renderer.removeTile(extra.id), 'Remove the second tile');
+  await rejects(() => late, /superseded/);
+  check(!renderer.removeTile(extra.id) && picture() === partial, 'No resurrection');
+  await rejects(() => renderer.addTile({ id: 'alias', toJSON: () => extra }), /ID changed/);
+  const empty = { id: '\uFFFD', meshes: [], instances: [] };
+  await renderer.addTile(empty);
+  await rejects(() => renderer.removeTile('\uD800'), /valid tile ID/);
+  await rejects(() => renderer.addTile({ ...empty, id: '\uDC00' }), /valid tile ID/);
+  check(renderer.removeTile(empty.id), 'Malformed IDs must not alias valid tiles');
+  await renderer.addTile({ ...empty, id: '\uD83C\uDF0D' });
+  check(renderer.removeTile('\uD83C\uDF0D'), 'Valid surrogate pair');
+  const cancelled = renderer.addTile(extra);
+  check(!renderer.removeTile(extra.id), 'Pending add is not resident');
+  await rejects(() => cancelled, /superseded/);
+  check(picture() === partial, 'Cancelled add leaves the image intact');
+  const obsolete = renderer.addTile(extra);
+  renderer.load({ ...scene, tiles: [tile] });
+  await rejects(() => obsolete, /superseded/);
+  check(!renderer.removeTile(extra.id) && picture() === partial, 'Full load cancels pending adds');
+  await renderer.addTile(extra);
+  check(picture() === original, 'Remove and re-add');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;
   check(losses.length === 1, 'Expected one device loss notification');
-  rejects(() => renderer.draw(frame), /device lost/);
-  rejects(() => renderer.load(scene), /device lost/);
+  await rejects(() => renderer.draw(frame), /device lost/);
+  await rejects(() => renderer.load(scene), /device lost/);
 } finally {
   renderer.dispose();
   renderer.dispose();
 }
-rejects(() => renderer.draw(frame), /disposed/);
-rejects(() => renderer.load(scene), /disposed/);
+await rejects(() => renderer.draw(frame), /disposed/);
+await rejects(() => renderer.load(scene), /disposed/);
 const replacement = await createRenderer(canvas, options);
 const { device } = context.getConfiguration();
 try {
   replacement.load(scene);
   check(replacement.draw(frame), 'Recreate after loss');
+  const pending = replacement.addTile({ id: 'new', meshes: [], instances: [] });
+  replacement.dispose();
+  await rejects(() => pending, /disposed/);
 } finally {
   replacement.dispose();
 }

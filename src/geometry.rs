@@ -1,6 +1,7 @@
 use crate::*;
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::f32::consts::{PI, TAU};
 
 #[repr(C)]
@@ -18,10 +19,12 @@ fn positive(v: Point) -> bool {
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
 
+pub(crate) const MAX_VERTICES: usize = 6_000_000;
+
 fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3) -> Result<()> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
-    if !n.is_finite() || out.len() >= 6_000_000 {
+    if !n.is_finite() || out.len() >= MAX_VERTICES {
         return Err("invalid or oversized geometry".into());
     }
     let Some(normal) = n.try_normalize() else { return Ok(()) };
@@ -34,17 +37,23 @@ fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3
 }
 
 pub(crate) struct Library {
+    seed: u32,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Model>,
 }
 
+pub(crate) struct TileGeometry {
+    pub vertices: Vec<Vertex>,
+    pub features: Vec<(String, Range<u32>)>,
+}
+
 impl Library {
-    pub fn build(mut scene: Scene) -> Result<(Self, Vec<Vertex>)> {
+    pub fn build(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
         }
         crate::packs::resolve(&mut scene)?;
-        let lib = Self { materials: scene.materials, models: scene.models };
+        let lib = Self { seed: scene.seed, materials: scene.materials, models: scene.models };
         for (id, m) in &lib.materials {
             if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
                 return Err(format!("invalid material {id}"));
@@ -60,27 +69,29 @@ impl Library {
                 }
             }
         }
+        Ok((lib, scene.tiles))
+    }
+
+    pub fn tile(&self, tile: &Tile) -> Result<TileGeometry> {
         enum Feature<'a> { Surface(&'a Mesh), Item(&'a Instance) }
-        let mut tiles = BTreeSet::new();
         let mut features = BTreeMap::new();
-        for tile in &scene.tiles {
-            if tile.id.is_empty() || !tiles.insert(&tile.id) { return Err("invalid tile ID".into()); }
-            for m in &tile.meshes {
-                if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m)).is_some() {
-                    return Err("invalid feature ID".into());
-                }
+        for m in &tile.meshes {
+            if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m)).is_some() {
+                return Err("invalid feature ID".into());
             }
-            for i in &tile.instances {
-                if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
-                    return Err("invalid feature ID".into());
-                }
+        }
+        for i in &tile.instances {
+            if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
+                return Err("invalid feature ID".into());
             }
         }
         let mut out = Vec::new();
-        for feature in features.into_values() {
+        let mut ranges = Vec::with_capacity(features.len());
+        for (id, feature) in features {
+            let start = out.len() as u32;
             match feature {
                 Feature::Surface(m) => {
-                    let mat = lib.materials.get(&m.material).ok_or("unknown material")?;
+                    let mat = self.materials.get(&m.material).ok_or("unknown material")?;
                     if m.indices.is_empty() || m.indices.len() % 3 != 0 ||
                         m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
                         return Err("invalid triangle indices".into());
@@ -94,15 +105,16 @@ impl Library {
                 }
                 Feature::Item(i) => {
                     if !unit(i.variation) { return Err("invalid variation".into()); }
-                    let draw = |domain| (decision(scene.seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
+                    let draw = |domain| (decision(self.seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
                     let factor = 1. + i.variation * (draw("scale")-0.5);
                     let scale = i.scale.map(|x| x * factor);
                     let yaw = i.yaw + i.variation * TAU * draw("yaw");
-                    lib.append(&mut out, &i.model, i.at, yaw, scale, [1.; 3])?;
+                    self.append(&mut out, &i.model, i.at, yaw, scale, [1.; 3])?;
                 }
             }
+            ranges.push((id.clone(), start..out.len() as u32));
         }
-        Ok((lib, out))
+        Ok(TileGeometry { vertices: out, features: ranges })
     }
 
     pub fn actors(&self, frame: &Frame, out: &mut Vec<Vertex>) -> Result<()> {
@@ -177,8 +189,8 @@ mod tests {
     fn rejects_bad_indices_and_empty_surfaces() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         scene.tiles[0].meshes[0].indices = vec![0,1,99];
-        assert_eq!(Library::build(scene.clone()).err().as_deref(), Some("invalid triangle indices"));
+        assert_eq!(bake(scene.clone()).err().as_deref(), Some("invalid triangle indices"));
         scene.tiles[0].meshes[0].indices = vec![0,0,0];
-        assert_eq!(Library::build(scene).err().as_deref(), Some("degenerate mesh"));
+        assert_eq!(bake(scene).err().as_deref(), Some("degenerate mesh"));
     }
 }

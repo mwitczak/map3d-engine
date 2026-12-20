@@ -72,3 +72,30 @@ create a new renderer and load the scene again. Disposal is idempotent and
 suppresses notifications for intentional destruction. Native PNG dimensions
 must remain positive. Reported native errors stop the PNG operation. Fatal
 driver failures and builds with panic abort can still terminate the process.
+
+## Editing tiles
+
+Start with `renderer.load(scene)`. An empty `tiles` array is valid. Keep the
+seed, packs, models and materials fixed until the next complete load.
+
+```ts
+await renderer.addTile(tile);
+await renderer.replaceTile({ ...tile, meshes: revisedMeshes });
+const removed = renderer.removeTile(tile.id);
+```
+
+Add requires an absent ID and replace requires an existing one. Remove
+returns false for an absent ID. Every ID must be nonempty. Await each edit
+before drawing its result. Existing buffers remain visible during upload.
+Validation, capacity and reported WebGPU allocation failures reject the
+edit without changing prior tiles. Feature ownership is checked at commit.
+Another edit or removal of the same ID supersedes pending work. A successful
+full load or disposal cancels all pending edits. A superseded operation rejects.
+These upload guarantees apply to incremental edits. Synchronous `load` cannot
+roll back asynchronous GPU errors. Device loss requires renderer recreation.
+
+Rust callers can use `TileSet::new(scene)?`, `add_tile`, `replace_tile`,
+`remove_tile` and `bake()` for synchronous CPU geometry. Both paths draw
+or emit consecutive ranges in global feature ID order. A tile boundary or
+alias cannot change this order. The application still chooses which tiles
+to submit and must ignore obsolete fetches before calling the SDK.

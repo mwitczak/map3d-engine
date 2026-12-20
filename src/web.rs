@@ -1,7 +1,13 @@
-use crate::{gpu, surface, Frame, Scene};
+use crate::{gpu, surface, tiles::Edit, Frame, Scene, Tile};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{future_to_promise, js_sys::Promise};
 use web_sys::HtmlCanvasElement;
 use wgpu::*;
+
+#[wasm_bindgen]
+pub struct TileUpload {
+    pending: crate::tiles::Pending<Buffer>,
+}
 
 #[wasm_bindgen]
 pub struct CanvasRenderer {
@@ -62,6 +68,35 @@ impl CanvasRenderer {
     pub fn load(&mut self, json: &str) -> Result<(), JsValue> {
         let scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
         Ok(self.engine.load(scene)?)
+    }
+
+    // Pop both scopes synchronously. The promise owns the candidate, never a
+    // borrow of the renderer. Drawing and disposal stay legal while it waits.
+    pub fn prepare_tile(&self, id: &str, json: &str, replace: bool) -> Result<Promise, JsValue> {
+        let tile: Tile = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        if tile.id != id { return Err("tile ID changed during serialization".into()); }
+        let device = &self.engine.device;
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let edit = if replace { Edit::Replace } else { Edit::Add };
+        let prepared = self.engine.prepare_tile(tile, edit);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        let pending = prepared?;
+        Ok(future_to_promise(async move {
+            if let Some(error) = validation.await.or(memory.await) {
+                return Err(error.to_string().into());
+            }
+            Ok(TileUpload { pending }.into())
+        }))
+    }
+
+    pub fn commit_tile(&mut self, upload: TileUpload) -> Result<(), JsValue> {
+        Ok(self.engine.commit_tile(upload.pending)?)
+    }
+
+    pub fn remove_tile(&mut self, id: &str) -> Result<bool, JsValue> {
+        Ok(self.engine.remove_tile(id)?)
     }
 
     pub fn draw(&mut self, json: &str, reset: bool) -> Result<bool, JsValue> {

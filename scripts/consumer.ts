@@ -16,6 +16,10 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   };
   await bake(scene);
   renderer.load(scene);
+  const tile = { id: 'guest-2', meshes: [], instances: [] };
+  await renderer.addTile(tile);
+  await renderer.replaceTile(tile);
+  renderer.removeTile(tile.id);
   renderer.draw(frame);
   renderer.dispose();
 }

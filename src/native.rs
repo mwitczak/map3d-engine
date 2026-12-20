@@ -2,7 +2,7 @@ use crate::{gpu, Frame, Result, Scene};
 use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
-// wgpu 24 may panic on a failed mapping (including create_buffer_init) or poll.
+// wgpu 24 may panic on a failed mapping or poll.
 // The one-shot device is discarded on any failure. The writer stays outside.
 fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).map_err(|error| {

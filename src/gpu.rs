@@ -1,6 +1,6 @@
-use crate::{geometry::{Library, Vertex}, Camera, Frame, Result, Scene};
+use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, Result, Scene};
 use glam::{Mat4, Vec3};
-use wgpu::{util::DeviceExt, *};
+use wgpu::*;
 
 pub(crate) struct Engine {
     pub device: Device,
@@ -14,7 +14,7 @@ pub(crate) struct Engine {
     lens: RenderPipeline,
     targets: Targets,
     pub size: Extent3d,
-    scene: Option<(Library, Buffer, u32)>,
+    scene: Option<TileStore<Buffer>>,
     actors: Vec<Vertex>,
     moving: Buffer,
 }
@@ -64,6 +64,19 @@ fn dynamic(device: &Device, size: u64) -> Buffer {
         label: Some("actors"), size, mapped_at_creation: false,
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
     })
+}
+
+fn upload_tile(device: &Device, queue: &Queue, vertices: Vec<Vertex>) -> Result<Buffer> {
+    let bytes = bytemuck::cast_slice(&vertices);
+    if bytes.len() as u64 > device.limits().max_buffer_size {
+        return Err("tile exceeds GPU buffer limit".into());
+    }
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("tile"), size: (bytes.len() as u64).max(4), mapped_at_creation: false,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+    });
+    if !bytes.is_empty() { queue.write_buffer(&buffer, 0, bytes); }
+    Ok(buffer)
 }
 
 fn cutaway(c: &Camera) -> Result<[f32; 4]> {
@@ -188,24 +201,31 @@ impl Engine {
     }
 
     pub fn load(&mut self, scene: Scene) -> Result<()> {
-        let (library, vertices) = Library::build(scene)?;
-        let bytes = bytemuck::cast_slice(&vertices);
-        if bytes.len() as u64 > self.device.limits().max_buffer_size {
-            return Err("scene exceeds GPU buffer limit".into());
-        }
-        let buffer = self.device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("scene"), contents: if bytes.is_empty() { &[0;4] } else { bytes },
-            usage: BufferUsages::VERTEX,
-        });
-        self.scene = Some((library, buffer, vertices.len() as u32));
+        self.scene = Some(TileStore::load(scene, |v| upload_tile(&self.device, &self.queue, v))?);
         Ok(())
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn prepare_tile(&self, tile: crate::Tile, edit: crate::tiles::Edit) -> Result<crate::tiles::Pending<Buffer>> {
+        let scene = self.scene.as_ref().ok_or("load a scene first")?;
+        scene.prepare(tile, edit, |v| upload_tile(&self.device, &self.queue, v))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn commit_tile(&mut self, pending: crate::tiles::Pending<Buffer>) -> Result<()> {
+        self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
+        self.scene.as_mut().ok_or("load a scene first")?.remove(id)
+    }
+
     pub fn draw(&mut self, frame: &Frame, output: &TextureView) -> Result<()> {
-        let (lib, buffer, count) = self.scene.as_ref().ok_or("load a scene first")?;
+        let scene = self.scene.as_ref().ok_or("load a scene first")?;
         if !frame.seconds.is_finite() || frame.seconds < 0. { return Err("invalid time".into()); }
         let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
-        lib.actors(frame, &mut self.actors)?;
+        scene.library.actors(frame, &mut self.actors)?;
         let c = &frame.camera;
         let sun = Vec3::new(-0.45, -0.65, 0.86).normalize();
         let radius = (c.focus * 1.3).clamp(16., 350.);
@@ -249,8 +269,10 @@ impl Engine {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..*count, 0..1);
+            for (buffer, range) in scene.ranges() {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(range, 0..1);
+            }
             if !bytes.is_empty() {
                 pass.set_vertex_buffer(0, self.moving.slice(..));
                 // Instance 1 identifies moving geometry for the camera cutaway.

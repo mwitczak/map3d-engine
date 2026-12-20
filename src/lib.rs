@@ -2,6 +2,8 @@
 mod contract;
 pub use contract::*;
 mod geometry;
+mod tiles;
+pub use tiles::TileSet;
 mod gpu;
 #[cfg(any(target_arch = "wasm32", test))]
 mod surface;
@@ -19,6 +21,5 @@ pub use packs::content_hash;
 /// Validate and return canonical local CPU vertices for reproducibility checks.
 /// Little-endian targets, 11 f32s per vertex (position, normal, sRGB, roughness, metallic).
 pub fn bake(scene: Scene) -> Result<Vec<f32>> {
-    let (_, vertices) = geometry::Library::build(scene)?;
-    Ok(bytemuck::cast_slice(&vertices).to_vec())
+    Ok(TileSet::new(scene)?.bake())
 }
