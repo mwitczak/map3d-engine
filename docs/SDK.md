@@ -26,7 +26,10 @@ the scene. Use unique JSON keys. A model consists of boxes, elliptical
 frustums (top/bottom radius ratio taper) and ellipsoid crowns. Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
-yaw and translation last. Actors use the same models.
+yaw and translation last. Tile instances and actors share model geometry
+and supply independent transforms. Only actors supply tint. Tile instances
+preserve the original material color. CPU expansion computes normals after
+nonuniform scaling.
 
 Tiles have unique labels for replacement. Adapters supply each whole feature
 once, or partition meshes into disjoint pieces with distinct stable IDs. Use

@@ -109,7 +109,7 @@ pub fn validate_frame(frame: &Frame, dynamics: Option<&FrameDynamics>) -> Result
     matrix(&frame.camera, 1.)?;
     cutaway(&frame.camera)?;
     for a in frame.ordered_actors(dynamics)?.into_values() {
-        crate::geometry::validate_pose(&a.model, a.at, a.yaw, a.scale, a.tint)?;
+        crate::geometry::InstanceState::from(a).validate()?;
     }
     Ok(())
 }

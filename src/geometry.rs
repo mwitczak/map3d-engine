@@ -1,8 +1,9 @@
 use crate::*;
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::f32::consts::{PI, TAU};
+use std::ops::Range;
+use std::sync::OnceLock;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -19,12 +20,41 @@ fn positive(v: Point) -> bool {
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
 
-pub(crate) fn validate_pose(model: &str, at: Point, yaw: f32, scale: Point, tint: Point) -> Result<()> {
-    if model.is_empty() { return Err("unknown model".into()); }
-    if !positive(scale) || !tint.into_iter().all(unit) || !yaw.is_finite() || !Vec3::from(at).is_finite() {
-        return Err("invalid transform or tint".into());
+/// The same placement data drives a static feature and a moving actor.
+pub(crate) struct InstanceState<'a> {
+    model: &'a str,
+    at: Point,
+    yaw: f32,
+    scale: Point,
+    tint: Point,
+}
+
+impl<'a> From<&'a Actor> for InstanceState<'a> {
+    fn from(a: &'a Actor) -> Self {
+        Self { model: &a.model, at: a.at, yaw: a.yaw, scale: a.scale, tint: a.tint }
     }
-    Ok(())
+}
+
+impl<'a> InstanceState<'a> {
+    fn feature(i: &'a Instance, seed: u32) -> Result<Self> {
+        if !unit(i.variation) { return Err("invalid variation".into()); }
+        let draw = |domain| (decision(seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
+        let factor = 1. + i.variation * (draw("scale")-0.5);
+        Ok(Self {
+            model: &i.model, at: i.at, tint: [1.; 3],
+            scale: i.scale.map(|x| x * factor),
+            yaw: i.yaw + i.variation * TAU * draw("yaw"),
+        })
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.model.is_empty() { return Err("unknown model".into()); }
+        if !positive(self.scale) || !self.tint.into_iter().all(unit)
+            || !self.yaw.is_finite() || !Vec3::from(self.at).is_finite() {
+            return Err("invalid transform or tint".into());
+        }
+        Ok(())
+    }
 }
 
 pub(crate) const MAX_VERTICES: usize = 6_000_000;
@@ -44,10 +74,16 @@ fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3
     Ok(())
 }
 
+/// Unit triangles belong to the resolved part. An unused model needs no mesh.
+struct ModelPart {
+    spec: Part,
+    triangles: OnceLock<Vec<[Vec3; 3]>>,
+}
+
 pub(crate) struct Library {
     seed: u32,
     materials: BTreeMap<String, Material>,
-    models: BTreeMap<String, Model>,
+    models: BTreeMap<String, Vec<ModelPart>>,
 }
 
 pub(crate) struct TileGeometry {
@@ -61,22 +97,26 @@ impl Library {
             return Err("unsupported format or generator".into());
         }
         crate::packs::resolve(&mut scene)?;
-        let lib = Self { seed: scene.seed, materials: scene.materials, models: scene.models };
-        for (id, m) in &lib.materials {
+        for (id, m) in &scene.materials {
             if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
                 return Err(format!("invalid material {id}"));
             }
         }
-        for (id, model) in &lib.models {
+        let mut models = BTreeMap::new();
+        for (id, model) in scene.models {
             if id.is_empty() || model.parts.is_empty() { return Err("empty model".into()); }
-            for p in &model.parts {
-                if !lib.materials.contains_key(&p.material) || !positive(p.size)
+            let mut parts = Vec::with_capacity(model.parts.len());
+            for p in model.parts {
+                if !scene.materials.contains_key(&p.material) || !positive(p.size)
                     || !(1..=64).contains(&p.repeat) || !p.taper.is_finite() || p.taper < 0.
                     || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite() {
                     return Err(format!("invalid part in {id}"));
                 }
+                parts.push(ModelPart { spec: p, triangles: OnceLock::new() });
             }
+            models.insert(id, parts);
         }
+        let lib = Self { seed: scene.seed, materials: scene.materials, models };
         Ok((lib, scene.tiles))
     }
 
@@ -111,14 +151,7 @@ impl Library {
                     }
                     if out.len() == before { return Err("degenerate mesh".into()); }
                 }
-                Feature::Item(i) => {
-                    if !unit(i.variation) { return Err("invalid variation".into()); }
-                    let draw = |domain| (decision(self.seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
-                    let factor = 1. + i.variation * (draw("scale")-0.5);
-                    let scale = i.scale.map(|x| x * factor);
-                    let yaw = i.yaw + i.variation * TAU * draw("yaw");
-                    self.append(&mut out, &i.model, i.at, yaw, scale, [1.; 3])?;
-                }
+                Feature::Item(i) => self.append(&mut out, InstanceState::feature(i, self.seed)?)?,
             }
             ranges.push((id.clone(), start..out.len() as u32));
         }
@@ -128,30 +161,37 @@ impl Library {
     pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>) -> Result<()> {
         out.clear();
         for a in frame.ordered_actors(dynamics)?.into_values() {
-            self.append(out, &a.model, a.at, a.yaw, a.scale, a.tint)?;
+            self.append(out, InstanceState::from(a))?;
         }
         Ok(())
     }
 
-    fn append(&self, out: &mut Vec<Vertex>, model: &str, at: Point, yaw: f32,
-              scale: Point, tint: Point) -> Result<()> {
-        validate_pose(model, at, yaw, scale, tint)?;
+    fn append(&self, out: &mut Vec<Vertex>, state: InstanceState<'_>) -> Result<()> {
+        state.validate()?;
+        let InstanceState { model, at, yaw, scale, tint } = state;
         let world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw)
             * Mat4::from_scale(scale.into());
-        for p in &self.models.get(model).ok_or("unknown model")?.parts {
+        for part in self.models.get(model).ok_or("unknown model")? {
+            let p = &part.spec;
+            let triangles = part.triangles.get_or_init(|| unit_triangles(p));
+            let material = &self.materials[&p.material];
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
+                // Preserve generator 1 multiplication order and world-space normals.
                 let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
                     * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
-                part(out, p, transform, &self.materials[&p.material], tint.into())?;
+                for &face in triangles {
+                    let points = face.map(|v| transform.transform_point3(v));
+                    triangle(out, points, material, tint.into())?;
+                }
             }
         }
         Ok(())
     }
 }
 
-fn part(out: &mut Vec<Vertex>, p: &Part, transform: Mat4, mat: &Material, tint: Vec3) -> Result<()> {
-    let mut emit = |a, b, c| triangle(out, [a,b,c].map(|v| transform.transform_point3(v)), mat, tint);
+fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
+    let mut triangles = Vec::new();
     let sides = if matches!(p.shape, Shape::Box) { 4 } else { 8 };
     let rows = if matches!(p.shape, Shape::Crown) { 4 } else { 1 };
     let point = |i: usize, j: usize| {
@@ -174,20 +214,103 @@ fn part(out: &mut Vec<Vertex>, p: &Part, transform: Mat4, mat: &Material, tint: 
     for i in 0..sides {
         for j in 0..rows {
             let (a,b,c,d) = (point(i,j),point(i+1,j),point(i+1,j+1),point(i,j+1));
-            emit(a,b,c)?;
-            emit(a,c,d)?;
+            triangles.push([a,b,c]);
+            triangles.push([a,c,d]);
         }
         if rows == 1 {
-            emit(Vec3::NEG_Z * 0.5, point(i+1,0), point(i,0))?;
-            emit(Vec3::Z * 0.5, point(i,1), point(i+1,1))?;
+            triangles.push([Vec3::NEG_Z * 0.5, point(i+1,0), point(i,0)]);
+            triangles.push([Vec3::Z * 0.5, point(i,1), point(i+1,1)]);
         }
     }
-    Ok(())
+    triangles
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bytes(vertices: &[Vertex]) -> &[u8] {
+        bytemuck::cast_slice(vertices)
+    }
+
+    #[test]
+    fn a_tile_and_moving_actors_share_the_same_model_without_sharing_pose() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        scene.tiles[0].meshes.clear();
+        scene.tiles[0].instances[1].scale = [0.75, 0.5, 1.25];
+        scene.tiles[0].instances[1].yaw = 0.3;
+        let (library, tiles) = Library::build(scene).unwrap();
+        let parts = &library.models["tower"];
+        assert!(parts.iter().all(|p| p.triangles.get().is_none()));
+        let TileGeometry { vertices: still, features } = library.tile(&tiles[0]).unwrap();
+        let shared = parts[0].triangles.get().unwrap().as_ptr();
+        assert_eq!(parts[0].triangles.get().unwrap().len(), 32);
+        assert_eq!(parts[1].triangles.get().unwrap().len(), 64);
+        let mut frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        frame.actors = tiles[0].instances.iter().rev().map(|i| Actor {
+            id: i.id.clone(), model: i.model.clone(), at: i.at, yaw: i.yaw,
+            scale: i.scale, tint: [1.; 3],
+        }).collect();
+        let mut moving = Vec::new();
+        library.actors(&frame, None, &mut moving).unwrap();
+        assert_eq!(bytes(&still), bytes(&moving));
+
+        frame.actors[0].at[0] += 2.;
+        frame.actors[0].tint = [0.5, 0.8, 1.];
+        library.actors(&frame, None, &mut moving).unwrap();
+        assert_eq!(features.len(), 2);
+        assert_eq!(moving.len(), still.len());
+        for (id, range) in features {
+            let span = range.start as usize..range.end as usize;
+            assert!(!span.is_empty());
+            if id == frame.actors[0].id {
+                assert_ne!(moving[span.start].position, still[span.start].position);
+                assert_ne!(moving[span.start].color, still[span.start].color);
+            } else {
+                assert_eq!(bytes(&moving[span.clone()]), bytes(&still[span]));
+            }
+        }
+        assert_eq!(parts[0].triangles.get().unwrap().as_ptr(), shared);
+        assert_eq!(bytes(&library.tile(&tiles[0]).unwrap().vertices), bytes(&still));
+    }
+
+    #[test]
+    fn repeated_parts_keep_the_original_transform_order_and_normals() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let part = Part {
+            shape: Shape::Box, material: "clay".into(), center: [0.7, 0., 0.2],
+            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1.,
+        };
+        scene.models.get_mut("tower").unwrap().parts = vec![part.clone()];
+        let (library, _) = Library::build(scene).unwrap();
+        let mut frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        let actor = Actor {
+            id: "pair".into(), model: "tower".into(), at: [3., 1., 0.],
+            yaw: 0.4, scale: [2., 4., 1.], tint: [0.5, 1., 0.25],
+        };
+        frame.actors.push(actor.clone());
+        let mut vertices = Vec::new();
+        library.actors(&frame, None, &mut vertices).unwrap();
+        // Four sides, each with two wall triangles and two cap triangles.
+        assert_eq!(vertices.len(), 2 * 48);
+        let world = Mat4::from_translation(actor.at.into()) * Mat4::from_rotation_z(actor.yaw)
+            * Mat4::from_scale(actor.scale.into());
+        for (copy, angle) in [part.yaw, part.yaw + PI].into_iter().enumerate() {
+            let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(part.center.into())
+                * Mat4::from_rotation_y(part.tilt) * Mat4::from_scale(part.size.into());
+            let [a, b, c] = [
+                Vec3::new(0.5, 0.5, -0.5), Vec3::new(-0.5, 0.5, -0.5), Vec3::new(-0.5, 0.5, 0.5),
+            ].map(|p| transform.transform_point3(p));
+            let normal = (b-a).cross(c-a).try_normalize().unwrap();
+            for (i, point) in [a, b, c].into_iter().enumerate() {
+                let v = vertices[copy * 48 + i];
+                assert_eq!(v.position, point.to_array());
+                assert_eq!(v.normal, normal.to_array());
+                assert_eq!(v.color, [0.46, 0.31, 0.03]);
+                assert_eq!(v.surface, [0.65, 0.]);
+            }
+        }
+    }
 
     #[test]
     fn actor_order_depends_only_on_unique_source_ids() {
@@ -214,7 +337,7 @@ mod tests {
             expected.extend(single);
         }
         for actual in [first, second] {
-            assert_eq!(bytemuck::cast_slice::<_, u8>(&actual), bytemuck::cast_slice::<_, u8>(&expected));
+            assert_eq!(bytes(&actual), bytes(&expected));
         }
         frame.actors = vec![a.clone(), a];
         assert_eq!(library.actors(&frame, None, &mut expected).unwrap_err(), "invalid actor ID");
