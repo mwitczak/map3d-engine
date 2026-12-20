@@ -14,7 +14,7 @@ pub struct CanvasRenderer {
 #[wasm_bindgen]
 pub async fn open(canvas: HtmlCanvasElement) -> Result<CanvasRenderer, JsValue> {
     let size = gpu::extent(canvas.width(), canvas.height())?;
-    let instance = Instance::new(InstanceDescriptor {
+    let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
     let surface = instance.create_surface(SurfaceTarget::Canvas(canvas.clone()))

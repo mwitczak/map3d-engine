@@ -103,7 +103,8 @@ impl Engine {
         let geometry = |shadow: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some(if shadow { "sun" } else { "world" }), layout: None,
             vertex: VertexState {
-                module: &shader, entry_point: if shadow { "shadow" } else { "vs" },
+                module: &shader, entry_point: Some(if shadow { "shadow" } else { "vs" }),
+                compilation_options: Default::default(),
                 buffers: &[VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: VertexStepMode::Vertex,
@@ -111,7 +112,8 @@ impl Engine {
                 }],
             },
             fragment: (!shadow).then_some(FragmentState {
-                module: &shader, entry_point: "shade", targets: &targets,
+                module: &shader, entry_point: Some("shade"), targets: &targets,
+                compilation_options: Default::default(),
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
@@ -120,20 +122,24 @@ impl Engine {
                 bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
                     else { Default::default() },
             }),
-            multisample: Default::default(), multiview: None,
+            multisample: Default::default(), multiview: None, cache: None,
         });
         let pipeline = geometry(false);
         let shadow = geometry(true);
         let post = device.create_shader_module(include_wgsl!("lens.wgsl"));
         let lens = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lens"), layout: None,
-            vertex: VertexState { module: &post, entry_point: "fullscreen", buffers: &[] },
+            vertex: VertexState {
+                module: &post, entry_point: Some("fullscreen"), buffers: &[],
+                compilation_options: Default::default(),
+            },
             fragment: Some(FragmentState {
-                module: &post, entry_point: if format.is_srgb() { "linearOutput" } else { "encodedOutput" },
+                module: &post, entry_point: Some(if format.is_srgb() { "linearOutput" } else { "encodedOutput" }),
+                compilation_options: Default::default(),
                 targets: &[Some(format.into())],
             }),
             primitive: PrimitiveState::default(), depth_stencil: None,
-            multisample: Default::default(), multiview: None,
+            multisample: Default::default(), multiview: None, cache: None,
         });
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,

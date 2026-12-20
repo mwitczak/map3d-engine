@@ -22,8 +22,8 @@ pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
     });
     let mut encoder = engine.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(texture.as_image_copy(), ImageCopyBuffer {
-        buffer: &buffer, layout: ImageDataLayout {
+    encoder.copy_texture_to_buffer(texture.as_image_copy(), TexelCopyBufferInfo {
+        buffer: &buffer, layout: TexelCopyBufferLayout {
             offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(height),
         },
     }, size);
