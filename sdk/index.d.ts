@@ -85,10 +85,14 @@ export interface Frame {
 }
 export interface Renderer {
   load(scene: Scene): void;
-  draw(frame: Frame): void;
+  /** False means the canvas is suspended or this presentation was skipped. */
+  draw(frame: Frame): boolean;
   dispose(): void;
 }
-export function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer>;
+export function createRenderer(
+  canvas: HTMLCanvasElement,
+  options?: { onDeviceLost?: (error: Error) => void }
+): Promise<Renderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 export function bake(scene: Scene): Promise<Float32Array>;
 export function decision(

@@ -24,32 +24,38 @@ const status = document.querySelector('output');
 try {
   const {createRenderer} = await import('@microlands/sdk');
   const canvas = document.querySelector('canvas');
-  const renderer = await createRenderer(canvas);
+  const orbit = document.querySelector('#orbit');
+  const radius = document.querySelector('#radius');
+  const save = document.querySelector('button');
+  const renderer = await createRenderer(canvas, {
+    onDeviceLost(error) {
+      orbit.disabled = radius.disabled = save.disabled = true;
+      status.textContent = error.message;
+    },
+  });
+  addEventListener('pagehide', e => { if (!e.persisted) renderer.dispose(); });
   const scene = await (await fetch('./hello.json')).json();
   const frame = await (await fetch('./frame.json')).json();
   renderer.load(scene);
-  const orbit = document.querySelector('#orbit');
-  const radius = document.querySelector('#radius');
   function draw() {
     const a = orbit.valueAsNumber * Math.PI / 180;
     const r = radius.valueAsNumber;
     frame.camera.eye = [Math.sin(a)*r,-Math.cos(a)*r,7];
     frame.camera.focus = Math.hypot(r, 6);
-    renderer.draw(frame);
+    const presented = renderer.draw(frame);
+    save.disabled = !presented;
+    status.textContent = presented ? 'WebGPU' : 'Frame skipped. Move a slider to retry.';
+    return presented;
   }
   orbit.oninput = radius.oninput = draw;
   draw();
-  const save = document.querySelector('button');
-  save.disabled = false;
   save.onclick = () => {
-    draw();
+    if (!draw()) return;
     const link = document.createElement('a');
     link.download = 'island.png';
     link.href = canvas.toDataURL('image/png');
     link.click();
   };
-  status.textContent = 'WebGPU';
-  addEventListener('pagehide', e => { if (!e.persisted) renderer.dispose(); });
 } catch (error) {
   status.textContent = String(error);
 }

@@ -1,22 +1,44 @@
 use crate::{gpu, Frame, Result, Scene};
-use std::io::Write;
+use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
-/// Render without creating a window. A native GPU backend is required.
-pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl Write) -> Result<()> {
-    let size = gpu::extent(width, height)?;
+// wgpu 24 may panic on a failed mapping (including create_buffer_init) or poll.
+// The one-shot device is discarded on any failure. The writer stays outside.
+fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).map_err(|error| {
+        let detail = error.downcast_ref::<String>().map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("backend panic");
+        format!("GPU operation failed: {detail}")
+    })?
+}
+
+fn readback(scene: Scene, frame: &Frame, size: Extent3d, stride: u32) -> Result<Buffer> {
+    let height = size.height;
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
     let format = TextureFormat::Rgba8UnormSrgb;
-    let mut engine = pollster::block_on(gpu::Engine::new(&adapter, format, size))?;
+    let (device, queue) = pollster::block_on(gpu::request_device(&adapter))?;
+    let failure = Arc::new(OnceLock::new());
+    let report = failure.clone();
+    device.set_device_lost_callback(move |reason, message| {
+        let _ = report.set(format!("GPU device lost ({reason:?}): {message}"));
+    });
+    let report = failure.clone();
+    device.on_uncaptured_error(Box::new(move |error| {
+        let _ = report.set(format!("GPU error: {error}"));
+    }));
+    let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
+    let mut engine = gpu::Engine::new(device, queue, format, size)?;
+    check()?;
     engine.load(scene)?;
+    check()?;
     let texture = engine.device.create_texture(&TextureDescriptor {
         label: Some("image"), size, mip_level_count: 1, sample_count: 1,
         dimension: TextureDimension::D2, format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, view_formats: &[],
     });
     engine.draw(frame, &texture.create_view(&Default::default()))?;
-    let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
+    check()?;
     let buffer = engine.device.create_buffer(&BufferDescriptor {
         label: Some("readback"), size: u64::from(stride) * u64::from(height),
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ, mapped_at_creation: false,
@@ -28,12 +50,22 @@ pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl
         },
     }, size);
     engine.queue.submit(Some(encoder.finish()));
+    check()?;
     let slice = buffer.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(MapMode::Read, move |r| { let _ = tx.send(r); });
     engine.device.poll(Maintain::Wait);
+    check()?;
     rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let data = slice.get_mapped_range();
+    Ok(buffer)
+}
+
+/// Render without creating a window. A native GPU backend is required.
+pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl Write) -> Result<()> {
+    let size = gpu::extent(width, height)?;
+    let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = gpu_step(|| readback(scene, frame, size, stride))?;
+    let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
@@ -46,4 +78,12 @@ pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl
         .flat_map(|row| row[..width as usize * 4].iter().copied()).collect();
     writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, panic = "unwind"))]
+#[test]
+fn native_gpu_errors_keep_their_reason() {
+    assert_eq!(gpu_step::<()>(|| Err("device lost".into())).unwrap_err(), "device lost");
+    let failed = gpu_step::<()>(|| panic!("mapping failed")).unwrap_err();
+    assert_eq!(failed, "GPU operation failed: mapping failed");
 }

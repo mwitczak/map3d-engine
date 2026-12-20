@@ -3,6 +3,8 @@ mod contract;
 pub use contract::*;
 mod geometry;
 mod gpu;
+#[cfg(any(target_arch = "wasm32", test))]
+mod surface;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(not(target_arch = "wasm32"))]

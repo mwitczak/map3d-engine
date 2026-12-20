@@ -15,17 +15,25 @@ const status = document.querySelector('output');
 try {
   const {createRenderer, packSource} = await import('@microlands/sdk');
   const source = await packSource(await (await fetch('./dunes.json')).text());
-  const renderer = await createRenderer(document.querySelector('canvas'));
   const [toggle, order] = document.querySelectorAll('button');
+  const renderer = await createRenderer(document.querySelector('canvas'), {
+    onDeviceLost(error) {
+      toggle.disabled = order.disabled = true;
+      status.textContent = error.message;
+    },
+  });
+  addEventListener('pagehide', e => { if (!e.persisted) renderer.dispose(); });
   let wet = true, reverse = false;
   function show() {
     const scene = desert(source, wet);
     if (reverse) scene.tiles.reverse();
     renderer.load(scene);
-    renderer.draw({tick:0,seconds:0,actors:[],camera:{
+    const presented = renderer.draw({tick:0,seconds:0,actors:[],camera:{
       eye:[9,-17,12],target:[0,0,1],up:[0,0,1],fovY:0.83,near:0.1,far:100,focus:22,blur:4
     }});
-    status.textContent = (wet ? 'Oasis' : 'Dry') + (reverse ? ' · East first' : ' · West first');
+    status.textContent = presented
+      ? (wet ? 'Oasis' : 'Dry') + (reverse ? ' · East first' : ' · West first')
+      : 'Frame skipped. Use a button to retry.';
   }
   show();
   toggle.disabled = order.disabled = false;

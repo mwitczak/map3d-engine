@@ -5,6 +5,13 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { bake, decision, initialize, packSource } from '@microlands/sdk';
 import { desert } from './region.js';
 
+// Concurrent callers share the failing attempt. A later call can supply valid bytes.
+if (isMainThread) {
+  const bad = new Uint8Array([0]);
+  const failed = await Promise.allSettled([initialize(bad), initialize(bad)]);
+  assert.ok(failed.every(r => r.status === 'rejected' && r.reason instanceof WebAssembly.CompileError));
+  assert.equal(failed[0].reason, failed[1].reason);
+}
 await initialize(readFileSync('node_modules/@microlands/sdk/wasm/microlands_bg.wasm'));
 
 function work(scene) {

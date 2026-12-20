@@ -14,7 +14,7 @@ cargo build --release --example canonical
 cargo build --release --lib --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir sdk/wasm target/wasm32-unknown-unknown/release/microlands.wasm
 npm pack ./sdk --pack-destination "$trial"
-cp examples/web/index.html fixtures/{hello,frame}.json examples/desert/* scripts/consumer.{ts,mjs} "$trial/"
+cp examples/web/index.html fixtures/{hello,frame}.json examples/desert/* scripts/consumer.{ts,mjs} tests/renderer.mjs "$trial/"
 cd "$trial"
 printf '%s\n' '{"private":true,"type":"module"}' > package.json
 npm install --ignore-scripts --no-save ./microlands-sdk-0.1.0.tgz typescript@5.8.3

@@ -12,13 +12,14 @@ try {
   const { createRenderer } = await import('@microlands/sdk');
   const scene: Scene = await readJson('./hello.json');
   const frame: Frame = await readJson('./frame.json');
-  const renderer = await createRenderer(document.querySelector('canvas')!);
+  const renderer = await createRenderer(document.querySelector('canvas')!, {
+    onDeviceLost(error) { output.value = error.message; },
+  });
   window.addEventListener('pagehide', event => {
     if (!event.persisted) renderer.dispose();
   });
   renderer.load(scene);
-  renderer.draw(frame);
-  output.value = 'WebGPU';
+  output.value = renderer.draw(frame) ? 'WebGPU' : 'Frame skipped. Reload to retry.';
 } catch (error) {
   output.value = String(error);
 }

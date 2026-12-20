@@ -51,3 +51,24 @@ Every source must pass decoding, integrity and conflict checks. Model references
 and material ranges are validated on the effective registry after overrides.
 Shadowed entries never reach geometry. The browser uses Web Crypto to identify
 source text independently of Rust. Prefix pack names as needed to avoid collisions.
+
+## Renderer lifetime
+
+Concurrent `initialize()` calls share one attempt. After rejection, supply
+valid bytes or retry the download. Use one live renderer per canvas.
+`draw(frame)` returns true for a submitted frame. A zero drawing buffer width
+or height suspends presentation. Restore both dimensions and draw again.
+Surface timeouts skip a frame. Lost or outdated surfaces get one immediate
+retry. A false return means retry on a later frame, without reporting readiness
+or taking a screenshot. Suspended draws skip frame validation. Invalid
+input on active draws and fatal surface errors throw.
+
+Use `createRenderer(canvas, { onDeviceLost(error) { … } })` for notification.
+On WebGPU the SDK observes the configured device via `getConfiguration()`.
+Observation starts on first nonzero configuration. Older contexts without
+that method cannot report loss or detect external unconfiguration through
+this path. After reported loss the renderer rejects further work. Dispose it,
+create a new renderer and load the scene again. Disposal is idempotent and
+suppresses notifications for intentional destruction. Native PNG dimensions
+must remain positive. Reported native errors stop the PNG operation. Fatal
+driver failures and builds with panic abort can still terminate the process.

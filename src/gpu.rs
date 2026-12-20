@@ -104,10 +104,13 @@ pub(crate) async fn adapter(instance: &Instance, surface: Option<&Surface<'_>>) 
     }).await.ok_or_else(|| "no compatible GPU adapter".into())
 }
 
+pub(crate) async fn request_device(adapter: &Adapter) -> Result<(Device, Queue)> {
+    adapter.request_device(&DeviceDescriptor::default(), None)
+        .await.map_err(|e| e.to_string())
+}
+
 impl Engine {
-    pub async fn new(adapter: &Adapter, format: TextureFormat, size: Extent3d) -> Result<Self> {
-        let (device, queue) = adapter.request_device(&DeviceDescriptor::default(), None)
-            .await.map_err(|e| e.to_string())?;
+    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d) -> Result<Self> {
         let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
         let targets = [Some(HDR.into())];
         let geometry = |shadow: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
