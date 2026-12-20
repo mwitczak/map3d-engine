@@ -1,0 +1,180 @@
+use crate::*;
+use glam::{Mat4, Vec3};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f32::consts::{PI, TAU};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Vertex {
+    position: Point,
+    normal: Point,
+    color: Point,
+    surface: [f32; 2],
+}
+
+fn positive(v: Point) -> bool {
+    v.iter().all(|n| n.is_finite() && *n > 0.)
+}
+
+fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
+
+fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3) -> Result<()> {
+    let [a, b, c] = points;
+    let n = (b-a).cross(c-a);
+    if !n.is_finite() || out.len() >= 6_000_000 {
+        return Err("invalid or oversized geometry".into());
+    }
+    let Some(normal) = n.try_normalize() else { return Ok(()) };
+    let color = Vec3::from(mat.color) * tint;
+    out.extend(points.map(|p| Vertex {
+        position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
+        surface: [mat.roughness, mat.metallic],
+    }));
+    Ok(())
+}
+
+pub(crate) struct Library {
+    materials: BTreeMap<String, Material>,
+    models: BTreeMap<String, Model>,
+}
+
+impl Library {
+    pub fn build(scene: Scene) -> Result<(Self, Vec<Vertex>)> {
+        if scene.format != FORMAT || scene.generator != GENERATOR {
+            return Err("unsupported format or generator".into());
+        }
+        if !scene.packs.is_empty() { return Err("unexpected pack source".into()); }
+        let lib = Self { materials: scene.materials, models: scene.models };
+        for (id, m) in &lib.materials {
+            if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
+                return Err(format!("invalid material {id}"));
+            }
+        }
+        for (id, model) in &lib.models {
+            if id.is_empty() || model.parts.is_empty() { return Err("empty model".into()); }
+            for p in &model.parts {
+                if !lib.materials.contains_key(&p.material) || !positive(p.size)
+                    || !(1..=64).contains(&p.repeat) || !p.taper.is_finite() || p.taper < 0.
+                    || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite() {
+                    return Err(format!("invalid part in {id}"));
+                }
+            }
+        }
+        enum Feature<'a> { Surface(&'a Mesh), Item(&'a Instance) }
+        let mut tiles = BTreeSet::new();
+        let mut features = BTreeMap::new();
+        for tile in &scene.tiles {
+            if tile.id.is_empty() || !tiles.insert(&tile.id) { return Err("invalid tile ID".into()); }
+            for m in &tile.meshes {
+                if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m)).is_some() {
+                    return Err("invalid feature ID".into());
+                }
+            }
+            for i in &tile.instances {
+                if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
+                    return Err("invalid feature ID".into());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for feature in features.into_values() {
+            match feature {
+                Feature::Surface(m) => {
+                    let mat = lib.materials.get(&m.material).ok_or("unknown material")?;
+                    if m.indices.is_empty() || m.indices.len() % 3 != 0 ||
+                        m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
+                        return Err("invalid triangle indices".into());
+                    }
+                    let before = out.len();
+                    for face in m.indices.chunks_exact(3) {
+                        let point = |i: usize| Vec3::from(m.vertices[face[i] as usize]);
+                        triangle(&mut out, [point(0), point(1), point(2)], mat, Vec3::ONE)?;
+                    }
+                    if out.len() == before { return Err("degenerate mesh".into()); }
+                }
+                Feature::Item(i) => {
+                    if i.variation != 0. { return Err("unexpected variation".into()); }
+                    lib.append(&mut out, &i.model, i.at, i.yaw, i.scale, [1.; 3])?;
+                }
+            }
+        }
+        Ok((lib, out))
+    }
+
+    pub fn actors(&self, frame: &Frame, out: &mut Vec<Vertex>) -> Result<()> {
+        out.clear();
+        let mut ids = BTreeSet::new();
+        for a in &frame.actors {
+            if a.id.is_empty() || !ids.insert(&a.id) { return Err("invalid actor ID".into()); }
+            self.append(out, &a.model, a.at, a.yaw, a.scale, a.tint)?;
+        }
+        Ok(())
+    }
+
+    fn append(&self, out: &mut Vec<Vertex>, model: &str, at: Point, yaw: f32,
+              scale: Point, tint: Point) -> Result<()> {
+        if !positive(scale) || !tint.into_iter().all(unit) || !yaw.is_finite() || !Vec3::from(at).is_finite() {
+            return Err("invalid transform or tint".into());
+        }
+        let world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw)
+            * Mat4::from_scale(scale.into());
+        for p in &self.models.get(model).ok_or("unknown model")?.parts {
+            for j in 0..p.repeat {
+                let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
+                let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
+                    * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
+                part(out, p, transform, &self.materials[&p.material], tint.into())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn part(out: &mut Vec<Vertex>, p: &Part, transform: Mat4, mat: &Material, tint: Vec3) -> Result<()> {
+    let mut emit = |a, b, c| triangle(out, [a,b,c].map(|v| transform.transform_point3(v)), mat, tint);
+    let sides = if matches!(p.shape, Shape::Box) { 4 } else { 8 };
+    let rows = if matches!(p.shape, Shape::Crown) { 4 } else { 1 };
+    let point = |i: usize, j: usize| {
+        let angle = TAU * (i % sides) as f32 / sides as f32;
+        let (s,c) = angle.sin_cos();
+        let h = j as f32 / rows as f32;
+        match p.shape {
+            Shape::Box => Vec3::new([1.,-1.,-1.,1.][i%4], [1.,1.,-1.,-1.][i%4], 2.*h-1.) * 0.5,
+            Shape::Frustum => {
+                let r = 0.5 * (1. + (p.taper-1.)*h);
+                Vec3::new(c*r,s*r,h-0.5)
+            }
+            Shape::Crown => {
+                if j == 0 || j == rows { return Vec3::Z * (h-0.5); }
+                let (z,r) = (PI*(h-0.5)).sin_cos();
+                Vec3::new(c*r,s*r,z) * 0.5
+            }
+        }
+    };
+    for i in 0..sides {
+        for j in 0..rows {
+            let (a,b,c,d) = (point(i,j),point(i+1,j),point(i+1,j+1),point(i,j+1));
+            emit(a,b,c)?;
+            emit(a,c,d)?;
+        }
+        if rows == 1 {
+            emit(Vec3::NEG_Z * 0.5, point(i+1,0), point(i,0))?;
+            emit(Vec3::Z * 0.5, point(i,1), point(i+1,1))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_bad_indices_and_empty_surfaces() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        scene.tiles[0].meshes[0].indices = vec![0,1,99];
+        assert_eq!(Library::build(scene.clone()).err().as_deref(), Some("invalid triangle indices"));
+        scene.tiles[0].meshes[0].indices = vec![0,0,0];
+        assert_eq!(Library::build(scene).err().as_deref(), Some("degenerate mesh"));
+    }
+}

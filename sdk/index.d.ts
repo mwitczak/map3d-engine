@@ -67,3 +67,9 @@ export interface Frame {
   camera: Camera;
   actors: Actor[];
 }
+export interface Renderer {
+  load(scene: Scene): void;
+  draw(frame: Frame): void;
+  dispose(): void;
+}
+export function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer>;
