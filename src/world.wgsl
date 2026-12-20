@@ -1,14 +1,63 @@
-@group(0) @binding(0) var<uniform> vp: mat4x4f;
-struct Varying {
-    @builtin(position) position: vec4f,
-    @location(0) color: vec3f,
+struct View {
+    vp: mat4x4f,
+    lightVP: mat4x4f,
+    eye: vec4f,
+    sun: vec4f,
+    lens: vec4f,
+}
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var shadowMap: texture_depth_2d;
+@group(0) @binding(2) var comparison: sampler_comparison;
+
+struct Surface {
+    @builtin(position) clip: vec4f,
+    @location(0) p: vec3f,
+    @location(1) n: vec3f,
+    @location(2) color: vec3f,
+    @location(3) params: vec2f,
+}
+@vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return view.lightVP * vec4f(p, 1);
 }
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
-              @location(2) color: vec3f, @location(3) surface: vec2f) -> Varying {
-    let daylight = 0.32 + 0.85 * max(dot(n, normalize(vec3f(-1, -1, 2))), 0.0);
-    return Varying(vp * vec4f(p, 1), pow(color, vec3f(2.2)) * daylight);
+              @location(2) color: vec3f, @location(3) params: vec2f) -> Surface {
+    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params);
 }
-@fragment fn linear(v: Varying) -> @location(0) vec4f { return vec4f(v.color, 1); }
-@fragment fn encoded(v: Varying) -> @location(0) vec4f {
-    return vec4f(pow(v.color, vec3f(1.0 / 2.2)), 1);
+
+fn sunlight(p: vec3f, n: vec3f) -> f32 {
+    let light = view.lightVP * vec4f(p + n * view.sun.w, 1);
+    let uv = light.xy * vec2f(0.5,-0.5) + vec2f(0.5);
+    let coverage = textureSampleCompareLevel(shadowMap, comparison, uv, light.z - 0.00015);
+    let edge = max(abs(light.x), abs(light.y));
+    return mix(coverage, 1.0, smoothstep(0.9, 1.0, edge));
+}
+
+fn visibility(nd: f32, k: f32) -> f32 {
+    return nd / (nd * (1.0 - k) + k);
+}
+
+// Cook-Torrance with GGX, Schlick Fresnel and a hemispherical sky.
+@fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let n = select(-s.n, s.n, front);
+    let l = view.sun.xyz;
+    let v = normalize(view.eye.xyz - s.p);
+    let h = normalize(l + v);
+    let nl = max(dot(n,l), 0.0);
+    let nv = max(dot(n,v), 0.001);
+    let nh = clamp(dot(n,h), 0.0, 1.0);
+    let hv = clamp(dot(h,v), 0.0, 1.0);
+    let r = max(0.16, s.params.x);
+    let metal = s.params.y;
+    let a2 = r*r*r*r;
+    let denom = nh*nh*(a2 - 1.0) + 1.0;
+    let distribution = a2 / (3.141593 * denom * denom);
+    let k = (r+1.0)*(r+1.0)*0.125;
+    let masking = visibility(nl,k) * visibility(nv,k);
+    let f0 = mix(vec3f(0.04), s.color, metal);
+    let f = f0 + (vec3f(1) - f0) * pow(1.0 - hv, 5.0);
+    let specular = distribution * masking * f / max(4.0*nl*nv, 0.001);
+    let diffuse = (vec3f(1) - f) * (1.0 - metal) * s.color / 3.141593;
+    let direct = (diffuse + specular) * vec3f(4.7,4.35,3.8) * nl * sunlight(s.p,n);
+    let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
+    return vec4f(direct + ambient * s.color, 1);
 }

@@ -8,18 +8,53 @@ pub(crate) struct Engine {
     pipeline: RenderPipeline,
     camera: Buffer,
     group: BindGroup,
-    depth: TextureView,
+    shadow: RenderPipeline,
+    shadow_group: BindGroup,
+    shadow_map: TextureView,
+    lens: RenderPipeline,
+    targets: Targets,
     pub size: Extent3d,
     scene: Option<(Library, Buffer, u32)>,
     actors: Vec<Vertex>,
     moving: Buffer,
 }
 
-fn depth(device: &Device, size: Extent3d) -> TextureView {
+const SHADOW: u32 = 1536;
+const HDR: TextureFormat = TextureFormat::Rgba16Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct View {
+    vp: [f32; 16],
+    light_vp: [f32; 16],
+    eye: [f32; 4],
+    sun: [f32; 4],
+    lens: [f32; 4],
+}
+
+struct Targets { depth: TextureView, hdr: TextureView, group: BindGroup }
+
+impl Targets {
+    fn new(device: &Device, size: Extent3d, lens: &RenderPipeline, camera: &Buffer) -> Self {
+        let depth = attachment(device, size, TextureFormat::Depth32Float);
+        let hdr = attachment(device, size, HDR);
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("lens"), layout: &lens.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&hdr) },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&depth) },
+            ],
+        });
+        Self { depth, hdr, group }
+    }
+}
+
+fn attachment(device: &Device, size: Extent3d, format: TextureFormat) -> TextureView {
     device.create_texture(&TextureDescriptor {
-        label: Some("depth"), size, mip_level_count: 1, sample_count: 1,
-        dimension: TextureDimension::D2, format: TextureFormat::Depth32Float,
-        usage: TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+        label: None, size, mip_level_count: 1, sample_count: 1,
+        dimension: TextureDimension::D2, format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING, view_formats: &[],
     }).create_view(&Default::default())
 }
 
@@ -64,44 +99,73 @@ impl Engine {
         let (device, queue) = adapter.request_device(&DeviceDescriptor::default(), None)
             .await.map_err(|e| e.to_string())?;
         let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("world"), layout: None,
+        let targets = [Some(HDR.into())];
+        let geometry = |shadow: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(if shadow { "sun" } else { "world" }), layout: None,
             vertex: VertexState {
-                module: &shader, entry_point: "vs",
+                module: &shader, entry_point: if shadow { "shadow" } else { "vs" },
                 buffers: &[VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2],
                 }],
             },
-            fragment: Some(FragmentState {
-                module: &shader, entry_point: if format.is_srgb() { "linear" } else { "encoded" },
-                targets: &[Some(format.into())],
+            fragment: (!shadow).then_some(FragmentState {
+                module: &shader, entry_point: "shade", targets: &targets,
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float, depth_write_enabled: true,
-                depth_compare: CompareFunction::Less, stencil: Default::default(), bias: Default::default(),
+                depth_compare: CompareFunction::Less, stencil: Default::default(),
+                bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
+                    else { Default::default() },
             }),
             multisample: Default::default(), multiview: None,
         });
+        let pipeline = geometry(false);
+        let shadow = geometry(true);
+        let post = device.create_shader_module(include_wgsl!("lens.wgsl"));
+        let lens = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("lens"), layout: None,
+            vertex: VertexState { module: &post, entry_point: "fullscreen", buffers: &[] },
+            fragment: Some(FragmentState {
+                module: &post, entry_point: if format.is_srgb() { "linearOutput" } else { "encodedOutput" },
+                targets: &[Some(format.into())],
+            }),
+            primitive: PrimitiveState::default(), depth_stencil: None,
+            multisample: Default::default(), multiview: None,
+        });
         let camera = device.create_buffer(&BufferDescriptor {
-            label: Some("camera"), size: 64, mapped_at_creation: false,
+            label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        });
+        let shadow_group = device.create_bind_group(&BindGroupDescriptor {
+            label: None, layout: &shadow.get_bind_group_layout(0),
+            entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
+        });
+        let shadow_map = attachment(&device, extent(SHADOW, SHADOW)?, TextureFormat::Depth32Float);
+        let sampler = device.create_sampler(&SamplerDescriptor {
+            compare: Some(CompareFunction::LessEqual),
+            min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
         });
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: None, layout: &pipeline.get_bind_group_layout(0),
-            entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
+            entries: &[
+                BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&shadow_map) },
+                BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
+            ],
         });
         Ok(Self {
-            depth: depth(&device, size), moving: dynamic(&device, 256),
+            targets: Targets::new(&device, size, &lens, &camera), moving: dynamic(&device, 256),
+            shadow, shadow_group, shadow_map, lens,
             device, queue, pipeline, camera, group, size, scene: None, actors: Vec::new(),
         })
     }
 
     pub fn resize(&mut self, size: Extent3d) {
         self.size = size;
-        self.depth = depth(&self.device, size);
+        self.targets = Targets::new(&self.device, size, &self.lens, &self.camera);
     }
 
     pub fn load(&mut self, scene: Scene) -> Result<()> {
@@ -123,7 +187,20 @@ impl Engine {
         if !frame.seconds.is_finite() || frame.seconds < 0. { return Err("invalid time".into()); }
         let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
         lib.actors(frame, &mut self.actors)?;
-        self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&vp.to_cols_array()));
+        let c = &frame.camera;
+        let sun = Vec3::new(-0.45, -0.65, 0.86).normalize();
+        let radius = (c.focus * 1.3).clamp(16., 350.);
+        let center = Vec3::from(c.target);
+        let light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4.*radius)
+            * Mat4::look_to_rh(center + sun * (2.*radius), -sun, Vec3::Z);
+        let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
+        let uniforms = View {
+            vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
+            eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
+            sun: sun.extend(radius / SHADOW as f32).to_array(),
+            lens: [c.near, c.far, c.focus, c.blur],
+        };
+        self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
         let bytes = bytemuck::cast_slice(&self.actors);
         if bytes.len() as u64 > self.device.limits().max_buffer_size {
             return Err("actors exceed GPU buffer limit".into());
@@ -133,27 +210,44 @@ impl Engine {
         }
         if !bytes.is_empty() { self.queue.write_buffer(&self.moving, 0, bytes); }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        let colors = [Some(RenderPassColorAttachment {
+            view: &self.targets.hdr, resolve_target: None, ops: Operations {
+                load: LoadOp::Clear(Color { r:0.65, g:0.81, b:0.94, a:1. }), store: StoreOp::Store,
+            },
+        })];
+        for (pipeline, group, depth, attachments) in [
+            (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0]),
+            (&self.pipeline, &self.group, &self.targets.depth, &colors[..]),
+        ] {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("world"), color_attachments: &[Some(RenderPassColorAttachment {
-                    view: output, resolve_target: None, ops: Operations {
-                        load: LoadOp::Clear(Color { r:0.65, g:0.81, b:0.94, a:1. }), store: StoreOp::Store,
-                    },
-                })],
+                label: Some("geometry"), color_attachments: attachments,
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: &self.depth, depth_ops: Some(Operations {
+                    view: depth, depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.), store: StoreOp::Store,
                     }), stencil_ops: None,
                 }), timestamp_writes: None, occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..*count, 0..1);
             if !bytes.is_empty() {
                 pass.set_vertex_buffer(0, self.moving.slice(..));
                 pass.draw(0..self.actors.len() as u32, 0..1);
             }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("photo"), color_attachments: &[Some(RenderPassColorAttachment {
+                    view: output, resolve_target: None, ops: Operations {
+                        load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.lens);
+            pass.set_bind_group(0, &self.targets.group, &[]);
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
         Ok(())
