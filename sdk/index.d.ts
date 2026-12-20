@@ -1,5 +1,10 @@
+/* global HTMLCanvasElement */
 export type Point = [number, number, number];
-export interface Material { color: Point; roughness: number; metallic: number }
+export interface Material {
+  color: Point;
+  roughness: number;
+  metallic: number;
+}
 export interface Part {
   shape: 'box' | 'frustum' | 'crown';
   material: string;
@@ -10,7 +15,9 @@ export interface Part {
   repeat: number;
   taper: number;
 }
-export interface Model { parts: Part[] }
+export interface Model {
+  parts: Part[];
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -18,7 +25,11 @@ export interface Pack {
   materials: Record<string, Material>;
   models: Record<string, Model>;
 }
-export interface Source { text: string; sha256: string; priority: number }
+export interface Source {
+  text: string;
+  sha256: string;
+  priority: number;
+}
 export interface Mesh {
   id: string;
   material: string;
@@ -33,7 +44,11 @@ export interface Instance {
   scale: Point;
   variation: number;
 }
-export interface Tile { id: string; meshes: Mesh[]; instances: Instance[] }
+export interface Tile {
+  id: string;
+  meshes: Mesh[];
+  instances: Instance[];
+}
 export interface Scene {
   format: 1;
   generator: 1;
@@ -75,5 +90,10 @@ export interface Renderer {
 export function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 export function bake(scene: Scene): Promise<Float32Array>;
-export function decision(seed: number, feature: string, domain: string, draw?: number): Promise<number>;
+export function decision(
+  seed: number,
+  feature: string,
+  domain: string,
+  draw?: number
+): Promise<number>;
 export function initialize(bytes?: Uint8Array): Promise<void>;
