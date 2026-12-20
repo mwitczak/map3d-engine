@@ -1,0 +1,21 @@
+import { bake, createRenderer, packSource, type Frame, type Scene } from '@microlands/sdk';
+
+export async function draw(canvas: HTMLCanvasElement, pack: string) {
+  const renderer = await createRenderer(canvas);
+  const scene: Scene = {
+    format: 1, generator: 1, seed: 1, packs: [await packSource(pack)],
+    materials: {}, models: {}, tiles: [{
+      id: 'guest', instances: [{
+        id: 'site', at: [0,0,0], model: 'palm', scale: [1,1,1], yaw: 0, variation: 0.4,
+      }], meshes: [],
+    }],
+  };
+  const frame: Frame = {
+    actors: [], seconds: 0, tick: 0,
+    camera: { eye: [3,-4,6], target: [0,0,1], up: [0,0,1], fovY: 1, near: 0.1, far: 100, focus: 6, blur: 1 },
+  };
+  await bake(scene);
+  renderer.load(scene);
+  renderer.draw(frame);
+  renderer.dispose();
+}

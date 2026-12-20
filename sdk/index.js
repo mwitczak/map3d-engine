@@ -2,7 +2,7 @@ import init, { open, bake as compileScene, decision as choose } from './wasm/mic
 
 let ready;
 export async function createRenderer(canvas) {
-  await (ready ??= init());
+  await initialize();
   const renderer = await open(canvas);
   return {
     load(scene) { renderer.load(JSON.stringify(scene)); },
@@ -18,7 +18,7 @@ export async function packSource(text, priority = 0) {
 }
 
 export async function bake(scene) {
-  await (ready ??= init());
+  await initialize();
   return compileScene(JSON.stringify(scene));
 }
 
@@ -26,6 +26,11 @@ export async function decision(seed, feature, domain, draw = 0) {
   for (const n of [seed, draw]) {
     if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError("expected u32");
   }
-  await (ready ??= init());
+  await initialize();
   return choose(seed, feature, domain, draw);
+}
+
+// Browsers resolve the sibling WASM automatically. Offline tools can supply its bytes.
+export async function initialize(bytes) {
+  await (ready ??= bytes ? init({ module_or_path: bytes }) : init());
 }

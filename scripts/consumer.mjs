@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { bake, decision, initialize, packSource } from '@microlands/sdk';
+import { desert } from './region.js';
+
+await initialize(readFileSync('node_modules/@microlands/sdk/wasm/microlands_bg.wasm'));
+
+function work(scene) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: scene });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', code => { if (code) reject(new Error('worker exit ' + code)); });
+  });
+}
+
+function sameChoices(actual, expected) {
+  assert.deepEqual(actual, expected, 'generator decision changed');
+}
+
+async function portable(scene) {
+  const [expected, geometry] = JSON.parse(execFileSync(process.argv[2], {
+    input: JSON.stringify(scene), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+  }));
+  const choices = [];
+  for (const tile of scene.tiles) {
+    for (const i of tile.instances) {
+      for (const d of ['scale', 'yaw']) choices.push(await decision(scene.seed, i.id, d));
+    }
+  }
+  sameChoices(choices, expected);
+  if (choices.length) {
+    choices[0] ^= 1;
+    assert.throws(() => sameChoices(choices, expected), /generator decision changed/);
+  }
+  const vertices = await bake(scene);
+  assert.equal(geometry.length, vertices.length);
+  for (let i = 0; i < vertices.length; i++)
+    assert.ok(Math.abs(geometry[i] - vertices[i]) <= 0.0005, 'geometry drift at ' + i);
+  return vertices;
+}
+
+if (!isMainThread) {
+  parentPort.postMessage(await bake(workerData));
+} else {
+  const hello = JSON.parse(readFileSync('hello.json', 'utf8'));
+  const frame = JSON.parse(readFileSync('frame.json', 'utf8'));
+  assert.equal(frame.camera.fovY, 0.8);
+  assert.ok((await portable(hello)).length > 0);
+  const source = await packSource(readFileSync('dunes.json', 'utf8'));
+  const scene = desert(source);
+  const baseline = await portable(scene);
+  const reversed = structuredClone(scene);
+  reversed.tiles.reverse();
+  reversed.tiles[0].id = 'alias';
+  const single = await work(scene);
+  const parallel = await Promise.all([work(reversed), work(scene)]);
+  for (const output of [single, ...parallel])
+    assert.deepEqual(new Uint8Array(output.buffer), new Uint8Array(baseline.buffer));
+  const dry = await bake(desert(source, false));
+  assert.notDeepEqual(dry, baseline);
+  assert.deepEqual(await bake(scene), baseline);
+  await assert.rejects(bake({ ...scene, packs: [{ ...source, sha256: 'wrong' }] }),
+    e => String(e).includes('incorrect pack hash'));
+  await assert.rejects(decision(-1, 'a', 'b'), /expected u32/);
+}

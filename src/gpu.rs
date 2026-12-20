@@ -75,7 +75,7 @@ fn matrix(c: &Camera, aspect: f32) -> Result<Mat4> {
     let direction = (target-eye).try_normalize().ok_or("invalid camera target")?;
     let up = up.try_normalize().ok_or("invalid camera up")?;
     if direction.cross(up).length_squared() < 1e-8 { return Err("parallel camera up".into()); }
-    let view = Mat4::look_to_rh(eye, direction, up);
+    let view = Mat4::look_at_rh(eye, target, up);
     let matrix = Mat4::perspective_rh(c.fov_y, aspect, c.near, c.far) * view;
     if !matrix.is_finite() { return Err("invalid camera matrix".into()); }
     Ok(matrix)
@@ -192,7 +192,7 @@ impl Engine {
         let radius = (c.focus * 1.3).clamp(16., 350.);
         let center = Vec3::from(c.target);
         let light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4.*radius)
-            * Mat4::look_to_rh(center + sun * (2.*radius), -sun, Vec3::Z);
+            * Mat4::look_at_rh(center + sun * (2.*radius), center, Vec3::Z);
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
