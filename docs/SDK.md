@@ -1,0 +1,34 @@
+# Public contract · SDK 0.1.0
+
+See src/contract.rs and sdk/index.d.ts. JSON uses camelCase. Format 1 and
+generator 1 are independent of package version. Reject unsupported versions.
+Coordinates are local metres, east X, north Y, up Z. Angles are radians,
+positive yaw rotates X toward Y. Mesh triples are counterclockwise as seen
+from outside. Camera looks from eye through target with a nonparallel up
+vector, vertical perspective fovY, positive near/far distances, focus distance
+along the optical axis and maximum blur radius in pixels. The caller supplies
+simulation tick (u32), elapsed seconds and complete actor poses. Drawing never
+steps time. Color and multiplicative tint are sRGB triples in [0,1]. Surface
+roughness and metallic are in [0,1]. Geometry numbers use finite f32.
+
+Materials and models have separate global string registries. IDs are nonempty,
+case sensitive. A pack source contains exact UTF-8 JSON text, lowercase SHA-256
+of that text and signed i32 priority. Higher priority wins. Reject equal-priority
+collisions, repeated pack IDs and conflicts with scene definitions. No imports
+or code inside packs. Resolve references after merging. Record sources with
+the scene. Use unique JSON keys. A model consists of boxes, elliptical
+frustums (top/bottom radius ratio taper) and ellipsoid crowns. Positive size
+is full extent. Tilt around local Y, translate by center, then yaw the assembly
+about model Z, repeating at equal angular intervals. Apply instance scale,
+yaw and translation last. Actors use the same models.
+
+Tiles have unique labels for replacement. Adapters supply each whole feature
+once, or partition meshes into disjoint pieces with distinct stable IDs. Use
+half-open ownership and shared edge samples. Mesh and instance IDs are unique
+across the scene. Actor IDs are unique per frame. Sort by feature ID bytes,
+never by tile alias or completion order. Use persistent source IDs as randomness
+keys independent of pack names. Variation in [0,1] controls uniform scale jitter
+and yaw. Generator 1 uses the high 24 bits of decision(seed, feature ID, domain,
+draw) divided by 2^24. Domains are scale and yaw, draw 0. Scale multiplier
+is 1 + variation * (u - 0.5), yaw increment is variation * 2π * u. Changing
+one domain never advances another. Keep the same seed (u32) on reload.

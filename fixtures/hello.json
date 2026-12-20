@@ -1,0 +1,19 @@
+{
+  "format": 1, "generator": 1, "seed": 42, "packs": [],
+  "materials": {
+    "clay": {"color":[0.92,0.31,0.12],"roughness":0.65,"metallic":0},
+    "felt": {"color":[0.18,0.52,0.42],"roughness":0.94,"metallic":0}
+  },
+  "models": {
+    "tower": {"parts":[
+      {"shape":"frustum","center":[0,0,1.5],"size":[2,2,3],"material":"clay","yaw":0,"tilt":0,"repeat":1,"taper":0.65},
+      {"shape":"crown","center":[0,0,3],"size":[1.5,1.5,1.5],"material":"felt","yaw":0,"tilt":0,"repeat":1,"taper":1}
+    ]}
+  },
+  "tiles":[{"id":"base","meshes":[
+    {"id":"floor","material":"felt","vertices":[[-8,-8,0],[8,-8,0],[8,8,0],[-8,8,0]],"indices":[0,1,2,0,2,3]}
+  ],"instances":[
+    {"id":"beacon","model":"tower","at":[0,0,0],"yaw":0,"scale":[1,1,1],"variation":0},
+    {"id":"post","model":"tower","at":[3,1,0],"yaw":0,"scale":[0.5,0.5,0.5],"variation":0}
+  ]}]
+}
