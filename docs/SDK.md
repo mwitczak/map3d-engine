@@ -31,8 +31,11 @@ yaw and translation last. Actors use the same models.
 Tiles have unique labels for replacement. Adapters supply each whole feature
 once, or partition meshes into disjoint pieces with distinct stable IDs. Use
 half-open ownership and shared edge samples. Mesh and instance IDs are unique
-across the scene. Actor IDs are unique per frame. Sort by feature ID bytes,
-never by tile alias or completion order. Use persistent source IDs as randomness
+across the scene. Actor IDs are unique per frame. Use a simulation identity
+that follows the actor through motion, culling and reordering. Assign a new
+ID when a pooled object starts a different life. Static features and actors
+each draw in UTF-8 ID order, independent of tile aliases, completion order
+or array positions. Use persistent source IDs as randomness
 keys independent of pack names. Variation in [0,1] controls uniform scale jitter
 and yaw. Generator 1 uses the high 24 bits of decision(seed, feature ID, domain,
 draw) divided by 2^24. Domains are scale and yaw, draw 0. Scale multiplier

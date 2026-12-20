@@ -1,6 +1,6 @@
 use crate::*;
 use glam::{Mat4, Vec3};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::f32::consts::{PI, TAU};
 
@@ -119,9 +119,13 @@ impl Library {
 
     pub fn actors(&self, frame: &Frame, out: &mut Vec<Vertex>) -> Result<()> {
         out.clear();
-        let mut ids = BTreeSet::new();
+        let mut actors = BTreeMap::new();
         for a in &frame.actors {
-            if a.id.is_empty() || !ids.insert(&a.id) { return Err("invalid actor ID".into()); }
+            if a.id.is_empty() || actors.insert(&a.id, a).is_some() {
+                return Err("invalid actor ID".into());
+            }
+        }
+        for a in actors.values() {
             self.append(out, &a.model, a.at, a.yaw, a.scale, a.tint)?;
         }
         Ok(())
@@ -184,6 +188,39 @@ fn part(out: &mut Vec<Vertex>, p: &Part, transform: Mat4, mat: &Material, tint: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actor_order_depends_only_on_unique_source_ids() {
+        let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let (library, _) = Library::build(scene).unwrap();
+        let mut frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        let a = Actor {
+            id: "a".into(), model: "tower".into(), at: [5., 0., 0.], yaw: 0.,
+            scale: [1.; 3], tint: [1.; 3],
+        };
+        let b = Actor { id: "b".into(), at: [4., 1., 0.], ..a.clone() };
+        frame.actors = vec![b.clone(), a.clone()];
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        library.actors(&frame, &mut first).unwrap();
+        frame.actors.reverse();
+        library.actors(&frame, &mut second).unwrap();
+        let mut expected = Vec::new();
+        for actor in [a.clone(), b] {
+            let mut single = Vec::new();
+            frame.actors = vec![actor];
+            library.actors(&frame, &mut single).unwrap();
+            assert!(!single.is_empty());
+            expected.extend(single);
+        }
+        for actual in [first, second] {
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&actual), bytemuck::cast_slice::<_, u8>(&expected));
+        }
+        frame.actors = vec![a.clone(), a];
+        assert_eq!(library.actors(&frame, &mut expected).unwrap_err(), "invalid actor ID");
+        frame.actors[0].id.clear();
+        assert_eq!(library.actors(&frame, &mut expected).unwrap_err(), "invalid actor ID");
+    }
 
     #[test]
     fn rejects_bad_indices_and_empty_surfaces() {
