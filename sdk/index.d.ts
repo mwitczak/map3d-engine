@@ -73,3 +73,6 @@ export interface Renderer {
   dispose(): void;
 }
 export function createRenderer(canvas: HTMLCanvasElement): Promise<Renderer>;
+export function packSource(text: string, priority?: number): Promise<Source>;
+export function bake(scene: Scene): Promise<Float32Array>;
+export function decision(seed: number, feature: string, domain: string, draw?: number): Promise<number>;

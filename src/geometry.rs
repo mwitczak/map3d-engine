@@ -39,11 +39,11 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    pub fn build(scene: Scene) -> Result<(Self, Vec<Vertex>)> {
+    pub fn build(mut scene: Scene) -> Result<(Self, Vec<Vertex>)> {
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
         }
-        if !scene.packs.is_empty() { return Err("unexpected pack source".into()); }
+        crate::packs::resolve(&mut scene)?;
         let lib = Self { materials: scene.materials, models: scene.models };
         for (id, m) in &lib.materials {
             if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
@@ -93,8 +93,12 @@ impl Library {
                     if out.len() == before { return Err("degenerate mesh".into()); }
                 }
                 Feature::Item(i) => {
-                    if i.variation != 0. { return Err("unexpected variation".into()); }
-                    lib.append(&mut out, &i.model, i.at, i.yaw, i.scale, [1.; 3])?;
+                    if !unit(i.variation) { return Err("invalid variation".into()); }
+                    let draw = |domain| (decision(scene.seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
+                    let factor = 1. + i.variation * (draw("scale")-0.5);
+                    let scale = i.scale.map(|x| x * factor);
+                    let yaw = i.yaw + i.variation * TAU * draw("yaw");
+                    lib.append(&mut out, &i.model, i.at, yaw, scale, [1.; 3])?;
                 }
             }
         }

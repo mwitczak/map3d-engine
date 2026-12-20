@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Atelier Dunes</title>
+<style>body{background:#332625;color:wheat;font:18px system-ui;margin:4vw}canvas{display:block;width:min(92vw,960px);margin:1rem 0}button{padding:.75rem}</style>
+<h1>Atelier Dunes</h1>
+<canvas width="960" height="540"></canvas>
+<button disabled>Toggle oasis</button>
+<button disabled>Reverse tiles</button>
+<output>Loading…</output>
+<script type="importmap">{"imports":{"@microlands/sdk":"./node_modules/@microlands/sdk/index.js"}}</script>
+<script type="module">
+import {desert} from './region.js';
+const status = document.querySelector('output');
+try {
+  const {createRenderer, packSource} = await import('@microlands/sdk');
+  const source = await packSource(await (await fetch('./dunes.json')).text());
+  const renderer = await createRenderer(document.querySelector('canvas'));
+  const [toggle, order] = document.querySelectorAll('button');
+  let wet = true, reverse = false;
+  function show() {
+    const scene = desert(source, wet);
+    if (reverse) scene.tiles.reverse();
+    renderer.load(scene);
+    renderer.draw({tick:0,seconds:0,actors:[],camera:{
+      eye:[9,-17,12],target:[0,0,1],up:[0,0,1],fovY:0.83,near:0.1,far:100,focus:22,blur:4
+    }});
+    status.textContent = (wet ? 'Oasis' : 'Dry') + (reverse ? ' · East first' : ' · West first');
+  }
+  show();
+  toggle.disabled = order.disabled = false;
+  toggle.onclick = () => { wet = !wet; show(); };
+  order.onclick = () => { reverse = !reverse; show(); };
+} catch (e) { status.textContent = String(e); }
+</script>
+</html>

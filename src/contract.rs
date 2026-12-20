@@ -6,10 +6,10 @@ pub const GENERATOR: u32 = 1;
 pub type Point = [f32; 3];
 
 macro_rules! contract {
-    ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, Deserialize, Serialize)]
         #[serde(deny_unknown_fields, rename_all = "camelCase")]
-        pub struct $name { $(pub $field: $ty),* }
+        pub struct $name { $($(#[$attr])* pub $field: $ty),* }
     };
 }
 
@@ -25,7 +25,8 @@ contract!(Part {
 contract!(Model { parts: Vec<Part> });
 contract!(Pack {
     format: u32, id: String, version: String,
-    materials: BTreeMap<String, Material>, models: BTreeMap<String, Model>,
+    #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
+    #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
 });
 contract!(Source { text: String, sha256: String, priority: i32 });
 contract!(Mesh { id: String, material: String, vertices: Vec<Point>, indices: Vec<u32> });
@@ -36,7 +37,8 @@ contract!(Instance {
 contract!(Tile { id: String, meshes: Vec<Mesh>, instances: Vec<Instance> });
 contract!(Scene {
     format: u32, generator: u32, seed: u32, packs: Vec<Source>,
-    materials: BTreeMap<String, Material>, models: BTreeMap<String, Model>,
+    #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
+    #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
     tiles: Vec<Tile>,
 });
 contract!(Camera {
@@ -63,4 +65,25 @@ pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
     h ^= h >> 15;
     h = h.wrapping_mul(0x846ca68b);
     h ^ (h >> 16)
+}
+
+fn unique<'de, D, T>(decoder: D) -> Result<BTreeMap<String, T>, D::Error>
+where D: serde::Deserializer<'de>, T: Deserialize<'de> {
+    use serde::de::{Error, MapAccess, Visitor};
+    use std::{fmt, marker::PhantomData};
+    struct Registry<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Registry<T> {
+        type Value = BTreeMap<String, T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a registry with unique IDs")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((id, item)) = map.next_entry::<String, T>()? {
+                if out.insert(id, item).is_some() { return Err(A::Error::custom("duplicate registry ID")); }
+            }
+            Ok(out)
+        }
+    }
+    decoder.deserialize_map(Registry(PhantomData))
 }

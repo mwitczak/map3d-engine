@@ -1,0 +1,28 @@
+{
+  "id":"atelier.dunes","version":"1.0.0","format":1,
+  "materials":{
+    "sand":{"color":[0.95,0.75,0.46],"roughness":0.92,"metallic":0},
+    "wood":{"color":[0.54,0.31,0.16],"roughness":0.75,"metallic":0},
+    "leaf":{"color":[0.26,0.56,0.19],"roughness":0.54,"metallic":0},
+    "jade":{"color":[0.12,0.48,0.34],"roughness":0.62,"metallic":0},
+    "flower":{"color":[1,0.18,0.28],"roughness":0.5,"metallic":0},
+    "pool":{"color":[0.08,0.67,0.76],"roughness":0.13,"metallic":0}
+  },
+  "models":{
+    "palm":{"parts":[
+      {"shape":"frustum","center":[0,0,2.4],"size":[0.62,0.62,4.8],"material":"wood","yaw":0,"tilt":0,"repeat":1,"taper":0.43},
+      {"shape":"crown","center":[1,0,4.53],"size":[2.4,0.66,0.26],"material":"leaf","yaw":0,"tilt":0.28,"repeat":8,"taper":1},
+      {"shape":"crown","center":[0.68,0,5.04],"size":[1.85,0.63,0.25],"material":"leaf","yaw":0.42,"tilt":-0.37,"repeat":5,"taper":1}
+    ]},
+    "cactus":{"parts":[
+      {"shape":"frustum","center":[0,0,1.3],"size":[0.65,0.65,2.6],"material":"jade","yaw":0,"tilt":0,"repeat":1,"taper":0.91},
+      {"shape":"crown","center":[0,0,2.57],"size":[0.59,0.59,0.63],"material":"jade","yaw":0,"tilt":0,"repeat":1,"taper":1},
+      {"shape":"crown","center":[0.43,0,1.1],"size":[1.06,0.45,0.44],"material":"jade","yaw":0,"tilt":-0.28,"repeat":2,"taper":1},
+      {"shape":"crown","center":[0.75,0,1.56],"size":[0.45,0.45,1.16],"material":"jade","yaw":0,"tilt":0,"repeat":2,"taper":1},
+      {"shape":"crown","center":[0,0,2.9],"size":[0.34,0.34,0.22],"material":"flower","yaw":0,"tilt":0,"repeat":1,"taper":1}
+    ]},
+    "spring":{"parts":[
+      {"shape":"crown","center":[0,0,0],"size":[7,5,0.22],"material":"pool","yaw":0,"tilt":0,"repeat":1,"taper":1}
+    ]}
+  }
+}

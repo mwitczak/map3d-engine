@@ -32,3 +32,16 @@ and yaw. Generator 1 uses the high 24 bits of decision(seed, feature ID, domain,
 draw) divided by 2^24. Domains are scale and yaw, draw 0. Scale multiplier
 is 1 + variation * (u - 0.5), yaw increment is variation * 2π * u. Changing
 one domain never advances another. Keep the same seed (u32) on reload.
+
+Use packSource(text, priority) to record a new source. Its computed hash
+identifies the supplied content and cannot authenticate it. Retain the expected
+hash separately to detect subsequent changes. Both bake(scene) and renderer.load
+resolve and validate the same inputs. Bake emits 11 floats per vertex. Compare
+exact bytes on one target, identical integer decisions and geometry within
+0.0005 metres per component across WASM/native for local example coordinates.
+The dry and wet compositions in examples/desert share a single data pack.
+
+Every source must pass decoding, integrity and conflict checks. Model references
+and material ranges are validated on the effective registry after overrides.
+Shadowed entries never reach geometry. The browser uses Web Crypto to identify
+source text independently of Rust. Prefix pack names as needed to avoid collisions.

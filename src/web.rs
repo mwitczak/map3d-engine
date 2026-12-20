@@ -49,3 +49,13 @@ impl CanvasRenderer {
         Ok(())
     }
 }
+
+#[wasm_bindgen]
+pub fn bake(json: &str) -> Result<Vec<f32>, JsValue> {
+    Ok(crate::bake(serde_json::from_str(json).map_err(|e| e.to_string())?)?)
+}
+
+#[wasm_bindgen]
+pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
+    crate::decision(seed, feature, domain, draw)
+}
