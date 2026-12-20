@@ -1,0 +1,79 @@
+use microlands::{validate_frame, Frame, FrameInput};
+
+const BASE: &str = include_str!("../fixtures/frame.json");
+const DYNAMIC: &str = include_str!("../fixtures/dynamic.json");
+
+fn checked(json: &str) -> Result<(), String> {
+    let (frame, dynamics) = serde_json::from_str::<FrameInput>(json)
+        .map_err(|error| error.to_string())?.into_parts();
+    validate_frame(&frame, dynamics.as_ref())
+}
+
+#[test]
+fn old_and_extended_frames_share_the_same_camera_and_pose_rules() {
+    let old: Frame = serde_json::from_str(BASE).unwrap();
+    let input: FrameInput = serde_json::from_str(BASE).unwrap();
+    assert_eq!(serde_json::to_string(&input).unwrap(), serde_json::to_string(&old).unwrap());
+    checked(BASE).unwrap();
+    let input: FrameInput = serde_json::from_str(DYNAMIC).unwrap();
+    checked(&serde_json::to_string(&input).unwrap()).unwrap();
+    let (frame, data) = input.into_parts();
+    let data = data.unwrap();
+    assert_eq!(data.signals[&frame.actors[0].id].indicator, -1);
+    assert_eq!(data.environment.as_ref().unwrap().wetness, 0.4);
+    validate_frame(&frame, None).unwrap();
+    validate_frame(&frame, Some(&data)).unwrap();
+}
+
+#[test]
+fn rejects_malformed_or_ambiguous_wire_data() {
+    use serde_json::{json, Value};
+    let original: Value = serde_json::from_str(DYNAMIC).unwrap();
+    let positional = json!([true, true, true, false, -1]);
+    let environment = json!([1.5, 0.25, 0.8, 0, 0.4, 0.2, 0]);
+    let dynamics = json!([1, original["dynamics"]["environment"], {}]);
+    let frame = json!([42, 0.7, original["camera"], original["actors"], original["dynamics"]]);
+    for (path, replacement, reason) in [
+        ("/dynamics/version", json!(2), "unsupported dynamics version"),
+        ("/actors/0/id", json!("other"), "unknown signal actor"),
+        ("/dynamics/signals/mobile~17/indicator", json!(3), "invalid indicator"),
+        ("/dynamics/environment/wetness", json!(-1), "invalid frame environment"),
+        ("/dynamics/environment/daylight", json!(5), "invalid frame environment"),
+        ("/dynamics/environment/sunElevation", json!(2), "invalid frame environment"),
+        ("/dynamics/environment/sunAzimuth", json!(-1), "invalid frame environment"),
+        ("/seconds", json!(-1), "invalid time"),
+        ("/actors/0/scale/0", json!(0), "invalid transform or tint"),
+        ("/dynamics/signals/mobile~17/headlights", json!(1), "expected a boolean"),
+        ("/dynamics/environment/rain", Value::Null, "expected f32"),
+        ("/dynamics/signals/mobile~17", positional, "Signals object"),
+        ("/dynamics/environment", environment, "Environment object"),
+        ("/dynamics/environment", Value::Null, "Environment object"),
+        ("/dynamics", dynamics, "FrameDynamics object"),
+        ("/dynamics", Value::Null, "FrameDynamics object"),
+        ("", frame, "FrameInput object"),
+    ] {
+        let mut bad = original.clone();
+        *bad.pointer_mut(path).unwrap() = replacement;
+        let error = checked(&bad.to_string()).unwrap_err();
+        assert!(error.contains(reason), "{path}: {error}");
+    }
+    let mut unknown = original.clone();
+    unknown["dynamics"]["environment"]["fog"] = json!(0);
+    assert!(checked(&unknown.to_string()).unwrap_err().contains("unknown field"));
+    // Duplicate keys can only be expressed on the wire.
+    let key = r#""mobile/7":"#;
+    let signal = &original["dynamics"]["signals"]["mobile/7"];
+    let duplicate = original.to_string().replace(key, &format!("{key}{signal},{key}"));
+    assert!(checked(&duplicate).unwrap_err().contains("duplicate registry ID"));
+    let duplicate = original.to_string().replace(r#""indicator":"#, r#""indicator":1,"indicator":"#);
+    assert!(checked(&duplicate).unwrap_err().contains("duplicate field"));
+}
+
+#[test]
+fn native_nonfinite_values_are_rejected_without_serialization() {
+    let (mut frame, mut dynamics) = serde_json::from_str::<FrameInput>(DYNAMIC).unwrap().into_parts();
+    dynamics.as_mut().unwrap().environment.as_mut().unwrap().snow = f32::NAN;
+    assert_eq!(validate_frame(&frame, dynamics.as_ref()).unwrap_err(), "invalid frame environment");
+    frame.actors[0].at[2] = f32::INFINITY;
+    assert_eq!(validate_frame(&frame, None).unwrap_err(), "invalid transform or tint");
+}

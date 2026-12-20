@@ -19,6 +19,14 @@ fn positive(v: Point) -> bool {
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
 
+pub(crate) fn validate_pose(model: &str, at: Point, yaw: f32, scale: Point, tint: Point) -> Result<()> {
+    if model.is_empty() { return Err("unknown model".into()); }
+    if !positive(scale) || !tint.into_iter().all(unit) || !yaw.is_finite() || !Vec3::from(at).is_finite() {
+        return Err("invalid transform or tint".into());
+    }
+    Ok(())
+}
+
 pub(crate) const MAX_VERTICES: usize = 6_000_000;
 
 fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3) -> Result<()> {
@@ -117,15 +125,9 @@ impl Library {
         Ok(TileGeometry { vertices: out, features: ranges })
     }
 
-    pub fn actors(&self, frame: &Frame, out: &mut Vec<Vertex>) -> Result<()> {
+    pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>) -> Result<()> {
         out.clear();
-        let mut actors = BTreeMap::new();
-        for a in &frame.actors {
-            if a.id.is_empty() || actors.insert(&a.id, a).is_some() {
-                return Err("invalid actor ID".into());
-            }
-        }
-        for a in actors.values() {
+        for a in frame.ordered_actors(dynamics)?.into_values() {
             self.append(out, &a.model, a.at, a.yaw, a.scale, a.tint)?;
         }
         Ok(())
@@ -133,9 +135,7 @@ impl Library {
 
     fn append(&self, out: &mut Vec<Vertex>, model: &str, at: Point, yaw: f32,
               scale: Point, tint: Point) -> Result<()> {
-        if !positive(scale) || !tint.into_iter().all(unit) || !yaw.is_finite() || !Vec3::from(at).is_finite() {
-            return Err("invalid transform or tint".into());
-        }
+        validate_pose(model, at, yaw, scale, tint)?;
         let world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw)
             * Mat4::from_scale(scale.into());
         for p in &self.models.get(model).ok_or("unknown model")?.parts {
@@ -202,14 +202,14 @@ mod tests {
         frame.actors = vec![b.clone(), a.clone()];
         let mut first = Vec::new();
         let mut second = Vec::new();
-        library.actors(&frame, &mut first).unwrap();
+        library.actors(&frame, None, &mut first).unwrap();
         frame.actors.reverse();
-        library.actors(&frame, &mut second).unwrap();
+        library.actors(&frame, None, &mut second).unwrap();
         let mut expected = Vec::new();
         for actor in [a.clone(), b] {
             let mut single = Vec::new();
             frame.actors = vec![actor];
-            library.actors(&frame, &mut single).unwrap();
+            library.actors(&frame, None, &mut single).unwrap();
             assert!(!single.is_empty());
             expected.extend(single);
         }
@@ -217,9 +217,9 @@ mod tests {
             assert_eq!(bytemuck::cast_slice::<_, u8>(&actual), bytemuck::cast_slice::<_, u8>(&expected));
         }
         frame.actors = vec![a.clone(), a];
-        assert_eq!(library.actors(&frame, &mut expected).unwrap_err(), "invalid actor ID");
+        assert_eq!(library.actors(&frame, None, &mut expected).unwrap_err(), "invalid actor ID");
         frame.actors[0].id.clear();
-        assert_eq!(library.actors(&frame, &mut expected).unwrap_err(), "invalid actor ID");
+        assert_eq!(library.actors(&frame, None, &mut expected).unwrap_err(), "invalid actor ID");
     }
 
     #[test]

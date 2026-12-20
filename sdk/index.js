@@ -1,4 +1,6 @@
-import init, { open, bake as compileScene, decision as choose } from './wasm/microlands.js';
+import init, {
+  open, bake as compileScene, decision as choose, validate_frame,
+} from './wasm/microlands.js';
 
 let ready;
 const canvases = new WeakSet();
@@ -111,6 +113,11 @@ export async function packSource(text, priority = 0) {
 export async function bake(scene) {
   await initialize();
   return compileScene(JSON.stringify(scene));
+}
+
+export async function validateFrame(frame) {
+  await initialize();
+  validate_frame(JSON.stringify(frame));
 }
 
 export async function decision(seed, feature, domain, draw = 0) {

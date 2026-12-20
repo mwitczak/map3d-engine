@@ -1,4 +1,4 @@
-use crate::{gpu, Frame, Result, Scene};
+use crate::{gpu, Frame, FrameDynamics, Result, Scene};
 use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
@@ -12,7 +12,7 @@ fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
     })?
 }
 
-fn readback(scene: Scene, frame: &Frame, size: Extent3d, stride: u32) -> Result<Buffer> {
+fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32) -> Result<Buffer> {
     let height = size.height;
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
@@ -37,7 +37,7 @@ fn readback(scene: Scene, frame: &Frame, size: Extent3d, stride: u32) -> Result<
         dimension: TextureDimension::D2, format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, view_formats: &[],
     });
-    engine.draw(frame, &texture.create_view(&Default::default()))?;
+    engine.draw(frame, dynamics, &texture.create_view(&Default::default()))?;
     check()?;
     let buffer = engine.device.create_buffer(&BufferDescriptor {
         label: Some("readback"), size: u64::from(stride) * u64::from(height),
@@ -62,9 +62,17 @@ fn readback(scene: Scene, frame: &Frame, size: Extent3d, stride: u32) -> Result<
 
 /// Render without creating a window. A native GPU backend is required.
 pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl Write) -> Result<()> {
+    save_png_with_dynamics(scene, frame, None, width, height, file)
+}
+
+/// Accept the same optional per-frame state as the browser.
+pub fn save_png_with_dynamics(
+    scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    width: u32, height: u32, file: impl Write,
+) -> Result<()> {
     let size = gpu::extent(width, height)?;
     let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu_step(|| readback(scene, frame, size, stride))?;
+    let buffer = gpu_step(|| readback(scene, frame, dynamics, size, stride))?;
     let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);

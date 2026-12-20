@@ -1,4 +1,4 @@
-use microlands::save_png;
+use microlands::{save_png_with_dynamics, FrameInput};
 use std::{env, fs, error::Error};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -7,9 +7,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("expected scene.json frame.json output.png".into());
     };
     let scene = serde_json::from_slice(&fs::read(scene)?)?;
-    let frame = serde_json::from_slice(&fs::read(frame)?)?;
+    let (frame, dynamics) = serde_json::from_slice::<FrameInput>(&fs::read(frame)?)?.into_parts();
     let mut bytes = Vec::new();
-    save_png(scene, &frame, 961, 540, &mut bytes)?;
+    save_png_with_dynamics(scene, &frame, dynamics.as_ref(), 961, 540, &mut bytes)?;
     fs::write(output, bytes)?;
     Ok(())
 }

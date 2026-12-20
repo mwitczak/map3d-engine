@@ -1,4 +1,4 @@
-use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, Result, Scene};
+use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, FrameDynamics, Result, Scene};
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
@@ -102,6 +102,16 @@ fn matrix(c: &Camera, aspect: f32) -> Result<Mat4> {
     let matrix = Mat4::perspective_rh(c.fov_y, aspect, c.near, c.far) * view;
     if !matrix.is_finite() { return Err("invalid camera matrix".into()); }
     Ok(matrix)
+}
+
+/// Check a frame without a scene or GPU. Model lookup and device limits apply at draw time.
+pub fn validate_frame(frame: &Frame, dynamics: Option<&FrameDynamics>) -> Result<()> {
+    matrix(&frame.camera, 1.)?;
+    cutaway(&frame.camera)?;
+    for a in frame.ordered_actors(dynamics)?.into_values() {
+        crate::geometry::validate_pose(&a.model, a.at, a.yaw, a.scale, a.tint)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn extent(width: u32, height: u32) -> Result<Extent3d> {
@@ -221,12 +231,12 @@ impl Engine {
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
 
-    pub fn draw(&mut self, frame: &Frame, output: &TextureView) -> Result<()> {
+    pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
-        if !frame.seconds.is_finite() || frame.seconds < 0. { return Err("invalid time".into()); }
         let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
-        scene.library.actors(frame, &mut self.actors)?;
+        scene.library.actors(frame, dynamics, &mut self.actors)?;
         let c = &frame.camera;
+        // Dynamics are validated input. Lighting and model appearance remain fixed in 2.0.
         let sun = Vec3::new(-0.45, -0.65, 0.86).normalize();
         let radius = (c.focus * 1.3).clamp(16., 350.);
         let center = Vec3::from(c.target);

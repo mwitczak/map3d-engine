@@ -55,6 +55,31 @@ and material ranges are validated on the effective registry after overrides.
 Shadowed entries never reach geometry. The browser uses Web Crypto to identify
 source text independently of Rust. Prefix pack names as needed to avoid collisions.
 
+## Dynamic frames
+
+`draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).
+Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
+self-contained. Omission clears prior metadata. An optional `dynamics`
+object carries `version: 1`, a required `signals` map and optional
+`environment`. Omit absent objects. Explicit null and unknown fields fail.
+
+| Input | Meaning |
+|---|---|
+| `environment.sunAzimuth` | Radians clockwise from north, 0 through 2π |
+| `environment.sunElevation` | Radians above the horizon, −π/2 through π/2 |
+| `environment.daylight`, `night` | Independent light fractions in [0,1] |
+| `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
+| `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
+
+Use `await validateFrame(frame)` to check a frame without a GPU. Rust callers
+decode `FrameInput`, call `into_parts()` and pass `&frame, dynamics.as_ref()`
+to `validate_frame` or the corresponding arguments of `save_png_with_dynamics`.
+Existing `Frame` literals and `save_png` remain valid. Checks cover time,
+camera, actor IDs and poses, ranges, signal references and version. Draw
+also checks the actual view, model registry and GPU limits. The SDK
+validates and transports this state only. The shaders keep their fixed
+sun, surfaces and lamp appearance. There is no simulation clock in the SDK.
+
 ## Renderer lifetime
 
 Concurrent `initialize()` calls share one attempt. After rejection, supply

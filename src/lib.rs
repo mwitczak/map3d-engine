@@ -5,6 +5,7 @@ mod geometry;
 mod tiles;
 pub use tiles::TileSet;
 mod gpu;
+pub use gpu::validate_frame;
 #[cfg(any(target_arch = "wasm32", test))]
 mod surface;
 #[cfg(target_arch = "wasm32")]
@@ -12,7 +13,7 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::save_png;
+pub use native::{save_png, save_png_with_dynamics};
 
 type Result<T> = std::result::Result<T, String>;
 mod packs;

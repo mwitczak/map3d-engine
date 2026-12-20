@@ -1,4 +1,4 @@
-use crate::{gpu, surface, tiles::Edit, Frame, Scene, Tile};
+use crate::{gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{future_to_promise, js_sys::Promise};
 use web_sys::HtmlCanvasElement;
@@ -101,16 +101,26 @@ impl CanvasRenderer {
 
     pub fn draw(&mut self, json: &str, reset: bool) -> Result<bool, JsValue> {
         if !self.prepare(reset)? { return Ok(false); }
-        let frame: Frame = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let (frame, dynamics) = decode_frame(json)?.into_parts();
         let Some(image) = surface::acquire(
             || self.surface.get_current_texture(),
             || self.surface.configure(&self.engine.device, &self.config),
         )? else { return Ok(false); };
         if image.suboptimal { self.configured = false; }
-        self.engine.draw(&frame, &image.texture.create_view(&Default::default()))?;
+        self.engine.draw(&frame, dynamics.as_ref(), &image.texture.create_view(&Default::default()))?;
         image.present();
         Ok(true)
     }
+}
+
+fn decode_frame(json: &str) -> Result<FrameInput, JsValue> {
+    Ok(serde_json::from_str(json).map_err(|e| e.to_string())?)
+}
+
+#[wasm_bindgen]
+pub fn validate_frame(json: &str) -> Result<(), JsValue> {
+    let (frame, dynamics) = decode_frame(json)?.into_parts();
+    Ok(crate::validate_frame(&frame, dynamics.as_ref())?)
 }
 
 #[wasm_bindgen]

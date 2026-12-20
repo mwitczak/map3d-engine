@@ -77,11 +77,37 @@ export interface Actor {
   scale: Point;
   tint: Point;
 }
+export interface Environment {
+  /** Radians clockwise from north, and above the horizon. */
+  sunAzimuth: number;
+  sunElevation: number;
+  daylight: number;
+  night: number;
+  wetness: number;
+  rain: number;
+  snow: number;
+}
+export interface Signals {
+  headlights: boolean;
+  taillights: boolean;
+  braking: boolean;
+  reversing: boolean;
+  /** Left, off, right or hazards. */
+  indicator: -1 | 0 | 1 | 2;
+}
+export interface FrameDynamics {
+  version: 1;
+  environment?: Environment;
+  /** Optional subset of the current actors, keyed by actor ID. */
+  signals: Record<string, Signals>;
+}
 export interface Frame {
   tick: number;
   seconds: number;
   camera: Camera;
   actors: Actor[];
+  /** Validated metadata. The renderer uses fixed lighting and models. */
+  dynamics?: FrameDynamics;
 }
 export interface Renderer {
   load(scene: Scene): void;
@@ -98,6 +124,8 @@ export function createRenderer(
 ): Promise<Renderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 export function bake(scene: Scene): Promise<Float32Array>;
+/** Check frame data without a scene or GPU. Model lookup happens on draw. */
+export function validateFrame(frame: Frame): Promise<void>;
 export function decision(
   seed: number,
   feature: string,

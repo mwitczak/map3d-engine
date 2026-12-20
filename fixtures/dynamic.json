@@ -1,0 +1,24 @@
+{
+  "tick": 42, "seconds": 0.7,
+  "camera": {
+    "eye": [7,-10,7], "target": [0,0,1], "up": [0,0,1],
+    "fovY": 0.8, "near": 0.1, "far": 100, "focus": 13.6, "blur": 3
+  },
+  "actors": [{
+    "id": "mobile/7", "model": "tower", "at": [-3,1,0],
+    "yaw": 0.25, "scale": [1,0.5,1], "tint": [0.8,1,0.5]
+  }],
+  "dynamics": {
+    "version": 1,
+    "environment": {
+      "sunAzimuth": 1.5, "sunElevation": 0.25, "daylight": 0.8,
+      "night": 0, "wetness": 0.4, "rain": 0.2, "snow": 0
+    },
+    "signals": {
+      "mobile/7": {
+        "headlights": true, "taillights": true, "braking": true,
+        "reversing": false, "indicator": -1
+      }
+    }
+  }
+}

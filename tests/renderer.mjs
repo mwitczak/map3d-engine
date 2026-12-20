@@ -15,6 +15,7 @@ async function rejects(action, expected) {
 
 const scene = await (await fetch('./hello.json')).json();
 const frame = await (await fetch('./frame.json')).json();
+const dynamic = await (await fetch('./dynamic.json')).json();
 const canvas = document.createElement('canvas');
 canvas.width = 0;
 canvas.height = 540;
@@ -44,6 +45,15 @@ try {
     return canvas.toDataURL();
   };
   const original = picture();
+  const { dynamics, ...plain } = dynamic;
+  check(renderer.draw(plain), 'Plain frame with actor');
+  const withActor = canvas.toDataURL();
+  check(withActor !== original, 'The mobile tower should be visible');
+  check(renderer.draw(dynamic) && canvas.toDataURL() === withActor, 'Metadata must not change lighting');
+  check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
+  await rejects(() => renderer.draw({ ...plain, dynamics: { ...dynamics, version: 2 } }),
+    /unsupported dynamics version/);
+  check(picture() === original, 'Invalid frame leaves renderer usable');
   const tile = structuredClone(scene.tiles[0]);
   const item = tile.instances.pop();
   await renderer.replaceTile(tile);

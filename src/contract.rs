@@ -51,6 +51,103 @@ contract!(Camera {
 contract!(Actor { id: String, model: String, at: Point, yaw: f32, scale: Point, tint: Point });
 contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> });
 
+// Derived struct readers also accept positional arrays. Frame extensions
+// require named fields so that a reordered wire schema can never rebind data.
+macro_rules! frame_record {
+    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+        #[derive(Clone, Debug, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name { $($(#[$attr])* pub $field: $ty),* }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct Named;
+                impl<'a> serde::de::Visitor<'a> for Named {
+                    type Value = $name;
+                    fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        out.write_str(concat!(stringify!($name), " object"))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'a>>(self, map: A) -> Result<$name, A::Error> {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+                        struct Fields { $($(#[$attr])* $field: $ty),* }
+                        let Fields { $($field),* } = Fields::deserialize(
+                            serde::de::value::MapAccessDeserializer::new(map)
+                        )?;
+                        Ok($name { $($field),* })
+                    }
+                }
+                d.deserialize_map(Named)
+            }
+        }
+    };
+}
+
+frame_record!(Environment {
+    sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
+    wetness: f32, rain: f32, snow: f32,
+});
+frame_record!(Signals {
+    headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
+});
+frame_record!(FrameDynamics {
+    version: u32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    environment: Option<Environment>,
+    #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
+});
+
+// Keep Frame and Actor struct literals source-compatible. The wire reader accepts
+// the original four fields and an optional, independently versioned extension.
+frame_record!(FrameInput {
+    tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    dynamics: Option<FrameDynamics>,
+});
+
+impl FrameInput {
+    pub fn into_parts(self) -> (Frame, Option<FrameDynamics>) {
+        let Self { tick, seconds, camera, actors, dynamics } = self;
+        (Frame { tick, seconds, camera, actors }, dynamics)
+    }
+}
+
+// Absence is allowed. Explicit null, including a nonfinite number stringified
+// by a JavaScript caller, must not silently erase an extension.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl Frame {
+    pub(crate) fn ordered_actors(&self, dynamics: Option<&FrameDynamics>)
+        -> crate::Result<BTreeMap<&str, &Actor>> {
+        if !self.seconds.is_finite() || self.seconds < 0. { return Err("invalid time".into()); }
+        let mut actors = BTreeMap::new();
+        for actor in &self.actors {
+            if actor.id.is_empty() || actors.insert(actor.id.as_str(), actor).is_some() {
+                return Err("invalid actor ID".into());
+            }
+        }
+        if let Some(data) = dynamics {
+            if data.version != 1 { return Err("unsupported dynamics version".into()); }
+            if let Some(e) = &data.environment {
+                use std::f32::consts::{FRAC_PI_2, TAU};
+                if !(0.0..=TAU).contains(&e.sun_azimuth)
+                    || !(-FRAC_PI_2..=FRAC_PI_2).contains(&e.sun_elevation)
+                    || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
+                        .all(|v| (0.0..=1.0).contains(v)) {
+                    return Err("invalid frame environment".into());
+                }
+            }
+            for (id, value) in &data.signals {
+                if !actors.contains_key(id.as_str()) { return Err("unknown signal actor".into()); }
+                if !(-1..=2).contains(&value.indicator) { return Err("invalid indicator".into()); }
+            }
+        }
+        Ok(actors)
+    }
+}
+
 /// FNV-1a over unambiguous length-prefixed UTF-8 fields, followed by avalanche.
 /// One stateless draw per decision. Never consume a shared stream.
 pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {

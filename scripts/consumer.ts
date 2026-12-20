@@ -1,4 +1,4 @@
-import { bake, createRenderer, packSource, type Frame, type Scene } from '@microlands/sdk';
+import { bake, createRenderer, packSource, validateFrame, type Frame, type Scene } from '@microlands/sdk';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas);
@@ -15,6 +15,8 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     camera: { eye: [3,-4,6], target: [0,0,1], up: [0,0,1], fovY: 1, near: 0.1, far: 100, focus: 6, blur: 1 },
   };
   await bake(scene);
+  await validateFrame(frame);
+  await validateFrame({ ...frame, dynamics: { version: 1, signals: {} } });
   renderer.load(scene);
   const tile = { id: 'guest-2', meshes: [], instances: [] };
   await renderer.addTile(tile);

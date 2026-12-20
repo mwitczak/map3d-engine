@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { bake, decision, initialize, packSource } from '@microlands/sdk';
+import { bake, decision, initialize, packSource, validateFrame } from '@microlands/sdk';
 import { desert } from './region.js';
 
 // Concurrent callers share the failing attempt. A later call can supply valid bytes.
@@ -55,6 +55,26 @@ if (!isMainThread) {
   const hello = JSON.parse(readFileSync('hello.json', 'utf8'));
   const frame = JSON.parse(readFileSync('frame.json', 'utf8'));
   assert.equal(frame.camera.fovY, 0.8);
+  const dynamic = JSON.parse(readFileSync('dynamic.json', 'utf8'));
+  await validateFrame(frame);
+  await validateFrame(dynamic);
+  const { dynamics } = dynamic;
+  await assert.rejects(validateFrame({ ...dynamic, dynamics: { ...dynamics, version: 2 } }),
+    e => String(e).includes('unsupported dynamics version'));
+  await assert.rejects(validateFrame({ ...dynamic, actors: [] }),
+    e => String(e).includes('unknown signal actor'));
+  await assert.rejects(validateFrame({ ...dynamic, tick: 2 ** 32 }),
+    e => String(e).includes('u32'));
+  for (const [invalid, reason] of [
+    [[1, dynamics.environment, {}], 'FrameDynamics object'],
+    [{ ...dynamics, environment: [1.5, 0.25, 0.8, 0, 0.4, 0.2, 0] }, 'Environment object'],
+    [{ ...dynamics, signals: { 'mobile/7': [true, true, true, false, -1] } }, 'Signals object'],
+  ]) {
+    await assert.rejects(validateFrame({ ...dynamic, dynamics: invalid }),
+      e => String(e).includes(reason));
+  }
+  dynamics.environment.rain = Infinity;
+  await assert.rejects(validateFrame(dynamic), e => String(e).includes('expected f32'));
   assert.ok((await portable(hello)).length > 0);
   const source = await packSource(readFileSync('dunes.json', 'utf8'));
   const scene = desert(source);
