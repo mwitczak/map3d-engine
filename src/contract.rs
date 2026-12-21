@@ -114,6 +114,9 @@ named_record!(FrameDynamics {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     environment: Option<Environment>,
     #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
+    /// Local X and Y rotations in radians, applied after scaling and before yaw.
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    tilts: BTreeMap<String, [f32; 2]>,
 });
 
 // Keep Frame and Actor struct literals source-compatible. The wire reader accepts
@@ -161,6 +164,10 @@ impl Frame {
             for (id, value) in &data.signals {
                 if !actors.contains_key(id.as_str()) { return Err("unknown signal actor".into()); }
                 if !(-1..=2).contains(&value.indicator) { return Err("invalid indicator".into()); }
+            }
+            for (id, tilt) in &data.tilts {
+                if !actors.contains_key(id.as_str()) { return Err("unknown tilt actor".into()); }
+                if !tilt.iter().all(|v| v.is_finite()) { return Err("invalid actor tilt".into()); }
             }
         }
         Ok(actors)

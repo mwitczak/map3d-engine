@@ -59,6 +59,7 @@ if (!isMainThread) {
   await validateFrame(frame);
   await validateFrame(dynamic);
   const { dynamics } = dynamic;
+  await validateFrame({ ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.2, -0.1] } } });
   await assert.rejects(validateFrame({ ...dynamic, dynamics: { ...dynamics, version: 2 } }),
     e => String(e).includes('unsupported dynamics version'));
   await assert.rejects(validateFrame({ ...dynamic, actors: [] }),
@@ -67,6 +68,9 @@ if (!isMainThread) {
     e => String(e).includes('u32'));
   for (const [invalid, reason] of [
     [[1, dynamics.environment, {}], 'FrameDynamics object'],
+    [{ ...dynamics, tilts: { missing: [0, 0] } }, 'unknown tilt actor'],
+    [{ ...dynamics, tilts: { 'mobile/7': [null, 0] } }, 'expected f32'],
+    [{ ...dynamics, tilts: null }, 'registry with unique IDs'],
     [{ ...dynamics, environment: [1.5, 0.25, 0.8, 0, 0.4, 0.2, 0] }, 'Environment object'],
     [{ ...dynamics, signals: { 'mobile/7': [true, true, true, false, -1] } }, 'Signals object'],
   ]) {

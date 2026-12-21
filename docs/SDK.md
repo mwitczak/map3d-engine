@@ -90,7 +90,7 @@ must also check suitability for its map scale and tile padding.
 Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
 self-contained. Omission clears prior metadata. An optional `dynamics`
 object carries `version: 1`, a required `signals` map and optional
-`environment`. Omit absent objects. Explicit null and unknown fields fail.
+`environment` and `tilts`. Omit absent objects. Explicit null and unknown fields fail.
 
 | Input | Meaning |
 |---|---|
@@ -99,14 +99,17 @@ object carries `version: 1`, a required `signals` map and optional
 | `environment.daylight`, `night` | Independent light fractions in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
+| `tilts[actorId]` | Two finite angles in radians for an actor on an incline. Scale the model, rotate about X, then Y, then apply yaw and translation. Omitted actors stay upright. |
 
 Use `await validateFrame(frame)` to check a frame without a GPU. Rust callers
 decode `FrameInput`, call `into_parts()` and pass `&frame, dynamics.as_ref()`
 to `validate_frame` or the corresponding arguments of `save_png_with_dynamics`.
-Existing `Frame` literals and `save_png` remain valid. Checks cover time,
-camera, actor IDs and poses, ranges, signal references and version. Draw
-also checks the actual view, model registry and GPU limits. The SDK
-validates and transports this state only. The shaders keep their fixed
+Existing `Frame` literals and `save_png` remain valid. When constructing
+`FrameDynamics` directly in Rust, add `tilts: Default::default()` for an
+upright scene. Existing JSON needs no change. Checks cover time,
+camera, actor IDs and poses, ranges, references and version. Draw
+also checks the actual view, model registry and GPU limits. Environment
+and signals remain metadata. The shaders keep their fixed
 sun, surfaces and lamp appearance. There is no simulation clock in the SDK.
 
 ## Renderer lifetime

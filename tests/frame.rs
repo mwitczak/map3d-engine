@@ -70,6 +70,21 @@ fn rejects_malformed_or_ambiguous_wire_data() {
 }
 
 #[test]
+fn tilts_require_a_finite_pair_for_a_unique_current_actor() {
+    let input = |map: &str| DYNAMIC.replace(r#""version": 1"#, &format!(r#""version": 1, "tilts": {map}"#));
+    let json = input(r#"{"mobile/7":[0.03,-0.01]}"#);
+    checked(&json).unwrap();
+    for bad in ["null", "[]", r#"{"missing":[0,0]}"#, r#"{"mobile/7":[0]}"#,
+                r#"{"mobile/7":[null,0]}"#, r#"{"mobile/7":[0,0],"mobile/7":[0,1]}"#] {
+        assert!(checked(&input(bad)).is_err(), "{bad}");
+    }
+    let (frame, dynamics) = serde_json::from_str::<FrameInput>(&json).unwrap().into_parts();
+    let mut dynamics = dynamics.unwrap();
+    dynamics.tilts.get_mut("mobile/7").unwrap()[0] = f32::NAN;
+    assert_eq!(validate_frame(&frame, Some(&dynamics)).unwrap_err(), "invalid actor tilt");
+}
+
+#[test]
 fn native_nonfinite_values_are_rejected_without_serialization() {
     let (mut frame, mut dynamics) = serde_json::from_str::<FrameInput>(DYNAMIC).unwrap().into_parts();
     dynamics.as_mut().unwrap().environment.as_mut().unwrap().snow = f32::NAN;

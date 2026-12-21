@@ -56,6 +56,8 @@ try {
   const withActor = canvas.toDataURL();
   check(withActor !== original, 'The mobile tower should be visible');
   check(renderer.draw(dynamic) && canvas.toDataURL() === withActor, 'Metadata must not change lighting');
+  const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
+  check(renderer.draw(sloped) && canvas.toDataURL() !== withActor, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
   await rejects(() => renderer.draw({ ...plain, dynamics: { ...dynamics, version: 2 } }),
     /unsupported dynamics version/);

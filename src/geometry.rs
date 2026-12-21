@@ -25,13 +25,14 @@ pub(crate) struct InstanceState<'a> {
     model: &'a str,
     at: Point,
     yaw: f32,
+    tilt: Option<[f32; 2]>,
     scale: Point,
     tint: Point,
 }
 
 impl<'a> From<&'a Actor> for InstanceState<'a> {
     fn from(a: &'a Actor) -> Self {
-        Self { model: &a.model, at: a.at, yaw: a.yaw, scale: a.scale, tint: a.tint }
+        Self { model: &a.model, at: a.at, yaw: a.yaw, tilt: None, scale: a.scale, tint: a.tint }
     }
 }
 
@@ -41,7 +42,7 @@ impl<'a> InstanceState<'a> {
         let draw = |domain| (decision(seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
         let factor = 1. + i.variation * (draw("scale")-0.5);
         Ok(Self {
-            model: &i.model, at: i.at, tint: [1.; 3],
+            model: &i.model, at: i.at, tint: [1.; 3], tilt: None,
             scale: i.scale.map(|x| x * factor),
             yaw: i.yaw + i.variation * TAU * draw("yaw"),
         })
@@ -161,16 +162,21 @@ impl Library {
     pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>) -> Result<()> {
         out.clear();
         for a in frame.ordered_actors(dynamics)?.into_values() {
-            self.append(out, InstanceState::from(a))?;
+            let mut state = InstanceState::from(a);
+            state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
+            self.append(out, state)?;
         }
         Ok(())
     }
 
     fn append(&self, out: &mut Vec<Vertex>, state: InstanceState<'_>) -> Result<()> {
         state.validate()?;
-        let InstanceState { model, at, yaw, scale, tint } = state;
-        let world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw)
-            * Mat4::from_scale(scale.into());
+        let InstanceState { model, at, yaw, tilt, scale, tint } = state;
+        let mut world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw);
+        if let Some([x, y]) = tilt {
+            world = world * Mat4::from_rotation_y(y) * Mat4::from_rotation_x(x);
+        }
+        let world = world * Mat4::from_scale(scale.into());
         for part in self.models.get(model).ok_or("unknown model")? {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
@@ -309,6 +315,38 @@ mod tests {
                 assert_eq!(v.color, [0.46, 0.31, 0.03]);
                 assert_eq!(v.surface, [0.65, 0.]);
             }
+        }
+    }
+
+    #[test]
+    fn a_local_tilt_rotates_scaled_geometry_before_heading_and_translation() {
+        let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let (library, _) = Library::build(scene).unwrap();
+        let input: FrameInput = serde_json::from_str(include_str!("../fixtures/dynamic.json")).unwrap();
+        let (mut frame, data) = input.into_parts();
+        let mut data = data.unwrap();
+        let mut flat = Vec::new();
+        frame.actors[0].at = [0.; 3];
+        frame.actors[0].yaw = 0.;
+        library.actors(&frame, None, &mut flat).unwrap();
+        let [x, y, yaw] = [0.2, -0.3, 0.8];
+        let at = Vec3::new(4., -1., 3.);
+        frame.actors[0].at = at.into();
+        frame.actors[0].yaw = yaw;
+        data.tilts.insert(frame.actors[0].id.clone(), [x, y]);
+        let mut other = frame.actors[0].clone();
+        other.id = "stationary".into();
+        frame.actors.insert(0, other);
+        let mut tilted = Vec::new();
+        library.actors(&frame, Some(&data), &mut tilted).unwrap();
+        assert_eq!(tilted.len(), 2 * flat.len());
+        for (i, v) in flat.iter().enumerate() {
+            let p = Vec3::from(v.position);
+            let rotated = glam::Quat::from_rotation_x(x) * p;
+            let rotated = glam::Quat::from_rotation_y(y) * rotated;
+            let heading = glam::Quat::from_rotation_z(yaw);
+            assert!(Vec3::from(tilted[i].position).abs_diff_eq(at + heading * rotated, 1e-5));
+            assert!(Vec3::from(tilted[i + flat.len()].position).abs_diff_eq(at + heading * p, 1e-5));
         }
     }
 

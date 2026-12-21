@@ -121,13 +121,15 @@ export interface FrameDynamics {
   environment?: Environment;
   /** Optional subset of the current actors, keyed by actor ID. */
   signals: Record<string, Signals>;
+  /** Radians about local X and Y, after scaling and before yaw. */
+  tilts?: Record<string, [number, number]>;
 }
 export interface Frame {
   tick: number;
   seconds: number;
   camera: Camera;
   actors: Actor[];
-  /** Validated metadata. The renderer uses fixed lighting and models. */
+  /** Tilts rotate actors. Environment and signals remain metadata. */
   dynamics?: FrameDynamics;
 }
 export interface Renderer {

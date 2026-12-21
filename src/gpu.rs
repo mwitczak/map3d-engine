@@ -247,7 +247,7 @@ impl Engine {
         let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
         scene.library.actors(frame, dynamics, &mut self.actors)?;
         let c = &frame.camera;
-        // Dynamics are validated input. Lighting and model appearance remain fixed in 2.0.
+        // Environment and signals are metadata. Lighting remains fixed.
         let sun = Vec3::new(-0.45, -0.65, 0.86).normalize();
         let radius = (c.focus * 1.3).clamp(16., 350.);
         let center = Vec3::from(c.target);

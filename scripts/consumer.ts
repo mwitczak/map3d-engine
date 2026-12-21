@@ -21,7 +21,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   });
   await bake(scene);
   await validateFrame(frame);
-  await validateFrame({ ...frame, dynamics: { version: 1, signals: {} } });
+  await validateFrame({
+    ...frame,
+    actors: [{ id: 'guest', model: 'palm', at: [0,0,0], yaw: 0, scale: [1,1,1], tint: [1,1,1] }],
+    dynamics: { version: 1, signals: {}, tilts: { guest: [0.2, -0.1] } },
+  });
   renderer.load(scene);
   const tile = { id: 'guest-2', meshes: [], instances: [] };
   await renderer.addTile(tile);
