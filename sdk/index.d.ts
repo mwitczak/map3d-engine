@@ -36,6 +36,26 @@ export interface StreetStyle {
   stripeGap: number;
   junctionClearance: number;
 }
+/** Facade and roof materials, adapter categories and dimensions in metres. */
+export interface ArchitectureStyle {
+  wallPalette: string[];
+  facades: Record<string, string>;
+  roofMaterials: Record<string, string>;
+  flatRoof: string;
+  pitchedRoof: string;
+  glazing: string;
+  trim: string;
+  balconyKinds: string[];
+  balconyEvery: number;
+  balconyDepth: number;
+  bayWidth: number;
+  storeyHeight: number;
+  windowWidth: number;
+  windowHeight: number;
+  sillHeight: number;
+  /** Rise divided by horizontal run. */
+  roofSlope: number;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -43,6 +63,7 @@ export interface Pack {
   materials: Record<string, Material>;
   models: Record<string, Model>;
   streets?: StreetStyle;
+  architecture?: ArchitectureStyle;
 }
 export interface Source {
   text: string;

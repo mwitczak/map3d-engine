@@ -93,6 +93,16 @@ named_record!(StreetStyle {
     junction_clearance: f32,
 });
 
+named_record!(ArchitectureStyle {
+    wall_palette: Vec<String>,
+    #[serde(deserialize_with = "unique")] facades: BTreeMap<String, String>,
+    #[serde(deserialize_with = "unique")] roof_materials: BTreeMap<String, String>,
+    flat_roof: String, pitched_roof: String, glazing: String, trim: String,
+    balcony_kinds: Vec<String>, balcony_every: u32, balcony_depth: f32,
+    bay_width: f32, storey_height: f32, window_width: f32, window_height: f32,
+    sill_height: f32, roof_slope: f32,
+});
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -100,6 +110,8 @@ contract!(PackInput {
     #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     streets: Option<StreetStyle>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    architecture: Option<ArchitectureStyle>,
 });
 
 named_record!(Environment {

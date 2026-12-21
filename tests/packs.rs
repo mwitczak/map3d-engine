@@ -105,3 +105,33 @@ fn conflicts_and_corruption_fail_for_the_right_reason() {
     let duplicate = DUNES.replace("\"palm\":", "\"palm\":{\"parts\":[]},\"palm\":");
     assert!(serde_json::from_str::<Pack>(&duplicate).unwrap_err().to_string().contains("duplicate registry ID"));
 }
+
+#[test]
+fn architecture_is_optional_and_resolves_local_materials() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    assert!(read_pack(&source(DUNES, 1)).unwrap().architecture.is_none());
+    pack["architecture"] = json!({
+        "wallPalette": ["sand", "wood"], "facades": {"frame":"wood"},
+        "roofMaterials": {"thatch":"leaf"}, "flatRoof":"sand", "pitchedRoof":"leaf",
+        "glazing":"flower", "trim":"wood", "balconyKinds":["tower"],
+        "balconyEvery":2, "balconyDepth":0.8, "bayWidth":4, "storeyHeight":3,
+        "windowWidth":1.5, "windowHeight":1.6, "sillHeight":0.9, "roofSlope":0.6
+    });
+    let checked = read_pack(&source(&pack.to_string(), 1)).unwrap().architecture.unwrap();
+    assert_eq!(checked.facades["frame"], "wood");
+    let invalid = "invalid architecture profile";
+    let missing = "unknown architecture material";
+    for (field, value, reason) in [
+        ("windowWidth", json!(4), invalid), ("storeyHeight", json!(2), invalid),
+        ("balconyEvery", json!(0), invalid), ("wallPalette", json!([]), invalid),
+        ("roofSlope", json!(-1), invalid), ("trim", json!("missing"), missing),
+        ("facades", json!({"frame":"missing"}), missing), ("extra", json!(true), "unknown field"),
+    ] {
+        let mut bad = pack.clone();
+        bad["architecture"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason), "{field}");
+    }
+    pack["architecture"] = Value::Null;
+    assert!(read_pack(&source(&pack.to_string(), 1)).unwrap_err().contains("ArchitectureStyle object"));
+}

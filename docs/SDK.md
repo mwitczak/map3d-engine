@@ -84,6 +84,20 @@ Omit the profile for a pack without street rules. Explicit null, unknown
 fields, missing role materials and invalid dimensions fail. The adapter
 must also check suitability for its map scale and tile padding.
 
+## Architecture profiles
+
+An optional `architecture` object on a pack describes a facade system.
+`readPack` checks material IDs in the source, including the nonempty
+`wallPalette`, `glazing`, `trim`, `flatRoof`, `pitchedRoof` and the values in
+`facades` and `roofMaterials`. Keys in these two maps and entries in
+`balconyKinds` are adapter categories. Pick a fallback wall by stable feature
+ID, never by load order. All dimensions are positive metres. Keep
+`windowWidth` below `bayWidth`, and `sillHeight` plus `windowHeight` below
+`storeyHeight`. Use a positive integer `balconyEvery` for the bay interval,
+`balconyDepth` for the projection and a positive `roofSlope` for rise over
+run. The authoring adapter emits ordinary meshes and bounds repetition
+before allocating them. Profiles do not add geometry automatically.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).

@@ -37,6 +37,23 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             return Err("invalid street dimension".into());
         }
     }
+    if let Some(a) = &pack.architecture {
+        let materials = [&a.flat_roof, &a.pitched_roof, &a.glazing, &a.trim].into_iter()
+            .chain(&a.wall_palette).chain(a.facades.values()).chain(a.roof_materials.values());
+        for id in materials {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown architecture material".into());
+            }
+        }
+        let dimensions = [a.balcony_depth, a.bay_width, a.storey_height,
+            a.window_width, a.window_height, a.sill_height, a.roof_slope];
+        if a.wall_palette.is_empty() || a.balcony_every == 0
+            || a.facades.keys().chain(a.roof_materials.keys()).chain(&a.balcony_kinds).any(String::is_empty)
+            || !dimensions.into_iter().all(|n| n.is_finite() && n > 0.)
+            || a.window_width >= a.bay_width || a.sill_height + a.window_height >= a.storey_height {
+            return Err("invalid architecture profile".into());
+        }
+    }
     Ok(pack)
 }
 
