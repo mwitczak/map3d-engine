@@ -216,9 +216,9 @@ impl Engine {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn prepare_tile(&self, tile: crate::Tile, edit: crate::tiles::Edit) -> Result<crate::tiles::Pending<Buffer>> {
+    pub fn prepare_tile(&self, pending: &mut crate::tiles::Pending<Buffer>, tile: crate::Tile) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
-        scene.prepare(tile, edit, |v| upload_tile(&self.device, &self.queue, v))
+        scene.stage(pending, tile, |v| upload_tile(&self.device, &self.queue, v))
     }
 
     #[cfg(target_arch = "wasm32")]

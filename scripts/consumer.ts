@@ -28,6 +28,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const { signal } = new AbortController();
   await renderer.addTile(tile, { signal });
   await renderer.replaceTile(tile, { signal });
+  await renderer.replaceTiles(
+    [tile.id, 'guest'],
+    id => id === tile.id ? tile : scene.tiles[0]!,
+    { signal },
+  );
   renderer.removeTile(tile.id);
   renderer.draw(frame);
   renderer.dispose();

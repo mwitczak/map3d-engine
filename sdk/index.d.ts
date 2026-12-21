@@ -120,10 +120,18 @@ export interface Renderer {
   draw(frame: Frame): boolean;
   dispose(): void;
 }
+export interface StreamingRenderer extends Renderer {
+  /** Stage one resident tile at a time and publish all replacements together. */
+  replaceTiles(
+    ids: readonly string[],
+    build: (id: string) => Tile,
+    options?: { signal?: AbortSignal }
+  ): Promise<void>;
+}
 export function createRenderer(
   canvas: HTMLCanvasElement,
   options?: { onDeviceLost?: (error: Error) => void }
-): Promise<Renderer>;
+): Promise<StreamingRenderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 export function bake(scene: Scene): Promise<Float32Array>;
 /** Check frame data without a scene or GPU. Model lookup happens on draw. */

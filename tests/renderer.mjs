@@ -70,6 +70,25 @@ try {
   const extra = { id: 'east', meshes: [], instances: [item] };
   await renderer.addTile(extra);
   check(picture() === original, 'Split tiles preserve the image');
+  const pair = [tile.id, extra.id];
+  const combine = id => id === tile.id ? scene.tiles[0] : { ...extra, instances: [] };
+  await rejects(() => renderer.replaceTiles(pair, id => {
+    if (id === extra.id) throw new Error('Second build failed');
+    return { ...tile, instances: [] };
+  }), /Second build failed/);
+  check(picture() === original, 'Second failure preserves the first tile');
+  await rejects(() => renderer.replaceTiles(pair, id => id === tile.id ? scene.tiles[0] : extra),
+    /invalid feature ID/);
+  await rejects(() => renderer.replaceTiles(pair, () => extra), /ID changed/);
+  await rejects(() => renderer.replaceTiles([tile.id, tile.id], combine), /duplicate tile ID/);
+  const interrupted = renderer.replaceTiles(pair, combine);
+  await Promise.all([rejects(() => interrupted, /superseded/), renderer.replaceTile(extra)]);
+  check(picture() === original, 'Later edit cancels the entire group');
+  await renderer.replaceTiles(pair, combine);
+  check(picture() === original, 'Feature ownership can transfer across a group');
+  await rejects(() => renderer.replaceTile(extra), /invalid feature ID/);
+  await renderer.replaceTiles([...pair].reverse(), id => id === tile.id ? tile : extra);
+  check(picture() === original, 'Reverse transfer preserves the image');
   await rejects(() => renderer.replaceTile(scene.tiles[0]), /invalid feature ID/);
   await rejects(() => renderer.replaceTile({
     ...extra, instances: [{ ...item, model: 'missing' }],
@@ -80,6 +99,8 @@ try {
   await rejects(() => late, /superseded/);
   check(!renderer.removeTile(extra.id) && picture() === partial, 'No resurrection');
   await rejects(() => renderer.addTile({ id: 'alias', toJSON: () => extra }), /ID changed/);
+  const badGetter = renderer.addTile({ get id() { throw new Error('Unreadable ID'); } });
+  await rejects(() => badGetter, /Unreadable ID/);
   const empty = { id: '\uFFFD', meshes: [], instances: [] };
   await renderer.addTile(empty);
   await rejects(() => renderer.removeTile('\uD800'), /valid tile ID/);

@@ -44,25 +44,37 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
     return renderer;
   }
   const pending = new Map();
-  async function update(tile, replace, { signal } = {}) {
+  async function update(labels, build, replace, { signal } = {}) {
     const current = live();
     if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
-    const id = tile.id;
-    checkTileId(id);
-    const ticket = {};
-    pending.set(id, ticket);
+    const ids = [...labels];
+    for (const id of ids) checkTileId(id);
+    function check() {
+      live();
+      if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
+      if (ids.some(id => pending.get(id) !== ids)) throw new Error('Tile edit superseded');
+    }
+    let upload = current.begin_tiles(JSON.stringify(ids), replace);
+    for (const id of ids) pending.set(id, ids);
     try {
-      const upload = await current.prepare_tile(id, JSON.stringify(tile), replace);
-      const aborted = signal?.aborted;
-      if (pending.get(id) !== ticket || lost || aborted) {
-        upload.free();
-        live();
-        if (aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
-        throw new Error('Tile edit superseded');
+      check();
+      for (const id of ids) {
+        const json = JSON.stringify(build(id));
+        if (typeof json !== 'string') throw new TypeError('Expected tile data');
+        check();
+        // Each WASM call takes ownership, including on failure. Only one
+        // candidate is built and submitted at a time.
+        const prior = upload;
+        upload = undefined;
+        upload = await current.prepare_tile(prior, id, json);
+        check();
       }
-      current.commit_tile(upload);
+      const ready = upload;
+      upload = undefined;
+      current.commit_tile(ready);
     } finally {
-      if (pending.get(id) === ticket) pending.delete(id);
+      upload?.free();
+      for (const id of ids) if (pending.get(id) === ids) pending.delete(id);
     }
   }
   observe();
@@ -71,8 +83,9 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
       live().load(JSON.stringify(scene));
       pending.clear();
     },
-    addTile(tile, options) { return update(tile, false, options); },
-    replaceTile(tile, options) { return update(tile, true, options); },
+    async addTile(tile, options) { return update([tile?.id], () => tile, false, options); },
+    async replaceTile(tile, options) { return update([tile?.id], () => tile, true, options); },
+    replaceTiles(ids, build, options) { return update(ids, build, true, options); },
     removeTile(id) {
       checkTileId(id);
       pending.delete(id);

@@ -133,8 +133,26 @@ To abandon work without evicting a valid tile, pass `{ signal }` from an
 prevents the swap. Await settlement before reusing an upload slot. Submitted
 GPU work may still complete. Abort cannot undo a committed edit.
 
+For a shared height edge or ownership transfer, swap a set of resident tiles
+atomically. The renderer returned by `createRenderer` also implements
+`StreamingRenderer`. Give it distinct IDs and a synchronous builder.
+
+```ts
+await renderer.replaceTiles(['west', 'east'], id => buildTile(id), { signal });
+```
+
+The SDK reserves all IDs at the start. It calls the builder in order, waiting
+for one upload to finish before building the next. Keep inputs stable until
+settlement. Each result must have the requested ID. A failure, cancellation
+or superseding edit of any member discards the entire proposal. Other edits
+and explicit removals remain effective. All old buffers count toward temporary
+GPU memory use. Capacity checks count the new set in place of the old one.
+Feature IDs may transfer within the set. They must be unique in the result.
+Keep groups small and use single edits for unrelated changes.
+
 Rust callers can use `TileSet::new(scene)?`, `add_tile`, `replace_tile`,
-`remove_tile` and `bake()` for synchronous CPU geometry. Both paths draw
+`replace_tiles`, `remove_tile` and `bake()` for synchronous CPU geometry.
+Both paths draw
 or emit consecutive ranges in global feature ID order. A tile boundary or
 alias cannot change this order. The application still chooses which tiles
 to submit and must ignore obsolete fetches before calling the SDK.

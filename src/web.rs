@@ -70,24 +70,29 @@ impl CanvasRenderer {
         Ok(self.engine.load(scene)?)
     }
 
-    // Pop both scopes synchronously. The promise owns the candidate, never a
+    pub fn begin_tiles(&self, json: &str, replace: bool) -> Result<TileUpload, JsValue> {
+        let ids = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let edit = if replace { Edit::Replace } else { Edit::Add };
+        Ok(TileUpload { pending: crate::tiles::Pending::new(ids, edit)? })
+    }
+
+    // Pop both scopes synchronously. The promise owns the candidates, never a
     // borrow of the renderer. Drawing and disposal stay legal while it waits.
-    pub fn prepare_tile(&self, id: &str, json: &str, replace: bool) -> Result<Promise, JsValue> {
+    pub fn prepare_tile(&self, mut upload: TileUpload, id: &str, json: &str) -> Result<Promise, JsValue> {
         let tile: Tile = serde_json::from_str(json).map_err(|e| e.to_string())?;
         if tile.id != id { return Err("tile ID changed during serialization".into()); }
         let device = &self.engine.device;
         device.push_error_scope(ErrorFilter::OutOfMemory);
         device.push_error_scope(ErrorFilter::Validation);
-        let edit = if replace { Edit::Replace } else { Edit::Add };
-        let prepared = self.engine.prepare_tile(tile, edit);
+        let prepared = self.engine.prepare_tile(&mut upload.pending, tile);
         let validation = device.pop_error_scope();
         let memory = device.pop_error_scope();
-        let pending = prepared?;
+        prepared?;
         Ok(future_to_promise(async move {
             if let Some(error) = validation.await.or(memory.await) {
                 return Err(error.to_string().into());
             }
-            Ok(TileUpload { pending }.into())
+            Ok(upload.into())
         }))
     }
 

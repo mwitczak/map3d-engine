@@ -1,5 +1,5 @@
 use crate::{geometry::{Library, Vertex, MAX_VERTICES}, Result, Scene, Tile};
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Edit { Add, Replace }
@@ -10,12 +10,30 @@ struct Resident<B> {
     keys: Vec<String>,
 }
 
-pub(crate) struct Pending<B> {
+struct Candidate<B> {
     id: String,
-    edit: Edit,
     buffer: B,
     count: usize,
     features: Vec<(String, Range<u32>)>,
+}
+
+// Name every affected tile up front. This lets a replacement release its
+// predecessor's budget and feature IDs even if another member uploads first.
+pub(crate) struct Pending<B> {
+    ids: BTreeSet<String>,
+    edit: Edit,
+    tiles: Vec<Candidate<B>>,
+    count: usize,
+}
+
+impl<B> Pending<B> {
+    pub fn new(ids: Vec<String>, edit: Edit) -> Result<Self> {
+        let len = ids.len();
+        let ids: BTreeSet<_> = ids.into_iter().collect();
+        if ids.is_empty() || ids.contains("") { return Err("invalid tile ID".into()); }
+        if ids.len() != len { return Err("duplicate tile ID".into()); }
+        Ok(Self { ids, edit, tiles: Vec::new(), count: 0 })
+    }
 }
 
 struct Span {
@@ -54,38 +72,71 @@ impl<B> TileStore<B> {
         Ok(store)
     }
 
-    fn check(&self, id: &str, edit: Edit, count: usize,
-             features: &[(String, Range<u32>)]) -> Result<usize> {
-        let previous = match (edit, self.tiles.get(id)) {
-            (Edit::Add, None) => 0,
-            (Edit::Add, Some(_)) => return Err("duplicate tile ID".into()),
-            (Edit::Replace, Some(old)) => old.count,
-            (Edit::Replace, None) => return Err("unknown tile ID".into()),
-        };
-        let total = self.count - previous + count;
-        if total > MAX_VERTICES { return Err("invalid or oversized geometry".into()); }
-        for (key, _) in features {
-            if self.features.get(key).is_some_and(|span| span.tile != id) {
-                return Err("invalid feature ID".into());
+    fn budget(&self, pending: &Pending<B>, extra: usize) -> Result<usize> {
+        let mut total = self.count + pending.count + extra;
+        for id in &pending.ids {
+            match (pending.edit, self.tiles.get(id)) {
+                (Edit::Add, None) => {}
+                (Edit::Add, Some(_)) => return Err("duplicate tile ID".into()),
+                (Edit::Replace, Some(old)) => total -= old.count,
+                (Edit::Replace, None) => return Err("unknown tile ID".into()),
             }
         }
+        if total > MAX_VERTICES { return Err("invalid or oversized geometry".into()); }
         Ok(total)
     }
 
+    fn ownership(&self, pending: &Pending<B>, features: &[(String, Range<u32>)]) -> Result<()> {
+        for (key, _) in features {
+            if self.features.get(key).is_some_and(|span| !pending.ids.contains(&span.tile)) {
+                return Err("invalid feature ID".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn prepare(&self, tile: Tile, edit: Edit, upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<Pending<B>> {
-        if tile.id.is_empty() { return Err("invalid tile ID".into()); }
+        let mut pending = Pending::new(vec![tile.id.clone()], edit)?;
+        self.stage(&mut pending, tile, upload)?;
+        Ok(pending)
+    }
+
+    pub fn stage(&self, pending: &mut Pending<B>, tile: Tile,
+                 upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<()> {
+        if !pending.ids.contains(&tile.id) || pending.tiles.iter().any(|t| t.id == tile.id) {
+            return Err("unexpected tile ID".into());
+        }
         let geometry = self.library.tile(&tile)?;
         let count = geometry.vertices.len();
-        self.check(&tile.id, edit, count, &geometry.features)?;
+        self.budget(pending, count)?;
+        self.ownership(pending, &geometry.features)?;
+        // Library::tile emits sorted IDs. Do not copy them into a second index.
+        for staged in &pending.tiles {
+            if geometry.features.iter().any(|(key, _)| {
+                staged.features.binary_search_by(|(other, _)| other.cmp(key)).is_ok()
+            }) {
+                return Err("invalid feature ID".into());
+            }
+        }
         let buffer = upload(geometry.vertices)?;
-        Ok(Pending { id: tile.id, edit, buffer, count, features: geometry.features })
+        pending.tiles.push(Candidate { id: tile.id, buffer, count, features: geometry.features });
+        pending.count += count;
+        Ok(())
     }
 
     pub fn commit(&mut self, pending: Pending<B>) -> Result<()> {
         // Other uploads can settle first. Recheck before touching any resident data.
-        let Pending { id, edit, buffer, count, features } = pending;
-        let total = self.check(&id, edit, count, &features)?;
-        self.detach(&id);
+        if pending.tiles.len() != pending.ids.len() { return Err("incomplete tile edit".into()); }
+        let total = self.budget(&pending, 0)?;
+        for tile in &pending.tiles { self.ownership(&pending, &tile.features)?; }
+        for id in &pending.ids { self.detach(id); }
+        for tile in pending.tiles { self.insert(tile); }
+        self.count = total;
+        Ok(())
+    }
+
+    fn insert(&mut self, tile: Candidate<B>) {
+        let Candidate { id, buffer, count, features } = tile;
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
             let drawable = !range.is_empty();
@@ -94,8 +145,6 @@ impl<B> TileStore<B> {
             keys.push(key);
         }
         self.tiles.insert(id, Resident { buffer, count, keys });
-        self.count = total;
-        Ok(())
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -161,6 +210,14 @@ impl TileSet {
 
     pub fn replace_tile(&mut self, tile: Tile) -> Result<()> {
         let pending = self.0.prepare(tile, Edit::Replace, Ok)?;
+        self.0.commit(pending)
+    }
+
+    /// Replace a connected set of resident tiles together, or preserve them all.
+    pub fn replace_tiles(&mut self, tiles: Vec<Tile>) -> Result<()> {
+        let ids = tiles.iter().map(|t| t.id.clone()).collect();
+        let mut pending = Pending::new(ids, Edit::Replace)?;
+        for tile in tiles { self.0.stage(&mut pending, tile, Ok)?; }
         self.0.commit(pending)
     }
 
@@ -232,6 +289,69 @@ mod tests {
         let missing = store.prepare(piece("absent", &[]), Edit::Replace, |_| panic!("missing"));
         assert_eq!(missing.err().as_deref(), Some("unknown tile ID"));
         assert_eq!(draws(&store), [(2, 0..3)]);
+    }
+
+    #[test]
+    fn shared_replacements_transfer_ids_and_keep_old_buffers_on_failure() {
+        let mut store = empty();
+        let a = store.prepare(piece("a", &["x"]), Edit::Add, |_| Ok(1)).unwrap();
+        let b = store.prepare(piece("b", &["y", "z"]), Edit::Add, |_| Ok(2)).unwrap();
+        store.commit(a).unwrap();
+        store.commit(b).unwrap();
+        let original = draws(&store);
+        let start = || Pending::new(vec!["a".into(), "b".into()], Edit::Replace).unwrap();
+        let mut partial = start();
+        store.stage(&mut partial, piece("a", &["y", "z"]), |_| Ok(3)).unwrap();
+        assert_eq!(store.stage(&mut partial, piece("b", &["y"]), |_| panic!("duplicate"))
+            .unwrap_err(), "invalid feature ID");
+        assert_eq!(store.stage(&mut partial, piece("b", &["x"]), |_| Err("upload failed".into()))
+            .unwrap_err(), "upload failed");
+        assert_eq!(store.commit(partial).unwrap_err(), "incomplete tile edit");
+        assert_eq!(draws(&store), original);
+
+        // The first member grows. Its peer releases enough capacity.
+        store.count = MAX_VERTICES;
+        let mut swap = start();
+        store.stage(&mut swap, piece("a", &["y", "z"]), |_| Ok(3)).unwrap();
+        assert_eq!(store.stage(&mut swap, piece("b", &["x", "extra"]), |_| panic!("over budget"))
+            .unwrap_err(), "invalid or oversized geometry");
+        store.stage(&mut swap, piece("b", &["x"]), |_| Ok(4)).unwrap();
+        assert_eq!(draws(&store), original);
+        store.commit(swap).unwrap();
+        assert_eq!(draws(&store), [(4, 0..3), (3, 0..6)]);
+        assert_eq!(store.count, MAX_VERTICES);
+
+        store.count -= 3;
+        let mut late = start();
+        store.stage(&mut late, piece("a", &["x", "extra"]), |_| Ok(5)).unwrap();
+        store.stage(&mut late, piece("b", &["y", "z"]), |_| Ok(6)).unwrap();
+        let concurrent = store.prepare(piece("c", &["c"]), Edit::Add, |_| Ok(7)).unwrap();
+        store.commit(concurrent).unwrap();
+        let before = draws(&store);
+        assert_eq!(store.commit(late).unwrap_err(), "invalid or oversized geometry");
+        assert_eq!(draws(&store), before);
+    }
+
+    #[test]
+    fn batch_bake_matches_a_fresh_scene_after_a_swap_in_either_order() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        scene.tiles = vec![piece("a", &["x"]), piece("b", &["y", "z"])];
+        let mut set = TileSet::new(scene.clone()).unwrap();
+        let mut reversed = TileSet::new(scene.clone()).unwrap();
+        let before = set.bake();
+        assert!(set.replace_tiles(Vec::new()).is_err());
+        assert!(set.replace_tiles(vec![piece("a", &[]), piece("a", &[])]).is_err());
+        assert!(set.replace_tiles(vec![piece("a", &[]), piece("absent", &[])]).is_err());
+        assert_eq!(set.bake(), before);
+        scene.tiles = vec![piece("b", &["x"]), piece("a", &["y", "z"])];
+        scene.tiles[0].meshes[0].vertices[0][2] = 4.;
+        let expected = crate::bake(scene.clone()).unwrap();
+        assert_ne!(before, expected);
+        set.replace_tiles(scene.tiles.clone()).unwrap();
+        assert_eq!(set.bake(), expected);
+        scene.tiles.reverse();
+        reversed.replace_tiles(scene.tiles).unwrap();
+        assert_eq!(reversed.bake(), expected);
     }
 
     #[test]
