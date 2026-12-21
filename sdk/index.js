@@ -44,17 +44,20 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
     return renderer;
   }
   const pending = new Map();
-  async function update(tile, replace) {
+  async function update(tile, replace, { signal } = {}) {
     const current = live();
+    if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
     const id = tile.id;
     checkTileId(id);
     const ticket = {};
     pending.set(id, ticket);
     try {
       const upload = await current.prepare_tile(id, JSON.stringify(tile), replace);
-      if (pending.get(id) !== ticket || lost) {
+      const aborted = signal?.aborted;
+      if (pending.get(id) !== ticket || lost || aborted) {
         upload.free();
         live();
+        if (aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
         throw new Error('Tile edit superseded');
       }
       current.commit_tile(upload);
@@ -68,8 +71,8 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
       live().load(JSON.stringify(scene));
       pending.clear();
     },
-    addTile(tile) { return update(tile, false); },
-    replaceTile(tile) { return update(tile, true); },
+    addTile(tile, options) { return update(tile, false, options); },
+    replaceTile(tile, options) { return update(tile, true, options); },
     removeTile(id) {
       checkTileId(id);
       pending.delete(id);

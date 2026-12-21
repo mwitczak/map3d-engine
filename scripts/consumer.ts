@@ -22,6 +22,13 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   await renderer.addTile(tile);
   await renderer.replaceTile(tile);
   renderer.removeTile(tile.id);
+  await Promise.all([tile].map(renderer.addTile));
+  await Promise.all([tile].map(renderer.replaceTile));
+  renderer.removeTile(tile.id);
+  const { signal } = new AbortController();
+  await renderer.addTile(tile, { signal });
+  await renderer.replaceTile(tile, { signal });
+  renderer.removeTile(tile.id);
   renderer.draw(frame);
   renderer.dispose();
 }

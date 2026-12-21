@@ -1,4 +1,4 @@
-/* global HTMLCanvasElement */
+/* global AbortSignal, HTMLCanvasElement */
 export type Point = [number, number, number];
 export interface Material {
   color: Point;
@@ -112,7 +112,9 @@ export interface Frame {
 export interface Renderer {
   load(scene: Scene): void;
   addTile(tile: Tile): Promise<void>;
+  addTile(tile: Tile, options?: { signal?: AbortSignal }): Promise<void>;
   replaceTile(tile: Tile): Promise<void>;
+  replaceTile(tile: Tile, options?: { signal?: AbortSignal }): Promise<void>;
   removeTile(id: string): boolean;
   /** False means the canvas is suspended or this presentation was skipped. */
   draw(frame: Frame): boolean;

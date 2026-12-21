@@ -119,14 +119,28 @@ Add requires an absent ID and replace requires an existing one. Remove
 returns false for an absent ID. Every ID must be nonempty. Await each edit
 before drawing its result. Existing buffers remain visible during upload.
 Validation, capacity and reported WebGPU allocation failures reject the
-edit without changing prior tiles. Feature ownership is checked at commit.
+edit without changing prior tiles. The engine checks feature ownership and
+the 6,000,000 static vertex limit before upload and again at commit.
+Replacements count the proposed buffer in place of its predecessor. The
+old buffer remains allocated during upload, so allow temporary GPU headroom.
 Another edit or removal of the same ID supersedes pending work. A successful
 full load or disposal cancels all pending edits. A superseded operation rejects.
 These upload guarantees apply to incremental edits. Synchronous `load` cannot
 roll back asynchronous GPU errors. Device loss requires renderer recreation.
+
+To abandon work without evicting a valid tile, pass `{ signal }` from an
+`AbortController` to `addTile` or `replaceTile`. Aborting before commit
+prevents the swap. Await settlement before reusing an upload slot. Submitted
+GPU work may still complete. Abort cannot undo a committed edit.
 
 Rust callers can use `TileSet::new(scene)?`, `add_tile`, `replace_tile`,
 `remove_tile` and `bake()` for synchronous CPU geometry. Both paths draw
 or emit consecutive ranges in global feature ID order. A tile boundary or
 alias cannot change this order. The application still chooses which tiles
 to submit and must ignore obsolete fetches before calling the SDK.
+
+Edits repair only affected feature boundaries. Every contiguous run from one
+buffer in global ID order shares a draw per pass. Interleaved IDs can still
+produce a draw per feature. Adapters can group immutable feature IDs by a
+stable spatial namespace independent of buffer labels and loading order.
+Keep that namespace fixed across detail levels and reloads.

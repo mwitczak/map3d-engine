@@ -56,6 +56,14 @@ try {
   check(picture() === original, 'Invalid frame leaves renderer usable');
   const tile = structuredClone(scene.tiles[0]);
   const item = tile.instances.pop();
+  const stop = new AbortController();
+  const stale = renderer.replaceTile(tile, { signal: stop.signal });
+  stop.abort();
+  await rejects(() => stale, /AbortError/);
+  check(picture() === original, 'Cancelled replacement retains the original buffer');
+  const absent = { id: 'later', meshes: [], instances: [] };
+  await rejects(() => renderer.addTile(absent, { signal: stop.signal }), /AbortError/);
+  check(!renderer.removeTile(absent.id), 'Already cancelled adds cannot commit');
   await renderer.replaceTile(tile);
   const partial = picture();
   check(original !== partial, 'Replacement should remove the small tower');
