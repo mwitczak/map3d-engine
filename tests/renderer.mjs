@@ -112,6 +112,12 @@ try {
   check(!renderer.removeTile(extra.id), 'Pending add is not resident');
   await rejects(() => cancelled, /superseded/);
   check(picture() === partial, 'Cancelled add leaves the image intact');
+  const abandoned = renderer.addTile(extra);
+  check(!renderer.removeTile(extra.id), 'Retire the pending add before re-entry');
+  const reentered = renderer.addTile({ ...extra, instances: [] });
+  await Promise.all([rejects(() => abandoned, /superseded/), reentered]);
+  check(picture() === partial, 'The abandoned tower cannot return under the same ID');
+  check(renderer.removeTile(extra.id), 'The newer empty tile committed');
   const obsolete = renderer.addTile(extra);
   renderer.load({ ...scene, tiles: [tile] });
   await rejects(() => obsolete, /superseded/);
