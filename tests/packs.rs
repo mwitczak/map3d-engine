@@ -135,3 +135,30 @@ fn architecture_is_optional_and_resolves_local_materials() {
     pack["architecture"] = Value::Null;
     assert!(read_pack(&source(&pack.to_string(), 1)).unwrap_err().contains("ArchitectureStyle object"));
 }
+
+#[test]
+fn vegetation_maps_local_species_to_existing_models() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["vegetation"] = json!({
+        "terrain":"sand", "park":"leaf", "garden":"jade", "variation":0.1,
+        "broadleaf":"palm", "conifer":"cactus", "shrub":"cactus",
+        "species":{"date":{"model":"palm","spread":0.95}}
+    });
+    let checked = read_pack(&source(&pack.to_string(), 1)).unwrap().vegetation.unwrap();
+    assert_eq!(checked.species["date"].model, "palm");
+    let mut scene = island();
+    scene.packs[0] = source(&pack.to_string(), 1);
+    assert_eq!(bytes(scene), bytes(island()));
+    for (field, value, reason) in [
+        ("variation", json!(1.01), "invalid vegetation profile"),
+        ("species", json!({"a":{"model":"palm","spread":0}}), "invalid vegetation profile"),
+        ("species", json!({"a":{"model":"missing","spread":1}}), "unknown vegetation model"),
+        ("shrub", json!("missing"), "unknown vegetation model"),
+        ("park", json!("missing"), "unknown vegetation material"),
+    ] {
+        let mut bad = pack.clone();
+        bad["vegetation"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
+    }
+}

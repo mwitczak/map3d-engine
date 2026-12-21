@@ -54,6 +54,23 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             return Err("invalid architecture profile".into());
         }
     }
+    if let Some(v) = &pack.vegetation {
+        for id in [&v.terrain, &v.park, &v.garden] {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown vegetation material".into());
+            }
+        }
+        let forms = v.species.values().map(|form| &form.model);
+        for id in [&v.broadleaf, &v.conifer, &v.shrub].into_iter().chain(forms) {
+            if id.is_empty() || !pack.models.contains_key(id) {
+                return Err("unknown vegetation model".into());
+            }
+        }
+        if !(0.0..=1.0).contains(&v.variation)
+            || v.species.iter().any(|(id, f)| id.is_empty() || !(f.spread > 0. && f.spread.is_finite())) {
+            return Err("invalid vegetation profile".into());
+        }
+    }
     Ok(pack)
 }
 

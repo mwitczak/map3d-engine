@@ -98,6 +98,18 @@ ID, never by load order. All dimensions are positive metres. Keep
 run. The authoring adapter emits ordinary meshes and bounds repetition
 before allocating them. Profiles do not add geometry automatically.
 
+## Vegetation profiles
+
+An optional `vegetation` profile names three local ground materials
+(`terrain`, `park`, `garden`) and three fallback models (`broadleaf`,
+`conifer`, `shrub`). Map your own species names to a model and a positive
+crown diameter multiplier in `species`. For example,
+`"date": { "model": "palm", "spread": 0.95 }`. Use the source plant ID
+for each instance, independent of the model name. Apply `spread` to X and
+Y and pass `variation` in [0,1] through to the instance. The adapter supplies
+plant positions, habitat boundaries and clipping. Omit the profile to use
+the primitive models directly.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).

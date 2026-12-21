@@ -56,6 +56,21 @@ export interface ArchitectureStyle {
   /** Rise divided by horizontal run. */
   roofSlope: number;
 }
+export interface PlantForm {
+  model: string;
+  /** Multiplier for the mapped crown diameter. */
+  spread: number;
+}
+export interface VegetationStyle {
+  terrain: string;
+  park: string;
+  garden: string;
+  broadleaf: string;
+  conifer: string;
+  shrub: string;
+  variation: number;
+  species: Record<string, PlantForm>;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -64,6 +79,7 @@ export interface Pack {
   models: Record<string, Model>;
   streets?: StreetStyle;
   architecture?: ArchitectureStyle;
+  vegetation?: VegetationStyle;
 }
 export interface Source {
   text: string;
