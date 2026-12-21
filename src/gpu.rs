@@ -14,7 +14,7 @@ pub(crate) struct Engine {
     lens: RenderPipeline,
     targets: Targets,
     pub size: Extent3d,
-    scene: Option<TileStore<Buffer>>,
+    scene: Option<TileStore<TileBuffer>>,
     actors: Vec<Vertex>,
     moving: Buffer,
 }
@@ -66,7 +66,18 @@ fn dynamic(device: &Device, size: u64) -> Buffer {
     })
 }
 
-fn upload_tile(device: &Device, queue: &Queue, vertices: Vec<Vertex>) -> Result<Buffer> {
+// A staged or resident tile has one owner. On the web, dropping the wgpu
+// handle alone leaves the allocation to JavaScript garbage collection.
+pub(crate) struct TileBuffer(Buffer);
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for TileBuffer {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
+fn upload_tile(device: &Device, queue: &Queue, vertices: Vec<Vertex>) -> Result<TileBuffer> {
     let bytes = bytemuck::cast_slice(&vertices);
     if bytes.len() as u64 > device.limits().max_buffer_size {
         return Err("tile exceeds GPU buffer limit".into());
@@ -76,7 +87,7 @@ fn upload_tile(device: &Device, queue: &Queue, vertices: Vec<Vertex>) -> Result<
         usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
     });
     if !bytes.is_empty() { queue.write_buffer(&buffer, 0, bytes); }
-    Ok(buffer)
+    Ok(TileBuffer(buffer))
 }
 
 fn cutaway(c: &Camera) -> Result<[f32; 4]> {
@@ -216,13 +227,13 @@ impl Engine {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn prepare_tile(&self, pending: &mut crate::tiles::Pending<Buffer>, tile: crate::Tile) -> Result<()> {
+    pub fn prepare_tile(&self, pending: &mut crate::tiles::Pending<TileBuffer>, tile: crate::Tile) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         scene.stage(pending, tile, |v| upload_tile(&self.device, &self.queue, v))
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn commit_tile(&mut self, pending: crate::tiles::Pending<Buffer>) -> Result<()> {
+    pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
 
@@ -280,7 +291,7 @@ impl Engine {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             for (buffer, range) in scene.ranges() {
-                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.set_vertex_buffer(0, buffer.0.slice(..));
                 pass.draw(range, 0..1);
             }
             if !bytes.is_empty() {

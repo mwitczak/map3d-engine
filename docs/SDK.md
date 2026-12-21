@@ -149,6 +149,8 @@ edit without changing prior tiles. The engine checks feature ownership and
 the 6,000,000 static vertex limit before upload and again at commit.
 Replacements count the proposed buffer in place of its predecessor. The
 old buffer remains allocated during upload, so allow temporary GPU headroom.
+WebGPU tile buffers are explicitly destroyed on replacement, eviction or
+discard of a staged edit. Already submitted work can finish using them.
 Another edit or removal of the same ID supersedes pending work. A successful
 full load or disposal cancels all pending edits. A superseded operation rejects.
 These upload guarantees apply to incremental edits. Synchronous `load` cannot

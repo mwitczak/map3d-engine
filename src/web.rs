@@ -12,7 +12,7 @@ pub fn read_pack(json: &str) -> Result<String, JsValue> {
 
 #[wasm_bindgen]
 pub struct TileUpload {
-    pending: crate::tiles::Pending<Buffer>,
+    pending: crate::tiles::Pending<gpu::TileBuffer>,
 }
 
 #[wasm_bindgen]

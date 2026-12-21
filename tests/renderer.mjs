@@ -23,6 +23,12 @@ const losses = [];
 const options = { onDeviceLost: error => losses.push(error) };
 const renderer = await createRenderer(canvas, options);
 const context = canvas.getContext('webgpu');
+const destroy = GPUBuffer.prototype.destroy;
+let retired = 0;
+GPUBuffer.prototype.destroy = function () {
+  if (this.label === 'tile') retired++;
+  destroy.call(this);
+};
 try {
   renderer.load(scene);
   check(renderer.draw(frame) === false && canvas.width === 0, 'Initial zero width');
@@ -60,11 +66,13 @@ try {
   const stale = renderer.replaceTile(tile, { signal: stop.signal });
   stop.abort();
   await rejects(() => stale, /AbortError/);
+  check(retired === 1, 'Release the cancelled candidate immediately');
   check(picture() === original, 'Cancelled replacement retains the original buffer');
   const absent = { id: 'later', meshes: [], instances: [] };
   await rejects(() => renderer.addTile(absent, { signal: stop.signal }), /AbortError/);
   check(!renderer.removeTile(absent.id), 'Already cancelled adds cannot commit');
   await renderer.replaceTile(tile);
+  check(retired === 2, 'Release the previous resident after commit');
   const partial = picture();
   check(original !== partial, 'Replacement should remove the small tower');
   const extra = { id: 'east', meshes: [], instances: [item] };
@@ -76,13 +84,18 @@ try {
     if (id === extra.id) throw new Error('Second build failed');
     return { ...tile, instances: [] };
   }), /Second build failed/);
+  check(retired === 3, 'Release the staged first member of a rejected group');
   check(picture() === original, 'Second failure preserves the first tile');
+  const beforeDuplicate = retired;
   await rejects(() => renderer.replaceTiles(pair, id => id === tile.id ? scene.tiles[0] : extra),
     /invalid feature ID/);
+  check(retired === beforeDuplicate + 1, 'Release the first buffer on duplicate feature rejection');
   await rejects(() => renderer.replaceTiles(pair, () => extra), /ID changed/);
   await rejects(() => renderer.replaceTiles([tile.id, tile.id], combine), /duplicate tile ID/);
+  const beforeInterrupt = retired;
   const interrupted = renderer.replaceTiles(pair, combine);
   await Promise.all([rejects(() => interrupted, /superseded/), renderer.replaceTile(extra)]);
+  check(retired === beforeInterrupt + 2, 'Release both the superseded candidate and replaced resident');
   check(picture() === original, 'Later edit cancels the entire group');
   await renderer.replaceTiles(pair, combine);
   check(picture() === original, 'Feature ownership can transfer across a group');
@@ -107,7 +120,9 @@ try {
   await rejects(() => renderer.addTile({ ...empty, id: '\uDC00' }), /valid tile ID/);
   check(renderer.removeTile(empty.id), 'Malformed IDs must not alias valid tiles');
   await renderer.addTile({ ...empty, id: '\uD83C\uDF0D' });
+  const beforeRemoval = retired;
   check(renderer.removeTile('\uD83C\uDF0D'), 'Valid surrogate pair');
+  check(retired === beforeRemoval + 1, 'Release an evicted buffer');
   const cancelled = renderer.addTile(extra);
   check(!renderer.removeTile(extra.id), 'Pending add is not resident');
   await rejects(() => cancelled, /superseded/);
@@ -131,6 +146,7 @@ try {
   await rejects(() => renderer.draw(frame), /device lost/);
   await rejects(() => renderer.load(scene), /device lost/);
 } finally {
+  GPUBuffer.prototype.destroy = destroy;
   renderer.dispose();
   renderer.dispose();
 }
