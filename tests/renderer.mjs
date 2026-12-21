@@ -97,6 +97,34 @@ try {
   await Promise.all([rejects(() => interrupted, /superseded/), renderer.replaceTile(extra)]);
   check(retired === beforeInterrupt + 2, 'Release both the superseded candidate and replaced resident');
   check(picture() === original, 'Later edit cancels the entire group');
+  const encoded = t => ({ id: t.id, json: JSON.stringify(t) });
+  const omitTowers = id => ({ ...(id === tile.id ? tile : extra), instances: [] });
+  await renderer.replaceTiles(pair, async id => encoded(id === tile.id ? tile : omitTowers(id)));
+  check(picture() === partial, 'Asynchronous input removes the small tower');
+  await renderer.replaceTiles(pair, async id => encoded(id === tile.id ? tile : extra));
+  check(picture() === original, 'Asynchronous JSON input matches object tiles');
+  await rejects(() => renderer.replaceTile({ id: tile.id, json: JSON.stringify(extra) }), /ID changed/);
+  await rejects(() => renderer.replaceTiles([tile.id], async () => ({
+    id: extra.id, json: JSON.stringify(tile),
+  })), /ID changed/);
+  await rejects(() => renderer.replaceTile({ id: tile.id, json: '{' }), /EOF|key must/);
+  await rejects(() => renderer.replaceTile({ id: tile.id, json: '\uD800' }), /JSON text/);
+  const cancel = new AbortController();
+  const beforeCancel = retired;
+  await rejects(() => renderer.replaceTiles(pair, async id => {
+    if (id === extra.id) cancel.abort();
+    return encoded(omitTowers(id));
+  }, { signal: cancel.signal }), /AbortError/);
+  check(retired === beforeCancel + 1, 'Retire the staged member on asynchronous cancellation');
+  check(picture() === original, 'Cancelled edits leave both towers in place');
+  let release;
+  const delayed = renderer.replaceTiles(pair, id => new Promise(resolve => {
+    release = () => resolve(encoded(omitTowers(id)));
+  }));
+  await renderer.replaceTile(encoded(extra));
+  release();
+  await rejects(() => delayed, /superseded/);
+  check(picture() === original, 'A cancelled or superseded builder cannot change the image');
   await renderer.replaceTiles(pair, combine);
   check(picture() === original, 'Feature ownership can transfer across a group');
   await rejects(() => renderer.replaceTile(extra), /invalid feature ID/);
@@ -129,7 +157,7 @@ try {
   check(picture() === partial, 'Cancelled add leaves the image intact');
   const abandoned = renderer.addTile(extra);
   check(!renderer.removeTile(extra.id), 'Retire the pending add before re-entry');
-  const reentered = renderer.addTile({ ...extra, instances: [] });
+  const reentered = renderer.addTile(encoded({ ...extra, instances: [] }));
   await Promise.all([rejects(() => abandoned, /superseded/), reentered]);
   check(picture() === partial, 'The abandoned tower cannot return under the same ID');
   check(renderer.removeTile(extra.id), 'The newer empty tile committed');

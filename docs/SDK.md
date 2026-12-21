@@ -163,7 +163,7 @@ GPU work may still complete. Abort cannot undo a committed edit.
 
 For a shared height edge or ownership transfer, swap a set of resident tiles
 atomically. The renderer returned by `createRenderer` also implements
-`StreamingRenderer`. Give it distinct IDs and a synchronous builder.
+`StreamingRenderer`. Give it distinct IDs and a synchronous or asynchronous builder.
 
 ```ts
 await renderer.replaceTiles(['west', 'east'], id => buildTile(id), { signal });
@@ -177,6 +177,23 @@ and explicit removals remain effective. All old buffers count toward temporary
 GPU memory use. Capacity checks count the new set in place of the old one.
 Feature IDs may transfer within the set. They must be unique in the result.
 Keep groups small and use single edits for unrelated changes.
+
+A worker can send a complete tile as JSON to avoid cloning large vertex
+arrays and serializing them again on the drawing thread. Pass the object
+`{ id, json: JSON.stringify(tile) }` to `addTile` or `replaceTile`, or return
+it from the group builder. The envelope and the decoded tile must both
+match the requested ID. Geometry, ownership and budget checks still apply.
+
+```ts
+await renderer.replaceTiles(ids, async id => {
+  const json = await prepareInWorker(id, signal);
+  return { id, json };
+}, { signal });
+```
+
+In this example the application supplies `prepareInWorker`. Pass the same
+abort signal to it. A builder must settle even if cancelled. The SDK
+rechecks cancellation and ownership of the request after each wait.
 
 Rust callers can use `TileSet::new(scene)?`, `add_tile`, `replace_tile`,
 `replace_tiles`, `remove_tile` and `bake()` for synchronous CPU geometry.

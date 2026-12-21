@@ -12,6 +12,23 @@ function checkTileId(id) {
   }
 }
 
+// Workers can send the same Tile JSON directly to the Rust decoder. Check
+// the envelope here and the ID inside the payload before staging a buffer.
+function tileJSON(id, value) {
+  if (value && Object.hasOwn(value, 'json') && !Object.hasOwn(value, 'meshes') &&
+      !Object.hasOwn(value, 'instances')) {
+    if (value.id !== id) throw new Error('Tile ID changed during serialization');
+    const json = value.json;
+    if (typeof json !== 'string' || /[\uD800-\uDFFF]/u.test(json)) {
+      throw new TypeError('Expected tile JSON text');
+    }
+    return json;
+  }
+  const json = JSON.stringify(value);
+  if (typeof json !== 'string') throw new TypeError('Expected tile data');
+  return json;
+}
+
 export async function createRenderer(canvas, { onDeviceLost } = {}) {
   await initialize();
   const context = canvas.getContext('webgpu');
@@ -59,8 +76,12 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
     try {
       check();
       for (const id of ids) {
-        const json = JSON.stringify(build(id));
-        if (typeof json !== 'string') throw new TypeError('Expected tile data');
+        let tile = build(id);
+        if (typeof tile?.then === 'function') {
+          tile = await tile;
+          check();
+        }
+        const json = tileJSON(id, tile);
         check();
         // Each WASM call takes ownership, including on failure. Only one
         // candidate is built and submitted at a time.

@@ -38,6 +38,8 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     id => id === tile.id ? tile : scene.tiles[0]!,
     { signal },
   );
+  await renderer.replaceTile({ id: tile.id, json: JSON.stringify(tile) });
+  await renderer.replaceTiles([tile.id], async id => ({ id, json: JSON.stringify(tile) }), { signal });
   renderer.removeTile(tile.id);
   renderer.draw(frame);
   renderer.dispose();

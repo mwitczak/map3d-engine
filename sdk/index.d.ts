@@ -68,6 +68,8 @@ export interface Tile {
   meshes: Mesh[];
   instances: Instance[];
 }
+/** A tile or its complete JSON representation, for example from a worker. */
+export type TileInput = Tile | { id: string; json: string };
 export interface Scene {
   format: 1;
   generator: 1;
@@ -130,10 +132,10 @@ export interface Frame {
 }
 export interface Renderer {
   load(scene: Scene): void;
-  addTile(tile: Tile): Promise<void>;
-  addTile(tile: Tile, options?: { signal?: AbortSignal }): Promise<void>;
-  replaceTile(tile: Tile): Promise<void>;
-  replaceTile(tile: Tile, options?: { signal?: AbortSignal }): Promise<void>;
+  addTile(tile: TileInput): Promise<void>;
+  addTile(tile: TileInput, options?: { signal?: AbortSignal }): Promise<void>;
+  replaceTile(tile: TileInput): Promise<void>;
+  replaceTile(tile: TileInput, options?: { signal?: AbortSignal }): Promise<void>;
   removeTile(id: string): boolean;
   /** False means the canvas is suspended or this presentation was skipped. */
   draw(frame: Frame): boolean;
@@ -143,7 +145,7 @@ export interface StreamingRenderer extends Renderer {
   /** Stage one resident tile at a time and publish all replacements together. */
   replaceTiles(
     ids: readonly string[],
-    build: (id: string) => Tile,
+    build: (id: string) => TileInput | Promise<TileInput>,
     options?: { signal?: AbortSignal }
   ): Promise<void>;
 }
