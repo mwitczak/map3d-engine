@@ -71,6 +71,16 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             return Err("invalid vegetation profile".into());
         }
     }
+    if let Some(b) = &pack.bridges {
+        for id in [&b.slab, &b.parapet] {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown bridge material".into());
+            }
+        }
+        if ![b.thickness, b.parapet_height].into_iter().all(|n| n.is_finite() && n > 0.) {
+            return Err("invalid bridge dimension".into());
+        }
+    }
     Ok(pack)
 }
 

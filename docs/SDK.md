@@ -110,6 +110,12 @@ Y and pass `variation` in [0,1] through to the instance. The adapter supplies
 plant positions, habitat boundaries and clipping. Omit the profile to use
 the primitive models directly.
 
+An optional `bridges` profile names local `slab` and `parapet` materials and
+sets positive `thickness` and `parapetHeight` in metres. Use the same street
+profile for each connected deck. The adapter supplies the level, ramp
+heights, independent surface meshes and a matching camera target. A crossing
+on another level must not cut a junction into this mesh.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).

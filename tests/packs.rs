@@ -162,3 +162,23 @@ fn vegetation_maps_local_species_to_existing_models() {
         assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
     }
 }
+
+#[test]
+fn bridge_profiles_require_complete_dimensions_and_local_materials() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["bridges"] = json!({
+        "slab":"wood", "parapet":"sand", "thickness":0.5, "parapetHeight":1.1
+    });
+    let b = read_pack(&source(&pack.to_string(), 1)).unwrap().bridges.unwrap();
+    assert_eq!((b.slab.as_str(), b.thickness), ("wood", 0.5));
+    for (field, value, reason) in [
+        ("parapet", json!("missing"), "unknown bridge material"),
+        ("thickness", json!(0), "invalid bridge dimension"),
+        ("parapetHeight", json!(-1), "invalid bridge dimension"),
+    ] {
+        let mut bad = pack.clone();
+        bad["bridges"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
+    }
+}

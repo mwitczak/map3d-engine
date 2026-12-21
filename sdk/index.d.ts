@@ -71,6 +71,12 @@ export interface VegetationStyle {
   variation: number;
   species: Record<string, PlantForm>;
 }
+export interface BridgeStyle {
+  slab: string;
+  parapet: string;
+  thickness: number;
+  parapetHeight: number;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -80,6 +86,7 @@ export interface Pack {
   streets?: StreetStyle;
   architecture?: ArchitectureStyle;
   vegetation?: VegetationStyle;
+  bridges?: BridgeStyle;
 }
 export interface Source {
   text: string;

@@ -112,6 +112,10 @@ named_record!(VegetationStyle {
 
 named_record!(PlantForm { model: String, spread: f32 });
 
+named_record!(BridgeStyle {
+    slab: String, parapet: String, thickness: f32, parapet_height: f32,
+});
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -123,6 +127,8 @@ contract!(PackInput {
     architecture: Option<ArchitectureStyle>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     vegetation: Option<VegetationStyle>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    bridges: Option<BridgeStyle>,
 });
 
 named_record!(Environment {
