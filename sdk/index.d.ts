@@ -135,7 +135,10 @@ export interface Renderer {
   addTile(tile: TileInput): Promise<void>;
   addTile(tile: TileInput, options?: { signal?: AbortSignal }): Promise<void>;
   replaceTile(tile: TileInput): Promise<void>;
-  replaceTile(tile: TileInput, options?: { signal?: AbortSignal }): Promise<void>;
+  replaceTile(
+    tile: TileInput,
+    options?: { signal?: AbortSignal }
+  ): Promise<void>;
   removeTile(id: string): boolean;
   /** False means the canvas is suspended or this presentation was skipped. */
   draw(frame: Frame): boolean;
