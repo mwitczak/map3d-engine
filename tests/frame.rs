@@ -109,3 +109,23 @@ fn lunar_input_is_optional_and_validated_as_a_unit() {
         assert!(checked(&frame.to_string()).is_err());
     }
 }
+
+#[test]
+fn atmospheric_controls_are_explicit_finite_fractions() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    let air = json!({"fog": 1, "wind": 0.5, "sunScale": 0, "snowCover": 0.8});
+    frame["dynamics"]["environment"]["atmosphere"] = air.clone();
+    checked(&frame.to_string()).unwrap();
+    for field in ["fog", "wind", "sunScale", "snowCover"] {
+        for bad in [json!(-0.02), json!(1.1), Value::Null] {
+            let mut input = frame.clone();
+            input["dynamics"]["environment"]["atmosphere"][field] = bad;
+            assert!(checked(&input.to_string()).is_err(), "{input}");
+        }
+    }
+    for bad in [json!([1, 0.5, 0, 0.8]), Value::Null, json!({"fog":1})] {
+        frame["dynamics"]["environment"]["atmosphere"] = bad;
+        assert!(checked(&frame.to_string()).is_err());
+    }
+}

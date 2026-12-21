@@ -235,3 +235,19 @@ fn night_materials_preserve_canonical_geometry_and_validate_references() {
         assert!(read_pack(&source(&bad.to_string(), 1)).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn weather_responses_are_optional_independent_and_local_to_the_source() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["weather"] = json!({"wet": ["sand"], "snow": ["sand", "wood"]});
+    let mut scene = island();
+    scene.packs[0] = source(&pack.to_string(), 1);
+    let response = read_pack(&scene.packs[0]).unwrap().weather.unwrap();
+    assert_eq!(response.wet, ["sand"]);
+    assert_eq!(bytes(scene), bytes(island()));
+    for invalid in [json!(["missing"]), json!([""]), json!(["sand","sand"])] {
+        pack["weather"]["wet"] = invalid;
+        assert_eq!(read_pack(&source(&pack.to_string(), 1)).unwrap_err(), "invalid weather material");
+    }
+}

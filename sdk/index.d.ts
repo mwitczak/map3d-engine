@@ -108,6 +108,11 @@ export interface LightingStyle {
   /** Material IDs in the same source. */
   emitters: Record<string, Emitter>;
 }
+/** Materials whose upward surfaces respond to wetness or snow cover. */
+export interface WeatherStyle {
+  wet: string[];
+  snow: string[];
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -120,6 +125,7 @@ export interface Pack {
   bridges?: BridgeStyle;
   rail?: RailStyle;
   lighting?: LightingStyle;
+  weather?: WeatherStyle;
 }
 export interface Source {
   text: string;
@@ -175,6 +181,13 @@ export interface Actor {
   scale: Point;
   tint: Point;
 }
+/** Normalized controls for visibility, drift, direct light and deposited snow. */
+export interface Atmosphere {
+  fog: number;
+  wind: number;
+  sunScale: number;
+  snowCover: number;
+}
 export interface Environment {
   /** Radians clockwise from north, and above the horizon. */
   sunAzimuth: number;
@@ -186,6 +199,7 @@ export interface Environment {
   snow: number;
   /** Same angles as the sun and a phase-adjusted light fraction. */
   moon?: { azimuth: number; elevation: number; strength: number };
+  atmosphere?: Atmosphere;
 }
 export interface Signals {
   headlights: boolean;

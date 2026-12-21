@@ -39,6 +39,11 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
             sky.direct = Vec3::new(0.32, 0.45, 0.75) * moon.strength * e.night;
         }
     }
+    if let Some(air) = &e.atmosphere {
+        sky.direct *= air.sun_scale;
+        let overcast = Vec3::splat(sky.background.dot(Vec3::new(0.21, 0.72, 0.07)));
+        sky.background = sky.background.lerp(overcast, 1. - air.sun_scale);
+    }
     sky
 }
 
@@ -139,6 +144,19 @@ mod tests {
         e.moon.as_mut().unwrap().elevation = -0.2;
         assert_eq!(sky(Some(&e)).direct, Vec3::ZERO);
         assert_eq!(sky(None).ambient, Vec3::ONE);
+    }
+
+    #[test]
+    fn overcast_scales_directional_energy_without_changing_the_light_angle() {
+        let input: crate::FrameInput = serde_json::from_str(include_str!("../fixtures/dynamic.json")).unwrap();
+        let mut e = input.dynamics.unwrap().environment.unwrap();
+        let clear = sky(Some(&e));
+        assert!(clear.direct.min_element() > 0.);
+        e.atmosphere = Some(crate::Atmosphere { wind: 0., snow_cover: 0., sun_scale: 0.5, fog: 0. });
+        let cloudy = sky(Some(&e));
+        assert_eq!(cloudy.direction, clear.direction);
+        assert_eq!(cloudy.direct, clear.direct * 0.5);
+        assert_eq!(cloudy.ambient, clear.ambient);
     }
 
     #[test]

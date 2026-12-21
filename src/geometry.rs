@@ -98,7 +98,7 @@ pub(crate) struct Library {
     seed: u32,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
-    emitters: BTreeMap<String, Emitter>,
+    effects: crate::packs::Effects,
 }
 
 pub(crate) struct TileGeometry {
@@ -112,7 +112,7 @@ impl Library {
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
         }
-        let emitters = crate::packs::resolve(&mut scene)?;
+        let effects = crate::packs::resolve(&mut scene)?;
         for (id, m) in &scene.materials {
             if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
                 return Err(format!("invalid material {id}"));
@@ -132,8 +132,20 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, materials: scene.materials, models, emitters };
+        let lib = Self { seed: scene.seed, materials: scene.materials, models, effects };
         Ok((lib, scene.tiles))
+    }
+
+    pub fn weather_seeds(&self) -> [u32; 2] {
+        ["rain", "snow"].map(|kind| decision(self.seed, "sky", kind, 0))
+    }
+
+    fn effect(&self, material: &str, signals: Option<&Signals>, seconds: f32)
+        -> ([u8; 4], Option<&Emitter>) {
+        let emitter = self.effects.emitters.get(material);
+        let mut value = emission(emitter, signals, seconds);
+        value[3] |= self.effects.surfaces.get(material).copied().unwrap_or_default();
+        (value, emitter)
     }
 
     pub fn tile(&self, tile: &Tile) -> Result<TileGeometry> {
@@ -161,7 +173,7 @@ impl Library {
                         m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
                         return Err("invalid triangle indices".into());
                     }
-                    let effect = emission(self.emitters.get(&m.material), None, 0.);
+                    let (effect, _) = self.effect(&m.material, None, 0.);
                     let before = out.len();
                     for face in m.indices.chunks_exact(3) {
                         let point = |i: usize| Vec3::from(m.vertices[face[i] as usize]);
@@ -203,8 +215,7 @@ impl Library {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
             let material = &self.materials[&p.material];
-            let emitter = self.emitters.get(&p.material);
-            let effect = emission(emitter, signals, seconds);
+            let (effect, emitter) = self.effect(&p.material, signals, seconds);
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
                 // Preserve generator 1 multiplication order and world-space normals.
@@ -216,7 +227,7 @@ impl Library {
                     triangle(out, points, material, tint.into(), effect)?;
                 }
                 if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
-                    if e.reach > 0. && e.radiance != [0.; 3] && effect[3] != 0 && out.len() > before {
+                    if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
                         sources.push(Light::new(e, transform.transform_point3(Vec3::ZERO),
                             world.transform_vector3(Vec3::Y)));
                     }
@@ -415,6 +426,32 @@ mod tests {
     }
 
     #[test]
+    fn weather_masks_follow_the_winning_material_and_do_not_activate_headlights() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let mut pack = serde_json::json!({
+            "format": 1, "id": "coat", "version": "1", "models": {},
+            "materials": {"clay": scene.materials.remove("clay").unwrap()},
+            "weather": {"wet": ["clay"], "snow": ["clay"]},
+            "lighting": {"fixtures": {}, "emitters": {
+                "clay": {"trigger": "headlights", "radiance": [4,2,1], "reach": 12}
+            }}
+        });
+        let source = |text: String, priority| Source { sha256: content_hash(&text), text, priority };
+        scene.packs.push(source(pack.to_string(), 0));
+        let (library, tiles) = Library::build(scene.clone()).unwrap();
+        assert_eq!(library.effect("clay", None, 1.).0, [0, 0, 0, 6]);
+        assert_eq!(library.effect("felt", None, 1.).0, [0; 4]);
+        assert!(library.tile(&tiles[0]).unwrap().lights.is_empty());
+        assert_ne!(library.weather_seeds()[0], library.weather_seeds()[1]);
+        pack["id"] = serde_json::json!("dry");
+        pack.as_object_mut().unwrap().remove("weather");
+        scene.packs.insert(0, source(pack.to_string(), 1));
+        let (overridden, _) = Library::build(scene).unwrap();
+        assert_eq!(overridden.effect("clay", None, 1.).0, [0; 4]);
+        assert_eq!(overridden.weather_seeds(), library.weather_seeds());
+    }
+
+    #[test]
     fn black_fixtures_do_not_displace_active_lamps() {
         let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let (mut library, mut tiles) = Library::build(scene).unwrap();
@@ -430,7 +467,7 @@ mod tests {
             ModelPart { spec, triangles: OnceLock::new() }
         }).collect());
         for (id, radiance) in [("clay", [0.; 3]), ("felt", [1.; 3])] {
-            library.emitters.insert(id.into(), Emitter { radiance, reach: 10., trigger: Trigger::Night });
+            library.effects.emitters.insert(id.into(), Emitter { radiance, reach: 10., trigger: Trigger::Night });
         }
         let result = library.tile(tile).unwrap();
         assert_eq!(result.lights.len(), 1);

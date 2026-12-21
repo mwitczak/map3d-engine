@@ -28,7 +28,8 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
       version: 1, signals: {}, tilts: { guest: [0.2, -0.1] },
       environment: {
         sunAzimuth: 1, sunElevation: -0.2, night: 1, daylight: 0,
-        rain: 0, snow: 0, wetness: 0, moon: { azimuth: 2, elevation: 0.5, strength: 0.7 },
+        atmosphere: { fog: 0.5, wind: 0.6, snowCover: 0.25, sunScale: 0.8 },
+        rain: 0, snow: 0.3, wetness: 0.1, moon: { azimuth: 2, elevation: 0.5, strength: 0.7 },
       },
     },
   });

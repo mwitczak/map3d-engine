@@ -51,6 +51,8 @@ try {
     return canvas.toDataURL();
   };
   const original = picture();
+  // Isolate lighting from precipitation during these comparisons.
+  dynamic.dynamics.environment.rain = 0;
   const { dynamics, ...plain } = dynamic;
   check(renderer.draw(plain), 'Plain frame with actor');
   const withActor = canvas.toDataURL();
@@ -208,6 +210,49 @@ try {
   check(renderer.draw(night) && canvas.toDataURL() !== glow, 'Beams light surrounding surfaces');
   signal.headlights = false;
   check(renderer.draw(night) && canvas.toDataURL() === dark, 'No stale beam');
+
+  const outside = structuredClone(scene);
+  outside.tiles[0].meshes[0].material = 'path';
+  outside.packs = [await packSource(JSON.stringify({
+    id: 'walk', version: '1', format: 1, models: {}, materials: { path: scene.materials.felt },
+    weather: { wet: ['path'], snow: ['path'] },
+  }))];
+  const air = { fog: 0, wind: 0.6, sunScale: 1, snowCover: 0 };
+  function weather(changes = {}, seconds = 1, camera = plain.camera) {
+    const environment = { ...dynamics.environment, wetness: 0, atmosphere: air, ...changes };
+    check(renderer.draw({ ...plain, camera, seconds, dynamics: { ...dynamics, environment } }),
+      'Weather presentation');
+    return canvas.toDataURL();
+  }
+  renderer.load(scene);
+  const control = weather();
+  check(weather({ wetness: 1 }) === control, 'Unlisted materials stay dry');
+  renderer.load(outside);
+  check(weather() === control, 'Declaring a dry path preserves the scene');
+  const wet = weather({ wetness: 1 });
+  check(wet !== control, 'Wet path without active rain');
+  check(weather({ atmosphere: { ...air, fog: 1 } }) !== control, 'Fog reduces visibility');
+  check(weather({ atmosphere: { ...air, sunScale: 0 } }) !== control, 'Clouds attenuate sunlight');
+  check(weather({ atmosphere: { ...air, snowCover: 1 } }) !== control, 'Deposited snow without flakes');
+  const rain = weather({ rain: 1 });
+  const snow = weather({ snow: 1 });
+  check(rain !== snow && rain !== control && snow !== control, 'Distinct precipitation');
+  check(weather({ rain: 1 }, 1.125) !== rain, 'Rain falls over time');
+  check(weather({ snow: 1 }, 1.75) !== snow, 'Flakes fall over time');
+  check(weather({ snow: 1, atmosphere: { ...air, wind: 0 } }) !== snow, 'Wind moves flakes');
+  const overhead = {
+    ...plain.camera, eye: [0, -24, 87], near: 32, far: 180, focus: 89, blur: 0,
+  };
+  const high = weather({}, 1, overhead);
+  check(weather({ rain: 1 }, 1, overhead) !== high, 'Rain beyond a distant near plane');
+  check(weather({ snow: 1 }, 1, overhead) !== high, 'Snow beyond a distant near plane');
+  const mixed = weather({ rain: 0.6, snow: 0.6 }, 2.25);
+  renderer.load({ ...outside, seed: outside.seed + 1 });
+  check(weather() === control, 'No geometry variation in the control fixture');
+  check(weather({ rain: 0.6, snow: 0.6 }, 2.25) !== mixed, 'World seed controls the field');
+  renderer.load(outside);
+  check(weather({ rain: 0.6, snow: 0.6 }, 2.25) === mixed, 'Replay mixed precipitation');
+  check(weather({ wetness: 1 }) === wet && weather() === control, 'No weather carries over');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;

@@ -1,5 +1,6 @@
 use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, FrameDynamics, Result, Scene};
 use crate::lighting::{self, Light, LIGHTS};
+use crate::weather::{Precipitation, Weather};
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
@@ -10,6 +11,7 @@ pub(crate) struct Engine {
     camera: Buffer,
     group: BindGroup,
     shadow: RenderPipeline,
+    precipitation: Precipitation,
     shadow_group: BindGroup,
     shadow_map: TextureView,
     lens: RenderPipeline,
@@ -36,6 +38,7 @@ struct View {
     direct: [f32; 4],
     ambient: [f32; 4],
     lights: [Light; LIGHTS],
+    weather: Weather,
 }
 
 struct Targets { depth: TextureView, hdr: TextureView, group: BindGroup }
@@ -217,6 +220,7 @@ impl Engine {
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera), moving: dynamic(&device, 256),
             shadow, shadow_group, shadow_map, lens,
+            precipitation: Precipitation::new(&device, &shader, &camera, HDR),
             device, queue, pipeline, camera, group, size, scene: None, actors: Vec::new(),
             moving_lights: Vec::new(),
         })
@@ -278,6 +282,8 @@ impl Engine {
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
             lights,
+            weather: Weather::new(environment, frame.seconds, sky.background,
+                scene.library.weather_seeds(), self.size),
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
         let bytes = bytemuck::cast_slice(&self.actors);
@@ -321,6 +327,9 @@ impl Engine {
                 // Instance 1 identifies moving geometry for the camera cutaway.
                 pass.draw(0..self.actors.len() as u32, 1..2);
             }
+            if !attachments.is_empty() {
+                self.precipitation.draw(&mut pass, &uniforms.weather);
+            }
         }
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -343,6 +352,18 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_uniform_sizes_match_the_uploaded_view() {
+        for source in [include_str!("world.wgsl"), include_str!("lens.wgsl")] {
+            let module = naga::front::wgsl::parse_str(source).unwrap();
+            let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("View") => Some(*span),
+                _ => None,
+            });
+            assert_eq!(span, Some(std::mem::size_of::<View>() as u32));
+        }
+    }
 
     #[test]
     fn cutaway_is_opt_in_and_requires_a_finite_positive_radius() {

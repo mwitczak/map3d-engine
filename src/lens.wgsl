@@ -3,6 +3,12 @@ struct LocalLight {
     radiance: vec4f,
     forward: vec4f,
 }
+struct Weather {
+    surface: vec4f,
+    fog: vec4f,
+    drift: vec4f,
+    field: vec4u,
+}
 struct View {
     vp: mat4x4f,
     lightVP: mat4x4f,
@@ -13,6 +19,7 @@ struct View {
     direct: vec4f,
     ambient: vec4f,
     lights: array<LocalLight, 8>,
+    weather: Weather,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

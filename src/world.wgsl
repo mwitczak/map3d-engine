@@ -3,6 +3,12 @@ struct LocalLight {
     radiance: vec4f,
     forward: vec4f,
 }
+struct Weather {
+    surface: vec4f,
+    fog: vec4f,
+    drift: vec4f,
+    field: vec4u,
+}
 struct View {
     vp: mat4x4f,
     lightVP: mat4x4f,
@@ -13,6 +19,7 @@ struct View {
     direct: vec4f,
     ambient: vec4f,
     lights: array<LocalLight, 8>,
+    weather: Weather,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -102,9 +109,100 @@ fn directional(s: Surface, n: vec3f) -> vec3f {
         if (t > 0.0 && t < 1.0 && length(delta - axis * t) < area.w) { discard; }
     }
     let n = select(-s.n, s.n, front);
-    let direct = directional(s, n);
+    // The effect byte combines the night flag with independent wet and
+    // snow permissions. Upright walls and slab undersides stay dry.
+    let flags = s.effect.w;
+    var material = s;
+    if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
+        let exposure = smoothstep(0.25, 0.85, s.n.z);
+        let wet = select(0.0, exposure * view.weather.surface.x, (flags & 2u) != 0u);
+        let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u);
+        material.color = mix(s.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
+        material.params = mix(vec2f(s.params.x * (1.0 - 0.77 * wet), s.params.y), vec2f(0.9, 0), snow);
+    }
+    let direct = directional(material, n);
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
-    let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, s.effect.w == 1u);
+    let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u);
     let fill = ambient * view.ambient.xyz + localLight(s.p, n);
-    return vec4f(direct + fill * s.color + glow, 1);
+    let color = direct + fill * material.color + glow;
+    let fog = view.weather.fog;
+    if (fog.w == 0.0) { return vec4f(color, 1); }
+    let transmission = exp(-fog.w * distance(view.eye.xyz, s.p));
+    return vec4f(mix(fog.xyz, color, transmission), 1);
+}
+
+struct Drop {
+    @builtin(position) clip: vec4f,
+    @location(0) corner: vec2f,
+    @location(1) @interpolate(flat) color: vec4f,
+}
+
+fn jitter(value: u32) -> f32 {
+    var h = (value ^ (value >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+
+// Particle positions depend only on world cells and time. Fade out at the
+// edge of the visible field before recycling a cell.
+@vertex fn fall(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> Drop {
+    let air = view.weather;
+    let side = air.field.z;
+    let layers = air.field.w;
+    let count = side * side * layers;
+    let snow = index >= count;
+    let i = index % count;
+    let slot = vec3u(i % side, (i / side) % side, i / (side * side));
+    let stepSize = vec3f(3, 3, 5);
+    // Centre the field on the near plane, even when it is farther from the
+    // eye than the field radius. The projection's fourth row gives view depth.
+    let forward = vec3f(view.vp[0].w, view.vp[1].w, view.vp[2].w);
+    let origin = view.eye.xyz + forward * view.lens.x;
+    let cell = vec3i(floor(origin / stepSize)) + vec3i(slot)
+             - vec3i(vec3u(side, side, layers) / 2u);
+    let coords = bitcast<vec3u>(cell);
+    let seed = select(air.field.x, air.field.y, snow) ^ (coords.x * 0x8da6b343u)
+             ^ (coords.y * 0xd8163841u) ^ (coords.z * 0xcb1ab31fu);
+    let amount = select(air.surface.z, air.surface.w, snow);
+    let density = clamp((amount - jitter(seed)) * 12.0, 0.0, 1.0);
+    let hidden = Drop(vec4f(0, 0, 2, 1), vec2f(0), vec4f(0));
+    if (density == 0.0) { return hidden; }
+
+    let rate = select(2.0, 0.25, snow);
+    let fallProgress = fract(air.drift.z * rate + jitter(seed ^ 0x1f123bb5u));
+    let offset = vec2f(jitter(seed ^ 0xe6a04c23u), jitter(seed ^ 0x98b361c1u));
+    let wind = air.drift.w * select(1.1, 2.4, snow);
+    var center = (vec3f(cell) + vec3f(offset, 1.0 - fallProgress)) * stepSize;
+    center.x += wind * (fallProgress - 0.5);
+    if (snow) { center.y += 0.32 * sin((fallProgress + offset.x) * 6.2831853); }
+
+    let d = distance(origin, center);
+    let clip = view.vp * vec4f(center, 1);
+    if (clip.w <= view.lens.x || d >= 25.0) { return hidden; }
+    let depthFade = smoothstep(0.0, 2.0, clip.w - view.lens.x) * (1.0 - smoothstep(18.0, 25.0, d));
+    let fade = density * depthFade * smoothstep(0.0, 0.1, min(fallProgress, 1.0 - fallProgress));
+
+    // Project the fall velocity onto the image plane. A downward view
+    // foreshortens streaks. Flakes keep a round footprint.
+    let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - vec2f(1);
+    let pixel = air.drift.xy * clip.w;
+    let width = clamp(view.eye.w * select(0.006, 0.026, snow) / clip.w, 0.7, 5.0);
+    var along = vec2f(0, 1);
+    var halfLength = width;
+    if (!snow) {
+        let velocity = view.vp * vec4f(vec3f(wind, 0, -stepSize.z) * rate, 0);
+        let speed = (velocity.xy - clip.xy * (velocity.w / clip.w)) / pixel;
+        let magnitude = length(speed);
+        if (magnitude > 0.001) { along = speed / magnitude; }
+        halfLength += min(18.0, 0.009 * magnitude);
+    }
+    let delta = corner.x * width * vec2f(along.y, -along.x) + corner.y * halfLength * along;
+    let light = vec3f(0.72, 0.84, 0.98) * (vec3f(0.15) + view.ambient.xyz);
+    return Drop(clip + vec4f(delta * pixel, 0, 0), corner,
+        vec4f(light, fade * select(0.42, 0.91, snow)));
+}
+
+@fragment fn dropColor(drop: Drop) -> @location(0) vec4f {
+    let mask = 1.0 - smoothstep(0.25, 1.0, dot(drop.corner, drop.corner));
+    return vec4f(drop.color.xyz, drop.color.w * mask);
 }

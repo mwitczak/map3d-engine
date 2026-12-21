@@ -138,6 +138,11 @@ pub enum Trigger { Night, Headlights, Taillights, Brake, Reverse, Left, Right }
 
 named_record!(Emitter { trigger: Trigger, radiance: Point, reach: f32 });
 
+named_record!(WeatherStyle {
+    wet: Vec<String>,
+    snow: Vec<String>,
+});
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -155,15 +160,23 @@ contract!(PackInput {
     rail: Option<RailStyle>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     lighting: Option<LightingStyle>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    weather: Option<WeatherStyle>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });
+
+named_record!(Atmosphere {
+    fog: f32, wind: f32, sun_scale: f32, snow_cover: f32,
+});
 
 named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     moon: Option<Moon>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    atmosphere: Option<Atmosphere>,
 });
 named_record!(Signals {
     headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
@@ -218,6 +231,9 @@ impl Frame {
                 if !sky(e.sun_azimuth, e.sun_elevation)
                     || e.moon.as_ref().is_some_and(|m| !sky(m.azimuth, m.elevation)
                         || !(0.0..=1.0).contains(&m.strength))
+                    || e.atmosphere.as_ref().is_some_and(|a|
+                        ![a.fog, a.wind, a.sun_scale, a.snow_cover].iter()
+                            .all(|v| (0.0..=1.0).contains(v)))
                     || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
                         .all(|v| (0.0..=1.0).contains(v)) {
                     return Err("invalid frame environment".into());

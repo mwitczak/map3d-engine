@@ -124,11 +124,27 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             }
         }
     }
+    if let Some(weather) = &pack.weather {
+        for list in [&weather.wet, &weather.snow] {
+            let mut seen = BTreeSet::new();
+            for id in list {
+                if id.is_empty() || !pack.materials.contains_key(id) || !seen.insert(id) {
+                    return Err("invalid weather material".into());
+                }
+            }
+        }
+    }
     Ok(pack)
 }
 
+#[derive(Default)]
+pub(crate) struct Effects {
+    pub emitters: BTreeMap<String, Emitter>,
+    pub surfaces: BTreeMap<String, u8>,
+}
+
 /// Check integrity and conflicts even for shadowed definitions. Never depend on input order.
-pub(crate) fn resolve(scene: &mut Scene) -> Result<BTreeMap<String, Emitter>> {
+pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
@@ -138,8 +154,13 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<BTreeMap<String, Emitter>> {
             return Err("invalid or duplicate pack".into());
         }
         let mut emitters = pack.lighting.map(|s| s.emitters).unwrap_or_default();
+        let mut flags = BTreeMap::<String, u8>::new();
+        if let Some(weather) = pack.weather {
+            for id in weather.wet { *flags.entry(id).or_default() |= 2; }
+            for id in weather.snow { *flags.entry(id).or_default() |= 4; }
+        }
         for (id, value) in pack.materials {
-            let effect = emitters.remove(&id);
+            let effect = (emitters.remove(&id), flags.remove(&id));
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
@@ -152,13 +173,18 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<BTreeMap<String, Emitter>> {
             }
         }
     }
-    // A material override replaces its light behaviour as a unit.
-    let mut effects = BTreeMap::new();
-    for ((_, id), (m, emitter)) in materials {
+    // A material override replaces all associated behaviours as a unit.
+    let mut effects = Effects::default();
+    for ((_, id), (m, (emitter, flags))) in materials {
         if let Some(e) = emitter {
-            effects.insert(id.clone(), e);
+            effects.emitters.insert(id.clone(), e);
         } else {
-            effects.remove(&id);
+            effects.emitters.remove(&id);
+        }
+        if let Some(f) = flags {
+            effects.surfaces.insert(id.clone(), f);
+        } else {
+            effects.surfaces.remove(&id);
         }
         scene.materials.insert(id, m);
     }

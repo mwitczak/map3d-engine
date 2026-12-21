@@ -179,6 +179,7 @@ object carries `version: 1`, a required `signals` map and optional
 | `environment.sunElevation` | Radians above the horizon, −π/2 through π/2 |
 | `environment.moon` | Optional object with `azimuth`, `elevation` in the same angle ranges and a phase-adjusted `strength` in [0,1] |
 | `environment.daylight`, `night` | Independent light fractions in [0,1] |
+| `environment.atmosphere` | Optional object with `fog`, `wind`, `sunScale` and `snowCover`, each in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
 | `tilts[actorId]` | Two finite angles in radians for an actor on an incline. Scale the model, rotate about X, then Y, then apply yaw and translation. Omitted actors stay upright. |
@@ -191,7 +192,7 @@ Existing `Frame` literals and `save_png` remain valid. When constructing
 upright scene. Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
 also checks the actual view, model registry and GPU limits. Rust
-`Environment` literals can use `moon: None` to omit the moon.
+`Environment` literals can use `moon: None` and `atmosphere: None` to omit these options.
 
 Set the angles and strengths on every frame from the host clock or a
 recording. Daylight controls sky and ambient light. The sun casts shadows
@@ -199,6 +200,36 @@ above the horizon. At night a visible moon takes over as the directional
 source. Without a moon the night sky still provides ambient light.
 Omitting the environment restores the original fixed studio light.
 The renderer does not advance a clock on its own.
+
+## Weather
+
+Set `rain` and `snow` independently on the environment. Both may be present
+during a transition. A bounded field of drops and flakes follows the camera
+through world space. Particle placement uses the scene seed, world cells
+and frame seconds, with a four-second cycle. Each field has up to 4,800
+particles within 25 metres of the centre of the near clipping plane.
+This keeps precipitation visible with long camera distances. The particles
+use the depth buffer. They do not track collisions, shelter under roofs or
+changes to the terrain.
+
+When provided, `atmosphere` requires all four controls. Wind sets lateral
+drift. `sunScale` attenuates the directional light and desaturates the sky
+as cloud cover increases. A surface at distance `d` metres keeps a fraction
+`exp(-fog² × d / 25)` of its radiance through the mist. Omission gives
+calm, clear air, full directional light and no deposited snow.
+
+For surface changes, opt in by material ID in the pack defining those
+materials. The two lists may overlap. Each accepts distinct nonempty IDs.
+
+```json
+{ "weather": { "wet": ["pavement", "paint"], "snow": ["pavement", "roof"] } }
+```
+
+Wetness darkens upward surfaces and reduces their roughness. Snow cover
+lightens and roughens them. The host sets `wetness` and `snowCover` for
+each frame, so it can continue to show a wet road or snow on the ground
+after precipitation stops. The winning material supplies both responses.
+The effects do not rebuild geometry or change the CPU bake.
 
 ## Renderer lifetime
 
