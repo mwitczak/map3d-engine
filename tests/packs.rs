@@ -182,3 +182,30 @@ fn bridge_profiles_require_complete_dimensions_and_local_materials() {
         assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
     }
 }
+
+#[test]
+fn rail_profiles_resolve_assets_and_require_clearance() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["rail"] = json!({
+        "ballast":"sand", "steel":"wood", "wire":"leaf",
+        "mast":"palm", "tram":"cactus", "train":"cactus", "tramWire":false,
+        "gauge":1, "railWidth":0.1, "railHeight":0.06, "bedMargin":0.5,
+        "wireWidth":0.04, "wireHeight":4, "mastOffset":2, "mastSpacing":30
+    });
+    let r = read_pack(&source(&pack.to_string(), 1)).unwrap().rail.unwrap();
+    assert_eq!(r.gauge, 1.);
+    assert!(!r.tram_wire);
+    for (field, value, reason) in [
+        ("wire", json!("missing"), "unknown rail material"),
+        ("train", json!("missing"), "unknown rail model"),
+        ("mastSpacing", json!(0), "invalid rail dimensions"),
+        ("mastOffset", json!(0.9), "invalid rail dimensions"),
+        ("railWidth", json!(1), "invalid rail dimensions"),
+        ("wireHeight", json!(0), "invalid rail dimensions"),
+    ] {
+        let mut bad = pack.clone();
+        bad["rail"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
+    }
+}

@@ -116,6 +116,17 @@ profile for each connected deck. The adapter supplies the level, ramp
 heights, independent surface meshes and a matching camera target. A crossing
 on another level must not cut a junction into this mesh.
 
+The optional `rail` profile names `ballast`, `steel` and `wire` materials plus
+three models for `mast`, `tram` and `train`. Dimensions are positive metres.
+Use `gauge` when the source has no track gauge, `bedMargin` on each side and
+`railWidth` and `railHeight` for the exposed rail head. `tramWire` is the
+default for untagged tram lines. `wireHeight` is measured above the rail
+head. `wireWidth`, `mastSpacing` and `mastOffset` set the contact line layout.
+For a mast, point local X towards the track and scale X and Z by its offset
+and wire height. Rolling stock uses footprint fractions in X and Y, metres
+in Z and a base at the rail head. Use a separate actor per articulated
+section and keep its ID when reversing direction.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).

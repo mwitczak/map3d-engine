@@ -77,6 +77,23 @@ export interface BridgeStyle {
   thickness: number;
   parapetHeight: number;
 }
+export interface RailStyle {
+  ballast: string;
+  steel: string;
+  wire: string;
+  mast: string;
+  tram: string;
+  train: string;
+  tramWire: boolean;
+  gauge: number;
+  railWidth: number;
+  railHeight: number;
+  bedMargin: number;
+  wireWidth: number;
+  wireHeight: number;
+  mastOffset: number;
+  mastSpacing: number;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -87,6 +104,7 @@ export interface Pack {
   architecture?: ArchitectureStyle;
   vegetation?: VegetationStyle;
   bridges?: BridgeStyle;
+  rail?: RailStyle;
 }
 export interface Source {
   text: string;

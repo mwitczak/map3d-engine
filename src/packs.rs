@@ -81,6 +81,26 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             return Err("invalid bridge dimension".into());
         }
     }
+    if let Some(r) = &pack.rail {
+        for id in [&r.ballast, &r.steel, &r.wire] {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown rail material".into());
+            }
+        }
+        for id in [&r.mast, &r.tram, &r.train] {
+            if id.is_empty() || !pack.models.contains_key(id) {
+                return Err("unknown rail model".into());
+            }
+        }
+        let dimensions = [r.gauge, r.rail_width, r.rail_height, r.bed_margin,
+            r.wire_width, r.wire_height, r.mast_offset, r.mast_spacing];
+        if !dimensions.into_iter().all(|n| n.is_finite() && n > 0.)
+            || r.rail_width >= r.gauge || 2. * r.bed_margin <= r.rail_width
+            || r.wire_height <= r.wire_width || r.mast_offset <= r.gauge / 2. + r.bed_margin
+        {
+            return Err("invalid rail dimensions".into());
+        }
+    }
     Ok(pack)
 }
 

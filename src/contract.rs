@@ -116,6 +116,13 @@ named_record!(BridgeStyle {
     slab: String, parapet: String, thickness: f32, parapet_height: f32,
 });
 
+named_record!(RailStyle {
+    ballast: String, steel: String, wire: String,
+    mast: String, tram: String, train: String, tram_wire: bool,
+    gauge: f32, rail_width: f32, rail_height: f32, bed_margin: f32,
+    wire_width: f32, wire_height: f32, mast_offset: f32, mast_spacing: f32,
+});
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -129,6 +136,8 @@ contract!(PackInput {
     vegetation: Option<VegetationStyle>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     bridges: Option<BridgeStyle>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    rail: Option<RailStyle>,
 });
 
 named_record!(Environment {
