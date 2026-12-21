@@ -1,4 +1,4 @@
-use microlands::{save_png_with_dynamics, FrameInput};
+use map3d_engine::{save_png_with_dynamics, FrameInput};
 use std::{env, fs, error::Error};
 
 fn main() -> Result<(), Box<dyn Error>> {

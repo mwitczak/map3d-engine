@@ -1,4 +1,4 @@
-import { bake, createRenderer, packSource, readPack, validateFrame, type Frame, type Scene } from '@microlands/sdk';
+import { bake, createRenderer, packSource, readPack, validateFrame, type Frame, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas);

@@ -1,6 +1,6 @@
 import init, {
   open, bake as compileScene, decision as choose, read_pack, validate_frame,
-} from './wasm/microlands.js';
+} from './wasm/map3d_engine.js';
 
 let ready;
 const canvases = new WeakSet();

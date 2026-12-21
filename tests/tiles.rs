@@ -1,4 +1,4 @@
-use microlands::{bake, Scene, Tile, TileSet};
+use map3d_engine::{bake, Scene, Tile, TileSet};
 
 fn island() -> Scene {
     serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap()

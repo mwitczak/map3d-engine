@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MicroLands · Lamp island</title>
+<title>Map3D Engine · Lamp island</title>
 <style>
   body { margin: 4vh auto; width: min(94vw, 960px); background: #122625; color: ivory; font: 1rem system-ui; }
   canvas { width: 100%; background: #234; border-radius: 12px; }
@@ -18,11 +18,11 @@
 <button disabled>Save PNG</button>
 <output>Opening WebGPU…</output>
 </footer>
-<script type="importmap">{"imports":{"@microlands/sdk":"./node_modules/@microlands/sdk/index.js"}}</script>
+<script type="importmap">{"imports":{"@map3d/engine":"./node_modules/@map3d/engine/index.js"}}</script>
 <script type="module">
 const status = document.querySelector('output');
 try {
-  const {createRenderer} = await import('@microlands/sdk');
+  const {createRenderer} = await import('@map3d/engine');
   const canvas = document.querySelector('canvas');
   const orbit = document.querySelector('#orbit');
   const radius = document.querySelector('#radius');

@@ -8,12 +8,12 @@
 <button disabled>Toggle oasis</button>
 <button disabled>Reverse tiles</button>
 <output>Loading…</output>
-<script type="importmap">{"imports":{"@microlands/sdk":"./node_modules/@microlands/sdk/index.js"}}</script>
+<script type="importmap">{"imports":{"@map3d/engine":"./node_modules/@map3d/engine/index.js"}}</script>
 <script type="module">
 import {desert} from './region.js';
 const status = document.querySelector('output');
 try {
-  const {createRenderer, packSource} = await import('@microlands/sdk');
+  const {createRenderer, packSource} = await import('@map3d/engine');
   const source = await packSource(await (await fetch('./dunes.json')).text());
   const [toggle, order] = document.querySelectorAll('button');
   const renderer = await createRenderer(document.querySelector('canvas'), {

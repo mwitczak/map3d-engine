@@ -3,12 +3,12 @@
 set -eu
 cd "$(dirname "$0")/../.."
 site=target/first-image
-sdk="$site/node_modules/@microlands/sdk"
+sdk="$site/node_modules/@map3d/engine"
 
 cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir target
 mkdir -p "$sdk"
 PATH="$PWD/target/tools/bin:$PATH" wasm-bindgen --target web --out-dir "$sdk/wasm" \
-  target/wasm32-unknown-unknown/release/microlands.wasm
+  target/wasm32-unknown-unknown/release/map3d_engine.wasm
 cp sdk/index.js sdk/index.d.ts sdk/package.json "$sdk/"
 
 cp fixtures/hello.json fixtures/frame.json examples/web/first.ts "$site/"

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { bake, decision, initialize, packSource, readPack, validateFrame } from '@microlands/sdk';
+import { bake, decision, initialize, packSource, readPack, validateFrame } from '@map3d/engine';
 import { desert } from './region.js';
 
 // Concurrent callers share the failing attempt. A later call can supply valid bytes.
@@ -12,7 +12,7 @@ if (isMainThread) {
   assert.ok(failed.every(r => r.status === 'rejected' && r.reason instanceof WebAssembly.CompileError));
   assert.equal(failed[0].reason, failed[1].reason);
 }
-await initialize(readFileSync('node_modules/@microlands/sdk/wasm/microlands_bg.wasm'));
+await initialize(readFileSync('node_modules/@map3d/engine/wasm/map3d_engine_bg.wasm'));
 
 function work(scene) {
   return new Promise((resolve, reject) => {

@@ -1,8 +1,8 @@
 [package]
-name = "microlands"
+name = "map3d-engine"
 version = "0.1.0"
 edition = "2021"
-description = "Standalone miniature world renderer"
+description = "3D renderer for geographic data and custom scenes using wgpu"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

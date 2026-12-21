@@ -1,4 +1,4 @@
-use microlands::*;
+use map3d_engine::*;
 
 const DUNES: &str = include_str!("../examples/desert/dunes.json");
 

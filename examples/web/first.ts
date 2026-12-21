@@ -1,4 +1,4 @@
-import type { Frame, Scene } from '@microlands/sdk';
+import type { Frame, Scene } from '@map3d/engine';
 
 async function readJson(path: string) {
   const response = await fetch(path);
@@ -9,7 +9,7 @@ async function readJson(path: string) {
 const output = document.querySelector('output')!;
 try {
   if (!('gpu' in navigator)) throw new Error('WebGPU is unavailable in this browser.');
-  const { createRenderer } = await import('@microlands/sdk');
+  const { createRenderer } = await import('@map3d/engine');
   const scene: Scene = await readJson('./hello.json');
   const frame: Frame = await readJson('./frame.json');
   const renderer = await createRenderer(document.querySelector('canvas')!, {
