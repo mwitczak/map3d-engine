@@ -5,6 +5,12 @@ use web_sys::HtmlCanvasElement;
 use wgpu::*;
 
 #[wasm_bindgen]
+pub fn read_pack(json: &str) -> Result<String, JsValue> {
+    let source = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(serde_json::to_string(&crate::read_pack(&source)?).map_err(|e| e.to_string())?)
+}
+
+#[wasm_bindgen]
 pub struct TileUpload {
     pending: crate::tiles::Pending<Buffer>,
 }

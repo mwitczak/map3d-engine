@@ -18,12 +18,31 @@ export interface Part {
 export interface Model {
   parts: Part[];
 }
+/** Material IDs in this pack and street dimensions in metres. */
+export interface StreetStyle {
+  road: string;
+  sidewalk: string;
+  kerb: string;
+  lane: string;
+  crossing: string;
+  sidewalkWidth: number;
+  kerbWidth: number;
+  kerbHeight: number;
+  lineWidth: number;
+  dashLength: number;
+  dashGap: number;
+  crossingWidth: number;
+  stripeWidth: number;
+  stripeGap: number;
+  junctionClearance: number;
+}
 export interface Pack {
   format: 1;
   id: string;
   version: string;
   materials: Record<string, Material>;
   models: Record<string, Model>;
+  streets?: StreetStyle;
 }
 export interface Source {
   text: string;
@@ -133,6 +152,8 @@ export function createRenderer(
   options?: { onDeviceLost?: (error: Error) => void }
 ): Promise<StreamingRenderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
+/** Decode one hash-checked pack before building meshes. */
+export function readPack(source: Source): Promise<Pack>;
 export function bake(scene: Scene): Promise<Float32Array>;
 /** Check frame data without a scene or GPU. Model lookup happens on draw. */
 export function validateFrame(frame: Frame): Promise<void>;

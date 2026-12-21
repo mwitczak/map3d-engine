@@ -58,6 +58,32 @@ and material ranges are validated on the effective registry after overrides.
 Shadowed entries never reach geometry. The browser uses Web Crypto to identify
 source text independently of Rust. Prefix pack names as needed to avoid collisions.
 
+## Street profiles
+
+`await readPack(source)` and Rust `read_pack(&source)?` decode one pack
+without opening a GPU. They verify the source hash, pack header, finite
+numeric data and optional `streets` profile. Keep the original text for
+provenance. Use `PackInput` in Rust to read the extended object. The
+original `Pack` literals remain valid.
+Scene load or bake still checks the combined registry and geometry.
+
+A profile names five materials defined in that pack (`road`, `sidewalk`,
+`kerb`, `lane`, `crossing`). Roles may share a material. A higher-priority
+pack can override a material as usual. The adapter chooses one profile
+explicitly and emits ordinary indexed meshes. A profile alone draws nothing.
+
+| Dimensions in metres | Use |
+|---|---|
+| `sidewalkWidth`, `kerbWidth`, `kerbHeight` | Default attached walk width and edge dimensions |
+| `lineWidth`, `dashLength`, `dashGap` | Lane stripe width and repeating run and gap |
+| `crossingWidth`, `stripeWidth`, `stripeGap` | Pedestrian corridor width and stripe pattern |
+| `junctionClearance` | Extra paint setback from a junction |
+
+Supply all fields as positive finite lengths. Clearance may also be zero.
+Omit the profile for a pack without street rules. Explicit null, unknown
+fields, missing role materials and invalid dimensions fail. The adapter
+must also check suitability for its map scale and tile padding.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).

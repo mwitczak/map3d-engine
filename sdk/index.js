@@ -1,5 +1,5 @@
 import init, {
-  open, bake as compileScene, decision as choose, validate_frame,
+  open, bake as compileScene, decision as choose, read_pack, validate_frame,
 } from './wasm/microlands.js';
 
 let ready;
@@ -124,6 +124,11 @@ export async function packSource(text, priority = 0) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
   return { text, priority, sha256 };
+}
+
+export async function readPack(source) {
+  await initialize();
+  return JSON.parse(read_pack(JSON.stringify(source)));
 }
 
 export async function bake(scene) {

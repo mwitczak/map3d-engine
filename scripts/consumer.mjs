@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { bake, decision, initialize, packSource, validateFrame } from '@microlands/sdk';
+import { bake, decision, initialize, packSource, readPack, validateFrame } from '@microlands/sdk';
 import { desert } from './region.js';
 
 // Concurrent callers share the failing attempt. A later call can supply valid bytes.
@@ -77,8 +77,24 @@ if (!isMainThread) {
   await assert.rejects(validateFrame(dynamic), e => String(e).includes('expected f32'));
   assert.ok((await portable(hello)).length > 0);
   const source = await packSource(readFileSync('dunes.json', 'utf8'));
+  const plain = await readPack(source);
+  assert.equal(plain.streets, undefined);
+  const streets = {
+    road: 'sand', kerb: 'wood', sidewalk: 'sand', lane: 'flower', crossing: 'wood',
+    sidewalkWidth: 1.5, kerbWidth: 0.1, kerbHeight: 0.08,
+    lineWidth: 0.2, dashLength: 2, dashGap: 2, crossingWidth: 3,
+    stripeWidth: 0.4, stripeGap: 0.6, junctionClearance: 0,
+  };
+  const styled = await packSource(JSON.stringify({ ...plain, streets }));
+  assert.deepEqual((await readPack(styled)).streets, streets);
+  const overflow = await packSource(source.text.replace('0.95', '1e39'));
+  await assert.rejects(readPack(overflow), e => String(e).includes('nonfinite pack number'));
+  const invalid = await packSource(JSON.stringify({ ...plain, streets: { ...streets, stripeWidth: 0 } }));
+  await assert.rejects(readPack(invalid), e => String(e).includes('invalid street dimension'));
+  await assert.rejects(readPack({ ...styled, sha256: 'wrong' }), e => String(e).includes('incorrect pack hash'));
   const scene = desert(source);
   const baseline = await portable(scene);
+  assert.deepEqual(await bake(desert(styled)), baseline);
   const reversed = structuredClone(scene);
   reversed.tiles.reverse();
   reversed.tiles[0].id = 'alias';

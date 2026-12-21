@@ -17,7 +17,7 @@ pub use native::{save_png, save_png_with_dynamics};
 
 type Result<T> = std::result::Result<T, String>;
 mod packs;
-pub use packs::content_hash;
+pub use packs::{content_hash, read_pack};
 
 /// Validate and return canonical local CPU vertices for reproducibility checks.
 /// Little-endian targets, 11 f32s per vertex (position, normal, sRGB, roughness, metallic).

@@ -1,9 +1,43 @@
-use crate::{Pack, Result, Scene, FORMAT};
+use crate::{PackInput, Result, Scene, Source, FORMAT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn content_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// Read authoring rules from one hash-checked source. Final registry
+/// conflicts, overrides and model references are checked at scene load.
+pub fn read_pack(source: &Source) -> Result<PackInput> {
+    if content_hash(&source.text) != source.sha256 { return Err("incorrect pack hash".into()); }
+    let pack: PackInput = serde_json::from_str(&source.text).map_err(|e| e.to_string())?;
+    if pack.format != FORMAT || pack.id.is_empty() || pack.version.is_empty() {
+        return Err("invalid or duplicate pack".into());
+    }
+    // A JSON number may overflow f32. Serializing that value back to a
+    // script would silently substitute null, even in a shadowed entry.
+    let materials_ok = pack.materials.values().all(|m| {
+        m.color.into_iter().all(f32::is_finite) && m.roughness.is_finite() && m.metallic.is_finite()
+    });
+    let parts_ok = pack.models.values().flat_map(|m| &m.parts).all(|p| {
+        p.center.into_iter().chain(p.size).all(f32::is_finite)
+            && p.yaw.is_finite() && p.tilt.is_finite() && p.taper.is_finite()
+    });
+    if !materials_ok || !parts_ok { return Err("nonfinite pack number".into()); }
+    if let Some(s) = &pack.streets {
+        for id in [&s.road, &s.sidewalk, &s.kerb, &s.lane, &s.crossing] {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown street material".into());
+            }
+        }
+        let lengths = [s.sidewalk_width, s.kerb_width, s.kerb_height, s.line_width,
+            s.dash_length, s.dash_gap, s.crossing_width, s.stripe_width, s.stripe_gap];
+        if !lengths.into_iter().all(|v| v.is_finite() && v > 0.)
+            || !s.junction_clearance.is_finite() || s.junction_clearance < 0. {
+            return Err("invalid street dimension".into());
+        }
+    }
+    Ok(pack)
 }
 
 /// Check integrity and conflicts even for shadowed definitions. Never depend on input order.
@@ -12,9 +46,8 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<()> {
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
     for source in &scene.packs {
-        if content_hash(&source.text) != source.sha256 { return Err("incorrect pack hash".into()); }
-        let pack: Pack = serde_json::from_str(&source.text).map_err(|e| e.to_string())?;
-        if pack.format != FORMAT || pack.id.is_empty() || pack.version.is_empty() || !ids.insert(pack.id) {
+        let pack = read_pack(source)?;
+        if !ids.insert(pack.id) {
             return Err("invalid or duplicate pack".into());
         }
         for (id, value) in pack.materials {

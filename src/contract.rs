@@ -51,9 +51,9 @@ contract!(Camera {
 contract!(Actor { id: String, model: String, at: Point, yaw: f32, scale: Point, tint: Point });
 contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> });
 
-// Derived struct readers also accept positional arrays. Frame extensions
+// Derived struct readers also accept positional arrays. Wire extensions
 // require named fields so that a reordered wire schema can never rebind data.
-macro_rules! frame_record {
+macro_rules! named_record {
     ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -83,14 +83,33 @@ macro_rules! frame_record {
     };
 }
 
-frame_record!(Environment {
+// Adapters choose a profile from a source explicitly. Material roles and
+// dimensions are data, independent of any map format or traffic rules.
+named_record!(StreetStyle {
+    road: String, sidewalk: String, kerb: String, lane: String, crossing: String,
+    sidewalk_width: f32, kerb_width: f32, kerb_height: f32,
+    line_width: f32, dash_length: f32, dash_gap: f32,
+    crossing_width: f32, stripe_width: f32, stripe_gap: f32,
+    junction_clearance: f32,
+});
+
+// Keep existing Pack literals and the original decoder's field order.
+contract!(PackInput {
+    format: u32, id: String, version: String,
+    #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
+    #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    streets: Option<StreetStyle>,
+});
+
+named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
 });
-frame_record!(Signals {
+named_record!(Signals {
     headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
 });
-frame_record!(FrameDynamics {
+named_record!(FrameDynamics {
     version: u32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     environment: Option<Environment>,
@@ -99,7 +118,7 @@ frame_record!(FrameDynamics {
 
 // Keep Frame and Actor struct literals source-compatible. The wire reader accepts
 // the original four fields and an optional, independently versioned extension.
-frame_record!(FrameInput {
+named_record!(FrameInput {
     tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     dynamics: Option<FrameDynamics>,

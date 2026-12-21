@@ -25,6 +25,51 @@ fn bytes(scene: Scene) -> Vec<u8> {
 }
 
 #[test]
+fn street_profiles_are_optional_checked_data() {
+    use serde_json::{json, Value};
+    let mut scene = island();
+    assert!(read_pack(&scene.packs[0]).unwrap().streets.is_none());
+    let positional = source(r#"[1,"old","1",{},{}]"#, 1);
+    assert!(read_pack(&positional).unwrap().streets.is_none());
+    for bad in [DUNES.replace("0.95", "1e39"), DUNES.replace("2.4", "-1e39")] {
+        assert_eq!(read_pack(&source(&bad, 1)).unwrap_err(), "nonfinite pack number");
+    }
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["streets"] = json!({
+        "road": "sand", "kerb": "wood", "sidewalk": "sand",
+        "lane": "flower", "crossing": "wood",
+        "sidewalkWidth": 1.5, "kerbWidth": 0.1, "kerbHeight": 0.08,
+        "lineWidth": 0.2, "dashLength": 2, "dashGap": 2,
+        "crossingWidth": 3, "stripeWidth": 0.4, "stripeGap": 0.6,
+        "junctionClearance": 0
+    });
+    scene.packs[0] = source(&pack.to_string(), 1);
+    let style = read_pack(&scene.packs[0]).unwrap().streets.unwrap();
+    assert_eq!(style.kerb, "wood");
+    assert_eq!(style.sidewalk_width, 1.5);
+    assert_eq!(bytes(scene.clone()), bytes(island()));
+
+    for (field, value, reason) in [
+        ("kerb", json!("absent"), "unknown street material"),
+        ("dashGap", json!(0), "invalid street dimension"),
+        ("junctionClearance", json!(-1), "invalid street dimension"),
+        ("extra", json!(1), "unknown field"),
+    ] {
+        let mut bad = pack.clone();
+        bad["streets"][field] = value;
+        scene.packs[0] = source(&bad.to_string(), 1);
+        assert!(read_pack(&scene.packs[0]).unwrap_err().contains(reason));
+        assert!(bake(scene.clone()).unwrap_err().contains(reason));
+    }
+    for bad in [Value::Null, json!([])] {
+        pack["streets"] = bad;
+        assert!(read_pack(&source(&pack.to_string(), 1)).unwrap_err().contains("StreetStyle object"));
+    }
+    let corrupt = Source { text: DUNES.into(), priority: 1, sha256: "wrong".into() };
+    assert_eq!(read_pack(&corrupt).unwrap_err(), "incorrect pack hash");
+}
+
+#[test]
 fn same_geometry_after_rename_reorder_and_reload() {
     let mut scene = island();
     let expected = bytes(scene.clone());

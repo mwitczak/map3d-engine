@@ -1,4 +1,4 @@
-import { bake, createRenderer, packSource, validateFrame, type Frame, type Scene } from '@microlands/sdk';
+import { bake, createRenderer, packSource, readPack, validateFrame, type Frame, type Scene } from '@microlands/sdk';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas);
@@ -14,6 +14,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     actors: [], seconds: 0, tick: 0,
     camera: { eye: [3,-4,6], target: [0,0,1], up: [0,0,1], fovY: 1, near: 0.1, far: 100, focus: 6, blur: 1 },
   };
+  const { streets } = await readPack(scene.packs[0]);
+  if (streets) scene.tiles[0].meshes.push({
+    id: 'path', material: streets.sidewalk,
+    vertices: [[0,0,0],[1,0,0],[0,streets.sidewalkWidth,0]], indices: [0,1,2],
+  });
   await bake(scene);
   await validateFrame(frame);
   await validateFrame({ ...frame, dynamics: { version: 1, signals: {} } });
