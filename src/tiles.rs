@@ -1,3 +1,4 @@
+use crate::lighting::Light;
 use crate::{geometry::{Library, Vertex, MAX_VERTICES}, Result, Scene, Tile};
 use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
@@ -6,6 +7,7 @@ pub(crate) enum Edit { Add, Replace }
 
 struct Resident<B> {
     buffer: B,
+    lights: Vec<Light>,
     count: usize,
     keys: Vec<String>,
 }
@@ -13,6 +15,7 @@ struct Resident<B> {
 struct Candidate<B> {
     id: String,
     buffer: B,
+    lights: Vec<Light>,
     count: usize,
     features: Vec<(String, Range<u32>)>,
 }
@@ -119,7 +122,9 @@ impl<B> TileStore<B> {
             }
         }
         let buffer = upload(geometry.vertices)?;
-        pending.tiles.push(Candidate { id: tile.id, buffer, count, features: geometry.features });
+        pending.tiles.push(Candidate {
+            id: tile.id, buffer, count, features: geometry.features, lights: geometry.lights,
+        });
         pending.count += count;
         Ok(())
     }
@@ -136,7 +141,7 @@ impl<B> TileStore<B> {
     }
 
     fn insert(&mut self, tile: Candidate<B>) {
-        let Candidate { id, buffer, count, features } = tile;
+        let Candidate { id, buffer, count, features, lights } = tile;
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
             let drawable = !range.is_empty();
@@ -144,7 +149,7 @@ impl<B> TileStore<B> {
             if drawable { self.repair(&key); }
             keys.push(key);
         }
-        self.tiles.insert(id, Resident { buffer, count, keys });
+        self.tiles.insert(id, Resident { buffer, count, keys, lights });
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -182,6 +187,10 @@ impl<B> TileStore<B> {
             if id != key { break; } // Only the first drawable successor can change.
             previous = Some(span);
         }
+    }
+
+    pub fn lights(&self) -> impl Iterator<Item = &Light> {
+        self.tiles.values().flat_map(|t| &t.lights)
     }
 
     pub fn ranges(&self) -> impl Iterator<Item = (&B, Range<u32>)> {
@@ -230,7 +239,7 @@ impl TileSet {
         let mut result = Vec::with_capacity(self.0.count * 11);
         for (vertices, range) in self.0.ranges() {
             let slice = &vertices[range.start as usize..range.end as usize];
-            result.extend_from_slice(bytemuck::cast_slice(slice));
+            result.extend(slice.iter().flat_map(Vertex::canonical));
         }
         result
     }
@@ -239,6 +248,39 @@ impl TileSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lights_follow_material_priority_and_transactional_tile_ownership() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let source = |text: String, priority| crate::Source {
+            sha256: crate::content_hash(&text), text, priority,
+        };
+        let mut pack = serde_json::json!({
+            "format": 1, "id": "fixture", "version": "1", "models": {},
+            "materials": { "clay": scene.materials.remove("clay").unwrap() },
+            "lighting": { "fixtures": {}, "emitters": {
+                "clay": { "trigger": "night", "radiance": [4,2,1], "reach": 6 }
+            }}
+        });
+        scene.packs.push(source(pack.to_string(), 1));
+        let mut store = TileStore::load(scene.clone(), |_| Ok(())).unwrap();
+        assert_eq!(store.lights().count(), 2);
+        let mut tile = scene.tiles[0].clone();
+        tile.instances.pop();
+        let edit = store.prepare(tile, Edit::Replace, |_| Ok(())).unwrap();
+        assert_eq!(store.lights().count(), 2);
+        store.commit(edit).unwrap();
+        assert_eq!(store.lights().count(), 1);
+        assert_eq!(store.lights().next().unwrap().position, [0., 0., 1.5, 6.]);
+        store.remove("base").unwrap();
+        assert_eq!(store.lights().count(), 0);
+
+        pack["id"] = serde_json::json!("unlit");
+        pack.as_object_mut().unwrap().remove("lighting");
+        scene.packs.insert(0, source(pack.to_string(), 2));
+        let unlit = TileStore::load(scene, |_| Ok(())).unwrap();
+        assert_eq!(unlit.lights().count(), 0);
+    }
 
     fn empty() -> TileStore<i32> {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();

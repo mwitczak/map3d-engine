@@ -127,6 +127,44 @@ and wire height. Rolling stock uses footprint fractions in X and Y, metres
 in Z and a base at the rail head. Use a separate actor per articulated
 section and keep its ID when reversing direction.
 
+## Light sources
+
+An optional pack `lighting` profile contains a `fixtures` dictionary of model
+aliases for the adapter and an `emitters` dictionary keyed by material ID.
+References must resolve in that source. A higher-priority material replaces
+the associated emission, including when the winning source omits it.
+
+```json
+{
+  "lighting": {
+    "fixtures": { "beacon": "tower" },
+    "emitters": {
+      "glass": { "trigger": "night", "radiance": [3, 1.6, 0.6], "reach": 12 }
+    }
+  }
+}
+```
+
+Define the referenced models and materials in the rest of the pack. Radiance
+is linear RGB in [0,8], quantized to eight bits per channel independently of
+the actor tint. `night` lights fade with the night fraction. Actor-only
+`headlights` and `taillights` follow the corresponding signals at night.
+Braking makes active tail lamps bright during the day too. `brake` and
+`reverse` use the braking and reversing signals directly. `left` and `right`
+flash during the first half of each second when that side or hazards are on.
+An absent signal keeps those parts dark. An adapter can choose a second
+window material with the optional `architecture.occupied` object, using its
+`glazing` material and its `fraction` in [0,1] with a stable pane identity.
+
+Use `reach: 0` for emissive surfaces. A positive reach in metres on
+`night` or `headlights` adds a local light at each model part centre.
+Mesh surfaces have no part centre and only glow. Headlight beams point along
+the actor's local +Y. The eight closest active sources to the camera target
+light nearby surfaces without occlusion or additional shadows. Distant
+emitters still glow. Static sources are committed and removed with their
+tiles. The GPU vertex stride is 48 bytes. The public bake layout stays
+at 11 floats per vertex.
+
 ## Dynamic frames
 
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).
@@ -139,6 +177,7 @@ object carries `version: 1`, a required `signals` map and optional
 |---|---|
 | `environment.sunAzimuth` | Radians clockwise from north, 0 through 2π |
 | `environment.sunElevation` | Radians above the horizon, −π/2 through π/2 |
+| `environment.moon` | Optional object with `azimuth`, `elevation` in the same angle ranges and a phase-adjusted `strength` in [0,1] |
 | `environment.daylight`, `night` | Independent light fractions in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
@@ -151,9 +190,15 @@ Existing `Frame` literals and `save_png` remain valid. When constructing
 `FrameDynamics` directly in Rust, add `tilts: Default::default()` for an
 upright scene. Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
-also checks the actual view, model registry and GPU limits. Environment
-and signals remain metadata. The shaders keep their fixed
-sun, surfaces and lamp appearance. There is no simulation clock in the SDK.
+also checks the actual view, model registry and GPU limits. Rust
+`Environment` literals can use `moon: None` to omit the moon.
+
+Set the angles and strengths on every frame from the host clock or a
+recording. Daylight controls sky and ambient light. The sun casts shadows
+above the horizon. At night a visible moon takes over as the directional
+source. Without a moon the night sky still provides ambient light.
+Omitting the environment restores the original fixed studio light.
+The renderer does not advance a clock on its own.
 
 ## Renderer lifetime
 

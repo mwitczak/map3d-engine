@@ -24,7 +24,13 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   await validateFrame({
     ...frame,
     actors: [{ id: 'guest', model: 'palm', at: [0,0,0], yaw: 0, scale: [1,1,1], tint: [1,1,1] }],
-    dynamics: { version: 1, signals: {}, tilts: { guest: [0.2, -0.1] } },
+    dynamics: {
+      version: 1, signals: {}, tilts: { guest: [0.2, -0.1] },
+      environment: {
+        sunAzimuth: 1, sunElevation: -0.2, night: 1, daylight: 0,
+        rain: 0, snow: 0, wetness: 0, moon: { azimuth: 2, elevation: 0.5, strength: 0.7 },
+      },
+    },
   });
   renderer.load(scene);
   const tile = { id: 'guest-2', meshes: [], instances: [] };

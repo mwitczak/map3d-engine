@@ -1,4 +1,5 @@
 use crate::*;
+use crate::lighting::{emission, Light};
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
@@ -12,6 +13,18 @@ pub(crate) struct Vertex {
     normal: Point,
     color: Point,
     surface: [f32; 2],
+    effect: [u8; 4],
+}
+
+impl Vertex {
+    // GPU-only material flags do not alter the canonical public layout.
+    pub fn canonical(&self) -> [f32; 11] {
+        let [x, y, z] = self.position;
+        let [nx, ny, nz] = self.normal;
+        let [r, g, b] = self.color;
+        let [roughness, metallic] = self.surface;
+        [x, y, z, nx, ny, nz, r, g, b, roughness, metallic]
+    }
 }
 
 fn positive(v: Point) -> bool {
@@ -60,7 +73,7 @@ impl<'a> InstanceState<'a> {
 
 pub(crate) const MAX_VERTICES: usize = 6_000_000;
 
-fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3) -> Result<()> {
+fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
     if !n.is_finite() || out.len() >= MAX_VERTICES {
@@ -70,7 +83,7 @@ fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3
     let color = Vec3::from(mat.color) * tint;
     out.extend(points.map(|p| Vertex {
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
-        surface: [mat.roughness, mat.metallic],
+        surface: [mat.roughness, mat.metallic], effect,
     }));
     Ok(())
 }
@@ -85,10 +98,12 @@ pub(crate) struct Library {
     seed: u32,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
+    emitters: BTreeMap<String, Emitter>,
 }
 
 pub(crate) struct TileGeometry {
     pub vertices: Vec<Vertex>,
+    pub lights: Vec<Light>,
     pub features: Vec<(String, Range<u32>)>,
 }
 
@@ -97,7 +112,7 @@ impl Library {
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
         }
-        crate::packs::resolve(&mut scene)?;
+        let emitters = crate::packs::resolve(&mut scene)?;
         for (id, m) in &scene.materials {
             if id.is_empty() || !m.color.into_iter().all(unit) || !unit(m.roughness) || !unit(m.metallic) {
                 return Err(format!("invalid material {id}"));
@@ -117,7 +132,7 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, materials: scene.materials, models };
+        let lib = Self { seed: scene.seed, materials: scene.materials, models, emitters };
         Ok((lib, scene.tiles))
     }
 
@@ -135,6 +150,7 @@ impl Library {
             }
         }
         let mut out = Vec::new();
+        let mut lights = Vec::new();
         let mut ranges = Vec::with_capacity(features.len());
         for (id, feature) in features {
             let start = out.len() as u32;
@@ -145,31 +161,37 @@ impl Library {
                         m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
                         return Err("invalid triangle indices".into());
                     }
+                    let effect = emission(self.emitters.get(&m.material), None, 0.);
                     let before = out.len();
                     for face in m.indices.chunks_exact(3) {
                         let point = |i: usize| Vec3::from(m.vertices[face[i] as usize]);
-                        triangle(&mut out, [point(0), point(1), point(2)], mat, Vec3::ONE)?;
+                        triangle(&mut out, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
                     }
                     if out.len() == before { return Err("degenerate mesh".into()); }
                 }
-                Feature::Item(i) => self.append(&mut out, InstanceState::feature(i, self.seed)?)?,
+                Feature::Item(i) => self.append(
+                    &mut out, InstanceState::feature(i, self.seed)?, None, 0., Some(&mut lights)
+                )?,
             }
             ranges.push((id.clone(), start..out.len() as u32));
         }
-        Ok(TileGeometry { vertices: out, features: ranges })
+        Ok(TileGeometry { vertices: out, features: ranges, lights })
     }
 
-    pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>) -> Result<()> {
+    pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>,
+                  mut lights: Option<&mut Vec<Light>>) -> Result<()> {
         out.clear();
         for a in frame.ordered_actors(dynamics)?.into_values() {
             let mut state = InstanceState::from(a);
             state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
-            self.append(out, state)?;
+            let signals = dynamics.and_then(|data| data.signals.get(&a.id));
+            self.append(out, state, signals, frame.seconds, lights.as_deref_mut())?;
         }
         Ok(())
     }
 
-    fn append(&self, out: &mut Vec<Vertex>, state: InstanceState<'_>) -> Result<()> {
+    fn append(&self, out: &mut Vec<Vertex>, state: InstanceState<'_>, signals: Option<&Signals>,
+              seconds: f32, mut lights: Option<&mut Vec<Light>>) -> Result<()> {
         state.validate()?;
         let InstanceState { model, at, yaw, tilt, scale, tint } = state;
         let mut world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw);
@@ -181,14 +203,23 @@ impl Library {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
             let material = &self.materials[&p.material];
+            let emitter = self.emitters.get(&p.material);
+            let effect = emission(emitter, signals, seconds);
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
                 // Preserve generator 1 multiplication order and world-space normals.
                 let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
                     * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
+                let before = out.len();
                 for &face in triangles {
                     let points = face.map(|v| transform.transform_point3(v));
-                    triangle(out, points, material, tint.into())?;
+                    triangle(out, points, material, tint.into(), effect)?;
+                }
+                if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
+                    if e.reach > 0. && e.radiance != [0.; 3] && effect[3] != 0 && out.len() > before {
+                        sources.push(Light::new(e, transform.transform_point3(Vec3::ZERO),
+                            world.transform_vector3(Vec3::Y)));
+                    }
                 }
             }
         }
@@ -248,7 +279,7 @@ mod tests {
         let (library, tiles) = Library::build(scene).unwrap();
         let parts = &library.models["tower"];
         assert!(parts.iter().all(|p| p.triangles.get().is_none()));
-        let TileGeometry { vertices: still, features } = library.tile(&tiles[0]).unwrap();
+        let TileGeometry { vertices: still, features, .. } = library.tile(&tiles[0]).unwrap();
         let shared = parts[0].triangles.get().unwrap().as_ptr();
         assert_eq!(parts[0].triangles.get().unwrap().len(), 32);
         assert_eq!(parts[1].triangles.get().unwrap().len(), 64);
@@ -258,12 +289,12 @@ mod tests {
             scale: i.scale, tint: [1.; 3],
         }).collect();
         let mut moving = Vec::new();
-        library.actors(&frame, None, &mut moving).unwrap();
+        library.actors(&frame, None, &mut moving, None).unwrap();
         assert_eq!(bytes(&still), bytes(&moving));
 
         frame.actors[0].at[0] += 2.;
         frame.actors[0].tint = [0.5, 0.8, 1.];
-        library.actors(&frame, None, &mut moving).unwrap();
+        library.actors(&frame, None, &mut moving, None).unwrap();
         assert_eq!(features.len(), 2);
         assert_eq!(moving.len(), still.len());
         for (id, range) in features {
@@ -296,7 +327,7 @@ mod tests {
         };
         frame.actors.push(actor.clone());
         let mut vertices = Vec::new();
-        library.actors(&frame, None, &mut vertices).unwrap();
+        library.actors(&frame, None, &mut vertices, None).unwrap();
         // Four sides, each with two wall triangles and two cap triangles.
         assert_eq!(vertices.len(), 2 * 48);
         let world = Mat4::from_translation(actor.at.into()) * Mat4::from_rotation_z(actor.yaw)
@@ -328,7 +359,7 @@ mod tests {
         let mut flat = Vec::new();
         frame.actors[0].at = [0.; 3];
         frame.actors[0].yaw = 0.;
-        library.actors(&frame, None, &mut flat).unwrap();
+        library.actors(&frame, None, &mut flat, None).unwrap();
         let [x, y, yaw] = [0.2, -0.3, 0.8];
         let at = Vec3::new(4., -1., 3.);
         frame.actors[0].at = at.into();
@@ -338,7 +369,7 @@ mod tests {
         other.id = "stationary".into();
         frame.actors.insert(0, other);
         let mut tilted = Vec::new();
-        library.actors(&frame, Some(&data), &mut tilted).unwrap();
+        library.actors(&frame, Some(&data), &mut tilted, None).unwrap();
         assert_eq!(tilted.len(), 2 * flat.len());
         for (i, v) in flat.iter().enumerate() {
             let p = Vec3::from(v.position);
@@ -363,14 +394,14 @@ mod tests {
         frame.actors = vec![b.clone(), a.clone()];
         let mut first = Vec::new();
         let mut second = Vec::new();
-        library.actors(&frame, None, &mut first).unwrap();
+        library.actors(&frame, None, &mut first, None).unwrap();
         frame.actors.reverse();
-        library.actors(&frame, None, &mut second).unwrap();
+        library.actors(&frame, None, &mut second, None).unwrap();
         let mut expected = Vec::new();
         for actor in [a.clone(), b] {
             let mut single = Vec::new();
             frame.actors = vec![actor];
-            library.actors(&frame, None, &mut single).unwrap();
+            library.actors(&frame, None, &mut single, None).unwrap();
             assert!(!single.is_empty());
             expected.extend(single);
         }
@@ -378,9 +409,32 @@ mod tests {
             assert_eq!(bytes(&actual), bytes(&expected));
         }
         frame.actors = vec![a.clone(), a];
-        assert_eq!(library.actors(&frame, None, &mut expected).unwrap_err(), "invalid actor ID");
+        assert_eq!(library.actors(&frame, None, &mut expected, None).unwrap_err(), "invalid actor ID");
         frame.actors[0].id.clear();
-        assert_eq!(library.actors(&frame, None, &mut expected).unwrap_err(), "invalid actor ID");
+        assert_eq!(library.actors(&frame, None, &mut expected, None).unwrap_err(), "invalid actor ID");
+    }
+
+    #[test]
+    fn black_fixtures_do_not_displace_active_lamps() {
+        let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let (mut library, mut tiles) = Library::build(scene).unwrap();
+        let tile = &mut tiles[0];
+        let mut dark = library.models["tower"][0].spec.clone();
+        dark.repeat = 8;
+        let mut bright = dark.clone();
+        bright.repeat = 1;
+        bright.center = [4., 0., 1.5];
+        bright.material = "felt".into();
+        tile.instances.truncate(1);
+        library.models.insert("tower".into(), [dark, bright].into_iter().map(|spec| {
+            ModelPart { spec, triangles: OnceLock::new() }
+        }).collect());
+        for (id, radiance) in [("clay", [0.; 3]), ("felt", [1.; 3])] {
+            library.emitters.insert(id.into(), Emitter { radiance, reach: 10., trigger: Trigger::Night });
+        }
+        let result = library.tile(tile).unwrap();
+        assert_eq!(result.lights.len(), 1);
+        assert_eq!(result.lights[0].position, [4., 0., 1.5, 10.]);
     }
 
     #[test]

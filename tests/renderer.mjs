@@ -1,5 +1,5 @@
 // Run from the isolated example server. Use a separate canvas and device.
-import { createRenderer } from '@map3d/engine';
+import { createRenderer, packSource } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -55,9 +55,21 @@ try {
   check(renderer.draw(plain), 'Plain frame with actor');
   const withActor = canvas.toDataURL();
   check(withActor !== original, 'The mobile tower should be visible');
-  check(renderer.draw(dynamic) && canvas.toDataURL() === withActor, 'Metadata must not change lighting');
+  check(renderer.draw(dynamic), 'Dynamic presentation');
+  const lit = canvas.toDataURL();
+  check(lit !== withActor, 'The directional light should follow the supplied sun');
+  const night = { ...dynamic, dynamics: { ...dynamics, environment: {
+    ...dynamics.environment, night: 1, daylight: 0, sunElevation: -0.5,
+    moon: { azimuth: 1, elevation: Math.PI / 2, strength: 1 },
+  } } };
+  check(renderer.draw(night), 'Overhead moon');
+  const moonlit = canvas.toDataURL();
+  check(moonlit !== lit, 'Night sky and illumination should differ from daylight');
+  night.dynamics.environment.moon.strength = 0;
+  check(renderer.draw(night) && canvas.toDataURL() !== moonlit, 'Moon strength changes irradiance');
+  check(renderer.draw(dynamic) && canvas.toDataURL() === lit, 'Sun lighting replays exactly');
   const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
-  check(renderer.draw(sloped) && canvas.toDataURL() !== withActor, 'Actor should follow the incline');
+  check(renderer.draw(sloped) && canvas.toDataURL() !== lit, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
   await rejects(() => renderer.draw({ ...plain, dynamics: { ...dynamics, version: 2 } }),
     /unsupported dynamics version/);
@@ -169,6 +181,33 @@ try {
   check(!renderer.removeTile(extra.id) && picture() === partial, 'Full load cancels pending adds');
   await renderer.addTile(extra);
   check(picture() === original, 'Remove and re-add');
+
+  // Change only emission, then only its reach on the same actor.
+  const fixture = structuredClone(scene);
+  const materials = { clay: fixture.materials.clay };
+  delete fixture.materials.clay;
+  async function loadLamp(reach) {
+    fixture.packs = [await packSource(JSON.stringify({
+      id: 'lamp', version: '1', format: 1, materials, models: {},
+      lighting: { fixtures: {}, emitters: {
+        clay: { trigger: 'headlights', radiance: [3, 2, 1], reach },
+      } },
+    }))];
+    renderer.load(fixture);
+  }
+  await loadLamp(0);
+  const signal = night.dynamics.signals['mobile/7'];
+  signal.headlights = false;
+  check(renderer.draw(night), 'Dark lamp');
+  const dark = canvas.toDataURL();
+  signal.headlights = true;
+  check(renderer.draw(night), 'Self-lit lamp');
+  const glow = canvas.toDataURL();
+  check(dark !== glow, 'Signals switch part emission');
+  await loadLamp(12);
+  check(renderer.draw(night) && canvas.toDataURL() !== glow, 'Beams light surrounding surfaces');
+  signal.headlights = false;
+  check(renderer.draw(night) && canvas.toDataURL() === dark, 'No stale beam');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;

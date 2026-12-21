@@ -2,6 +2,7 @@
 mod contract;
 pub use contract::*;
 mod geometry;
+mod lighting;
 mod tiles;
 pub use tiles::TileSet;
 mod gpu;

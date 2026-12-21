@@ -1,4 +1,4 @@
-use crate::{PackInput, Result, Scene, Source, FORMAT};
+use crate::{Emitter, Trigger, PackInput, Result, Scene, Source, FORMAT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +43,12 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         for id in materials {
             if id.is_empty() || !pack.materials.contains_key(id) {
                 return Err("unknown architecture material".into());
+            }
+        }
+        if let Some(occupied) = &a.occupied {
+            if occupied.glazing.is_empty() || !pack.materials.contains_key(&occupied.glazing)
+                || !(0.0..=1.0).contains(&occupied.fraction) {
+                return Err("invalid occupied glazing".into());
             }
         }
         let dimensions = [a.balcony_depth, a.bay_width, a.storey_height,
@@ -101,11 +107,28 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             return Err("invalid rail dimensions".into());
         }
     }
+    if let Some(lighting) = &pack.lighting {
+        for (alias, model) in &lighting.fixtures {
+            if alias.is_empty() || model.is_empty() || !pack.models.contains_key(model) {
+                return Err("invalid lighting fixture".into());
+            }
+        }
+        for (id, emitter) in &lighting.emitters {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err("unknown emissive material".into());
+            }
+            if !emitter.radiance.iter().all(|v| (0.0..=8.0).contains(v))
+                || !emitter.reach.is_finite() || emitter.reach < 0.
+                || (emitter.reach > 0. && !matches!(emitter.trigger, Trigger::Night | Trigger::Headlights)) {
+                return Err("invalid emission".into());
+            }
+        }
+    }
     Ok(pack)
 }
 
 /// Check integrity and conflicts even for shadowed definitions. Never depend on input order.
-pub(crate) fn resolve(scene: &mut Scene) -> Result<()> {
+pub(crate) fn resolve(scene: &mut Scene) -> Result<BTreeMap<String, Emitter>> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
@@ -114,9 +137,11 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<()> {
         if !ids.insert(pack.id) {
             return Err("invalid or duplicate pack".into());
         }
+        let mut emitters = pack.lighting.map(|s| s.emitters).unwrap_or_default();
         for (id, value) in pack.materials {
+            let effect = emitters.remove(&id);
             if id.is_empty() || scene.materials.contains_key(&id) ||
-                materials.insert((source.priority, id), value).is_some() {
+                materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
             }
         }
@@ -127,7 +152,16 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<()> {
             }
         }
     }
-    for ((_, id), m) in materials { scene.materials.insert(id, m); }
+    // A material override replaces its light behaviour as a unit.
+    let mut effects = BTreeMap::new();
+    for ((_, id), (m, emitter)) in materials {
+        if let Some(e) = emitter {
+            effects.insert(id.clone(), e);
+        } else {
+            effects.remove(&id);
+        }
+        scene.materials.insert(id, m);
+    }
     for ((_, id), m) in models { scene.models.insert(id, m); }
-    Ok(())
+    Ok(effects)
 }

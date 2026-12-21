@@ -92,3 +92,20 @@ fn native_nonfinite_values_are_rejected_without_serialization() {
     frame.actors[0].at[2] = f32::INFINITY;
     assert_eq!(validate_frame(&frame, None).unwrap_err(), "invalid transform or tint");
 }
+
+#[test]
+fn lunar_input_is_optional_and_validated_as_a_unit() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["environment"]["moon"] = json!({
+        "azimuth": 0.2, "elevation": -1, "strength": 0
+    });
+    checked(&frame.to_string()).unwrap();
+    for invalid in [Value::Null, json!([0, 0, 0.5]), json!({"strength": 1}),
+        json!({"azimuth": 6.4, "elevation": 0, "strength": 1}),
+        json!({"azimuth": 1, "elevation": -1.6, "strength": 1}),
+        json!({"azimuth": 1, "elevation": 1, "strength": 1.1})] {
+        frame["dynamics"]["environment"]["moon"] = invalid;
+        assert!(checked(&frame.to_string()).is_err());
+    }
+}

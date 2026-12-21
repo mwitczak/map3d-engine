@@ -101,7 +101,11 @@ named_record!(ArchitectureStyle {
     balcony_kinds: Vec<String>, balcony_every: u32, balcony_depth: f32,
     bay_width: f32, storey_height: f32, window_width: f32, window_height: f32,
     sill_height: f32, roof_slope: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    occupied: Option<OccupiedWindows>,
 });
+
+named_record!(OccupiedWindows { glazing: String, fraction: f32 });
 
 named_record!(VegetationStyle {
     terrain: String, park: String, garden: String,
@@ -123,6 +127,17 @@ named_record!(RailStyle {
     wire_width: f32, wire_height: f32, mast_offset: f32, mast_spacing: f32,
 });
 
+named_record!(LightingStyle {
+    #[serde(deserialize_with = "unique")] fixtures: BTreeMap<String, String>,
+    #[serde(deserialize_with = "unique")] emitters: BTreeMap<String, Emitter>,
+});
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Trigger { Night, Headlights, Taillights, Brake, Reverse, Left, Right }
+
+named_record!(Emitter { trigger: Trigger, radiance: Point, reach: f32 });
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -138,11 +153,17 @@ contract!(PackInput {
     bridges: Option<BridgeStyle>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     rail: Option<RailStyle>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    lighting: Option<LightingStyle>,
 });
+
+named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });
 
 named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    moon: Option<Moon>,
 });
 named_record!(Signals {
     headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
@@ -192,8 +213,11 @@ impl Frame {
             if data.version != 1 { return Err("unsupported dynamics version".into()); }
             if let Some(e) = &data.environment {
                 use std::f32::consts::{FRAC_PI_2, TAU};
-                if !(0.0..=TAU).contains(&e.sun_azimuth)
-                    || !(-FRAC_PI_2..=FRAC_PI_2).contains(&e.sun_elevation)
+                let sky = |azimuth: f32, elevation: f32| (0.0..=TAU).contains(&azimuth)
+                    && (-FRAC_PI_2..=FRAC_PI_2).contains(&elevation);
+                if !sky(e.sun_azimuth, e.sun_elevation)
+                    || e.moon.as_ref().is_some_and(|m| !sky(m.azimuth, m.elevation)
+                        || !(0.0..=1.0).contains(&m.strength))
                     || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
                         .all(|v| (0.0..=1.0).contains(v)) {
                     return Err("invalid frame environment".into());

@@ -1,3 +1,8 @@
+struct LocalLight {
+    position: vec4f,
+    radiance: vec4f,
+    forward: vec4f,
+}
 struct View {
     vp: mat4x4f,
     lightVP: mat4x4f,
@@ -5,6 +10,9 @@ struct View {
     sun: vec4f,
     lens: vec4f,
     cutaway: vec4f,
+    direct: vec4f,
+    ambient: vec4f,
+    lights: array<LocalLight, 8>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

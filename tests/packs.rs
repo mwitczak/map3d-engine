@@ -209,3 +209,29 @@ fn rail_profiles_resolve_assets_and_require_clearance() {
         assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains(reason));
     }
 }
+
+#[test]
+fn night_materials_preserve_canonical_geometry_and_validate_references() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["lighting"] = json!({
+        "fixtures": {"tower":"palm"},
+        "emitters": {"flower":{"trigger":"night", "radiance":[4, 2, 0.5], "reach":10}}
+    });
+    let mut lit = island();
+    lit.packs[0] = source(&pack.to_string(), 1);
+    let lamp = read_pack(&lit.packs[0]).unwrap().lighting.unwrap();
+    assert_eq!(lamp.emitters["flower"].trigger, Trigger::Night);
+    assert_eq!(bytes(lit), bytes(island()));
+    for (field, value) in [
+        ("fixtures", json!({"road":"missing"})),
+        ("emitters", json!({"missing":{"trigger":"night","radiance":[1,1,1],"reach":0}})),
+        ("emitters", json!({"flower":{"trigger":"brake","radiance":[1,1,1],"reach":1}})),
+        ("emitters", json!({"flower":{"trigger":"night","radiance":[9,1,1],"reach":0}})),
+        ("emitters", json!({"flower":{"trigger":"night","radiance":[1,1,1],"reach":-1}})),
+    ] {
+        let mut bad = pack.clone();
+        bad["lighting"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).is_err(), "{bad}");
+    }
+}

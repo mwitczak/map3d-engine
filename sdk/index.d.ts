@@ -55,6 +55,7 @@ export interface ArchitectureStyle {
   sillHeight: number;
   /** Rise divided by horizontal run. */
   roofSlope: number;
+  occupied?: { glazing: string; fraction: number };
 }
 export interface PlantForm {
   model: string;
@@ -94,6 +95,19 @@ export interface RailStyle {
   mastOffset: number;
   mastSpacing: number;
 }
+export interface Emitter {
+  trigger: 'night' | 'headlights' | 'taillights' | 'brake' | 'reverse' | 'left' | 'right';
+  /** Linear RGB in [0,8]. */
+  radiance: Point;
+  /** Metres. Use zero for a self-lit surface only. */
+  reach: number;
+}
+export interface LightingStyle {
+  /** Adapter-defined model aliases. */
+  fixtures: Record<string, string>;
+  /** Material IDs in the same source. */
+  emitters: Record<string, Emitter>;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -105,6 +119,7 @@ export interface Pack {
   vegetation?: VegetationStyle;
   bridges?: BridgeStyle;
   rail?: RailStyle;
+  lighting?: LightingStyle;
 }
 export interface Source {
   text: string;
@@ -169,6 +184,8 @@ export interface Environment {
   wetness: number;
   rain: number;
   snow: number;
+  /** Same angles as the sun and a phase-adjusted light fraction. */
+  moon?: { azimuth: number; elevation: number; strength: number };
 }
 export interface Signals {
   headlights: boolean;
@@ -191,7 +208,7 @@ export interface Frame {
   seconds: number;
   camera: Camera;
   actors: Actor[];
-  /** Tilts rotate actors. Environment and signals remain metadata. */
+  /** Angles, light fractions, actor signals and inclines for this frame. */
   dynamics?: FrameDynamics;
 }
 export interface Renderer {

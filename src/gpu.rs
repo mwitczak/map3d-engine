@@ -1,4 +1,5 @@
 use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, FrameDynamics, Result, Scene};
+use crate::lighting::{self, Light, LIGHTS};
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
@@ -16,6 +17,7 @@ pub(crate) struct Engine {
     pub size: Extent3d,
     scene: Option<TileStore<TileBuffer>>,
     actors: Vec<Vertex>,
+    moving_lights: Vec<Light>,
     moving: Buffer,
 }
 
@@ -31,6 +33,9 @@ struct View {
     sun: [f32; 4],
     lens: [f32; 4],
     cutaway: [f32; 4],
+    direct: [f32; 4],
+    ambient: [f32; 4],
+    lights: [Light; LIGHTS],
 }
 
 struct Targets { depth: TextureView, hdr: TextureView, group: BindGroup }
@@ -155,7 +160,7 @@ impl Engine {
                 buffers: &[VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2],
+                    attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint8x4],
                 }],
             },
             fragment: (!shadow).then_some(FragmentState {
@@ -213,6 +218,7 @@ impl Engine {
             targets: Targets::new(&device, size, &lens, &camera), moving: dynamic(&device, 256),
             shadow, shadow_group, shadow_map, lens,
             device, queue, pipeline, camera, group, size, scene: None, actors: Vec::new(),
+            moving_lights: Vec::new(),
         })
     }
 
@@ -245,14 +251,23 @@ impl Engine {
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
-        scene.library.actors(frame, dynamics, &mut self.actors)?;
         let c = &frame.camera;
-        // Environment and signals are metadata. Lighting remains fixed.
-        let sun = Vec3::new(-0.45, -0.65, 0.86).normalize();
+        let environment = dynamics.and_then(|d| d.environment.as_ref());
+        self.moving_lights.clear();
+        let sources = environment.is_some_and(|e| e.night > 0.).then_some(&mut self.moving_lights);
+        scene.library.actors(frame, dynamics, &mut self.actors, sources)?;
+        let sky = lighting::sky(environment);
+        let sun = sky.direction;
+        let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
         let radius = (c.focus * 1.3).clamp(16., 350.);
         let center = Vec3::from(c.target);
+        let (lights, count) = if sky.night > 0. {
+            lighting::nearest(center, scene.lights().chain(&self.moving_lights))
+        } else {
+            ([Light::default(); LIGHTS], 0)
+        };
         let light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4.*radius)
-            * Mat4::look_at_rh(center + sun * (2.*radius), center, Vec3::Z);
+            * Mat4::look_at_rh(center + sun * (2.*radius), center, up);
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
@@ -260,6 +275,9 @@ impl Engine {
             sun: sun.extend(radius / SHADOW as f32).to_array(),
             lens: [c.near, c.far, c.focus, c.blur],
             cutaway: cutaway(c)?,
+            direct: sky.direct.extend(sky.night).to_array(),
+            ambient: sky.ambient.extend(count as f32).to_array(),
+            lights,
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
         let bytes = bytemuck::cast_slice(&self.actors);
@@ -273,13 +291,17 @@ impl Engine {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let colors = [Some(RenderPassColorAttachment {
             view: &self.targets.hdr, resolve_target: None, ops: Operations {
-                load: LoadOp::Clear(Color { r:0.65, g:0.81, b:0.94, a:1. }), store: StoreOp::Store,
+                load: LoadOp::Clear(Color {
+                    r: sky.background.x as f64, g: sky.background.y as f64,
+                    b: sky.background.z as f64, a: 1.,
+                }), store: StoreOp::Store,
             },
         })];
         for (pipeline, group, depth, attachments) in [
             (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0]),
             (&self.pipeline, &self.group, &self.targets.depth, &colors[..]),
         ] {
+            if attachments.is_empty() && sky.direct == Vec3::ZERO { continue; }
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("geometry"), color_attachments: attachments,
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
