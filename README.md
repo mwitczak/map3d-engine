@@ -1,14 +1,17 @@
-# MicroLands
+# Map3D Engine
 
-MicroLands is a standalone renderer for miniature worlds built from geographic
-or custom scene data. Try rendering two clay
-towers on a green island without any game assets or map downloads.
+**Turn maps into worlds.**
+
+Map3D Engine is a standalone 3D renderer built with Rust and wgpu. It turns
+prepared geographic data or custom scenes into interactive WebGPU views and
+native PNG images. Try rendering two clay towers on a green island without
+any game assets or map downloads.
 
 Run either path from the directory containing `Cargo.toml`. Use a recent stable
 Rust toolchain with Cargo and a system linker.
-The first build downloads dependencies. Both `microlands` (Rust) and
-`@microlands/sdk` (TypeScript) are 0.1.0 previews built from this checkout.
-Neither quick start requires a MicroLands release on crates.io or npm.
+The first build downloads dependencies. Both `map3d-engine` (Rust) and
+`@map3d/engine` (TypeScript) are 0.1.0 previews built from this checkout.
+Neither quick start requires a Map3D Engine release on crates.io or npm.
 
 ## Rust · Save a PNG
 
@@ -20,7 +23,7 @@ cargo run --locked --release --target-dir target --example png -- \
 ```
 
 Open **`target/island.png`**. [The example](examples/png.rs) calls
-`microlands::save_png` and writes a 961 × 540 RGBA image. Rerunning replaces it.
+`map3d_engine::save_png` and writes a 961 × 540 RGBA image. Rerunning replaces it.
 The extra column exercises row padding when Rust reads pixels back from the GPU.
 
 ## TypeScript · Draw with WebGPU
@@ -52,7 +55,7 @@ It serves only that directory. The core of the [TypeScript example](examples/web
 uses the local package through the page's import map.
 
 ```ts
-import { createRenderer, type Frame, type Scene } from '@microlands/sdk';
+import { createRenderer, type Frame, type Scene } from '@map3d/engine';
 
 const scene: Scene = await (await fetch('./hello.json')).json();
 const frame: Frame = await (await fetch('./frame.json')).json();

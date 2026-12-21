@@ -1,5 +1,5 @@
 // Run from the isolated example server. Use a separate canvas and device.
-import { createRenderer } from '@microlands/sdk';
+import { createRenderer } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);

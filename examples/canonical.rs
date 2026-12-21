@@ -1,4 +1,4 @@
-use microlands::{bake, decision, Scene};
+use map3d_engine::{bake, decision, Scene};
 use std::io;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

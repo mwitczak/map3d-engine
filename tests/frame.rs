@@ -1,4 +1,4 @@
-use microlands::{validate_frame, Frame, FrameInput};
+use map3d_engine::{validate_frame, Frame, FrameInput};
 
 const BASE: &str = include_str!("../fixtures/frame.json");
 const DYNAMIC: &str = include_str!("../fixtures/dynamic.json");
