@@ -1,4 +1,4 @@
-# Public contract · SDK 0.2.0
+# Public contract · SDK 0.3.0
 
 See src/contract.rs and sdk/index.d.ts. JSON uses camelCase. Format 1 and
 generator 1 are independent of package version. Reject unsupported versions.
@@ -70,6 +70,42 @@ and material ranges are validated on the effective registry after overrides.
 Shadowed entries never reach geometry. The browser uses Web Crypto to identify
 source text independently of Rust. Prefix pack names as needed to avoid collisions.
 
+## Regional presets
+
+A pack can expose named `biomes` and `regions`. A biome defines a terrain
+material and optional dictionaries of cover materials and model placements.
+Each region selects a biome and can replace individual roles. Keys are local
+to the adapter. Values reference material or model IDs in this source.
+The same biome can supply an open landscape and a wet enclave.
+
+```ts
+const source = await packSource(text);
+const region = await readRegion(source, "oasis");
+const floor = region.terrain;
+const bankModel = region.placements.bank;
+const atmosphere = region.climate;
+```
+
+The Rust equivalent is `read_region(&source, "oasis")?`. Select once before
+building tiles. Use the original `source` in the scene. The result contains
+the selected biome name, terrain, merged cover and placements, optional
+climate and the pack with effective authoring profiles. `readPack(source)`
+still returns the original profiles. Record both the source hash and preset
+name to reproduce a selection.
+
+- Cover entries apply in pack, biome, then region order. With a vegetation
+  profile the terrain and cover fields are updated, including `park` and
+  `garden`. Placements named `broadleaf`, `conifer` and `shrub` update the
+  corresponding fallback models. Explicit species mappings take precedence.
+- A regional `road` material overrides the street profile's road surface.
+  A regional `wallPalette` replaces its architectural counterpart. Supply the
+  corresponding base profile when using either override.
+- `climate` holds optional atmosphere defaults. The application chooses when
+  to use them as the frame's `environment.atmosphere`. It also supplies
+  placement locations, variable weather, geographic boundaries and time.
+- Both readers check every preset, including unused ones. Duplicate keys,
+  unknown names, missing local references and invalid climates fail early.
+
 ## Surface finishes
 
 The optional `finishes` dictionary assigns procedural detail to material IDs
@@ -82,7 +118,8 @@ and the 11-float output of `bake` unchanged.
 { "finishes": { "sand": "grain", "leaf": "foliage", "porch": "paving" } }
 ```
 
-Choose `grain`, `grass`, `foliage`, `plaster`, `brick`, `paving`, `tiles` or
+Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `asphalt`, `timber`,
+`concrete`, `plaster`, `brick`, `paving`, `tiles` or
 `standingSeam` for repeating details in world metres. Use these on stationary
 geometry so the surface stays aligned with its pattern across tile boundaries.
 For `window` and `archedWindow`, make each opening one upright rectangle of
@@ -154,7 +191,9 @@ to bind additional land cover classes to local material IDs, for example
 and resolves overlaps between them.
 
 An optional `bridges` profile names local `slab` and `parapet` materials and
-sets positive `thickness` and `parapetHeight` in metres. Use the same street
+sets positive `thickness` and `parapetHeight` in metres. An optional positive
+`pierSpacing` requests regularly spaced supports in the slab material.
+Adapters can shift or omit a support to protect lower routes. Use the same street
 profile for each connected deck. The adapter supplies the level, ramp
 heights, independent surface meshes and a matching camera target. A crossing
 on another level must not cut a junction into this mesh.
@@ -207,8 +246,8 @@ only glow. Headlight beams point along
 the actor's local +Y. The sixteen closest active sources to the camera target
 light nearby surfaces without occlusion or additional shadows. Distant
 emitters still glow. Static sources are committed and removed with their
-tiles. The GPU vertex stride is 48 bytes. The public bake layout stays
-at 11 floats per vertex.
+tiles. The GPU vertex stride is 28 bytes, with 8 bits per color
+channel. The public bake layout stays at 11 full-precision floats per vertex.
 
 ## Dynamic frames
 
@@ -216,7 +255,7 @@ at 11 floats per vertex.
 Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
 self-contained. Omission clears prior metadata. An optional `dynamics`
 object carries `version: 1`, a required `signals` map and optional
-`environment` and `tilts`. Omit absent objects. Explicit null and unknown fields fail.
+`environment`, `effects` and `tilts`. Omit absent objects. Explicit null and unknown fields fail.
 
 | Input | Meaning |
 |---|---|
@@ -225,6 +264,8 @@ object carries `version: 1`, a required `signals` map and optional
 | `environment.moon` | Optional object with `azimuth`, `elevation` in the same angle ranges and a phase-adjusted `strength` in [0,1] |
 | `environment.daylight`, `night` | Independent light fractions in [0,1] |
 | `environment.atmosphere` | Optional object with `fog`, `wind`, `sunScale` and `snowCover`, each in [0,1] |
+| `environment.heightFog` | Optional `base` elevation and exponential `scale` height in metres. Scale accepts 0.1 to 100000. |
+| `environment.seasons` | Four independent weights `spring`, `summer`, `autumn` and `winter` in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
 | `tilts[actorId]` | Two finite angles in radians for an actor on an incline. Scale the model, rotate about X, then Y, then apply yaw and translation. Omitted actors stay upright. |
@@ -233,11 +274,12 @@ Use `await validateFrame(frame)` to check a frame without a GPU. Rust callers
 decode `FrameInput`, call `into_parts()` and pass `&frame, dynamics.as_ref()`
 to `validate_frame` or the corresponding arguments of `save_png_with_dynamics`.
 Existing `Frame` literals and `save_png` remain valid. When constructing
-`FrameDynamics` directly in Rust, add `tilts: Default::default()` for an
+`FrameDynamics` directly in Rust, use `effects: None` and `tilts: Default::default()` for an
 upright scene. Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
 also checks the actual view, model registry and GPU limits. Rust
-`Environment` literals can use `moon: None` and `atmosphere: None` to omit these options.
+`Environment` literals can omit optional data with `moon: None`,
+`atmosphere: None`, `height_fog: None` and `seasons: None`.
 
 Set the angles and strengths on every frame from the host clock or a
 recording. Daylight controls sky and ambient light. The sun casts shadows
@@ -264,6 +306,23 @@ daytime sky and mist darker and less saturated. A surface at distance
 `exp(-fog² × d / 25)` of its radiance through the mist. Omission gives
 calm, clear air, full directional light and no deposited snow.
 
+With `heightFog`, extinction stays constant below the base elevation. Above it,
+three quarters of the density falls off exponentially. The other quarter
+remains as distant haze. The shader averages density over the sight line.
+A zero fog setting still gives clear air at every height.
+
+The host can vary the four `seasons` weights continuously without replacing
+tiles. Grass and deciduous foliage respond to all four. Evergreens keep their
+colour in autumn and take a cooler tint in winter. These are colour changes.
+Trunks, crowns, picking and shadow geometry stay fixed. All zero preserves
+the source palette.
+
+The `water` finish uses world coordinates for ripples. With reflections
+enabled, the water normal follows frame time and wind. Sky and local light
+reflections use the view direction and material normal. Reflected scenery,
+occlusion of reflected sources and refraction are outside this model.
+The optional sky gradient and disc follow the same light as the scene.
+
 For surface changes, opt in by material ID in the pack defining those
 materials. The two lists may overlap. Each accepts distinct nonempty IDs.
 
@@ -285,6 +344,56 @@ precipitation edges. Four samples add about 39 MiB of color and depth
 storage at 1280 × 720. The setting persists across resizes. The lens
 uses resolved color and one depth sample. Shadow maps and native PNG
 output use a single sample. Other sample counts are rejected.
+
+Call `renderer.setSamples(1)` or `renderer.setSamples(4)` to change the
+setting on the next draw with a nonzero canvas size. `renderer.samples`
+reports the active count. Switching recreates scene pipelines and render
+targets, so use it for user preferences or sustained changes in device
+load. The device, tile buffers and pending edits survive the switch.
+
+### Optics and colour
+
+All `dynamics.effects` fields are optional. An empty object restores the default
+look. The maximum blur still comes from `camera.blur`. A radius of zero keeps
+the whole image sharp.
+
+| Control | Range and default | What it changes |
+|---|---|---|
+| `tilt` | −1 to 1, 0.28 | Fractional focal distance change from top to bottom |
+| `focusBand` | 0 to 0.65, 0.07 | Relative depth error within the sharp region |
+| `srgbInput` | Boolean, false | Use exact sRGB decoding for vertex colours. The default retains the gamma 2.2 approximation. |
+| `exposure` | −5 to 5, 0 | Exposure in stops before tone mapping |
+| `saturation` | 0 to 2, 1 | Linear colour saturation. Zero produces greyscale. |
+| `warmth` | −1 to 1, 0 | Blue to amber balance |
+| `vignette` | 0 to 1, 0 | Darkening toward image corners |
+| `bloom` | 0 to 1, 0 | Spread bright highlights in linear light |
+| `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
+| `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
+| `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
+
+Bloom allocates two quarter-width, quarter-height floating point images on the
+first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
+strength and keeps the allocation until a resize or disposal.
+
+The scene is shaded in linear light. PNG files are tagged sRGB. Browser output
+defaults to SDR. Set `displayPeak` in `createRenderer` or call
+`renderer.setDisplayPeak(4)` for the next presentation. Values from 1 to 8
+limit highlights relative to SDR white. The browser must advertise a high
+dynamic range display and confirm extended tone mapping on an opaque
+`rgba16float` canvas. Otherwise the output remains SDR. Read
+`renderer.displayPeak` after drawing for the active limit. The operating
+system controls actual luminance. Changing the limit preserves loaded tiles.
+
+### Indirect light
+
+Pass `createRenderer(canvas, { indirectLight: true })` to shade corners and
+narrow streets, and to let lit surfaces colour their surroundings. It is off by
+default and can be combined with either sample count. In Rust, set
+`ImageOptions::indirect_light` for `save_image`. The light reaches up to 24
+metres and replaces the simpler contact shading of the default renderer. It
+comes from surfaces in view, so light from behind the camera or beyond the image
+edge is missing. No earlier frame is used and equal frames give equal images.
+The passes add about 18 MiB at 1280 × 720, or 32 MiB with four samples.
 
 Concurrent `initialize()` calls share one attempt. After rejection, supply
 valid bytes or retry the download. Use one live renderer per canvas.
@@ -322,6 +431,9 @@ before drawing its result. Existing buffers remain visible during upload.
 Validation, capacity and reported WebGPU allocation failures reject the
 edit without changing prior tiles. The engine checks feature ownership and
 the 6,000,000 static vertex limit before upload and again at commit.
+An incremental edit over the aggregate limit rejects with a `RangeError`
+named `TileVertexLimitError`. A host can then reduce detail and resubmit
+the whole edit. Invalid geometry and device failures remain separate errors.
 Replacements count the proposed buffer in place of its predecessor. The
 old buffer remains allocated during upload, so allow temporary GPU headroom.
 WebGPU tile buffers are explicitly destroyed on replacement, eviction or
@@ -330,6 +442,37 @@ Another edit or removal of the same ID supersedes pending work. A successful
 full load or disposal cancels all pending edits. A superseded operation rejects.
 These upload guarantees apply to incremental edits. Synchronous `load` cannot
 roll back asynchronous GPU errors. Device loss requires renderer recreation.
+
+Use `createRenderer(canvas, { uploadBudgetMs: 3 })` to spread incremental
+edits across frames. The time limit is soft. Decoding, a model instance,
+a batch of mesh triangles, a buffer write and the final commit are each
+indivisible. Geometry goes directly into packed vertices. Slicing preserves
+feature order, block boundaries and the all-or-nothing swap. Full scene
+loads remain synchronous.
+
+A host with a shared task budget can supply an async
+`scheduleUpload(spentMs, signal)` instead of the default frame wait. It runs
+before processing each tile, between slices and before committing. Charge
+the elapsed CPU time for geometry and transfer to the host, then resolve
+when work may resume. With only a scheduler the SDK yields at every slice.
+Omitting both options keeps the original submission schedule.
+
+Use the synchronous `onUploadEnd(spentMs)` callback to charge the remaining
+CPU time, including the final commit or cleanup after a failed or cancelled
+edit. It excludes time already reported to `scheduleUpload`, time spent in
+the host's tile builder and time waiting for promises. Without a scheduler
+it reports the whole edit. The SDK never waits for this callback. An
+exception from the observer does not change the result of the edit.
+
+`tileBudgetBytes` limits the sum of resident and pending tile buffer sizes,
+including old buffers during replacement or reload. Each empty tile uses
+four bytes. Set it to a positive u32 to add this limit. Zero leaves only
+the static vertex and device limits. Textures, actors, queued driver work,
+and CPU allocations are outside this count. `renderer.tileMemory()` reports
+`liveBytes`, `peakBytes` and `budgetRejections` since the renderer opened.
+These count requested buffer sizes and explicit byte limit rejections. They
+exclude GPU allocation errors and the static vertex limit. The snapshot
+stays available after device loss until disposal.
 
 To abandon work without evicting a valid tile, pass `{ signal }` from an
 `AbortController` to `addTile` or `replaceTile`. Aborting before commit

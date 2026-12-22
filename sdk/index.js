@@ -1,5 +1,5 @@
 import init, {
-  open, bake as compileScene, decision as choose, read_pack, validate_frame,
+  open, bake as compileScene, decision as choose, read_pack, read_region, validate_frame,
 } from './wasm/map3d_engine.js';
 
 let ready;
@@ -28,7 +28,7 @@ export function packTile({ id, meshes, instances }) {
   const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * count);
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
-  bytes.set([0x4d, 0x33, 0x54, 0x31]); // M3T1
+  bytes.set([0x4d, 0x33, 0x54, 0x31]);
   view.setUint32(4, length, true);
   bytes.set(header, 8);
   bytes.fill(0x20, 8 + header.length, 8 + length);
@@ -54,8 +54,6 @@ export function packTile({ id, meshes, instances }) {
   return buffer;
 }
 
-// Workers can send Tile JSON or packed bytes directly to the Rust decoder. Check
-// the envelope here and the ID inside the payload before staging a buffer.
 function tileData(id, value) {
   const binary = value && Object.hasOwn(value, 'packed');
   const text = value && Object.hasOwn(value, 'json');
@@ -79,16 +77,72 @@ function tileData(id, value) {
   return json;
 }
 
-export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {}) {
+// A hidden tab may stop requesting frames altogether.
+function nextFrame() {
+  return new Promise(resolve => {
+    const handle = globalThis.requestAnimationFrame?.(finish);
+    const timer = setTimeout(finish, handle === undefined ? 0 : 50);
+    function finish() {
+      if (handle !== undefined) globalThis.cancelAnimationFrame?.(handle);
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+function checkPeak(peak) {
+  if (!Number.isFinite(peak) || peak < 1 || peak > 8)
+    throw new RangeError('Expected displayPeak from 1 to 8');
+}
+
+function checkSamples(samples) {
   if (samples !== 1 && samples !== 4) throw new RangeError('Expected 1 or 4 samples');
+}
+
+// wgpu restores standard mapping on configuration, including after a resize.
+// Ask the browser for extended sRGB only on a floating point surface and
+// require it to report the mode back before sending any values above white.
+function enableHeadroom(context) {
+  try {
+    const config = context.getConfiguration();
+    if (config?.format !== 'rgba16float') return false;
+    if (config.toneMapping?.mode !== 'extended')
+      context.configure({ ...config, colorSpace: 'srgb', toneMapping: { mode: 'extended' } });
+    return context.getConfiguration()?.toneMapping?.mode === 'extended';
+  } catch {
+    return false;
+  }
+}
+
+export async function createRenderer(canvas, {
+  onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
+  tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd,
+} = {}) {
+  checkPeak(displayPeak);
+  checkSamples(samples);
+  if (typeof indirectLight !== 'boolean') throw new TypeError('Expected indirectLight to be true or false');
+  if (!Number.isInteger(tileBudgetBytes) || tileBudgetBytes < 0 || tileBudgetBytes > 0xffffffff)
+    throw new RangeError('Expected tileBudgetBytes to be a nonnegative u32');
+  if (!Number.isFinite(uploadBudgetMs) || uploadBudgetMs < 0)
+    throw new RangeError('Expected a nonnegative uploadBudgetMs');
+  if (scheduleUpload !== undefined && typeof scheduleUpload !== 'function')
+    throw new TypeError('Expected a scheduleUpload function');
+  if (onUploadEnd !== undefined && typeof onUploadEnd !== 'function')
+    throw new TypeError('Expected an onUploadEnd function');
+  const sliced = uploadBudgetMs > 0 || !!scheduleUpload;
   await initialize();
   const context = canvas.getContext('webgpu');
   if (!context) throw new Error('WebGPU canvas unavailable');
   if (canvases.has(canvas) || context.getConfiguration?.()) throw new Error('GPU canvas in use');
+  const display = globalThis.matchMedia?.('(dynamic-range: high)');
+  let activePeak = 1;
+  let activeSamples = samples;
+  let supported = typeof context.getConfiguration === 'function';
+  const extended = () => supported && displayPeak > 1 && !!display?.matches;
   canvases.add(canvas);
   let renderer;
   try {
-    renderer = await open(canvas, samples);
+    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended());
   } catch (error) {
     canvases.delete(canvas);
     throw error;
@@ -96,7 +150,6 @@ export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {})
   let device;
   let lost;
 
-  // Observe the actual device bound by wgpu. A zero-sized canvas binds it on resume.
   function observe() {
     if (device) return;
     device = context.getConfiguration?.()?.device;
@@ -122,9 +175,26 @@ export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {})
       if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
       if (ids.some(id => pending.get(id) !== ids)) throw new Error('Tile edit superseded');
     }
-    let upload = current.begin_tiles(JSON.stringify(ids), replace);
-    for (const id of ids) pending.set(id, ids);
+    let spent = 0, unreported = 0;
+    let upload;
+    function measure(work) {
+      if (!sliced && !onUploadEnd) return work();
+      const start = performance.now();
+      try { return work(); }
+      finally { spent += performance.now() - start; }
+    }
+    async function pause() {
+      const elapsed = spent;
+      spent = 0;
+      if (scheduleUpload) await scheduleUpload(elapsed, signal);
+      else {
+        unreported += elapsed;
+        await nextFrame();
+      }
+    }
     try {
+      upload = measure(() => current.begin_tiles(JSON.stringify(ids), replace));
+      for (const id of ids) pending.set(id, ids);
       check();
       for (const id of ids) {
         let tile = build(id);
@@ -132,27 +202,65 @@ export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {})
           tile = await tile;
           check();
         }
-        const data = tileData(id, tile);
+        if (scheduleUpload || (sliced && spent >= uploadBudgetMs)) await pause();
         check();
-        // Each WASM call takes ownership, including on failure. Only one
-        // candidate is built and submitted at a time.
-        const prior = upload;
-        upload = undefined;
-        upload = await (typeof data === 'string'
-          ? current.prepare_tile(prior, id, data)
-          : current.prepare_packed_tile(prior, id, data));
-        check();
+        measure(() => {
+          const data = tileData(id, tile);
+          check();
+          if (typeof data === 'string') current.prepare_tile(upload, id, data);
+          else current.prepare_packed_tile(upload, id, data);
+        });
+
+        let baked = false;
+        for (;;) {
+          if (sliced && spent >= uploadBudgetMs) {
+            await pause();
+            check();
+          }
+          if (!baked) {
+            baked = measure(() => current.bake_tile(upload, sliced));
+            continue;
+          }
+          const prior = upload;
+          upload = undefined;
+          upload = await measure(() => current.transfer_tile(prior, sliced));
+          check();
+          if (!upload.more()) break;
+        }
       }
+      if (scheduleUpload || (sliced && spent >= uploadBudgetMs)) await pause();
+      check();
       const ready = upload;
       upload = undefined;
-      current.commit_tile(ready);
+      measure(() => current.commit_tile(ready));
     } finally {
-      upload?.free();
+      if (upload) measure(() => upload.free());
       for (const id of ids) if (pending.get(id) === ids) pending.delete(id);
+      if (onUploadEnd) {
+        try { onUploadEnd(unreported + spent); }
+        catch (error) { globalThis.reportError?.(error); }
+      }
     }
   }
   observe();
   return {
+    get samples() { return activeSamples; },
+    setSamples(count) {
+      live();
+      checkSamples(count);
+      samples = count;
+    },
+    get displayPeak() { return activePeak; },
+    setDisplayPeak(peak) {
+      live();
+      checkPeak(peak);
+      displayPeak = peak;
+    },
+    tileMemory() {
+      if (!renderer) throw new Error('Renderer disposed');
+      const [liveBytes, peakBytes, budgetRejections] = renderer.tile_memory();
+      return { liveBytes, peakBytes, budgetRejections };
+    },
     load(scene) {
       live().load(JSON.stringify(scene));
       pending.clear();
@@ -172,7 +280,16 @@ export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {})
       const config = context.getConfiguration?.();
       if (config && config.device !== device) throw new Error('GPU canvas in use');
       try {
-        return current.draw(JSON.stringify(frame), config === null);
+        const json = JSON.stringify(frame);
+        const hdr = extended();
+        if (!current.sync_surface(config === null, hdr, samples)) return false;
+        if (hdr && !enableHeadroom(context)) {
+          supported = false;
+          if (!current.sync_surface(true, false, samples)) return false;
+        }
+        activeSamples = samples;
+        activePeak = hdr && supported ? displayPeak : 1;
+        return current.draw(json, activePeak);
       } finally {
         observe();
       }
@@ -203,6 +320,13 @@ export async function packSource(text, priority = 0) {
 export async function readPack(source) {
   await initialize();
   return JSON.parse(read_pack(JSON.stringify(source)));
+}
+
+export async function readRegion(source, name) {
+  if (typeof name !== 'string' || !name || /[\uD800-\uDFFF]/u.test(name))
+    throw new TypeError('Expected a valid region name');
+  await initialize();
+  return JSON.parse(read_region(JSON.stringify(source), name));
 }
 
 export async function bake(scene) {

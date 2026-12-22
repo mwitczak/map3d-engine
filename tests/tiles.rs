@@ -13,7 +13,6 @@ fn edits_keep_global_feature_order_across_buffers_and_aliases() {
     let mut scene = island();
     scene.tiles[0].instances[1].variation = 0.4;
     let original = bytes(bake(scene.clone()).unwrap());
-    // Global order is beacon, floor, post. Split the middle feature into its own buffer.
     let mut middle = Tile {
         id: "middle".into(), meshes: std::mem::take(&mut scene.tiles[0].meshes), instances: vec![],
     };

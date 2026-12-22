@@ -45,8 +45,6 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     }
     if let Some(air) = &e.atmosphere {
         sky.direct *= air.sun_scale;
-        // Heavy cloud reduces the brightness of scattered light in daylight.
-        // Retain diffuse skylight even under complete cloud cover.
         let luminance = sky.background.dot(Vec3::new(0.21, 0.72, 0.07));
         let overcast = Vec3::splat(luminance * (1. - 0.6 * e.daylight));
         sky.background = sky.background.lerp(overcast, 1. - air.sun_scale);
@@ -54,8 +52,6 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     sky
 }
 
-// The vertex stores linear RGB in [0,8] and a night-fade flag. Signal
-// changes affect moving parts only. Static buffers survive the entire day.
 pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seconds: f32) -> [u8; 4] {
     let Some(e) = source else { return [0; 4] };
     let night = match (e.trigger, signals) {
@@ -103,8 +99,6 @@ impl Light {
     }
 }
 
-// Bounded selection by target distance. A geometric tie break keeps the
-// result independent of tile aliases, arrival order and actor enumeration.
 pub(crate) fn nearest<'a>(target: Vec3, lights: impl Iterator<Item = &'a Light>) -> ([Light; LIGHTS], usize) {
     let mut selected = [Light::default(); LIGHTS];
     let mut distances = [f32::INFINITY; LIGHTS];

@@ -80,7 +80,6 @@ fn a_wrong_tag_count_or_position_is_rejected() {
         point[header..header + 4].copy_from_slice(&value.to_le_bytes());
         assert_eq!(unpack_tile(&point).unwrap_err(), "invalid packed position");
     }
-    // A count beyond the address space must fail before any allocation.
     let text = std::str::from_utf8(&bytes[8..header]).unwrap()
         .replacen(r#""vertices":3"#, &format!(r#""vertices":{}"#, usize::MAX), 1);
     let mut huge = envelope(&text);

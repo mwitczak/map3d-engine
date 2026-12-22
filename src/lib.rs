@@ -9,6 +9,8 @@ mod weather;
 mod tiles;
 pub use tiles::TileSet;
 mod gpu;
+mod indirect;
+mod bloom;
 pub use gpu::validate_frame;
 #[cfg(any(target_arch = "wasm32", test))]
 mod surface;
@@ -17,11 +19,11 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{save_png, save_png_with_dynamics};
+pub use native::{save_image, save_png, save_png_with_dynamics, ImageOptions};
 
 type Result<T> = std::result::Result<T, String>;
 mod packs;
-pub use packs::{content_hash, read_pack};
+pub use packs::{content_hash, read_pack, read_region};
 
 /// Validate and return canonical local CPU vertices for reproducibility checks.
 /// Little-endian targets, 11 f32s per vertex (position, normal, sRGB, roughness, metallic).

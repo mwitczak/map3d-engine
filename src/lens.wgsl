@@ -8,6 +8,8 @@ struct Weather {
     fog: vec4f,
     drift: vec4f,
     field: vec4u,
+    layer: vec4f,
+    seasons: vec4f,
 }
 struct View {
     vp: mat4x4f,
@@ -20,10 +22,16 @@ struct View {
     ambient: vec4f,
     lights: array<LocalLight, 16>,
     weather: Weather,
+    photo: vec4f,
+    effects: vec4f,
+    display: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var depth: texture_depth_2d;
+@group(0) @binding(3) var glow: texture_2d<f32>;
+@group(0) @binding(4) var linearClamp: sampler;
+override contact: bool = true;
 
 @vertex fn fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i<<1u)&2u), f32(i&2u));
@@ -39,7 +47,6 @@ fn distanceAt(p: vec2i) -> f32 {
     return near * far / (near + (1.0-d)*(far-near));
 }
 
-// Opposite taps cancel the first-order slope on flat ground.
 fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
     var occlusion = 0.0;
     let radius = clamp(view.eye.w / z, 2.0, 12.0);
@@ -58,12 +65,29 @@ fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
 fn photo(p: vec2i) -> vec3f {
     let z = distanceAt(p);
     let y = f32(p.y) / f32(textureDimensions(hdr).y) - 0.5;
-    let plane = view.lens.z * (1.0 + 0.28*y);
-    let coc = view.lens.w * smoothstep(0.07, 0.85, abs(1.0 - plane/z));
+    let plane = view.lens.z * (1.0 + view.photo.x*y);
+    let coc = view.lens.w * smoothstep(view.photo.y, 0.85, abs(1.0 - plane/z));
     var sum = textureLoad(hdr, p, 0).rgb;
     var weight = 1.0;
-    if (coc > 0.55) {
-        // Uniform-area aperture. Keep foreground edges out of distant highlights.
+    if (coc > 0.55 && coc <= 1.5) {
+        var counts: array<u32, 9>;
+        var dir = vec2f(1,0);
+        for (var i = 0; i < 16; i++) {
+            let r = sqrt((f32(i)+0.5)/16.0);
+            let d = vec2i(round(dir * r * coc));
+            counts[4 + d.x + 3*d.y] += 1u;
+            dir = vec2f(-0.73737*dir.x - 0.67549*dir.y, 0.67549*dir.x - 0.73737*dir.y);
+        }
+        weight += f32(counts[4]);
+        sum *= weight;
+        for (var i = 0; i < 9; i++) {
+            if (i == 4 || counts[i] == 0u) { continue; }
+            let q = bound(p + vec2i(i % 3 - 1, i / 3 - 1));
+            let w = f32(counts[i]) * smoothstep(0.76, 0.98, distanceAt(q)/z);
+            sum += textureLoad(hdr, q, 0).rgb * w;
+            weight += w;
+        }
+    } else if (coc > 1.5) {
         var dir = vec2f(1,0);
         for (var i = 0; i < 16; i++) {
             let r = sqrt((f32(i)+0.5)/16.0);
@@ -75,8 +99,24 @@ fn photo(p: vec2i) -> vec3f {
             dir = vec2f(-0.73737*dir.x - 0.67549*dir.y, 0.67549*dir.x - 0.73737*dir.y);
         }
     }
-    let x = sum / weight * ambientOcclusion(p,z);
-    return clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
+    var x = sum / weight;
+    if (contact) { x *= ambientOcclusion(p,z); }
+    let uv = (vec2f(p) + vec2f(0.5)) / vec2f(textureDimensions(hdr));
+    if (view.effects.y > 0.0) {
+        let coords = (vec2f(p) + vec2f(0.5)) / (4.0 * vec2f(textureDimensions(glow)));
+        x += view.effects.y * textureSampleLevel(glow, linearClamp, coords, 0.0).rgb;
+    }
+    let corners = smoothstep(0.06, 0.5, dot(uv - vec2f(0.5), uv - vec2f(0.5)));
+    x *= (1.0 - corners * view.effects.x) * view.photo.z;
+    x *= vec3f(1) + view.display.y * vec3f(0.18, 0.02, -0.17);
+    let luma = dot(x, vec3f(0.2126, 0.7152, 0.0722));
+    x = clamp(mix(vec3f(luma), x, view.photo.w), vec3f(0), vec3f(65504));
+    let mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
+    if (view.display.x <= 1.0) { return mapped; }
+    let energy = max(luma, 0.5 * max(x.r, max(x.g, x.b)));
+    let excess = max(0.0, energy - mix(0.55, 0.78, view.direct.w));
+    let shoulder = excess / (excess + mix(0.55, 1.35, view.direct.w));
+    return mapped * (1.0 + (view.display.x - 1.0) * shoulder * shoulder);
 }
 
 @fragment fn linearOutput(@builtin(position) p: vec4f) -> @location(0) vec4f {

@@ -1,7 +1,10 @@
-use crate::{geometry::Vertex, tiles::TileStore, Camera, Frame, FrameDynamics, Result, Scene};
+use crate::{geometry::{GpuVertex, Vertex}, tiles::{Casters, TileStore}, Camera, Frame, FrameDynamics, Result, Scene};
+use crate::bloom::{self, Bloom};
+use crate::indirect::{self, Indirect};
 use crate::lighting::{self, Light, LIGHTS};
-use crate::weather::{Precipitation, Weather};
+use crate::weather::{Air, Weather};
 use glam::{Mat4, Vec3};
+use std::{cell::Cell, rc::Rc};
 use wgpu::*;
 
 pub(crate) struct Engine {
@@ -11,21 +14,31 @@ pub(crate) struct Engine {
     camera: Buffer,
     group: BindGroup,
     shadow: RenderPipeline,
-    precipitation: Precipitation,
+    air: Air,
     shadow_group: BindGroup,
     shadow_map: TextureView,
     lens: RenderPipeline,
+    indirect: Option<Indirect>,
+    bloom: Option<Bloom>,
+    pub display_peak: f32,
     targets: Targets,
     samples: u32,
     pub size: Extent3d,
     scene: Option<TileStore<TileBuffer>>,
+    tile_bytes: Rc<Cell<u64>>,
+    peak_tile_bytes: Cell<u64>,
+    budget_rejections: Cell<u32>,
+    pub tile_budget_bytes: u64,
     actors: Vec<Vertex>,
+    packed: Vec<GpuVertex>,
     moving_lights: Vec<Light>,
     moving: Buffer,
 }
 
 const SHADOW: u32 = 1536;
-const HDR: TextureFormat = TextureFormat::Rgba16Float;
+const STRIDE: usize = std::mem::size_of::<GpuVertex>();
+const PIECE: usize = 1 << 16;
+pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -40,33 +53,51 @@ struct View {
     ambient: [f32; 4],
     lights: [Light; LIGHTS],
     weather: Weather,
+    photo: [f32; 4],
+    effects: [f32; 4],
+    display: [f32; 4],
 }
 
 struct Targets {
     depth: TextureView,
     hdr: TextureView,
     multisampled: Option<TextureView>,
+    indirect: Option<indirect::Targets>,
+    bloom: Option<bloom::Targets>,
     group: BindGroup,
 }
 
 impl Targets {
-    fn new(device: &Device, size: Extent3d, lens: &RenderPipeline, camera: &Buffer, samples: u32) -> Self {
+    fn new(device: &Device, size: Extent3d, lens: &RenderPipeline, camera: &Buffer, samples: u32,
+           indirect: Option<&Indirect>) -> Self {
         let depth = attachment(device, size, TextureFormat::Depth32Float, samples);
         let hdr = attachment(device, size, HDR, 1);
         let multisampled = (samples > 1).then(|| attachment(device, size, HDR, samples));
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("lens"), layout: &lens.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
-                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&hdr) },
-                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&depth) },
-            ],
-        });
-        Self { depth, hdr, multisampled, group }
+        let indirect = indirect.map(|i| i.targets(device, size, camera, &hdr, &depth, samples));
+        let color = indirect.as_ref().map_or(&hdr, |i| &i.composed);
+        let group = lens_group(device, lens, camera, color, &depth, color);
+        Self { depth, hdr, multisampled, indirect, bloom: None, group }
     }
 }
 
-fn attachment(device: &Device, size: Extent3d, format: TextureFormat, samples: u32) -> TextureView {
+fn lens_group(device: &Device, lens: &RenderPipeline, camera: &Buffer, color: &TextureView,
+              depth: &TextureView, glow: &TextureView) -> BindGroup {
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+    });
+    device.create_bind_group(&BindGroupDescriptor {
+        label: Some("lens"), layout: &lens.get_bind_group_layout(0),
+        entries: &[
+            BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+            BindGroupEntry { binding: 1, resource: BindingResource::TextureView(color) },
+            BindGroupEntry { binding: 2, resource: BindingResource::TextureView(depth) },
+            BindGroupEntry { binding: 3, resource: BindingResource::TextureView(glow) },
+            BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&sampler) },
+        ],
+    })
+}
+
+pub(crate) fn attachment(device: &Device, size: Extent3d, format: TextureFormat, samples: u32) -> TextureView {
     device.create_texture(&TextureDescriptor {
         label: None, size, mip_level_count: 1, sample_count: samples,
         dimension: TextureDimension::D2, format,
@@ -83,26 +114,39 @@ fn dynamic(device: &Device, size: u64) -> Buffer {
 
 // A staged or resident tile has one owner. On the web, dropping the wgpu
 // handle alone leaves the allocation to JavaScript garbage collection.
-pub(crate) struct TileBuffer(Buffer);
+pub(crate) struct TileBuffer {
+    buffer: Buffer,
+    live_bytes: Rc<Cell<u64>>,
+}
 
-#[cfg(target_arch = "wasm32")]
 impl Drop for TileBuffer {
     fn drop(&mut self) {
-        self.0.destroy();
+        self.live_bytes.set(self.live_bytes.get() - self.buffer.size());
+        #[cfg(target_arch = "wasm32")]
+        self.buffer.destroy();
     }
 }
 
-fn upload_tile(device: &Device, queue: &Queue, vertices: Vec<Vertex>) -> Result<TileBuffer> {
-    let bytes = bytemuck::cast_slice(&vertices);
-    if bytes.len() as u64 > device.limits().max_buffer_size {
-        return Err("tile exceeds GPU buffer limit".into());
+pub(crate) struct VertexUpload {
+    vertices: Vec<GpuVertex>,
+    offset: usize,
+}
+
+impl VertexUpload {
+    fn new(vertices: Vec<GpuVertex>) -> Self {
+        Self { vertices, offset: 0 }
     }
-    let buffer = device.create_buffer(&BufferDescriptor {
-        label: Some("tile"), size: (bytes.len() as u64).max(4), mapped_at_creation: false,
-        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-    });
-    if !bytes.is_empty() { queue.write_buffer(&buffer, 0, bytes); }
-    Ok(TileBuffer(buffer))
+
+    pub fn write(&mut self, queue: &Queue, tile: &TileBuffer, sliced: bool) -> bool {
+        while self.offset < self.vertices.len() {
+            let end = (self.offset + PIECE).min(self.vertices.len());
+            let bytes = bytemuck::cast_slice(&self.vertices[self.offset..end]);
+            queue.write_buffer(&tile.buffer, (self.offset * STRIDE) as u64, bytes);
+            self.offset = end;
+            if sliced { break; }
+        }
+        self.offset == self.vertices.len()
+    }
 }
 
 fn cutaway(c: &Camera) -> Result<[f32; 4]> {
@@ -128,6 +172,16 @@ fn matrix(c: &Camera, aspect: f32) -> Result<Mat4> {
     let matrix = Mat4::perspective_rh(c.fov_y, aspect, c.near, c.far) * view;
     if !matrix.is_finite() { return Err("invalid camera matrix".into()); }
     Ok(matrix)
+}
+
+fn pyramid(c: &Camera, aspect: f32) -> [Vec3; 5] {
+    let eye = Vec3::from(c.eye);
+    let forward = (Vec3::from(c.target) - eye).normalize();
+    let right = forward.cross(Vec3::from(c.up)).normalize();
+    let up = right.cross(forward);
+    let y = (0.5 * c.fov_y).tan();
+    let corner = |a: f32, b: f32| eye + (forward + right * (a * y * aspect) + up * (b * y)) * c.far;
+    [eye, corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)]
 }
 
 /// Check a frame without a scene or GPU. Model lookup and device limits apply at draw time.
@@ -158,8 +212,7 @@ pub(crate) async fn request_device(adapter: &Adapter) -> Result<(Device, Queue)>
         .await.map_err(|e| e.to_string())
 }
 
-fn lens_shader(samples: u32) -> std::borrow::Cow<'static, str> {
-    let source = include_str!("lens.wgsl");
+pub(crate) fn depth_shader(source: &'static str, samples: u32) -> std::borrow::Cow<'static, str> {
     // textureLoad uses level zero for a regular depth texture and sample
     // zero for MSAA. The photographic pass always reads resolved color.
     if samples == 1 { source.into() }
@@ -170,64 +223,91 @@ fn shadow_projection(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
     let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
     let mut light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4. * radius)
         * Mat4::look_to_rh(center + sun * (2. * radius), -sun, up);
-    // Keep a fixed world point on the same texel grid while the camera
-    // moves. Rounding the translation leaves the depth range untouched.
     let scale = SHADOW as f32 * 0.5;
     light.w_axis.x = (light.w_axis.x * scale).round() / scale;
     light.w_axis.y = (light.w_axis.y * scale).round() / scale;
     light
 }
 
+fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool) -> RenderPipeline {
+    let post = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some("lens"), source: ShaderSource::Wgsl(depth_shader(include_str!("lens.wgsl"), samples)),
+    });
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("lens"), layout: None,
+        vertex: VertexState {
+            module: &post, entry_point: Some("fullscreen"), buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(FragmentState {
+            // A canvas tagged srgb expects encoded values even in rgba16float.
+            // Only a hardware sRGB target performs the transfer on write.
+            module: &post, entry_point: Some(if format.is_srgb() { "linearOutput" } else { "encodedOutput" }),
+            compilation_options: PipelineCompilationOptions {
+                constants: &[("contact".into(), f64::from(!indirect))].into(), ..Default::default()
+            },
+            targets: &[Some(format.into())],
+        }),
+        primitive: PrimitiveState::default(), depth_stencil: None,
+        multisample: Default::default(), multiview: None, cache: None,
+    })
+}
+
+fn world_pipeline(device: &Device, shader: &ShaderModule, samples: u32,
+                  indirect: bool, shadow: bool) -> RenderPipeline {
+    let targets = [Some(HDR.into()), Some(indirect::SURFACE.into())];
+    let targets = &targets[..1 + usize::from(indirect)];
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(if shadow { "sun" } else { "world" }), layout: None,
+        vertex: VertexState {
+            module: shader, entry_point: Some(if shadow { "shadow" } else { "vs" }),
+            compilation_options: Default::default(),
+            buffers: &[VertexBufferLayout {
+                array_stride: STRIDE as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Unorm8x4, 3 => Unorm16x2, 4 => Uint8x4],
+            }],
+        },
+        fragment: (!shadow).then_some(FragmentState {
+            module: shader, entry_point: Some(if indirect { "shadeSplit" } else { "shade" }), targets,
+            compilation_options: Default::default(),
+        }),
+        primitive: PrimitiveState::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: TextureFormat::Depth32Float, depth_write_enabled: true,
+            depth_compare: CompareFunction::Less, stencil: Default::default(),
+            bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
+                else { Default::default() },
+        }),
+        multisample: MultisampleState {
+            count: if shadow { 1 } else { samples }, ..Default::default()
+        }, multiview: None, cache: None,
+    })
+}
+
+fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
+               shadow_map: &TextureView) -> BindGroup {
+    let sampler = device.create_sampler(&SamplerDescriptor {
+        compare: Some(CompareFunction::LessEqual),
+        min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+    });
+    device.create_bind_group(&BindGroupDescriptor {
+        label: None, layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+            BindGroupEntry { binding: 1, resource: BindingResource::TextureView(shadow_map) },
+            BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
+        ],
+    })
+}
+
 impl Engine {
-    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32) -> Result<Self> {
+    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool) -> Result<Self> {
         if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
         let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
-        let targets = [Some(HDR.into())];
-        let geometry = |shadow: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(if shadow { "sun" } else { "world" }), layout: None,
-            vertex: VertexState {
-                module: &shader, entry_point: Some(if shadow { "shadow" } else { "vs" }),
-                compilation_options: Default::default(),
-                buffers: &[VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 4 => Uint8x4],
-                }],
-            },
-            fragment: (!shadow).then_some(FragmentState {
-                module: &shader, entry_point: Some("shade"), targets: &targets,
-                compilation_options: Default::default(),
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float, depth_write_enabled: true,
-                depth_compare: CompareFunction::Less, stencil: Default::default(),
-                bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
-                    else { Default::default() },
-            }),
-            multisample: MultisampleState {
-                count: if shadow { 1 } else { samples }, ..Default::default()
-            }, multiview: None, cache: None,
-        });
-        let pipeline = geometry(false);
-        let shadow = geometry(true);
-        let post = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("lens"), source: ShaderSource::Wgsl(lens_shader(samples)),
-        });
-        let lens = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("lens"), layout: None,
-            vertex: VertexState {
-                module: &post, entry_point: Some("fullscreen"), buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: &post, entry_point: Some(if format.is_srgb() { "linearOutput" } else { "encodedOutput" }),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            primitive: PrimitiveState::default(), depth_stencil: None,
-            multisample: Default::default(), multiview: None, cache: None,
-        });
+        let pipeline = world_pipeline(&device, &shader, samples, indirect, false);
+        let shadow = world_pipeline(&device, &shader, samples, indirect, true);
+        let lens = lens_pipeline(&device, format, samples, indirect);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -237,42 +317,105 @@ impl Engine {
             entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
         });
         let shadow_map = attachment(&device, extent(SHADOW, SHADOW)?, TextureFormat::Depth32Float, 1);
-        let sampler = device.create_sampler(&SamplerDescriptor {
-            compare: Some(CompareFunction::LessEqual),
-            min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
-        });
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: None, layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
-                BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&shadow_map) },
-                BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
-            ],
-        });
+        let group = world_group(&device, &pipeline, &camera, &shadow_map);
+        let split = indirect;
+        let indirect = split.then(|| Indirect::new(&device, samples));
         Ok(Self {
-            targets: Targets::new(&device, size, &lens, &camera, samples), moving: dynamic(&device, 256),
-            shadow, shadow_group, shadow_map, lens,
-            precipitation: Precipitation::new(&device, &shader, &camera, HDR, samples),
-            device, queue, pipeline, camera, group, size, samples, scene: None, actors: Vec::new(),
-            moving_lights: Vec::new(),
+            targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: dynamic(&device, 256),
+            shadow, shadow_group, shadow_map, lens, bloom: None, display_peak: 1.,
+            air: Air::new(&device, &shader, &camera, HDR, samples, split),
+            indirect,
+            device, queue, pipeline, camera, group, size, samples, scene: None, actors: Vec::new(), packed: Vec::new(),
+            moving_lights: Vec::new(), tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
+            peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
         })
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn resize(&mut self, size: Extent3d) {
-        self.size = size;
-        self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, self.samples);
-    }
-
-    pub fn load(&mut self, scene: Scene) -> Result<()> {
-        self.scene = Some(TileStore::load(scene, |v| upload_tile(&self.device, &self.queue, v))?);
+    pub fn reconfigure(&mut self, size: Extent3d, samples: u32,
+                       format: TextureFormat, output_changed: bool) -> Result<()> {
+        let samples_changed = self.samples != samples;
+        let split = self.indirect.is_some();
+        if samples_changed {
+            if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
+            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            self.pipeline = world_pipeline(&self.device, &shader, samples, split, false);
+            self.group = world_group(&self.device, &self.pipeline, &self.camera, &self.shadow_map);
+            self.air = Air::new(&self.device, &shader, &self.camera, HDR, samples, split);
+            self.indirect = split.then(|| Indirect::new(&self.device, samples));
+            self.samples = samples;
+        }
+        if samples_changed || output_changed {
+            self.lens = lens_pipeline(&self.device, format, samples, split);
+        }
+        if samples_changed || size != self.size {
+            self.size = size;
+            self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, samples, self.indirect.as_ref());
+        } else if output_changed {
+            let color = self.targets.indirect.as_ref().map_or(&self.targets.hdr, |i| &i.composed);
+            let glow = self.targets.bloom.as_ref().map_or(color, |b| &b.glow);
+            self.targets.group = lens_group(&self.device, &self.lens, &self.camera, color,
+                                            &self.targets.depth, glow);
+        }
         Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn prepare_tile(&self, pending: &mut crate::tiles::Pending<TileBuffer>, tile: crate::Tile) -> Result<()> {
+    pub fn tile_memory(&self) -> Vec<f64> {
+        vec![self.tile_bytes.get() as f64, self.peak_tile_bytes.get() as f64,
+             f64::from(self.budget_rejections.get())]
+    }
+
+    fn tile_buffer(&self, count: usize) -> Result<TileBuffer> {
+        let size = (count * STRIDE).max(4) as u64;
+        if size > self.device.limits().max_buffer_size {
+            return Err("tile exceeds GPU buffer limit".into());
+        }
+        let total = self.tile_bytes.get() + size;
+        if self.tile_budget_bytes > 0 && total > self.tile_budget_bytes {
+            self.budget_rejections.set(self.budget_rejections.get().saturating_add(1));
+            return Err("tile buffer budget exceeded".into());
+        }
+        let buffer = self.device.create_buffer(&BufferDescriptor {
+            label: Some("tile"), size, mapped_at_creation: false,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        });
+        self.tile_bytes.set(total);
+        self.peak_tile_bytes.set(self.peak_tile_bytes.get().max(total));
+        Ok(TileBuffer { buffer, live_bytes: self.tile_bytes.clone() })
+    }
+
+    pub fn load(&mut self, scene: Scene) -> Result<()> {
+        self.scene = Some(TileStore::load_as(scene, |v| {
+            let buffer = self.tile_buffer(v.len())?;
+            VertexUpload::new(v).write(&self.queue, &buffer, false);
+            Ok(buffer)
+        })?);
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn library(&self) -> Result<&crate::geometry::Library> {
+        Ok(&self.scene.as_ref().ok_or("load a scene first")?.library)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn check_budget(&self, pending: &crate::tiles::Pending<TileBuffer>, vertices: usize) -> Result<()> {
+        self.scene.as_ref().ok_or("load a scene first")?.budget(pending, vertices)?;
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn stage_tile(&self, pending: &mut crate::tiles::Pending<TileBuffer>, id: String,
+                      geometry: crate::geometry::TileGeometry<GpuVertex>) -> Result<VertexUpload> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
-        scene.stage(pending, tile, |v| upload_tile(&self.device, &self.queue, v))
+        let mut upload = None;
+        scene.stage_baked(pending, id, geometry, |v| {
+            let buffer = self.tile_buffer(v.len())?;
+            upload = Some(VertexUpload::new(v));
+            Ok(buffer)
+        })?;
+        upload.ok_or_else(|| "missing tile upload".into())
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -287,12 +430,22 @@ impl Engine {
 
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
-        let vp = matrix(&frame.camera, self.size.width as f32 / self.size.height as f32)?;
+        let aspect = self.size.width as f32 / self.size.height as f32;
+        let vp = matrix(&frame.camera, aspect)?;
         let c = &frame.camera;
         let environment = dynamics.and_then(|d| d.environment.as_ref());
         self.moving_lights.clear();
         let sources = environment.is_some_and(|e| e.night > 0.).then_some(&mut self.moving_lights);
         scene.library.actors(frame, dynamics, &mut self.actors, sources)?;
+        let fx = dynamics.and_then(|d| d.effects.as_ref()).cloned().unwrap_or_default();
+        if fx.bloom > 0. && self.targets.bloom.is_none() {
+            let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
+            let color = self.targets.indirect.as_ref().map_or(&self.targets.hdr, |i| &i.composed);
+            let targets = bloom.targets(&self.device, self.size, color);
+            self.targets.group = lens_group(&self.device, &self.lens, &self.camera, color,
+                                            &self.targets.depth, &targets.glow);
+            self.targets.bloom = Some(targets);
+        }
         let sky = lighting::sky(environment);
         let sun = sky.direction;
         let radius = (c.focus * 1.3).clamp(16., 350.);
@@ -309,6 +462,9 @@ impl Engine {
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
             sun: sun.extend(radius / SHADOW as f32).to_array(),
             lens: [c.near, c.far, c.focus, c.blur],
+            photo: [fx.tilt, fx.focus_band, fx.exposure.exp2(), fx.saturation],
+            effects: [fx.vignette, fx.bloom, fx.relief, fx.reflections],
+            display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
@@ -317,7 +473,9 @@ impl Engine {
                 scene.library.weather_seeds(), self.size),
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
-        let bytes = bytemuck::cast_slice(&self.actors);
+        self.packed.clear();
+        self.packed.extend(self.actors.iter().map(GpuVertex::from));
+        let bytes = bytemuck::cast_slice(&self.packed);
         if bytes.len() as u64 > self.device.limits().max_buffer_size {
             return Err("actors exceed GPU buffer limit".into());
         }
@@ -327,18 +485,27 @@ impl Engine {
         if !bytes.is_empty() { self.queue.write_buffer(&self.moving, 0, bytes); }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let msaa = self.targets.multisampled.as_ref();
+        let store = if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store };
         let colors = [Some(RenderPassColorAttachment {
             view: msaa.unwrap_or(&self.targets.hdr),
             resolve_target: msaa.map(|_| &self.targets.hdr), ops: Operations {
                 load: LoadOp::Clear(Color {
                     r: sky.background.x as f64, g: sky.background.y as f64,
                     b: sky.background.z as f64, a: 1.,
-                }), store: if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store },
+                }), store,
             },
-        })];
-        for (pipeline, group, depth, attachments, clip) in [
-            (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0], light),
-            (&self.pipeline, &self.group, &self.targets.depth, &colors[..], vp),
+        }), self.targets.indirect.as_ref().map(|t| t.surface(store))];
+        let colors = &colors[..1 + usize::from(self.indirect.is_some())];
+        let everything = Casters::default();
+        let casters = if sky.direct == Vec3::ZERO { Casters::default() } else {
+            let (low, high) = self.actors.iter().map(|v| v.position[2])
+                .fold(scene.heights(&vp), |(low, high), z| (low.min(z), high.max(z)));
+            let slack = 0.02 * radius;
+            Casters::new(pyramid(c, aspect), low - slack, high + slack, &light, 8. / SHADOW as f32)
+        };
+        for (pipeline, group, depth, attachments, clip, casters) in [
+            (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0], light, &casters),
+            (&self.pipeline, &self.group, &self.targets.depth, &colors[..], vp, &everything),
         ] {
             if attachments.is_empty() && sky.direct == Vec3::ZERO { continue; }
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -351,17 +518,28 @@ impl Engine {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
-            for (buffer, range) in scene.visible(clip) {
-                pass.set_vertex_buffer(0, buffer.0.slice(..));
+            let mut bound: Option<&TileBuffer> = None;
+            for (buffer, range) in scene.visible(clip, casters) {
+                if !bound.is_some_and(|b| std::ptr::eq(b, buffer)) {
+                    pass.set_vertex_buffer(0, buffer.buffer.slice(..));
+                    bound = Some(buffer);
+                }
                 pass.draw(range, 0..1);
             }
             if !bytes.is_empty() {
                 pass.set_vertex_buffer(0, self.moving.slice(..));
-                // Instance 1 identifies moving geometry for the camera cutaway.
                 pass.draw(0..self.actors.len() as u32, 1..2);
             }
             if !attachments.is_empty() {
-                self.precipitation.draw(&mut pass, &uniforms.weather);
+                self.air.draw(&mut pass, &uniforms.weather, fx.sky > 0.);
+            }
+        }
+        if let (Some(indirect), Some(targets)) = (&self.indirect, &self.targets.indirect) {
+            indirect.draw(&mut encoder, targets);
+        }
+        if fx.bloom > 0. {
+            if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {
+                bloom.draw(&mut encoder, targets);
             }
         }
         {
@@ -399,15 +577,17 @@ mod tests {
     #[test]
     fn multisampled_depth_is_readable_in_the_lens_pass() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let source = lens_shader(4);
-        assert!(source.contains("texture_depth_multisampled_2d"));
-        let module = naga::front::wgsl::parse_str(&source).unwrap();
-        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        for source in [include_str!("lens.wgsl"), include_str!("indirect.wgsl")] {
+            let source = depth_shader(source, 4);
+            assert!(source.contains("texture_depth_multisampled_2d"));
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        }
     }
 
     #[test]
     fn shader_uniform_sizes_match_the_uploaded_view() {
-        for source in [include_str!("world.wgsl"), include_str!("lens.wgsl")] {
+        for source in [include_str!("world.wgsl"), include_str!("lens.wgsl"), include_str!("indirect.wgsl")] {
             let module = naga::front::wgsl::parse_str(source).unwrap();
             let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
                 naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("View") => Some(*span),

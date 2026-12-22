@@ -8,6 +8,8 @@ struct Weather {
     fog: vec4f,
     drift: vec4f,
     field: vec4u,
+    layer: vec4f,
+    seasons: vec4f,
 }
 struct View {
     vp: mat4x4f,
@@ -20,6 +22,9 @@ struct View {
     ambient: vec4f,
     lights: array<LocalLight, 16>,
     weather: Weather,
+    photo: vec4f,
+    effects: vec4f,
+    display: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -38,11 +43,24 @@ struct Surface {
 @vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
     return view.lightVP * vec4f(p, 1);
 }
-@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
-              @location(2) color: vec3f, @location(3) params: vec2f,
+fn direction(e: vec2f) -> vec3f {
+    let z = 1.0 - abs(e.x) - abs(e.y);
+    let fold = max(-z, 0.0);
+    return normalize(vec3f(e - select(vec2f(-fold), vec2f(fold), e >= vec2f(0)), z));
+}
+
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec2f,
+              @location(2) color: vec4f, @location(3) params: vec2f,
               @location(4) effect: vec4u, @builtin(instance_index) moving: u32) -> Surface {
     let uv = vec2f(f32((effect.w >> 3u) & 1u), f32((effect.w >> 4u) & 1u));
-    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params, moving, effect, uv);
+    var baseColor: vec3f;
+    if (view.display.z > 0.0) {
+        baseColor = select(pow((color.rgb + vec3f(0.055)) / 1.055, vec3f(2.4)),
+                           color.rgb / 12.92, color.rgb <= vec3f(0.04045));
+    } else {
+        baseColor = pow(color.rgb, vec3f(2.2));
+    }
+    return Surface(view.vp * vec4f(p, 1), p, direction(n), baseColor, params, moving, effect, uv);
 }
 
 fn sunlight(p: vec3f, n: vec3f) -> f32 {
@@ -66,8 +84,6 @@ fn visibility(nd: f32, k: f32) -> f32 {
     return nd / (nd * (1.0 - k) + k);
 }
 
-// Local sources have finite range. A nonzero forward vector forms a beam
-// in the actor's travel direction. Neither case adds a shadow map.
 fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
     if (view.ambient.w == 0.0) { return vec3f(0); }
     var sum = vec3f(0);
@@ -91,20 +107,27 @@ fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
         if (wet > 0.0 && cosine > 0.0) {
             let alignment = clamp(dot(reflect(-l, n), eye), 0.0, 1.0);
             highlight = wet * 0.32 * pow(alignment, 26.0);
+            if (view.effects.w > 0.0) {
+                let reflected = reflect(-l, n);
+                let error = reflected - eye;
+                let side = dot(error.xy, vec2f(-eye.y, eye.x));
+                let streak = exp(-84.0 * side * side - 7.0 * dot(error, error));
+                highlight += view.effects.w * wet * 1.65 * streak;
+            }
         }
         sum += lamp.radiance.xyz * (power * cosine) * (s.color + vec3f(highlight));
     }
     return sum * view.direct.w;
 }
 
-// Cook-Torrance with GGX and Schlick Fresnel.
 fn directional(s: Surface, n: vec3f) -> vec3f {
     if (all(view.direct.xyz == vec3f(0))) { return vec3f(0); }
     let l = view.sun.xyz;
+    let nl = dot(n,l);
+    if (nl <= 0.0) { return vec3f(0); }
     let v = normalize(view.eye.xyz - s.p);
     let halfDir = l + v;
     let h = select(vec3f(0), normalize(halfDir), dot(halfDir, halfDir) > 1e-10);
-    let nl = max(dot(n,l), 0.0);
     let nv = max(dot(n,v), 0.001);
     let nh = clamp(dot(n,h), 0.0, 1.0);
     let hv = clamp(dot(h,v), 0.0, 1.0);
@@ -135,28 +158,40 @@ fn mottling(p: vec2f) -> f32 {
     return mix(a, b, f.y);
 }
 
-// Orient courses along the wall or ridge. Ground finishes use map coordinates
-// so that neighbouring triangles still meet on sloping terrain.
 fn courses(p: vec3f, n: vec3f) -> vec2f {
     if (abs(n.z) > 0.995) { return p.xy; }
     let along = normalize(vec3f(-n.y, n.x, 0));
     return vec2f(dot(p, along), dot(p, cross(n, along)));
 }
 
-// Filter out features as the projected pixel footprint approaches their pitch.
 fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     var xy = p.xy;
-    if (tag <= 4u) { xy = courses(p, n); }
-    if (tag == 8u) { xy += p.z * vec2f(0.47, 0.81); }
+    if (tag <= 4u || tag == 10u || tag == 11u) { xy = courses(p, n); }
+    if (tag == 8u || tag == 13u) { xy += p.z * vec2f(0.47, 0.81); }
     let fine = 1.0 - smoothstep(0.035, 0.14, pixel);
     let broad = 1.0 - smoothstep(0.3, 1.8, pixel);
     let speckle = cellNoise(floor(xy * 9.0)) * fine;
     let fleck = mottling(xy * 0.69) * broad;
     if (tag == 1u) { return 0.91 + fleck * 0.21 + speckle * 0.12; }
     if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
-    if (tag == 7u || tag == 8u) {
+    if (tag == 9u) {
+        let chips = cellNoise(floor(xy * 37.0)) * (1.0 - smoothstep(0.012, 0.04, pixel));
+        return 0.99 + fleck * 0.18 + speckle * 0.22 + chips * 0.46;
+    }
+    if (tag == 10u) {
+        let grain = mottling(xy * vec2f(1.7, 18.0)) * fine;
+        let seam = abs(fract(xy.y / 0.19) - 0.5);
+        return 1.0 + grain * 0.39 + fleck * 0.25 - fine * 0.25 * smoothstep(0.42, 0.49, seam);
+    }
+    if (tag == 11u) {
+        let lines = abs(fract(xy / vec2f(2.4, 1.2)) - vec2f(0.5));
+        let joint = smoothstep(0.487 - 0.2 * pixel, 0.5, max(lines.x, lines.y));
+        return 0.97 + fleck * 0.18 + speckle * 0.17 - joint * 0.17 * fine;
+    }
+    if (tag == 12u) { return 1.0 + fleck * 0.12; }
+    if (tag == 7u || tag == 8u || tag == 13u) {
         let leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel));
-        if (tag == 8u) {
+        if (tag == 8u || tag == 13u) {
             let clump = smoothstep(-0.15, 0.18, fleck + leaves * 0.75) - 0.5;
             return 0.9 + clump * 0.54 + leaves * 0.64 + speckle * 0.56;
         }
@@ -184,7 +219,39 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     return 0.95 + 0.17 * fleck + 0.14 * speckle + relief * fade;
 }
 
-// Return the shaded albedo and the fraction of light visible from inside.
+fn detailedNormal(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> vec3f {
+    if (view.effects.z == 0.0 || pixel >= 0.18 || tag == 0u || tag >= 12u) { return n; }
+    let fade = view.effects.z * (1.0 - smoothstep(0.035, 0.18, pixel));
+    var u = vec3f(1,0,0);
+    if (abs(n.z) <= 0.995 && (tag <= 4u || tag >= 10u)) {
+        u = normalize(vec3f(-n.y, n.x, 0));
+    }
+    let v = cross(n, u);
+    var xy = p.xy;
+    if (tag <= 4u || tag >= 10u) { xy = courses(p, n); }
+    var slope = vec2f(0);
+    if ((tag >= 2u && tag <= 5u) || tag >= 10u) {
+        var pitch = vec2f(0.5);
+        if (tag == 2u) { pitch = vec2f(0.29, 0.095); }
+        if (tag == 3u) { pitch = vec2f(0.26, 0.34); }
+        if (tag == 4u) { pitch = vec2f(0.62, 2.4); }
+        if (tag == 10u) { pitch = vec2f(2.4, 0.19); }
+        if (tag == 11u) { pitch = vec2f(2.4, 1.2); }
+        var q = xy / pitch;
+        if (tag == 2u || tag == 3u) { q.x += 0.5 * (floor(q.y) % 2.0); }
+        let edge = (fract(q + vec2f(0.5)) - vec2f(0.5)) * pitch;
+        let extent = max(0.012, pixel);
+        slope = 0.22 * sign(edge) * (vec2f(1) - smoothstep(vec2f(0), vec2f(extent), abs(edge)));
+        if (tag == 3u) { slope.x += 0.12 * sin(q.x * 6.2831853); }
+        if (tag == 4u) { slope.x = -slope.x; }
+        if (tag == 10u) { slope.x = 0.0; }
+    } else if (tag == 1u || tag == 6u || tag == 9u) {
+        let cell = floor(xy * 9.0);
+        slope = 0.10 * vec2f(cellNoise(cell), cellNoise(cell + vec2f(13, 61)));
+    } else { return n; }
+    return normalize(n - fade * (slope.x * u + slope.y * v));
+}
+
 fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
     let x = abs(uv.x - 0.5);
     let top = select(1.0, 0.69 + 0.31 * sqrt(max(0.0, 1.0 - 4.0 * x * x)), arch);
@@ -202,10 +269,73 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
     return mix(vec4f(base, 0.69), vec4f(mix(frame, pane, clear), clear), detail);
 }
 
-@fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn skyLight(ray: vec3f) -> vec3f {
+    let high = smoothstep(0.0, 0.95, ray.z);
+    let color = view.weather.fog.rgb * mix(vec3f(1.13, 1.06, 1.0), vec3f(0.32, 0.52, 0.85), high);
+    let cosine = clamp(dot(ray, view.sun.xyz), 0.0, 1.0);
+    let haze = exp(-90.0 * (1.0 - cosine));
+    let disc = smoothstep(0.99992, 0.99999, cosine);
+    let clear = exp(-view.weather.fog.w * 250.0);
+    let radiance = color + view.direct.rgb * (0.32 * haze + 4.0 * disc);
+    return mix(view.weather.fog.rgb, radiance, clear);
+}
+
+fn waterNormal(p: vec3f, n: vec3f, pixel: f32) -> vec3f {
+    let phase = view.weather.drift.z * 1.57079633;
+    let swell = cos(dot(p.xy, vec2f(2.4, 1.5)) + phase);
+    let ripple = cos(dot(p.xy, vec2f(-3.3, 10.1)) - 3.0 * phase)
+        * (1.0 - smoothstep(0.08, 0.32, pixel));
+    let slope = vec2f(0.84, 0.54) * swell + vec2f(-0.31, 0.95) * ripple;
+    let tilt = (0.035 + 0.065 * view.weather.drift.w) * (1.0 - smoothstep(0.3, 1.2, pixel));
+    return normalize(n + vec3f(slope * tilt * view.effects.w, 0));
+}
+
+fn seasonal(tag: u32, p: vec3f, color: vec3f) -> vec3f {
+    let growth = view.weather.seasons;
+    if (all(growth == vec4f(0))) { return color; }
+    if (tag == 13u) {
+        return color * mix(vec3f(1), vec3f(0.76, 0.83, 1.13), growth.w);
+    }
+    let grass = tag == 7u;
+    let gold = 0.5 + cellNoise(floor(p.xy / 4.5));
+    let autumn = mix(vec3f(2.24, 0.44, 0.20), vec3f(3.2, 1.02, 0.27), gold);
+    var tint = mix(vec3f(1), vec3f(1.34, 1.3, 0.88), growth.x);
+    tint *= mix(vec3f(1), vec3f(0.85, 0.94, 0.93), growth.y);
+    tint = mix(tint, select(autumn, vec3f(1.29, 0.93, 0.68), grass), growth.z);
+    let winter = select(vec3f(0.87, 0.47, 0.36), vec3f(1.04, 0.84, 0.71), grass);
+    return min(vec3f(1), color * mix(tint, winter, growth.w));
+}
+
+fn visibilityThroughAir(p: vec3f) -> f32 {
+    let fog = view.weather.fog.w;
+    if (fog == 0.0) { return 1.0; }
+    let layer = view.weather.layer;
+    var density = 1.0;
+    if (layer.y > 0.0) {
+        let low = min(p.z, view.eye.z);
+        let high = max(p.z, view.eye.z);
+        let a = max(0.0, low - layer.x) * layer.y;
+        let b = max(0.0, high - layer.x) * layer.y;
+        let above = clamp((high - layer.x) / max(0.0001, high - low), 0.0, 1.0);
+        var falloff = exp(-a);
+        if (b - a > 0.001) { falloff = (falloff - exp(-b)) / (b - a); }
+        density = mix(1.0, falloff, 0.75 * above);
+    }
+    return exp(-fog * density * distance(view.eye.xyz, p));
+}
+
+struct Shaded {
+    direct: vec3f,
+    fill: vec3f,
+    localLights: vec3f,
+    glow: vec3f,
+    albedo: vec3f,
+    transmission: f32,
+}
+
+fn shaded(s: Surface, front: bool) -> Shaded {
     let pixel = max(length(dpdx(s.p)), length(dpdy(s.p)));
     let panelPixel = max(length(dpdx(s.uv)), length(dpdy(s.uv)));
-    // Clip only elevated scenery between the subject and eye. Keep actors and shadows intact.
     let area = view.cutaway;
     if (s.moving == 0u && area.w > 0.0 && s.p.z > area.z) {
         let axis = view.eye.xyz - area.xyz;
@@ -217,9 +347,10 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
             if (radius < 1.0 || dither >= smoothstep(1.0, 1.35, radius)) { discard; }
         }
     }
-    let n = select(-s.n, s.n, front);
-    // The effect byte combines the night flag with independent wet and
-    // snow permissions. Upright walls and slab undersides stay dry.
+    var normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel);
+    let water = (s.effect.w >> 3u) == 12u && front && s.n.z > 0.0;
+    if (water && view.effects.w > 0.0) { normal = waterNormal(s.p, normal, pixel); }
+    let n = select(-normal, normal, front);
     let flags = s.effect.w;
     var material = s;
     var lit = 1.0;
@@ -231,6 +362,9 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
         lit = glass.a;
     } else if (tag != 0u) {
         material.color *= pattern(tag, s.p, s.n, pixel);
+        if (tag == 7u || tag == 8u || tag == 13u) {
+            material.color = seasonal(tag, s.p, material.color);
+        }
     }
     var wet = 0.0;
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
@@ -240,15 +374,66 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
         material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         material.params = mix(vec2f(s.params.x * (1.0 - 0.77 * wet), s.params.y), vec2f(0.9, 0), snow);
     }
-    let direct = directional(material, n);
+    var reflected = vec3f(0);
+    if (view.effects.w > 0.0 && (water || wet > 0.0)) {
+        let eye = normalize(view.eye.xyz - s.p);
+        let fresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(eye, n), 0.0, 1.0), 5.0);
+        let amount = view.effects.w * select(0.52 * wet, 1.0, water) * fresnel;
+        reflected = amount * skyLight(reflect(-eye, n));
+        material.color *= 1.0 - amount;
+        if (water) {
+            wet = 1.0;
+            material.params.x = mix(material.params.x, 0.22, view.effects.w);
+        }
+    }
+    let direct = directional(material, n) + reflected;
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u);
     let fill = ambient * view.ambient.xyz * material.color;
-    let color = direct + fill + localLight(material, n, wet) + glow * lit;
-    let fog = view.weather.fog;
-    if (fog.w == 0.0) { return vec4f(color, 1); }
-    let transmission = exp(-fog.w * distance(view.eye.xyz, s.p));
-    return vec4f(mix(fog.xyz, color, transmission), 1);
+    let transmission = visibilityThroughAir(s.p);
+    return Shaded(direct, fill, localLight(material, n, wet), glow * lit, material.color, transmission);
+}
+
+@fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let light = shaded(s, front);
+    let color = light.direct + light.fill + light.localLights + light.glow;
+    if (view.weather.fog.w == 0.0) { return vec4f(color, 1); }
+    return vec4f(mix(view.weather.fog.xyz, color, light.transmission), 1);
+}
+
+struct Split {
+    @location(0) color: vec4f,
+    @location(1) surface: vec4f,
+}
+
+@fragment fn shadeSplit(s: Surface, @builtin(front_facing) front: bool) -> Split {
+    let light = shaded(s, front);
+    let up = select(-s.n.z, s.n.z, front) * 0.5 + 0.5;
+    let color = light.direct + light.localLights + light.glow;
+    return Split(vec4f(mix(view.weather.fog.xyz, color, light.transmission), 1),
+        vec4f(light.albedo * light.transmission, up));
+}
+
+@vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = vec2f(f32((i<<1u)&2u), f32(i&2u));
+    return vec4f(p*2.0-vec2f(1), 1, 1);
+}
+
+fn background(p: vec4f) -> vec4f {
+    let ndc = p.xy * view.weather.drift.xy * vec2f(1, -1) + vec2f(-1, 1);
+    let rows = transpose(view.vp);
+    let ray = normalize(rows[3].xyz
+        + rows[0].xyz * (ndc.x / dot(rows[0].xyz, rows[0].xyz))
+        + rows[1].xyz * (ndc.y / dot(rows[1].xyz, rows[1].xyz)));
+    return vec4f(mix(view.weather.fog.rgb, skyLight(ray), view.display.w), 1);
+}
+
+@fragment fn skyColor(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return background(p);
+}
+
+@fragment fn skySplit(@builtin(position) p: vec4f) -> Split {
+    return Split(background(p), vec4f(0));
 }
 
 struct Drop {
@@ -263,8 +448,6 @@ fn jitter(value: u32) -> f32 {
     return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
 }
 
-// Particle positions depend only on world cells and time. Fade out at the
-// edge of the visible field before recycling a cell.
 @vertex fn fall(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> Drop {
     let air = view.weather;
     let side = air.field.z;
@@ -274,8 +457,6 @@ fn jitter(value: u32) -> f32 {
     let i = index % count;
     let slot = vec3u(i % side, (i / side) % side, i / (side * side));
     let stepSize = vec3f(3, 3, 5);
-    // Centre the field on the near plane, even when it is farther from the
-    // eye than the field radius. The projection's fourth row gives view depth.
     let forward = vec3f(view.vp[0].w, view.vp[1].w, view.vp[2].w);
     let origin = view.eye.xyz + forward * view.lens.x;
     let cell = vec3i(floor(origin / stepSize)) + vec3i(slot)
@@ -302,8 +483,6 @@ fn jitter(value: u32) -> f32 {
     let depthFade = smoothstep(0.0, 2.0, clip.w - view.lens.x) * (1.0 - smoothstep(18.0, 25.0, d));
     let fade = density * depthFade * smoothstep(0.0, 0.1, min(fallProgress, 1.0 - fallProgress));
 
-    // Project the fall velocity onto the image plane. A downward view
-    // foreshortens streaks. Flakes keep a round footprint.
     let corner = vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - vec2f(1);
     let pixel = air.drift.xy * clip.w;
     let width = clamp(view.eye.w * select(0.006, 0.026, snow) / clip.w, 0.7, 5.0);
@@ -322,7 +501,16 @@ fn jitter(value: u32) -> f32 {
         vec4f(light, fade * select(0.42, 0.91, snow)));
 }
 
-@fragment fn dropColor(drop: Drop) -> @location(0) vec4f {
+fn droplet(drop: Drop) -> vec4f {
     let mask = 1.0 - smoothstep(0.25, 1.0, dot(drop.corner, drop.corner));
     return vec4f(drop.color.xyz, drop.color.w * mask);
+}
+
+@fragment fn dropColor(drop: Drop) -> @location(0) vec4f {
+    return droplet(drop);
+}
+
+@fragment fn dropSplit(drop: Drop) -> Split {
+    let color = droplet(drop);
+    return Split(color, vec4f(0, 0, 0, color.w));
 }

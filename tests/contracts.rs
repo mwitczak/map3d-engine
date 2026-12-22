@@ -21,7 +21,6 @@ fn independent_decisions() {
     assert_ne!(decision(1, "ab", "c", 0), decision(1, "a", "bc", 0));
 }
 
-// Literal generator-1 input bytes freeze framing and domain encoding independently.
 #[test]
 fn generator_one_reference() {
     let bytes = b"\x01\0\0\0\x2a\0\0\0\0\0\0\0\x06\0\0\0node:7\x06\0\0\0height";

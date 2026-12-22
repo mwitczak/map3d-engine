@@ -63,6 +63,12 @@ fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     let styles = read_pack(&scene.packs[0]).unwrap().finishes;
     assert_eq!(styles["sand"], Finish::Grain);
     assert_eq!(styles["leaf"], Finish::Foliage);
+    for finish in ["concrete", "asphalt", "timber", "water", "evergreen"] {
+        pack["finishes"]["sand"] = json!(finish);
+        scene.packs[0] = source(&pack.to_string(), 1);
+        assert!(read_pack(&scene.packs[0]).is_ok());
+        assert_eq!(bytes(scene.clone()), expected);
+    }
     pack.as_object_mut().unwrap().remove("finishes");
     scene.packs[0] = source(&pack.to_string(), 1);
     assert!(read_pack(&scene.packs[0]).unwrap().finishes.is_empty());
@@ -251,10 +257,15 @@ fn bridge_profiles_require_complete_dimensions_and_local_materials() {
     });
     let b = read_pack(&source(&pack.to_string(), 1)).unwrap().bridges.unwrap();
     assert_eq!((b.slab.as_str(), b.thickness), ("wood", 0.5));
+    assert_eq!(b.pier_spacing, None);
+    pack["bridges"]["pierSpacing"] = json!(26);
+    let b = read_pack(&source(&pack.to_string(), 1)).unwrap().bridges.unwrap();
+    assert_eq!(b.pier_spacing, Some(26.));
     for (field, value, reason) in [
         ("parapet", json!("missing"), "unknown bridge material"),
         ("thickness", json!(0), "invalid bridge dimension"),
         ("parapetHeight", json!(-1), "invalid bridge dimension"),
+        ("pierSpacing", json!(0), "invalid bridge dimension"),
     ] {
         let mut bad = pack.clone();
         bad["bridges"][field] = value;
@@ -332,4 +343,63 @@ fn weather_responses_are_optional_independent_and_local_to_the_source() {
         pack["weather"]["wet"] = invalid;
         assert_eq!(read_pack(&source(&pack.to_string(), 1)).unwrap_err(), "invalid weather material");
     }
+}
+
+#[test]
+fn regional_presets_share_one_checked_biome_and_preserve_the_source() {
+    use serde_json::{json, Value};
+    let original = source(DUNES, 1);
+    let oasis = read_region(&original, "oasis").unwrap();
+    let dry = read_region(&original, "plain").unwrap();
+    assert_eq!(dry.biome, oasis.biome);
+    assert_eq!(dry.terrain, "sand");
+    assert_eq!(dry.placements["open"], oasis.placements["open"]);
+    assert_eq!(dry.placements["bank"], "cactus");
+    assert_eq!(oasis.placements["bank"], "palm");
+    assert_eq!(oasis.placements["pool"], "spring");
+    assert!(!dry.placements.contains_key("pool"));
+    assert!(oasis.climate.unwrap().wind < dry.climate.unwrap().wind);
+    assert_eq!(read_region(&original, "none").unwrap_err(), "unknown regional preset");
+    let wrong = Source { text: DUNES.into(), sha256: "wrong".into(), priority: 1 };
+    assert_eq!(read_region(&wrong, "plain").unwrap_err(), "incorrect pack hash");
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["vegetation"] = json!({
+        "terrain": "wood", "park": "leaf", "garden": "leaf",
+        "broadleaf": "palm", "shrub": "cactus", "conifer": "cactus", "variation": 0.1,
+        "species": {}, "cover": {"trail": "wood"}
+    });
+    pack["biomes"]["arid"]["cover"] = json!({"park":"sand","trail":"sand"});
+    pack["regions"]["oasis"]["cover"] = json!({"park":"leaf"});
+    pack["regions"]["oasis"]["placements"]["shrub"] = json!("palm");
+    let input = source(&pack.to_string(), 1);
+    let selected = read_region(&input, "oasis").unwrap().pack.vegetation.unwrap();
+    assert_eq!(selected.terrain, "sand");
+    assert_eq!(selected.park, "leaf");
+    assert_eq!(selected.cover["trail"], "sand");
+    assert_eq!(selected.shrub, "palm");
+    assert_eq!(read_pack(&input).unwrap().vegetation.unwrap().terrain, "wood");
+    assert_eq!(original.text, DUNES);
+}
+
+#[test]
+fn invalid_unselected_presets_are_rejected_before_rendering() {
+    use serde_json::{json, Value};
+    let pack: Value = serde_json::from_str(DUNES).unwrap();
+    for (field, bad) in [
+        ("biome", json!("missing")), ("placements", json!({"edge": "unknown"})),
+        ("cover", json!({"soil": "missing"})), ("cover", json!({"": "leaf"})),
+        ("climate", json!({"fog": 1.1, "wind": 0, "sunScale": 1, "snowCover": 0})),
+        ("wallPalette", json!(["sand"])), ("road", json!("wood")),
+        ("biome", Value::Null), ("climate", json!([])),
+    ] {
+        let mut candidate = pack.clone();
+        candidate["regions"]["oasis"][field] = bad;
+        let input = source(&candidate.to_string(), 1);
+        assert!(read_region(&input, "plain").is_err());
+        let mut scene = island();
+        scene.packs[0] = input;
+        assert!(bake(scene).is_err());
+    }
+    let duplicate = DUNES.replace(r#""open":"cactus""#, r#""open":"cactus","open":"palm""#);
+    assert!(read_region(&source(&duplicate, 1), "plain").unwrap_err().contains("duplicate registry ID"));
 }

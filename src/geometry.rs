@@ -17,7 +17,6 @@ pub(crate) struct Vertex {
 }
 
 impl Vertex {
-    // GPU-only material flags do not alter the canonical public layout.
     pub fn canonical(&self) -> [f32; 11] {
         let [x, y, z] = self.position;
         let [nx, ny, nz] = self.normal;
@@ -27,13 +26,80 @@ impl Vertex {
     }
 }
 
+/// The uploaded form of a vertex. The CPU keeps full precision for `bake`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuVertex {
+    position: Point,
+    normal: [i16; 2],
+    color: [u8; 4],
+    surface: [u16; 2],
+    effect: [u8; 4],
+}
+
+impl From<&Vertex> for GpuVertex {
+    fn from(v: &Vertex) -> Self {
+        let [x, y, z] = v.normal;
+        let length = x.abs() + y.abs() + z.abs();
+        let (x, y) = (x / length, y / length);
+        let fold = |a: f32, b: f32| (1. - b.abs()) * if a < 0. { -1. } else { 1. };
+        let normal = if z < 0. { [fold(x, y), fold(y, x)] } else { [x, y] };
+        let [r, g, b] = v.color.map(|c| (c * 255.).round() as u8);
+        Self {
+            position: v.position,
+            normal: normal.map(|n| (n * 32767.).round() as i16),
+            color: [r, g, b, 255],
+            surface: v.surface.map(|s| (s * 65535.).round() as u16),
+            effect: v.effect,
+        }
+    }
+}
+
+impl From<Vertex> for GpuVertex {
+    fn from(v: Vertex) -> Self { Self::from(&v) }
+}
+
+pub(crate) trait TileVertex: From<Vertex> {
+    fn position(&self) -> Point;
+
+    fn flat(corners: [Vertex; 3]) -> [Self; 3] { corners.map(Self::from) }
+}
+
+impl TileVertex for Vertex {
+    fn position(&self) -> Point { self.position }
+}
+
+impl TileVertex for GpuVertex {
+    fn position(&self) -> Point { self.position }
+
+    fn flat(corners: [Vertex; 3]) -> [Self; 3] {
+        let shared = Self::from(&corners[0]);
+        corners.map(|v| Self { position: v.position, effect: v.effect, ..shared })
+    }
+}
+
+pub(crate) const BLOCK: u32 = 3 * 512;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds { pub min: Vec3, pub max: Vec3 }
+
+impl Bounds {
+    pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
+
+    fn new(vertices: &[impl TileVertex]) -> Self {
+        vertices.iter().map(|v| Vec3::from(v.position())).fold(
+            Self::EMPTY,
+            |b, p| Self { min: b.min.min(p), max: b.max.max(p) },
+        )
+    }
+}
+
 fn positive(v: Point) -> bool {
     v.iter().all(|n| n.is_finite() && *n > 0.)
 }
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
 
-/// The same placement data drives a static feature and a moving actor.
 pub(crate) struct InstanceState<'a> {
     model: &'a str,
     at: Point,
@@ -72,9 +138,8 @@ impl<'a> InstanceState<'a> {
 }
 
 pub(crate) const MAX_VERTICES: usize = 6_000_000;
+pub(crate) const GEOMETRY_LIMIT: &str = "geometry vertex budget exceeded";
 
-// Each half of an upright rectangular pane contains both horizontal and
-// vertical extremes. Recover its UV corners even when the diagonal changes.
 fn pane_corners(points: [Vec3; 3], normal: Vec3) -> [u8; 3] {
     let along = Vec3::Z.cross(normal);
     let u = points.map(|p| (p - points[0]).dot(along));
@@ -84,13 +149,12 @@ fn pane_corners(points: [Vec3; 3], normal: Vec3) -> [u8; 3] {
     std::array::from_fn(|i| (u8::from(u[i] > x) << 3) | (u8::from(v[i] > y) << 4))
 }
 
-fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
-    if !n.is_finite() || out.len() >= MAX_VERTICES {
-        return Err("invalid or oversized geometry".into());
-    }
+    if !n.is_finite() { return Err("invalid geometry".into()); }
     let Some(normal) = n.try_normalize() else { return Ok(()) };
+    if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
     let color = Vec3::from(mat.color) * tint;
     let mut vertices = points.map(|p| Vertex {
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
@@ -105,11 +169,10 @@ fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3
             for v in &mut vertices { v.effect[3] &= 7; }
         }
     }
-    out.extend(vertices);
+    out.extend(V::flat(vertices));
     Ok(())
 }
 
-/// Unit triangles belong to the resolved part. An unused model needs no mesh.
 struct ModelPart {
     spec: Part,
     triangles: OnceLock<Vec<[Vec3; 3]>>,
@@ -122,10 +185,118 @@ pub(crate) struct Library {
     effects: crate::packs::Effects,
 }
 
-pub(crate) struct TileGeometry {
-    pub vertices: Vec<Vertex>,
+pub(crate) struct TileGeometry<V = Vertex> {
+    pub vertices: Vec<V>,
+    pub blocks: Vec<Bounds>,
     pub lights: Vec<Light>,
     pub features: Vec<(String, Range<u32>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Feature { Mesh(usize), Instance(usize) }
+
+impl Feature {
+    fn id(self, tile: &Tile) -> &str {
+        match self {
+            Self::Mesh(i) => &tile.meshes[i].id,
+            Self::Instance(i) => &tile.instances[i].id,
+        }
+    }
+}
+
+pub(crate) struct TileBuild<V> {
+    order: Vec<Feature>,
+    offset: usize,
+    output: TileGeometry<V>,
+}
+
+impl<V: TileVertex> TileBuild<V> {
+    pub fn new(lib: &Library, tile: &Tile) -> Result<Self> {
+        let mut order: Vec<_> = (0..tile.meshes.len()).map(Feature::Mesh)
+            .chain((0..tile.instances.len()).map(Feature::Instance)).collect();
+        order.sort_unstable_by(|a,b| a.id(tile).cmp(b.id(tile)));
+        if order.first().is_some_and(|f| f.id(tile).is_empty())
+            || order.windows(2).any(|p| p[0].id(tile) == p[1].id(tile)) {
+            return Err("invalid feature ID".into());
+        }
+        // Growing by doubling would copy large tiles and enlarge WASM memory for good.
+        let corners = tile.meshes.iter().map(|m| m.indices.len())
+            .chain(tile.instances.iter().map(|i| lib.corners(&i.model)))
+            .fold(0, usize::saturating_add);
+        let output = TileGeometry {
+            vertices: Vec::with_capacity(corners.min(MAX_VERTICES)),
+            blocks: Vec::new(),
+            features: Vec::with_capacity(order.len()),
+            lights: Vec::new(),
+        };
+        Ok(Self { order, offset: 0, output })
+    }
+
+    pub fn whole(lib: &Library, tile: &Tile) -> Result<TileGeometry<V>> {
+        let mut build = Self::new(lib, tile)?;
+        build.advance(lib, tile, usize::MAX)?;
+        build.finish()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn vertex_count(&self) -> usize { self.output.vertices.len() }
+
+    pub fn finish(self) -> Result<TileGeometry<V>> {
+        if self.output.features.len() != self.order.len() {
+            return Err("incomplete tile geometry".into());
+        }
+        Ok(self.output)
+    }
+
+    /// The quota counts input corners including discarded faces. An instance
+    /// stays whole so one light or repeated part cannot be emitted twice.
+    pub fn advance(&mut self, lib: &Library, tile: &Tile, quota: usize) -> Result<bool> {
+        let done = self.expand(lib, tile, quota)?;
+        let TileGeometry { vertices, blocks, .. } = &mut self.output;
+        let width = BLOCK as usize;
+        let start = blocks.len() * width;
+        let end = if done { vertices.len() } else { vertices.len() / width * width };
+        if end > start { blocks.extend(vertices[start..end].chunks(width).map(Bounds::new)); }
+        Ok(done)
+    }
+
+    fn expand(&mut self, lib: &Library, tile: &Tile, mut quota: usize) -> Result<bool> {
+        let TileGeometry { vertices, features, lights, .. } = &mut self.output;
+        while let Some(&feature) = self.order.get(features.len()) {
+            if quota < 3 { return Ok(false); }
+            let start = features.last().map_or(0, |(_, range)| range.end);
+            match feature {
+                Feature::Mesh(i) => {
+                    let m = &tile.meshes[i];
+                    let mat = lib.materials.get(&m.material).ok_or("unknown material")?;
+                    if m.indices.is_empty() || m.indices.len() % 3 != 0 {
+                        return Err("invalid triangle indices".into());
+                    }
+                    let (effect, _) = lib.effect(&m.material, None, 0.);
+                    let count = (m.indices.len() - self.offset).min(quota - quota % 3);
+                    for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
+                        if face.iter().any(|&i| i as usize >= m.vertices.len()) {
+                            return Err("invalid triangle indices".into());
+                        }
+                        let point = |j: usize| Vec3::from(m.vertices[face[j] as usize]);
+                        triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                    }
+                    quota -= count;
+                    self.offset += count;
+                    if self.offset < m.indices.len() { return Ok(false); }
+                    self.offset = 0;
+                    if vertices.len() == start as usize { return Err("degenerate mesh".into()); }
+                }
+                Feature::Instance(i) => {
+                    let item = &tile.instances[i];
+                    lib.append(vertices, InstanceState::feature(item, lib.seed)?, None, 0., Some(lights))?;
+                    quota = quota.saturating_sub(lib.corners(&item.model).max(3));
+                }
+            }
+            features.push((feature.id(tile).to_owned(), start..vertices.len() as u32));
+        }
+        Ok(true)
+    }
 }
 
 impl Library {
@@ -169,46 +340,15 @@ impl Library {
         (value, emitter)
     }
 
+    fn corners(&self, model: &str) -> usize {
+        self.models.get(model).into_iter().flatten().map(|part| {
+            let triangles = part.triangles.get_or_init(|| unit_triangles(&part.spec));
+            3 * triangles.len() * part.spec.repeat as usize
+        }).sum()
+    }
+
     pub fn tile(&self, tile: &Tile) -> Result<TileGeometry> {
-        enum Feature<'a> { Surface(&'a Mesh), Item(&'a Instance) }
-        let mut features = BTreeMap::new();
-        for m in &tile.meshes {
-            if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m)).is_some() {
-                return Err("invalid feature ID".into());
-            }
-        }
-        for i in &tile.instances {
-            if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
-                return Err("invalid feature ID".into());
-            }
-        }
-        let mut out = Vec::new();
-        let mut lights = Vec::new();
-        let mut ranges = Vec::with_capacity(features.len());
-        for (id, feature) in features {
-            let start = out.len() as u32;
-            match feature {
-                Feature::Surface(m) => {
-                    let mat = self.materials.get(&m.material).ok_or("unknown material")?;
-                    if m.indices.is_empty() || m.indices.len() % 3 != 0 ||
-                        m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
-                        return Err("invalid triangle indices".into());
-                    }
-                    let (effect, _) = self.effect(&m.material, None, 0.);
-                    let before = out.len();
-                    for face in m.indices.chunks_exact(3) {
-                        let point = |i: usize| Vec3::from(m.vertices[face[i] as usize]);
-                        triangle(&mut out, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
-                    }
-                    if out.len() == before { return Err("degenerate mesh".into()); }
-                }
-                Feature::Item(i) => self.append(
-                    &mut out, InstanceState::feature(i, self.seed)?, None, 0., Some(&mut lights)
-                )?,
-            }
-            ranges.push((id.clone(), start..out.len() as u32));
-        }
-        Ok(TileGeometry { vertices: out, features: ranges, lights })
+        TileBuild::whole(self, tile)
     }
 
     pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>,
@@ -223,7 +363,7 @@ impl Library {
         Ok(())
     }
 
-    fn append(&self, out: &mut Vec<Vertex>, state: InstanceState<'_>, signals: Option<&Signals>,
+    fn append<V: TileVertex>(&self, out: &mut Vec<V>, state: InstanceState<'_>, signals: Option<&Signals>,
               seconds: f32, mut lights: Option<&mut Vec<Light>>) -> Result<()> {
         state.validate()?;
         let InstanceState { model, at, yaw, tilt, scale, tint } = state;
@@ -240,7 +380,6 @@ impl Library {
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
-                // Preserve generator 1 multiplication order and world-space normals.
                 let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
                     * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
                 let before = out.len();
@@ -304,6 +443,63 @@ mod tests {
 
     fn bytes(vertices: &[Vertex]) -> &[u8] {
         bytemuck::cast_slice(vertices)
+    }
+
+    #[test]
+    fn sliced_uploads_keep_cpu_order_and_block_extents_through_degenerate_faces() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let indices = &mut scene.tiles[0].meshes[0].indices;
+        *indices = [0, 0, 0, 0, 1, 2, 0, 2, 3].repeat(590);
+        let (library, tiles) = Library::build(scene).unwrap();
+        let tile = &tiles[0];
+        let reference = library.tile(tile).unwrap();
+        let expected: Vec<_> = reference.vertices.iter().map(GpuVertex::from).collect();
+        for quota in [3, 10, 1024, 1536, 65536] {
+            let mut build = TileBuild::<GpuVertex>::new(&library, tile).unwrap();
+            while !build.advance(&library, tile, quota).unwrap() {}
+            let result = build.finish().unwrap();
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&result.vertices), bytemuck::cast_slice::<_, u8>(&expected));
+            assert_eq!(result.features, reference.features);
+            assert_eq!(result.blocks.len(), reference.vertices.len().div_ceil(BLOCK as usize));
+            for (bounds, points) in result.blocks.iter().zip(reference.vertices.chunks(BLOCK as usize)) {
+                let b = Bounds::new(points);
+                assert_eq!((bounds.min, bounds.max), (b.min, b.max));
+            }
+        }
+        let mut partial = TileBuild::<GpuVertex>::new(&library, tile).unwrap();
+        assert!(!partial.advance(&library, tile, 3).unwrap());
+        assert_eq!(partial.finish().err().unwrap(), "incomplete tile geometry");
+    }
+
+    #[test]
+    fn only_a_drawable_triangle_can_exceed_the_vertex_limit() {
+        #[derive(Clone)]
+        struct Count;
+        impl From<Vertex> for Count {
+            fn from(_: Vertex) -> Self { Count }
+        }
+        impl TileVertex for Count {
+            fn position(&self) -> Point { [0.; 3] }
+        }
+        let mut out = vec![Count; MAX_VERTICES];
+        let material = Material { color: [1.; 3], roughness: 1., metallic: 0. };
+        let mut add = |b| triangle(&mut out, [Vec3::ZERO, b, Vec3::Y], &material, Vec3::ONE, [0; 4]);
+        assert!(add(Vec3::ZERO).is_ok());
+        assert_eq!(add(Vec3::NAN).unwrap_err(), "invalid geometry");
+        assert_eq!(add(Vec3::X).unwrap_err(), GEOMETRY_LIMIT);
+    }
+
+    #[test]
+    fn a_rejected_late_slice_cannot_finish_a_mesh() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let tile = &mut scene.tiles[0];
+        tile.instances.clear();
+        tile.meshes[0].indices[4] = 999;
+        let (library, tiles) = Library::build(scene).unwrap();
+        let mut build = TileBuild::<GpuVertex>::new(&library, &tiles[0]).unwrap();
+        assert!(!build.advance(&library, &tiles[0], 3).unwrap());
+        assert_eq!(build.advance(&library, &tiles[0], 3).unwrap_err(), "invalid triangle indices");
+        assert!(build.finish().is_err());
     }
 
     #[test]
@@ -392,7 +588,6 @@ mod tests {
         frame.actors.push(actor.clone());
         let mut vertices = Vec::new();
         library.actors(&frame, None, &mut vertices, None).unwrap();
-        // Four sides, each with two wall triangles and two cap triangles.
         assert_eq!(vertices.len(), 2 * 48);
         let world = Mat4::from_translation(actor.at.into()) * Mat4::from_rotation_z(actor.yaw)
             * Mat4::from_scale(actor.scale.into());
@@ -487,7 +682,7 @@ mod tests {
         let corners = [0, 8, 24, 16];
         for finish in [Finish::Window, Finish::ArchedWindow] {
             let mask = ((finish as u8) << 3) | 7;
-            let mut out = Vec::new();
+            let mut out: Vec<Vertex> = Vec::new();
             for face in [[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]] {
                 out.clear();
                 triangle(&mut out, face.map(|i| points[i]), &material, Vec3::ONE, [10, 4, 2, mask]).unwrap();
@@ -575,5 +770,47 @@ mod tests {
         assert_eq!(bake(scene.clone()).err().as_deref(), Some("invalid triangle indices"));
         scene.tiles[0].meshes[0].indices = vec![0,0,0];
         assert_eq!(bake(scene).err().as_deref(), Some("degenerate mesh"));
+    }
+
+    #[test]
+    fn packed_vertices_keep_direction_color_and_surface() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 28);
+        let unfold = |[x, y]: [i16; 2]| {
+            let (x, y) = (f32::from(x) / 32767., f32::from(y) / 32767.);
+            let z = 1. - x.abs() - y.abs();
+            let fold = (-z).max(0.);
+            let side = |v: f32| v - if v >= 0. { fold } else { -fold };
+            Vec3::new(side(x), side(y), z).normalize()
+        };
+        let pack = |normal: Vec3| GpuVertex::from(&Vertex {
+            position: [1., 2., 3.], normal: normal.to_array(), color: [0., 0.72, 1.],
+            surface: [0.35, 1.], effect: [1, 2, 3, 4],
+        });
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert_eq!(unfold(pack(axis).normal), axis);
+            assert_eq!(unfold(pack(-axis).normal), -axis);
+        }
+        for i in 0..2000 {
+            let (z, turn) = (1. - (i as f32 + 0.5) / 1000., i as f32 * 2.399963);
+            let r = (1. - z * z).sqrt();
+            let normal = Vec3::new(r * turn.cos(), r * turn.sin(), z).normalize();
+            let error = (unfold(pack(normal).normal) - normal).length();
+            assert!(error < 1e-4, "{normal} is off by {error}");
+        }
+        let v = pack(Vec3::Z);
+        assert_eq!((v.position, v.color, v.effect), ([1., 2., 3.], [0, 184, 255, 255], [1, 2, 3, 4]));
+        assert_eq!(v.surface, [22937, 65535]);
+    }
+
+    #[test]
+    fn a_tile_reserves_its_vertices_once() {
+        let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let (library, tiles) = Library::build(scene).unwrap();
+        assert!(!tiles[0].meshes.is_empty() && !tiles[0].instances.is_empty());
+        let corners = tiles[0].meshes.iter().map(|m| m.indices.len()).sum::<usize>()
+            + tiles[0].instances.iter().map(|i| library.corners(&i.model)).sum::<usize>();
+        let vertices = library.tile(&tiles[0]).unwrap().vertices;
+        assert!(vertices.len() <= corners);
+        assert_eq!(vertices.capacity(), corners);
     }
 }

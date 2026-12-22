@@ -85,6 +85,8 @@ export interface BridgeStyle {
   parapet: string;
   thickness: number;
   parapetHeight: number;
+  /** Nominal support spacing in metres. Omit for a deck without generated piers. */
+  pierSpacing?: number;
 }
 export interface RailStyle {
   ballast: string;
@@ -123,7 +125,32 @@ export interface WeatherStyle {
 }
 /** World-scale surface detail. Window finishes use upright rectangular panels. */
 export type Finish = 'plaster' | 'brick' | 'tiles' | 'standingSeam' |
-  'paving' | 'grain' | 'grass' | 'foliage' | 'window' | 'archedWindow';
+  'paving' | 'grain' | 'grass' | 'foliage' | 'asphalt' | 'timber' |
+  'concrete' | 'water' | 'evergreen' | 'window' | 'archedWindow';
+export interface Biome {
+  terrain: string;
+  /** Adapter-defined surface roles mapped to local material IDs. */
+  cover?: Record<string, string>;
+  /** Adapter-defined placement roles mapped to local model IDs. */
+  placements?: Record<string, string>;
+}
+export interface RegionalPreset {
+  biome: string;
+  cover?: Record<string, string>;
+  placements?: Record<string, string>;
+  road?: string;
+  wallPalette?: string[];
+  climate?: Atmosphere;
+}
+export interface Region {
+  /** Effective profiles for authoring. Use the original Source for the scene. */
+  pack: Pack;
+  biome: string;
+  terrain: string;
+  cover: Record<string, string>;
+  placements: Record<string, string>;
+  climate?: Atmosphere;
+}
 export interface Pack {
   format: 1;
   id: string;
@@ -141,6 +168,8 @@ export interface Pack {
   weather?: WeatherStyle;
   /** Map material IDs in this source to their surface finish. */
   finishes?: Record<string, Finish>;
+  biomes?: Record<string, Biome>;
+  regions?: Record<string, RegionalPreset>;
 }
 export interface Source {
   text: string;
@@ -220,6 +249,10 @@ export interface Environment {
   /** Same angles as the sun and a phase-adjusted light fraction. */
   moon?: { azimuth: number; elevation: number; strength: number };
   atmosphere?: Atmosphere;
+  /** Metres above scene zero and density scale height in metres (0.1..100000). */
+  heightFog?: { base: number; scale: number };
+  /** Independent 0..1 palette weights. All zero preserves the pack tones. */
+  seasons?: { spring: number; summer: number; autumn: number; winter: number };
 }
 export interface Signals {
   headlights: boolean;
@@ -229,9 +262,34 @@ export interface Signals {
   /** Left, off, right or hazards. */
   indicator: -1 | 0 | 1 | 2;
 }
+export interface RenderEffects {
+  /** Fractional change in focal distance from the top to the bottom, -1..1. Default 0.28. */
+  tilt?: number;
+  /** Relative depth error within the sharp region, 0..0.65. Default 0.07. */
+  focusBand?: number;
+  /** Decode material colors with the sRGB transfer. Default false uses gamma 2.2. */
+  srgbInput?: boolean;
+  /** Linear exposure in stops, -5..5. */
+  exposure?: number;
+  /** 0..2. Default 1. */
+  saturation?: number;
+  /** -1..1, cool to warm. */
+  warmth?: number;
+  /** Corner darkening, 0..1. */
+  vignette?: number;
+  /** Quarter-resolution highlight glow, 0..1. */
+  bloom?: number;
+  /** Filtered surface normal detail, 0..1. */
+  relief?: number;
+  /** Sky and light reflections on water and wet surfaces, 0..1. */
+  reflections?: number;
+  /** Horizon gradient and solar or lunar disc, 0..1. */
+  sky?: number;
+}
 export interface FrameDynamics {
   version: 1;
   environment?: Environment;
+  effects?: RenderEffects;
   /** Optional subset of the current actors, keyed by actor ID. */
   signals: Record<string, Signals>;
   /** Radians about local X and Y, after scaling and before yaw. */
@@ -245,6 +303,10 @@ export interface Frame {
   /** Angles, light fractions, actor signals and inclines for this frame. */
   dynamics?: FrameDynamics;
 }
+/**
+ * Incremental edits that exceed the aggregate static vertex limit reject
+ * with a RangeError named TileVertexLimitError and preserve resident tiles.
+ */
 export interface Renderer {
   load(scene: Scene): void;
   addTile(tile: TileInput): Promise<void>;
@@ -260,7 +322,18 @@ export interface Renderer {
   dispose(): void;
 }
 export interface StreamingRenderer extends Renderer {
-  /** Stage one resident tile at a time and publish all replacements together. */
+  /** Active geometry sample count. */
+  readonly samples: 1 | 4;
+  /** Change edge quality on the next nonzero draw, keeping the scene and pending edits. */
+  setSamples(count: 1 | 4): void;
+  /** Active output limit relative to SDR white. Returns 1 on an SDR fallback. */
+  readonly displayPeak: number;
+  /** Request a new limit, 1..8, applied on the next presentation. */
+  setDisplayPeak(peak: number): void;
+  /** Requested tile bytes, high-water mark and explicit byte-budget rejections since opening. */
+  tileMemory(): { liveBytes: number; peakBytes: number; budgetRejections: number };
+  /** Stage one resident tile at a time and publish all replacements together.
+   * TileVertexLimitError applies to the whole proposed replacement set. */
   replaceTiles(
     ids: readonly string[],
     build: (id: string) => TileInput | Promise<TileInput>,
@@ -269,11 +342,27 @@ export interface StreamingRenderer extends Renderer {
 }
 export function createRenderer(
   canvas: HTMLCanvasElement,
-  options?: { onDeviceLost?: (error: Error) => void; samples?: 1 | 4 }
+  options?: {
+    onDeviceLost?: (error: Error) => void;
+    samples?: 1 | 4;
+    indirectLight?: boolean;
+    /** Maximum linear brightness relative to SDR white, 1..8. Default 1. */
+    displayPeak?: number;
+    /** Maximum resident plus staged tile buffer bytes. Zero adds no extra limit. */
+    tileBudgetBytes?: number;
+    /** Soft CPU time slice in ms. Decoding, single instances and commits remain atomic. */
+    uploadBudgetMs?: number;
+    /** Reserve work with the host. Receives CPU time spent since the previous call. */
+    scheduleUpload?: (spentMs: number, signal?: AbortSignal) => Promise<void>;
+    /** Synchronously report CPU time not yet sent to scheduleUpload, including commit or failure. */
+    onUploadEnd?: (spentMs: number) => void;
+  }
 ): Promise<StreamingRenderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 /** Decode one hash-checked pack before building meshes. */
 export function readPack(source: Source): Promise<Pack>;
+/** Select a preset and merge its roles over the named biome before building tiles. */
+export function readRegion(source: Source, name: string): Promise<Region>;
 export function bake(scene: Scene): Promise<Float32Array>;
 /** Check frame data without a scene or GPU. Model lookup happens on draw. */
 export function validateFrame(frame: Frame): Promise<void>;

@@ -2,8 +2,6 @@ use crate::{Instance, Mesh, Tile};
 use crate::contract::named_record;
 use serde::{Deserialize, Serialize};
 
-// Bytes "M3T1", a u32 header length, the JSON header, then the positions of
-// all meshes as f32 and their indices as u32. All values are little-endian.
 const TAG: &[u8] = b"M3T1";
 
 named_record!(Header { id: String, meshes: Vec<Entry>, instances: Vec<Instance> });

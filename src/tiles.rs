@@ -1,29 +1,14 @@
 use crate::lighting::Light;
-use crate::{geometry::{Library, Vertex, MAX_VERTICES}, Result, Scene, Tile};
-use glam::{Mat4, Vec3};
-use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
+use crate::{geometry::{Bounds, Library, TileBuild, TileGeometry, TileVertex, Vertex, BLOCK, MAX_VERTICES}, Result, Scene, Tile};
+use glam::{Mat4, Vec3, Vec4};
+use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}, ops::Range, sync::Arc};
+
+pub(crate) const VERTEX_LIMIT: &str = "tile vertex budget exceeded";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Edit { Add, Replace }
 
-/// Axis-aligned extent of the vertices of a tile or a block.
-#[derive(Clone, Copy)]
-struct Bounds { min: Vec3, max: Vec3 }
-
 impl Bounds {
-    const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
-
-    // An empty tile has no draws. Its inverted extent is never tested.
-    fn new(vertices: &[Vertex]) -> Self {
-        vertices.iter().map(|v| Vec3::from(v.position)).fold(
-            Self::EMPTY,
-            |b, p| Self { min: b.min.min(p), max: b.max.max(p) },
-        )
-    }
-
-    // Reject only if every corner is beyond the same clipping plane. Then no
-    // triangle inside can produce a fragment. Boxes across a corner of the
-    // volume are kept. The margin covers rounding in the vertex shader.
     fn meets(&self, clip: &Mat4) -> bool {
         let mut outside = [true; 6];
         for i in 0..8 {
@@ -42,8 +27,50 @@ impl Bounds {
     }
 }
 
-// Vertices per culling block. A multiple of three keeps triangles whole.
-const BLOCK: u32 = 3 * 512;
+#[derive(Default)]
+pub(crate) struct Casters { planes: Vec<Vec4> }
+
+impl Casters {
+    pub fn new(view: [Vec3; 5], low: f32, high: f32, light: &Mat4, margin: f32) -> Self {
+        let mut points = Vec::with_capacity(16);
+        for (a, b) in [(0, 1), (0, 2), (0, 3), (0, 4), (1, 2), (2, 3), (3, 4), (4, 1)] {
+            let (a, step) = (view[a], view[b] - view[a]);
+            let (mut start, mut end) = (0f32, 1f32);
+            if step.z == 0. {
+                if a.z < low || a.z > high { continue; }
+            } else {
+                let (s, t) = ((low - a.z) / step.z, (high - a.z) / step.z);
+                start = start.max(s.min(t));
+                end = end.min(s.max(t));
+            }
+            if start > end { continue; }
+            for t in [start, end] {
+                let p = light.project_point3(a + step * t).truncate();
+                if points.iter().all(|&q| p.distance_squared(q) > 1e-10) { points.push(p); }
+            }
+        }
+        let mut planes = Vec::new();
+        for &p in &points {
+            for &q in &points {
+                let Some(normal) = (q - p).perp().try_normalize() else { continue; };
+                let nearest = points.iter().map(|r| normal.dot(*r)).fold(f32::INFINITY, f32::min);
+                if nearest >= normal.dot(p) - 1e-4 {
+                    planes.push(light.row(0) * normal.x + light.row(1) * normal.y
+                        + Vec4::W * (margin - nearest));
+                }
+            }
+        }
+        Self { planes }
+    }
+
+    fn include(&self, b: &Bounds) -> bool {
+        let (center, half) = ((b.min + b.max) * 0.5, (b.max - b.min) * 0.5);
+        !self.planes.iter().any(|plane| {
+            let normal = plane.truncate();
+            normal.dot(center) + normal.abs().dot(half) + plane.w < 0.
+        })
+    }
+}
 
 struct Resident<B> {
     buffer: B,
@@ -55,12 +82,14 @@ struct Resident<B> {
 }
 
 impl<B> Resident<B> {
-    // Join neighbouring blocks that meet the clip volume. Large meshes and many
-    // small features cull alike, and the vertices keep their order.
-    fn parts(&self, range: Range<u32>, clip: Mat4) -> impl Iterator<Item = Range<u32>> + '_ {
+    fn parts<'a>(&'a self, range: Range<u32>, clip: Mat4,
+                 casters: &'a Casters) -> impl Iterator<Item = Range<u32>> + 'a {
         let mut at = range.start;
         std::iter::from_fn(move || {
-            let meets = |at: u32| self.blocks[(at / BLOCK) as usize].meets(&clip);
+            let meets = |at: u32| {
+                let block = &self.blocks[(at / BLOCK) as usize];
+                block.meets(&clip) && casters.include(block)
+            };
             let after = |at: u32| ((at / BLOCK + 1) * BLOCK).min(range.end);
             while at < range.end && !meets(at) { at = after(at); }
             let start = at;
@@ -80,8 +109,6 @@ struct Candidate<B> {
     features: Vec<(String, Range<u32>)>,
 }
 
-// Name every affected tile up front. This lets a replacement release its
-// predecessor's budget and feature IDs even if another member uploads first.
 pub(crate) struct Pending<B> {
     ids: BTreeSet<String>,
     edit: Edit,
@@ -90,6 +117,11 @@ pub(crate) struct Pending<B> {
 }
 
 impl<B> Pending<B> {
+    #[cfg(target_arch = "wasm32")]
+    pub fn last_buffer(&self) -> Option<&B> {
+        self.tiles.last().map(|tile| &tile.buffer)
+    }
+
     pub fn new(ids: Vec<String>, edit: Edit) -> Result<Self> {
         let len = ids.len();
         let ids: BTreeSet<_> = ids.into_iter().collect();
@@ -100,19 +132,28 @@ impl<B> Pending<B> {
 }
 
 struct Span {
-    tile: String,
+    tile: Arc<str>,
     range: Range<u32>,
 }
 
-// Each boundary closes one draw in the preceding buffer and opens the next.
-// Both offsets can be read locally from the two neighbouring features.
 struct Boundary {
     previous_end: u32,
-    tile: String,
+    tile: Arc<str>,
     start: u32,
 }
 
-/// One allocation per tile. The same ownership and ordering rules drive CPU and GPU output.
+fn share_id(a: &[(String, Range<u32>)], b: &[(String, Range<u32>)]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while let (Some((x, _)), Some((y, _))) = (a.get(i), b.get(j)) {
+        match x.cmp(y) {
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+            Ordering::Equal => return true,
+        }
+    }
+    false
+}
+
 pub(crate) struct TileStore<B> {
     pub library: Library,
     tiles: BTreeMap<String, Resident<B>>,
@@ -122,20 +163,26 @@ pub(crate) struct TileStore<B> {
 }
 
 impl<B> TileStore<B> {
-    pub fn load(scene: Scene, mut upload: impl FnMut(Vec<Vertex>) -> Result<B>) -> Result<Self> {
+    pub fn load(scene: Scene, upload: impl FnMut(Vec<Vertex>) -> Result<B>) -> Result<Self> {
+        Self::load_as(scene, upload)
+    }
+
+    pub fn load_as<V: TileVertex>(scene: Scene, mut upload: impl FnMut(Vec<V>) -> Result<B>) -> Result<Self> {
         let (library, tiles) = Library::build(scene)?;
         let mut store = Self {
             library, tiles: BTreeMap::new(), features: BTreeMap::new(),
             boundaries: BTreeMap::new(), count: 0,
         };
         for tile in tiles {
-            let pending = store.prepare(tile, Edit::Add, &mut upload)?;
+            let mut pending = Pending::new(vec![tile.id.clone()], Edit::Add)?;
+            let geometry = TileBuild::whole(&store.library, &tile)?;
+            store.stage_baked(&mut pending, tile.id, geometry, &mut upload)?;
             store.commit(pending)?;
         }
         Ok(store)
     }
 
-    fn budget(&self, pending: &Pending<B>, extra: usize) -> Result<usize> {
+    pub fn budget(&self, pending: &Pending<B>, extra: usize) -> Result<usize> {
         let mut total = self.count + pending.count + extra;
         for id in &pending.ids {
             match (pending.edit, self.tiles.get(id)) {
@@ -145,13 +192,20 @@ impl<B> TileStore<B> {
                 (Edit::Replace, None) => return Err("unknown tile ID".into()),
             }
         }
-        if total > MAX_VERTICES { return Err("invalid or oversized geometry".into()); }
+        if total > MAX_VERTICES { return Err(VERTEX_LIMIT.into()); }
         Ok(total)
     }
 
     fn ownership(&self, pending: &Pending<B>, features: &[(String, Range<u32>)]) -> Result<()> {
+        let (Some((first, _)), Some((last, _))) = (features.first(), features.last()) else {
+            return Ok(());
+        };
+        if self.features.range::<String, _>(first..=last)
+            .all(|(_, span)| pending.ids.contains(&*span.tile)) {
+            return Ok(());
+        }
         for (key, _) in features {
-            if self.features.get(key).is_some_and(|span| !pending.ids.contains(&span.tile)) {
+            if self.features.get(key).is_some_and(|span| !pending.ids.contains(&*span.tile)) {
                 return Err("invalid feature ID".into());
             }
         }
@@ -166,35 +220,34 @@ impl<B> TileStore<B> {
 
     pub fn stage(&self, pending: &mut Pending<B>, tile: Tile,
                  upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<()> {
-        if !pending.ids.contains(&tile.id) || pending.tiles.iter().any(|t| t.id == tile.id) {
+        let geometry = self.library.tile(&tile)?;
+        self.stage_baked(pending, tile.id, geometry, upload)
+    }
+
+    pub fn stage_baked<V>(&self, pending: &mut Pending<B>, id: String, geometry: TileGeometry<V>,
+                          upload: impl FnOnce(Vec<V>) -> Result<B>) -> Result<()> {
+        if !pending.ids.contains(&id) || pending.tiles.iter().any(|t| t.id == id) {
             return Err("unexpected tile ID".into());
         }
-        let geometry = self.library.tile(&tile)?;
         let count = geometry.vertices.len();
         self.budget(pending, count)?;
         self.ownership(pending, &geometry.features)?;
-        // Library::tile emits sorted IDs. Do not copy them into a second index.
-        for staged in &pending.tiles {
-            if geometry.features.iter().any(|(key, _)| {
-                staged.features.binary_search_by(|(other, _)| other.cmp(key)).is_ok()
-            }) {
-                return Err("invalid feature ID".into());
-            }
+        if pending.tiles.iter().any(|staged| share_id(&staged.features, &geometry.features)) {
+            return Err("invalid feature ID".into());
         }
-        let blocks: Vec<_> = geometry.vertices.chunks(BLOCK as usize).map(Bounds::new).collect();
+        let blocks = geometry.blocks;
         let bounds = blocks.iter().fold(Bounds::EMPTY, |a, b| Bounds {
             min: a.min.min(b.min), max: a.max.max(b.max),
         });
         let buffer = upload(geometry.vertices)?;
         pending.tiles.push(Candidate {
-            id: tile.id, buffer, bounds, blocks, count, features: geometry.features, lights: geometry.lights,
+            id, buffer, bounds, blocks, count, features: geometry.features, lights: geometry.lights,
         });
         pending.count += count;
         Ok(())
     }
 
     pub fn commit(&mut self, pending: Pending<B>) -> Result<()> {
-        // Other uploads can settle first. Recheck before touching any resident data.
         if pending.tiles.len() != pending.ids.len() { return Err("incomplete tile edit".into()); }
         let total = self.budget(&pending, 0)?;
         for tile in &pending.tiles { self.ownership(&pending, &tile.features)?; }
@@ -206,13 +259,13 @@ impl<B> TileStore<B> {
 
     fn insert(&mut self, tile: Candidate<B>) {
         let Candidate { id, buffer, bounds, blocks, count, features, lights } = tile;
+        let owner: Arc<str> = id.as_str().into();
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
-            let drawable = !range.is_empty();
-            self.features.insert(key.clone(), Span { tile: id.clone(), range });
-            if drawable { self.repair(&key); }
+            self.features.insert(key.clone(), Span { tile: owner.clone(), range });
             keys.push(key);
         }
+        self.repair(&keys);
         self.tiles.insert(id, Resident { buffer, bounds, blocks, count, keys, lights });
     }
 
@@ -224,32 +277,38 @@ impl<B> TileStore<B> {
     fn detach(&mut self, id: &str) -> bool {
         let Some(old) = self.tiles.remove(id) else { return false; };
         self.count -= old.count;
-        for key in old.keys {
-            if self.features.remove(&key).is_some_and(|s| !s.range.is_empty()) {
-                self.boundaries.remove(&key);
-                self.repair(&key);
-            }
+        for key in &old.keys {
+            self.features.remove(key);
+            self.boundaries.remove(key);
         }
+        self.repair(&old.keys);
         true
     }
 
-    fn repair(&mut self, key: &String) {
-        // Empty instances still own IDs, but cannot split a draw.
-        let mut previous = self.features.range::<String, _>(..key)
-            .rev().map(|(_, s)| s).find(|s| !s.range.is_empty());
-        for (id, span) in self.features.range::<String, _>(key..) {
-            if span.range.is_empty() { continue; }
-            if previous.is_some_and(|p| p.tile == span.tile) {
-                self.boundaries.remove(id);
-            } else {
-                self.boundaries.insert(id.clone(), Boundary {
-                    previous_end: previous.map_or(0, |p| p.range.end),
-                    tile: span.tile.clone(),
-                    start: span.range.start,
-                });
+    fn repair(&mut self, keys: &[String]) {
+        let mut next = 0;
+        while let Some(first) = keys.get(next) {
+            let mut previous = self.features.range::<String, _>(..first)
+                .rev().map(|(_, s)| s).find(|s| !s.range.is_empty());
+            let mut more = false;
+            for (id, span) in self.features.range::<String, _>(first..) {
+                while keys.get(next).is_some_and(|key| key < id) { next += 1; }
+                let changed = keys.get(next) == Some(id);
+                if changed { next += 1; }
+                if span.range.is_empty() { continue; }
+                if previous.is_some_and(|p| p.tile == span.tile) {
+                    self.boundaries.remove(id);
+                } else {
+                    self.boundaries.insert(id.clone(), Boundary {
+                        previous_end: previous.map_or(0, |p| p.range.end),
+                        tile: span.tile.clone(),
+                        start: span.range.start,
+                    });
+                }
+                if !changed { more = true; break; }
+                previous = Some(span);
             }
-            if id != key { break; } // Only the first drawable successor can change.
-            previous = Some(span);
+            if !more { break; }
         }
     }
 
@@ -261,7 +320,7 @@ impl<B> TileStore<B> {
         let mut boundaries = self.boundaries.values().peekable();
         std::iter::from_fn(move || {
             let first = boundaries.next()?;
-            let tile = &self.tiles[&first.tile];
+            let tile = &self.tiles[&*first.tile];
             let end = boundaries.peek().map_or(tile.count as u32, |next| next.previous_end);
             Some((tile, first.start..end))
         })
@@ -273,10 +332,18 @@ impl<B> TileStore<B> {
 
     /// The same vertices in the same order, without tiles and blocks outside a
     /// pass's own clip volume. A shadow pass must test its light, not the camera.
-    pub fn visible(&self, clip: Mat4) -> impl Iterator<Item = (&B, Range<u32>)> {
-        self.draws().filter(move |(tile, _)| tile.bounds.meets(&clip))
+    pub fn visible<'a>(&'a self, clip: Mat4,
+                       casters: &'a Casters) -> impl Iterator<Item = (&'a B, Range<u32>)> + 'a {
+        self.draws().filter(move |(tile, _)| tile.bounds.meets(&clip) && casters.include(&tile.bounds))
             .flat_map(move |(tile, range)| {
-                tile.parts(range, clip).map(move |part| (&tile.buffer, part))
+                tile.parts(range, clip, casters).map(move |part| (&tile.buffer, part))
+            })
+    }
+
+    pub fn heights(&self, clip: &Mat4) -> (f32, f32) {
+        self.tiles.values().filter(|tile| tile.bounds.meets(clip))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), tile| {
+                (low.min(tile.bounds.min.z), high.max(tile.bounds.max.z))
             })
     }
 }
@@ -394,7 +461,7 @@ mod tests {
     }
 
     fn seen(store: &TileStore<i32>, clip: Mat4) -> Vec<i32> {
-        store.visible(clip).map(|(buffer, _)| *buffer).collect()
+        store.visible(clip, &Casters::default()).map(|(buffer, _)| *buffer).collect()
     }
 
     fn view(eye: Vec3, target: Vec3) -> Mat4 {
@@ -414,7 +481,6 @@ mod tests {
             block("g-above", [-20., 40., 300.], [20., 60., 400.]),
         ]);
         assert_eq!(seen(&store, camera), [0, 2, 4]);
-        // The public layout and residency never depend on a camera.
         assert_eq!(draws(&store).len(), 7);
         assert_eq!(seen(&store, Mat4::from_cols_array(&[f32::NAN; 16])).len(), 7);
     }
@@ -434,6 +500,47 @@ mod tests {
         ]);
         assert_eq!(seen(&store, camera), [1]);
         assert_eq!(seen(&store, light), [0, 1]);
+    }
+
+    #[test]
+    fn a_rejected_caster_has_no_shadow_on_a_visible_point() {
+        let mut state = 11u32;
+        let mut random = |low: f32, high: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low + (high - low) * (state >> 8) as f32 / 16_777_216.
+        };
+        let (mut rejected, mut kept, mut shadows) = (0, 0, 0);
+        for _ in 0..400 {
+            let eye = Vec3::new(random(-40., 40.), random(-40., 40.), random(20., 90.));
+            let target = Vec3::new(random(-40., 40.), random(-40., 40.), 0.);
+            let forward = (target - eye).normalize();
+            let right = forward.cross(Vec3::Z).normalize();
+            let up = right.cross(forward);
+            let y = 0.4f32.tan();
+            let corner = |a: f32, b: f32| eye + (forward + right * (a * y * 16. / 9.) + up * (b * y)) * 500.;
+            let pyramid = [eye, corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)];
+            let sun = Vec3::new(random(-1., 1.), random(-1., 1.), random(0.2, 1.)).normalize();
+            let light = Mat4::orthographic_rh(-100., 100., -100., 100., 0.1, 400.)
+                * Mat4::look_to_rh(target + sun * 200., -sun, Vec3::Z);
+            let casters = Casters::new(pyramid, -5., 30., &light, 1e-4);
+            let camera = view(eye, target);
+            for _ in 0..40 {
+                let min = Vec3::new(random(-150., 150.), random(-150., 150.), random(-5., 10.));
+                let max = min + Vec3::new(random(1., 30.), random(1., 30.), random(1., 20.));
+                if casters.include(&Bounds { min, max }) { kept += 1; continue; }
+                rejected += 1;
+                for _ in 0..16 {
+                    let t = Vec3::new(random(0., 1.), random(0., 1.), random(0., 1.));
+                    let from = min + (max - min) * t;
+                    let p = from - sun * ((from.z - random(-5., from.z)) / sun.z);
+                    let c = camera * p.extend(1.);
+                    shadows += 1;
+                    assert!(!(c.x.abs() < c.w * 0.999 && c.y.abs() < c.w * 0.999 && c.w < 499.), "{p}");
+                }
+            }
+        }
+        assert!(rejected > 500 && kept > 500 && shadows > 500, "{rejected} {kept}");
+        assert!(Casters::default().include(&Bounds { min: Vec3::ZERO, max: Vec3::ONE }));
     }
 
     #[test]
@@ -477,19 +584,18 @@ mod tests {
     #[test]
     fn preflight_and_commit_both_enforce_residency_and_ownership() {
         let mut store = empty();
-        // Model the occupied budget without allocating a multi-million-vertex fixture.
         store.count = MAX_VERTICES - 3;
         let a = piece("a", &["first"]);
         let b = piece("b", &["second"]);
         let first = store.prepare(a.clone(), Edit::Add, |_| Ok(1)).unwrap();
         let second = store.prepare(b.clone(), Edit::Add, |_| Ok(2)).unwrap();
         store.commit(first).unwrap();
-        assert_eq!(store.commit(second).unwrap_err(), "invalid or oversized geometry");
+        assert_eq!(store.commit(second).unwrap_err(), "tile vertex budget exceeded");
         let over = store.prepare(b, Edit::Add, |_| panic!("over budget before upload"));
-        assert_eq!(over.err().as_deref(), Some("invalid or oversized geometry"));
+        assert_eq!(over.err().as_deref(), Some("tile vertex budget exceeded"));
         let larger = piece("a", &["first", "extra"]);
         let over = store.prepare(larger, Edit::Replace, |_| panic!("oversized replacement"));
-        assert_eq!(over.err().as_deref(), Some("invalid or oversized geometry"));
+        assert_eq!(over.err().as_deref(), Some("tile vertex budget exceeded"));
         let equal = store.prepare(a, Edit::Replace, |_| Ok(3)).unwrap();
         assert_eq!(draws(&store), [(1, 0..3)]);
         store.commit(equal).unwrap();
@@ -525,12 +631,11 @@ mod tests {
         assert_eq!(store.commit(partial).unwrap_err(), "incomplete tile edit");
         assert_eq!(draws(&store), original);
 
-        // The first member grows. Its peer releases enough capacity.
         store.count = MAX_VERTICES;
         let mut swap = start();
         store.stage(&mut swap, piece("a", &["y", "z"]), |_| Ok(3)).unwrap();
         assert_eq!(store.stage(&mut swap, piece("b", &["x", "extra"]), |_| panic!("over budget"))
-            .unwrap_err(), "invalid or oversized geometry");
+            .unwrap_err(), "tile vertex budget exceeded");
         store.stage(&mut swap, piece("b", &["x"]), |_| Ok(4)).unwrap();
         assert_eq!(draws(&store), original);
         store.commit(swap).unwrap();
@@ -544,7 +649,7 @@ mod tests {
         let concurrent = store.prepare(piece("c", &["c"]), Edit::Add, |_| Ok(7)).unwrap();
         store.commit(concurrent).unwrap();
         let before = draws(&store);
-        assert_eq!(store.commit(late).unwrap_err(), "invalid or oversized geometry");
+        assert_eq!(store.commit(late).unwrap_err(), "tile vertex budget exceeded");
         assert_eq!(draws(&store), before);
     }
 
@@ -578,7 +683,7 @@ mod tests {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let mut instance = scene.tiles[0].instances.pop().unwrap();
         instance.id = "b".into();
-        instance.at = [1e10; 3]; // The whole instance rounds to one f32 position.
+        instance.at = [1e10; 3];
         let mut tile = piece("b", &[]);
         tile.instances.push(instance);
         let b = store.prepare(tile, Edit::Add, |v| { assert!(v.is_empty()); Ok(2) }).unwrap();
@@ -617,6 +722,57 @@ mod tests {
     }
 
     #[test]
+    fn repeated_group_edits_keep_the_draws_of_a_full_rebuild() {
+        let scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let mut collapsed = scene.tiles[0].instances[0].clone();
+        collapsed.at = [1e10; 3];
+        let mut state = 11u32;
+        let mut random = |count: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % count
+        };
+        let names = ["a", "b", "c", "d"];
+        let mut store = residents(names.map(|id| piece(id, &[])).into());
+        let mut owners = [names.len(); 24];
+        for step in 0..300 {
+            let first = random(4) as usize;
+            let pair = [first, (first + 1 + random(3) as usize) % 4];
+            let run = 1 + random(8) as usize;
+            let mut choice = 0;
+            for (i, owner) in owners.iter_mut().enumerate() {
+                if i % run == 0 { choice = random(3) as usize; }
+                if *owner == names.len() || pair.contains(owner) {
+                    *owner = pair.get(choice).copied().unwrap_or(names.len());
+                }
+            }
+            let ids = pair.map(|k| names[k].to_string()).into();
+            let mut edit = Pending::new(ids, Edit::Replace).unwrap();
+            for k in pair {
+                let mut tile = piece(names[k], &[]);
+                for i in (0..owners.len()).filter(|&i| owners[i] == k) {
+                    let id = format!("{i:02}");
+                    if i % 5 == 0 {
+                        tile.instances.push(crate::Instance { id, ..collapsed.clone() });
+                    } else {
+                        tile.meshes.extend(piece("", &[&id]).meshes);
+                    }
+                }
+                store.stage(&mut edit, tile, |_| Ok(4 * step + k as i32)).unwrap();
+            }
+            store.commit(edit).unwrap();
+            let mut expected: Vec<(i32, Range<u32>)> = Vec::new();
+            for span in store.features.values().filter(|s| !s.range.is_empty()) {
+                let buffer = store.tiles[&*span.tile].buffer;
+                match expected.last_mut() {
+                    Some((last, range)) if *last == buffer => range.end = span.range.end,
+                    _ => expected.push((buffer, span.range.clone())),
+                }
+            }
+            assert_eq!(draws(&store), expected);
+        }
+    }
+
+    #[test]
     fn only_a_successful_edit_swaps_the_selected_buffer() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let tile = Tile {
@@ -639,7 +795,6 @@ mod tests {
         assert_eq!(ids(&store), [1]);
     }
 
-    // A row of triangles along X in one mesh, then the same row as features.
     fn row(count: u32) -> [Tile; 2] {
         let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![] };
         let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![] };
@@ -658,9 +813,7 @@ mod tests {
     #[test]
     fn blocks_cull_inside_a_tile_without_losing_or_reordering_a_visible_triangle() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
-        // Several blocks per tile. The last one is only partly filled.
         scene.tiles = row(BLOCK + 100).into();
-        // Another tile's feature splits the row, so a draw starts inside a block.
         let mut wedge = scene.tiles[1].meshes[100].clone();
         wedge.id.push('a');
         scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![] });
@@ -670,8 +823,7 @@ mod tests {
         for (from, to) in [(-10., 5.), (100., 700.), (520., 600.), (far - 3., far + 200.), (-1., 2. * far), (far + 200., far + 300.)] {
             let clip = Mat4::orthographic_rh(from, to, -2., 2., -2., 2.);
             let all: Vec<_> = store.ranges().map(|(b, r)| (b.as_ptr(), r)).collect();
-            let kept: Vec<_> = store.visible(clip).map(|(b, r)| (b.as_ptr(), r)).collect();
-            // Parts of one draw are joined. Two draws can touch where a culled tile splits them.
+            let kept: Vec<_> = store.visible(clip, &Casters::default()).map(|(b, r)| (b.as_ptr(), r)).collect();
             assert!(kept.windows(2).all(|w| w[0].0 != w[1].0 || w[0].1.end < w[1].1.start
                 || w[0].1.end == w[1].1.start && all.iter().any(|(b, r)| *b == w[1].0 && r.start == w[1].1.start)));
             assert!(kept.iter().all(|(_, r)| r.start < r.end && r.start % 3 == 0 && r.end % 3 == 0));
@@ -686,7 +838,6 @@ mod tests {
                     drawn += on as u32;
                 }
             }
-            // Each end of a run can add at most one block of triangles per draw.
             assert!(drawn <= needed + 6 * BLOCK / 3, "{drawn} for {needed}");
             assert_eq!(needed == 0, kept.is_empty());
             assert!(kept.iter().all(|(b, r)| all.iter().any(|(a, whole)| a == b && whole.start <= r.start && r.end <= whole.end)));

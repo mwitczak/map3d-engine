@@ -1,6 +1,6 @@
 # Map3D Engine
 
-**Turn maps into worlds.**
+**Turn maps into believable worlds.**
 
 Map3D Engine is a standalone 3D engine for turning geographic data into places
 people can explore in games, simulations and interactive maps.

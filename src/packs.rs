@@ -1,4 +1,4 @@
-use crate::{Emitter, Trigger, PackInput, Result, Scene, Source, FORMAT};
+use crate::{Emitter, Trigger, PackInput, Region, Result, Scene, Source, FORMAT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,7 +6,6 @@ pub fn content_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-// Packs name a stable release, never a range or a prerelease tag.
 fn release(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.split('.');
     let mut version = [0; 3];
@@ -109,7 +108,8 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
                 return Err("unknown bridge material".into());
             }
         }
-        if ![b.thickness, b.parapet_height].into_iter().all(|n| n.is_finite() && n > 0.) {
+        if ![b.thickness, b.parapet_height].into_iter().chain(b.pier_spacing)
+            .all(|n| n.is_finite() && n > 0.) {
             return Err("invalid bridge dimension".into());
         }
     }
@@ -164,7 +164,65 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     if pack.finishes.keys().any(|id| id.is_empty() || !pack.materials.contains_key(id)) {
         return Err("unknown finish material".into());
     }
+    validate_regions(&pack)?;
     Ok(pack)
+}
+
+fn validate_regions(pack: &PackInput) -> Result<()> {
+    let material = |id: &String| !id.is_empty() && pack.materials.contains_key(id);
+    let roles = |cover: &BTreeMap<String, String>, placements: &BTreeMap<String, String>| {
+        cover.iter().all(|(role, id)| !role.is_empty() && material(id)) &&
+            placements.iter().all(|(role, id)|
+                !role.is_empty() && !id.is_empty() && pack.models.contains_key(id))
+    };
+    for (name, b) in &pack.biomes {
+        if name.is_empty() || !material(&b.terrain) || !roles(&b.cover, &b.placements) {
+            return Err("invalid biome".into());
+        }
+    }
+    for (name, r) in &pack.regions {
+        if name.is_empty() || !pack.biomes.contains_key(&r.biome) ||
+            !roles(&r.cover, &r.placements) ||
+            r.road.as_ref().is_some_and(|id| pack.streets.is_none() || !material(id)) ||
+            r.wall_palette.as_ref().is_some_and(|ids|
+                pack.architecture.is_none() || ids.is_empty() || !ids.iter().all(material)) ||
+            r.climate.as_ref().is_some_and(|a| !a.valid()) {
+            return Err("invalid regional preset".into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a named preset once, before partitioning the map. Role lookup
+/// is independent of source iteration order and requires no GPU.
+pub fn read_region(source: &Source, name: &str) -> Result<Region> {
+    let mut pack = read_pack(source)?;
+    let preset = pack.regions.get(name).ok_or("unknown regional preset")?;
+    let biome = pack.biomes.get(&preset.biome).ok_or("unknown biome")?;
+    let mut placements = biome.placements.clone();
+    placements.extend(preset.placements.clone());
+    let mut cover = pack.vegetation.as_ref().map(|v| v.cover.clone()).unwrap_or_default();
+    cover.extend(biome.cover.clone());
+    cover.extend(preset.cover.clone());
+    if let Some(v) = &mut pack.vegetation {
+        v.terrain.clone_from(&biome.terrain);
+        v.cover.clone_from(&cover);
+        if let Some(id) = cover.get("park") { v.park.clone_from(id); }
+        if let Some(id) = cover.get("garden") { v.garden.clone_from(id); }
+        if let Some(id) = placements.get("broadleaf") { v.broadleaf.clone_from(id); }
+        if let Some(id) = placements.get("conifer") { v.conifer.clone_from(id); }
+        if let Some(id) = placements.get("shrub") { v.shrub.clone_from(id); }
+    }
+    if let (Some(s), Some(road)) = (&mut pack.streets, &preset.road) {
+        s.road.clone_from(road);
+    }
+    if let (Some(a), Some(palette)) = (&mut pack.architecture, &preset.wall_palette) {
+        a.wall_palette.clone_from(palette);
+    }
+    Ok(Region {
+        biome: preset.biome.clone(), terrain: biome.terrain.clone(), cover, placements,
+        climate: preset.climate.clone(), pack,
+    })
 }
 
 #[derive(Default)]
@@ -173,7 +231,6 @@ pub(crate) struct Effects {
     pub surfaces: BTreeMap<String, u8>,
 }
 
-/// Check integrity and conflicts even for shadowed definitions. Never depend on input order.
 pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
@@ -206,7 +263,6 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
             }
         }
     }
-    // A material override replaces all associated behaviours as a unit.
     let mut effects = Effects::default();
     for ((_, id), (m, (emitter, flags))) in materials {
         if let Some(e) = emitter {

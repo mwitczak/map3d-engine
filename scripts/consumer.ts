@@ -1,7 +1,7 @@
-import { bake, createRenderer, packSource, packTile, readPack, validateFrame, type Frame, type Scene } from '@map3d/engine';
+import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
-  const renderer = await createRenderer(canvas, { samples: 4 });
+  const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
   const scene: Scene = {
     format: 1, generator: 1, seed: 1, packs: [await packSource(pack)],
     materials: {}, models: {}, tiles: [{
@@ -19,7 +19,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     shape: 'taperedBox', material: 'linen', center: [0,0,1.5], size: [2,2,1],
     taper: 0.4, repeat: 1, yaw: 0, tilt: 0, fixedColor: true,
   }] };
-  const { streets } = await readPack(scene.packs[0]);
+  const { streets, regions } = await readPack(scene.packs[0]);
+  if (regions?.oasis) {
+    const { placements } = await readRegion(scene.packs[0], 'oasis');
+    scene.tiles[0].instances[0].model = placements.bank;
+  }
   if (streets) scene.tiles[0].meshes.push({
     id: 'path', material: streets.sidewalk,
     vertices: [[0,0,0],[1,0,0],[0,streets.sidewalkWidth,0]], indices: [0,1,2],
@@ -30,14 +34,19 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     ...frame,
     actors: [{ id: 'guest', model: 'palm', at: [0,0,0], yaw: 0, scale: [1,1,1], tint: [1,1,1] }],
     dynamics: {
+      effects: { bloom: 0.25, sky: 1, reflections: 1, srgbInput: true, relief: 0.8 },
       version: 1, signals: {}, tilts: { guest: [0.2, -0.1] },
       environment: {
         sunAzimuth: 1, sunElevation: -0.2, night: 1, daylight: 0,
+        heightFog: { base: 0, scale: 10 },
+        seasons: { spring: 0, summer: 0, autumn: 0, winter: 1 },
         atmosphere: { fog: 0.5, wind: 0.6, snowCover: 0.25, sunScale: 0.8 },
         rain: 0, snow: 0.3, wetness: 0.1, moon: { azimuth: 2, elevation: 0.5, strength: 0.7 },
       },
     },
   });
+  renderer.setDisplayPeak(renderer.displayPeak);
+  renderer.setSamples(renderer.samples);
   renderer.load(scene);
   const tile = { id: 'guest-2', meshes: [], instances: [] };
   await renderer.addTile(tile);

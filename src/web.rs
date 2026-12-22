@@ -1,6 +1,6 @@
-use crate::{gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
+use crate::{geometry::{GpuVertex, TileBuild}, gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{future_to_promise, js_sys::Promise};
+use wasm_bindgen_futures::{future_to_promise, js_sys::{Promise, RangeError}};
 use web_sys::HtmlCanvasElement;
 use wgpu::*;
 
@@ -11,8 +11,34 @@ pub fn read_pack(json: &str) -> Result<String, JsValue> {
 }
 
 #[wasm_bindgen]
+pub fn read_region(json: &str, name: &str) -> Result<String, JsValue> {
+    let source = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(serde_json::to_string(&crate::read_region(&source, name)?).map_err(|e| e.to_string())?)
+}
+
+enum TileStep {
+    Building(Tile, TileBuild<GpuVertex>),
+    Writing(gpu::VertexUpload),
+}
+
+fn tile_error(message: String) -> JsValue {
+    if message == crate::tiles::VERTEX_LIMIT || message == crate::geometry::GEOMETRY_LIMIT {
+        let error = RangeError::new(&message);
+        error.set_name("TileVertexLimitError");
+        return error.into();
+    }
+    message.into()
+}
+
+#[wasm_bindgen]
 pub struct TileUpload {
     pending: crate::tiles::Pending<gpu::TileBuffer>,
+    step: Option<TileStep>,
+}
+
+#[wasm_bindgen]
+impl TileUpload {
+    pub fn more(&self) -> bool { matches!(self.step, Some(TileStep::Writing(_))) }
 }
 
 #[wasm_bindgen]
@@ -20,12 +46,14 @@ pub struct CanvasRenderer {
     engine: gpu::Engine,
     surface: Surface<'static>,
     config: SurfaceConfiguration,
+    standard: TextureFormat,
     canvas: HtmlCanvasElement,
     configured: bool,
 }
 
 #[wasm_bindgen]
-pub async fn open(canvas: HtmlCanvasElement, samples: u32) -> Result<CanvasRenderer, JsValue> {
+pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
+                  tile_budget_bytes: u32, extended: bool) -> Result<CanvasRenderer, JsValue> {
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
@@ -35,50 +63,37 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32) -> Result<CanvasRende
     let (device, queue) = gpu::request_device(&adapter).await?;
     // Keep scene loading available while the canvas is hidden. Never configure a zero surface.
     let size = surface::size(canvas.width(), canvas.height())?.unwrap_or(gpu::extent(1, 1)?);
-    let config = surface.get_default_config(&adapter, size.width, size.height)
+    let mut config = surface.get_default_config(&adapter, size.width, size.height)
         .ok_or("no canvas format")?;
-    let engine = gpu::Engine::new(device, queue, config.format, size, samples)?;
-    let mut renderer = CanvasRenderer { engine, surface, config, canvas, configured: false };
-    renderer.prepare(false)?;
+    let standard = config.format;
+    if extended { config.format = gpu::HDR; }
+    let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light)?;
+    engine.tile_budget_bytes = u64::from(tile_budget_bytes);
+    let mut renderer = CanvasRenderer { engine, surface, config, standard, canvas, configured: false };
+    renderer.sync_surface(false, extended, samples)?;
     Ok(renderer)
 }
 
 impl CanvasRenderer {
-    fn prepare(&mut self, reset: bool) -> Result<bool, JsValue> {
-        let Some(size) = surface::size(self.canvas.width(), self.canvas.height())? else {
-            self.configured = false;
-            return Ok(false);
-        };
-        if size != self.engine.size {
-            self.engine.resize(size);
-            self.config.width = size.width;
-            self.config.height = size.height;
-            self.configured = false;
-        }
-        if reset || !self.configured {
-            self.surface.configure(&self.engine.device, &self.config);
-            self.configured = true;
-        }
-        Ok(true)
+    fn start(&self, upload: &mut TileUpload, id: &str, tile: Tile) -> Result<(), JsValue> {
+        if tile.id != id { return Err("tile ID changed during serialization".into()); }
+        if upload.step.is_some() { return Err("unfinished tile upload".into()); }
+        let build = TileBuild::new(self.engine.library()?, &tile)?;
+        upload.step = Some(TileStep::Building(tile, build));
+        Ok(())
     }
 
-    // Pop both scopes synchronously. The promise owns the candidates, never a
-    // borrow of the renderer. Drawing and disposal stay legal while it waits.
-    fn stage(&self, mut upload: TileUpload, id: &str, tile: Tile) -> Result<Promise, JsValue> {
-        if tile.id != id { return Err("tile ID changed during serialization".into()); }
-        let device = &self.engine.device;
-        device.push_error_scope(ErrorFilter::OutOfMemory);
-        device.push_error_scope(ErrorFilter::Validation);
-        let prepared = self.engine.prepare_tile(&mut upload.pending, tile);
-        let validation = device.pop_error_scope();
-        let memory = device.pop_error_scope();
-        prepared?;
-        Ok(future_to_promise(async move {
-            if let Some(error) = validation.await.or(memory.await) {
-                return Err(error.to_string().into());
-            }
-            Ok(upload.into())
-        }))
+    fn write(&self, upload: &mut TileUpload, sliced: bool) -> crate::Result<()> {
+        let mut writing = match upload.step.take().ok_or("missing tile upload")? {
+            TileStep::Building(tile, build) =>
+                self.engine.stage_tile(&mut upload.pending, tile.id, build.finish()?)?,
+            TileStep::Writing(writing) => writing,
+        };
+        let buffer = upload.pending.last_buffer().ok_or("missing tile buffer")?;
+        if !writing.write(&self.engine.queue, buffer, sliced) {
+            upload.step = Some(TileStep::Writing(writing));
+        }
+        Ok(())
     }
 }
 
@@ -95,30 +110,89 @@ impl CanvasRenderer {
         Ok(self.engine.load(scene)?)
     }
 
+    pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
+
     pub fn begin_tiles(&self, json: &str, replace: bool) -> Result<TileUpload, JsValue> {
         let ids = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let edit = if replace { Edit::Replace } else { Edit::Add };
-        Ok(TileUpload { pending: crate::tiles::Pending::new(ids, edit)? })
+        Ok(TileUpload {
+            pending: crate::tiles::Pending::new(ids, edit)?, step: None,
+        })
     }
 
-    pub fn prepare_tile(&self, upload: TileUpload, id: &str, json: &str) -> Result<Promise, JsValue> {
-        self.stage(upload, id, serde_json::from_str(json).map_err(|e| e.to_string())?)
+    pub fn prepare_tile(&self, upload: &mut TileUpload, id: &str, json: &str) -> Result<(), JsValue> {
+        self.start(upload, id, serde_json::from_str(json).map_err(|e| e.to_string())?)
     }
 
-    pub fn prepare_packed_tile(&self, upload: TileUpload, id: &str, bytes: &[u8]) -> Result<Promise, JsValue> {
-        self.stage(upload, id, crate::unpack_tile(bytes)?)
+    pub fn prepare_packed_tile(&self, upload: &mut TileUpload, id: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        self.start(upload, id, crate::unpack_tile(bytes)?)
+    }
+
+    pub fn bake_tile(&self, upload: &mut TileUpload, sliced: bool) -> Result<bool, JsValue> {
+        let Some(TileStep::Building(tile, build)) = &mut upload.step else {
+            return Err("missing tile geometry".into());
+        };
+        let quota = if sliced { 3 * 16384 } else { usize::MAX };
+        let done = build.advance(self.engine.library()?, tile, quota).map_err(tile_error)?;
+        if !done {
+            self.engine.check_budget(&upload.pending, build.vertex_count()).map_err(tile_error)?;
+        }
+        Ok(done)
+    }
+
+    // Pop both scopes synchronously. The promise owns the candidates, never a
+    // borrow of the renderer. Drawing and disposal stay legal while it waits.
+    pub fn transfer_tile(&self, mut upload: TileUpload, sliced: bool) -> Result<Promise, JsValue> {
+        let device = &self.engine.device;
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let prepared = self.write(&mut upload, sliced);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        prepared.map_err(tile_error)?;
+        Ok(future_to_promise(async move {
+            if let Some(error) = validation.await.or(memory.await) {
+                return Err(error.to_string().into());
+            }
+            Ok(upload.into())
+        }))
     }
 
     pub fn commit_tile(&mut self, upload: TileUpload) -> Result<(), JsValue> {
-        Ok(self.engine.commit_tile(upload.pending)?)
+        if upload.step.is_some() { return Err("unfinished tile upload".into()); }
+        self.engine.commit_tile(upload.pending).map_err(tile_error)
     }
 
     pub fn remove_tile(&mut self, id: &str) -> Result<bool, JsValue> {
         Ok(self.engine.remove_tile(id)?)
     }
 
-    pub fn draw(&mut self, json: &str, reset: bool) -> Result<bool, JsValue> {
-        if !self.prepare(reset)? { return Ok(false); }
+    // The host applies the canvas tone mapping choice after wgpu configures
+    // the surface and before the browser acquires the presentation texture.
+    pub fn sync_surface(&mut self, reset: bool, extended: bool, samples: u32) -> Result<bool, JsValue> {
+        let Some(size) = surface::size(self.canvas.width(), self.canvas.height())? else {
+            self.configured = false;
+            return Ok(false);
+        };
+        let format = if extended { gpu::HDR } else { self.standard };
+        let output_changed = self.config.format != format;
+        self.engine.reconfigure(size, samples, format, output_changed)?;
+        if output_changed || size.width != self.config.width || size.height != self.config.height {
+            self.config.format = format;
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.configured = false;
+        }
+        if reset || !self.configured {
+            self.surface.configure(&self.engine.device, &self.config);
+            self.configured = true;
+        }
+        Ok(true)
+    }
+
+    pub fn draw(&mut self, json: &str, peak: f32) -> Result<bool, JsValue> {
+        if !(1.0..=8.0).contains(&peak) { return Err("invalid display peak".into()); }
+        self.engine.display_peak = peak;
         let (frame, dynamics) = decode_frame(json)?.into_parts();
         let Some(image) = surface::acquire(
             || self.surface.get_current_texture(),

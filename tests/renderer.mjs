@@ -1,4 +1,3 @@
-// Run from the isolated example server. Use a separate canvas and device.
 import { createRenderer, packSource, packTile } from '@map3d/engine';
 
 function check(value, message) {
@@ -22,8 +21,16 @@ canvas.height = 540;
 const losses = [];
 const options = { onDeviceLost: error => losses.push(error) };
 await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
+await rejects(() => createRenderer(canvas, { indirectLight: 1 }), /true or false/);
+await rejects(() => createRenderer(canvas, { tileBudgetBytes: 2 ** 32 }), /tileBudgetBytes/);
+await rejects(() => createRenderer(canvas, { uploadBudgetMs: NaN }), /uploadBudgetMs/);
+await rejects(() => createRenderer(canvas, { scheduleUpload: true }), /scheduleUpload/);
+await rejects(() => createRenderer(canvas, { onUploadEnd: true }), /onUploadEnd/);
+for (const displayPeak of [NaN, 0, 9]) {
+  await rejects(() => createRenderer(canvas, { displayPeak }), /displayPeak/);
+}
 const renderer = await createRenderer(canvas, options);
-let single;
+let single, smooth;
 const context = canvas.getContext('webgpu');
 const destroy = GPUBuffer.prototype.destroy;
 let retired = 0;
@@ -54,7 +61,6 @@ try {
   };
   const original = picture();
   single = original;
-  // Isolate lighting from precipitation during these comparisons.
   dynamic.dynamics.environment.rain = 0;
   const { dynamics, ...plain } = dynamic;
   check(renderer.draw(plain), 'Plain frame with actor');
@@ -73,6 +79,12 @@ try {
   night.dynamics.environment.moon.strength = 0;
   check(renderer.draw(night) && canvas.toDataURL() !== moonlit, 'Moon strength changes irradiance');
   check(renderer.draw(dynamic) && canvas.toDataURL() === lit, 'Sun lighting replays exactly');
+  for (const effects of [{ srgbInput: true }, { exposure: -1 }, { saturation: 0 }, { vignette: 0.6 }]) {
+    check(renderer.draw({ ...dynamic, dynamics: { ...dynamics, effects } }) &&
+      canvas.toDataURL() !== lit, 'Effect changes the image ' + JSON.stringify(effects));
+  }
+  check(renderer.draw({ ...dynamic, dynamics: { ...dynamics, effects: {} } }) &&
+    canvas.toDataURL() === lit, 'Empty effects preserve the grade');
   const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
   check(renderer.draw(sloped) && canvas.toDataURL() !== lit, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
@@ -199,7 +211,6 @@ try {
   await renderer.addTile(extra);
   check(picture() === original, 'Remove and re-add');
 
-  // Change only emission, then only its reach on the same actor.
   const fixture = structuredClone(scene);
   const materials = { clay: fixture.materials.clay };
   delete fixture.materials.clay;
@@ -221,6 +232,11 @@ try {
   check(renderer.draw(night), 'Self-lit lamp');
   const glow = canvas.toDataURL();
   check(dark !== glow, 'Signals switch part emission');
+  const soft = { ...night, dynamics: { ...night.dynamics, effects: { bloom: 0.8 } } };
+  check(renderer.draw(soft) && canvas.toDataURL() !== glow, 'Bloom spreads lamp radiance');
+  const halo = canvas.toDataURL();
+  check(renderer.draw(night) && canvas.toDataURL() === glow, 'Bloom disables cleanly');
+  check(renderer.draw(soft) && canvas.toDataURL() === halo, 'Bloom has no previous-frame input');
   await loadLamp(12);
   check(renderer.draw(night) && canvas.toDataURL() !== glow, 'Beams light surrounding surfaces');
   signal.headlights = false;
@@ -234,8 +250,6 @@ try {
   const cone = canvas.toDataURL();
   await loadLamp(12, 'night');
   check(renderer.draw(night) && canvas.toDataURL() !== cone, 'Downlight limits lateral spill');
-  // Coincident copies leave the visible geometry unchanged. The 17th
-  // source displaces the most distant of the first 16.
   const posts = fixture.tiles[0].instances;
   for (let i = 0; i < 13; ++i) posts.push({ ...posts[0], id: 'copy/' + i });
   await loadLamp(12, 'downlight');
@@ -253,9 +267,9 @@ try {
     weather: { wet: ['path'], snow: ['path'] },
   }))];
   const air = { fog: 0, wind: 0.6, sunScale: 1, snowCover: 0 };
-  function weather(changes = {}, seconds = 1, camera = plain.camera) {
+  function weather(changes = {}, seconds = 1, camera = plain.camera, effects = {}) {
     const environment = { ...dynamics.environment, wetness: 0, atmosphere: air, ...changes };
-    check(renderer.draw({ ...plain, camera, seconds, dynamics: { ...dynamics, environment } }),
+    check(renderer.draw({ ...plain, camera, seconds, dynamics: { ...dynamics, environment, effects } }),
       'Weather presentation');
     return canvas.toDataURL();
   }
@@ -266,6 +280,12 @@ try {
   check(weather() === control, 'Declaring a dry path preserves the scene');
   const wet = weather({ wetness: 1 });
   check(wet !== control, 'Wet path without active rain');
+  check(weather({ wetness: 1 }, 1, plain.camera, { reflections: 1 }) !== wet, 'Wet sky reflection');
+  check(weather({}, 1, plain.camera, { reflections: 1 }) === control, 'Dry surfaces stay dry');
+  check(weather({}, 1, plain.camera, { sky: 1 }) !== control, 'Directional sky');
+  const mist = { atmosphere: { ...air, fog: 0.8 } };
+  check(weather(mist) !== weather({ ...mist, heightFog: { base: 0, scale: 3 } }),
+    'Extinction decreases at altitude');
   check(weather({ atmosphere: { ...air, fog: 1 } }) !== control, 'Fog reduces visibility');
   check(weather({ atmosphere: { ...air, sunScale: 0 } }) !== control, 'Clouds attenuate sunlight');
   check(weather({ atmosphere: { ...air, snowCover: 1 } }) !== control, 'Deposited snow without flakes');
@@ -288,6 +308,24 @@ try {
   renderer.load(outside);
   check(weather({ rain: 0.6, snow: 0.6 }, 2.25) === mixed, 'Replay mixed precipitation');
   check(weather({ wetness: 1 }) === wet && weather() === control, 'No weather carries over');
+  async function finish(finish) {
+    const ground = structuredClone(outside);
+    ground.packs = [await packSource(JSON.stringify({
+      id: 'shore', version: '1', format: 1, models: {}, materials: { path: scene.materials.felt },
+      finishes: { path: finish },
+    }))];
+    renderer.load(ground);
+  }
+  await finish('water');
+  const waves = t => weather({}, t, plain.camera, { reflections: 1 });
+  const crest = waves(1);
+  check(waves(2) !== crest && waves(1) === crest, 'Water follows supplied time without history');
+  check(weather({}, 1) === weather({}, 2), 'Reflections disabled freeze the surface');
+  const autumn = { seasons: { spring: 0, summer: 0, autumn: 1, winter: 0 } };
+  await finish('foliage');
+  check(weather(autumn) !== weather(), 'Deciduous foliage changes in autumn');
+  await finish('evergreen');
+  check(weather(autumn) === weather(), 'Conifers keep their needles in autumn');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;
@@ -306,13 +344,29 @@ const { device } = context.getConfiguration();
 try {
   replacement.load(scene);
   check(replacement.draw(frame), 'Recreate after loss');
-  const smooth = canvas.toDataURL();
+  smooth = canvas.toDataURL();
   check(smooth !== single, 'Four samples change edge coverage');
+  const liveBytes = replacement.tileMemory().liveBytes;
+  await rejects(() => replacement.setSamples(2), /1 or 4 samples/);
+  check(replacement.samples === 4, 'Invalid samples preserve active quality');
+  replacement.setSamples(1);
   canvas.width = 0;
   check(!replacement.draw(frame), 'Suspend with multisampling');
+  check(replacement.samples === 4, 'Suspend defers quality changes');
+  canvas.width = 640;
+  check(replacement.draw(frame) && replacement.samples === 1 && canvas.toDataURL() === single,
+    'Resume with single sampling without reloading tiles');
+  let finish;
+  const edit = replacement.replaceTiles([scene.tiles[0].id],
+    () => new Promise(resolve => { finish = resolve; }));
+  replacement.setSamples(4);
   canvas.width = 803;
   dynamic.dynamics.environment.rain = 1;
   check(replacement.draw(dynamic), 'Resize and draw precipitation with multisampling');
+  finish(scene.tiles[0]);
+  await edit;
+  check(replacement.samples === 4 && context.getConfiguration().device === device &&
+    replacement.tileMemory().liveBytes === liveBytes, 'Quality switch preserves device and tile edits');
   canvas.width = 640;
   check(replacement.draw(frame) && canvas.toDataURL() === smooth, 'Restore multisampled targets');
   const pending = replacement.addTile({ id: 'new', meshes: [], instances: [] });
@@ -322,5 +376,147 @@ try {
   replacement.dispose();
 }
 await device.lost;
+
+const capped = await createRenderer(canvas, { ...options, tileBudgetBytes: 8 });
+const capDevice = context.getConfiguration().device;
+try {
+  const empty = { id: 'a', meshes: [], instances: [] };
+  capped.load({ ...scene, tiles: [empty] });
+  await capped.addTile({ ...empty, id: 'b' });
+  await rejects(() => capped.replaceTile(empty), /tile buffer budget/);
+  check(capped.removeTile('b'), 'Budget rejection retains the old buffers');
+  await capped.replaceTile(empty);
+  await capped.replaceTile(empty);
+  check(capped.removeTile('a'), 'Each successful swap releases the old allocation');
+  const memory = capped.tileMemory();
+  check(memory.liveBytes === 0 && memory.peakBytes === 8 && memory.budgetRejections === 1,
+    'Byte budget includes staged buffers and releases every candidate');
+} finally {
+  capped.dispose();
+}
+await capDevice.lost;
+
+let waits = 0;
+let charged = 0;
+const tails = [];
+const stopSlice = new AbortController();
+const sliced = await createRenderer(canvas, {
+  ...options,
+  onUploadEnd: ms => tails.push(ms),
+  scheduleUpload: async (spent, signal) => {
+    check(spent >= 0, 'Nonnegative CPU time');
+    charged += spent;
+    if (++waits === 5 && signal === stopSlice.signal) stopSlice.abort();
+  },
+});
+const slicedDevice = context.getConfiguration().device;
+try {
+  sliced.load(scene);
+  const large = structuredClone(scene.tiles[0]);
+  large.instances = [];
+  large.meshes[0].indices = Array(12000).fill([0, 1, 2, 0, 2, 3]).flat();
+  const next = { id: large.id, packed: packTile(large) };
+  await rejects(() => sliced.replaceTile(next, { signal: stopSlice.signal }), /AbortError/);
+  check(tails.length === 1 && tails[0] >= 0, 'Cancellation closes the current slice once');
+  check(sliced.draw(frame) && canvas.toDataURL() === single, 'Partial transfer does not publish');
+  waits = 0;
+  await sliced.replaceTile(next);
+  check(waits >= 6 && sliced.draw(frame) && canvas.toDataURL() !== single, 'Mesh and GPU slices finish');
+  const clock = Object.getOwnPropertyDescriptor(performance, 'now');
+  let time = 0;
+  const firstSlice = 10000;
+  Object.defineProperty(performance, 'now', {
+    configurable: true,
+    value: () => time++ === 0 ? 0 : firstSlice + time,
+  });
+  try {
+    tails.length = 0;
+    charged = 0;
+    await sliced.replaceTile(scene.tiles[0]);
+    check(charged >= firstSlice && tails.length === 1 && tails[0] > 0 && tails[0] < firstSlice,
+      'Charge only the commit after the last wait');
+    const invalid = { ...large, meshes: [{ ...large.meshes[0], indices: [0, 1, 999999] }] };
+    time = charged = 0;
+    await rejects(() => sliced.replaceTile(invalid), /invalid triangle indices/);
+    check(charged >= firstSlice && tails.length === 2 && tails[1] > 0 && tails[1] < firstSlice,
+      'Charge rejected work and cleanup once');
+  } finally {
+    if (clock) Object.defineProperty(performance, 'now', clock);
+    else delete performance.now;
+  }
+  check(sliced.draw(frame) && canvas.toDataURL() === single, 'Sliced upload preserves the image');
+} finally {
+  sliced.dispose();
+}
+await slicedDevice.lost;
+
+function checkSilhouette(lit) {
+  const floor = {
+    id: 'floor', material: 'white', indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[-3, -1, 0], [1, -3, 0], [3, 1, 0], [-1, 3, 0]],
+  };
+  lit.load({
+    format: 1, generator: 1, seed: 1, packs: [], models: {},
+    materials: { white: { color: [1, 1, 1], roughness: 1, metallic: 0 } },
+    tiles: [{ id: 'tile', meshes: [floor], instances: [] }],
+  });
+  const camera = { ...frame.camera, eye: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], blur: 0 };
+  const environment = {
+    sunAzimuth: 2, sunElevation: 0.8, daylight: 1, night: 0, wetness: 0, rain: 0, snow: 0,
+    atmosphere: { fog: 0, wind: 0, sunScale: 0, snowCover: 0 },
+  };
+  check(lit.draw({ ...frame, camera, actors: [], dynamics: { version: 1, signals: {}, environment } }),
+    'Draw the silhouette');
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const ctx = copy.getContext('2d');
+  ctx.drawImage(canvas, 0, 0);
+  const { data } = ctx.getImageData(0, 0, copy.width, copy.height);
+  const middle = 4 * (copy.height / 2 * copy.width + copy.width / 2);
+  check(data[middle + 2] > data[2] + 8, 'The plane and sky must both be visible');
+  for (let channel = 0; channel < 3; channel++) {
+    const low = Math.min(data[channel], data[middle + channel]);
+    for (let i = channel; i < data.length; i += 4)
+      if (data[i] < low - 4) throw new Error('Dark halo at the multisampled silhouette');
+  }
+}
+
+for (const samples of [1, 4]) {
+  const lit = await createRenderer(canvas, { ...options, samples, indirectLight: true });
+  const { device } = context.getConfiguration();
+  device.pushErrorScope('validation');
+  try {
+    lit.load(scene);
+    check(lit.draw(frame), 'Draw indirect light');
+    const image = canvas.toDataURL();
+    const reference = samples === 1 ? single : smooth;
+    check(image !== reference, 'Indirect light changes the image at ' + samples + 'x');
+    lit.setSamples(samples === 1 ? 4 : 1);
+    canvas.width = 803;
+    const effects = { bloom: 0.4, tilt: -0.5, focusBand: 0.03 };
+    check(lit.draw({ ...dynamic, dynamics: { ...dynamic.dynamics, effects } }),
+      'Resize and draw precipitation and bloom with indirect light');
+    lit.setDisplayPeak(4);
+    check(lit.draw(frame), 'Request a floating point surface');
+    const config = context.getConfiguration();
+    check(lit.displayPeak === 1 || (lit.displayPeak === 4 &&
+      config.format === 'rgba16float' && config.toneMapping?.mode === 'extended'),
+      'Extended output requires browser support');
+    context.unconfigure();
+    check(lit.draw(frame), 'Restore selected display mode');
+    lit.setDisplayPeak(1);
+    lit.setSamples(samples);
+    await rejects(() => lit.setDisplayPeak(0), /displayPeak/);
+    canvas.width = 640;
+    check(lit.draw(frame) && canvas.toDataURL() === image, 'Indirect light keeps no history');
+    check(lit.displayPeak === 1, 'Return to SDR');
+    if (samples === 4) checkSilhouette(lit);
+    check(!await device.popErrorScope(), 'Indirect light passes validation');
+  } finally {
+    lit.dispose();
+  }
+  await device.lost;
+}
 check(losses.length === 1 && !context.getConfiguration(), 'Intentional disposal');
 console.log('Renderer lifecycle OK');

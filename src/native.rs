@@ -12,7 +12,8 @@ fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
     })?
 }
 
-fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32) -> Result<Buffer> {
+fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
+            indirect_light: bool) -> Result<Buffer> {
     let height = size.height;
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
@@ -28,7 +29,7 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size, 1)?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light)?;
     check()?;
     engine.load(scene)?;
     check()?;
@@ -70,12 +71,29 @@ pub fn save_png_with_dynamics(
     scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>,
     width: u32, height: u32, file: impl Write,
 ) -> Result<()> {
+    save_image(scene, frame, dynamics, ImageOptions { width, height, indirect_light: false }, file)
+}
+
+/// Size and optional light passes of a native image.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageOptions {
+    pub width: u32,
+    pub height: u32,
+    /// Ambient visibility and one bounce from surfaces in view.
+    pub indirect_light: bool,
+}
+
+pub fn save_image(
+    scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    ImageOptions { width, height, indirect_light }: ImageOptions, file: impl Write,
+) -> Result<()> {
     let size = gpu::extent(width, height)?;
     let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu_step(|| readback(scene, frame, dynamics, size, stride))?;
+    let buffer = gpu_step(|| readback(scene, frame, dynamics, size, stride, indirect_light))?;
     let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);
+    png.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
     png.set_depth(png::BitDepth::Eight);
     let mut writer = png.write_header().map_err(|e| e.to_string())?;
     if stride == width * 4 {

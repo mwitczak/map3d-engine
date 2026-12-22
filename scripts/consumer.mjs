@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { bake, decision, initialize, packSource, packTile, readPack, validateFrame } from '@map3d/engine';
+import { bake, decision, initialize, packSource, packTile, readPack, readRegion, validateFrame } from '@map3d/engine';
 import { desert } from './region.js';
 
-// The worker encoder runs before WASM initialization.
 if (isMainThread) {
   const mesh = { id: 'm/雪', material: 'clay', vertices: [[0, 0, 0], [1.1, 0, 0], [0, 2, 0.3]], indices: [0, 1, 2] };
   const encode = item => packTile({ id: 'island', meshes: [item], instances: [] });
@@ -24,7 +23,6 @@ if (isMainThread) {
   for (const p of [[1], [1, null, 2], [Infinity, 0, 0], [1e55, 0, 0]])
     assert.throws(() => encode({ ...mesh, vertices: [p] }), /position|coordinates/);
 
-  // Concurrent callers share a failure. A later call can supply valid bytes.
   const bad = new Uint8Array([0]);
   const failed = await Promise.allSettled([initialize(bad), initialize(bad)]);
   assert.ok(failed.every(r => r.status === 'rejected' && r.reason instanceof WebAssembly.CompileError));
@@ -100,7 +98,7 @@ if (!isMainThread) {
   assert.ok((await portable(hello)).length > 0);
   const source = await packSource(readFileSync('dunes.json', 'utf8'));
   const plain = await readPack(source);
-  assert.equal(plain.minEngine, '0.2.0');
+  assert.equal(plain.minEngine, '0.3.0');
   const future = await packSource(JSON.stringify({ ...plain, minEngine: '999.0.0' }));
   await assert.rejects(readPack(future), error => String(error).includes('requires engine 999.0.0'));
   assert.equal(plain.streets, undefined);
@@ -118,9 +116,20 @@ if (!isMainThread) {
   const invalid = await packSource(JSON.stringify({ ...plain, streets: { ...streets, stripeWidth: 0 } }));
   await assert.rejects(readPack(invalid), e => String(e).includes('invalid street dimension'));
   await assert.rejects(readPack({ ...styled, sha256: 'wrong' }), e => String(e).includes('incorrect pack hash'));
-  const scene = desert(source);
+  const oasis = await readRegion(source, 'oasis');
+  const arid = await readRegion(source, 'plain');
+  assert.equal(oasis.biome, arid.biome);
+  assert.equal(oasis.terrain, arid.terrain);
+  assert.equal(oasis.placements.open, arid.placements.open);
+  assert.equal(oasis.placements.bank, 'palm');
+  assert.equal(arid.placements.bank, 'cactus');
+  assert.equal(arid.placements.pool, undefined);
+  assert.equal(oasis.placements.pool, 'spring');
+  await assert.rejects(readRegion(source, 'missing'), e => String(e).includes('unknown regional preset'));
+  await assert.rejects(readRegion(source, ''), /region name/);
+  const scene = desert(source, oasis);
   const baseline = await portable(scene);
-  assert.deepEqual(await bake(desert(styled)), baseline);
+  assert.deepEqual(await bake(desert(styled, await readRegion(styled, 'oasis'))), baseline);
   const reversed = structuredClone(scene);
   reversed.tiles.reverse();
   reversed.tiles[0].id = 'alias';
@@ -128,7 +137,7 @@ if (!isMainThread) {
   const parallel = await Promise.all([work(reversed), work(scene)]);
   for (const output of [single, ...parallel])
     assert.deepEqual(new Uint8Array(output.buffer), new Uint8Array(baseline.buffer));
-  const dry = await bake(desert(source, false));
+  const dry = await bake(desert(source, arid));
   assert.notDeepEqual(dry, baseline);
   assert.deepEqual(await bake(scene), baseline);
   await assert.rejects(bake({ ...scene, packs: [{ ...source, sha256: 'wrong' }] }),

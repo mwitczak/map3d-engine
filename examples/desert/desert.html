@@ -13,8 +13,9 @@
 import {desert} from './region.js';
 const status = document.querySelector('output');
 try {
-  const {createRenderer, packSource} = await import('@map3d/engine');
+  const {createRenderer, packSource, readRegion} = await import('@map3d/engine');
   const source = await packSource(await (await fetch('./dunes.json')).text());
+  const [plain, oasis] = await Promise.all(['plain', 'oasis'].map(name => readRegion(source, name)));
   const [toggle, order] = document.querySelectorAll('button');
   const renderer = await createRenderer(document.querySelector('canvas'), {
     onDeviceLost(error) {
@@ -25,10 +26,16 @@ try {
   addEventListener('pagehide', e => { if (!e.persisted) renderer.dispose(); });
   let wet = true, reverse = false;
   function show() {
-    const scene = desert(source, wet);
+    const region = wet ? oasis : plain;
+    const scene = desert(source, region);
     if (reverse) scene.tiles.reverse();
     renderer.load(scene);
-    const presented = renderer.draw({tick:0,seconds:0,actors:[],camera:{
+    const presented = renderer.draw({tick:0,seconds:0,actors:[],dynamics:{
+      version:1,signals:{},environment:{
+        sunAzimuth:3.75,sunElevation:0.83,daylight:1,night:0,wetness:0,rain:0,snow:0,
+        atmosphere:region.climate
+      }
+    },camera:{
       eye:[9,-17,12],target:[0,0,1],up:[0,0,1],fovY:0.83,near:0.1,far:100,focus:22,blur:4
     }});
     status.textContent = presented

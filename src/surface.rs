@@ -6,7 +6,6 @@ pub(crate) fn size(width: u32, height: u32) -> Result<Option<Extent3d>> {
     gpu::extent(width, height).map(Some)
 }
 
-// A skipped frame is never a successful presentation. Bound recovery to one retry.
 pub(crate) fn acquire<T>(
     mut next: impl FnMut() -> std::result::Result<T, SurfaceError>,
     mut configure: impl FnMut(),

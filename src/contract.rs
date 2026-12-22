@@ -87,8 +87,6 @@ macro_rules! named_record {
 
 pub(crate) use named_record;
 
-// Adapters choose a profile from a source explicitly. Material roles and
-// dimensions are data, independent of any map format or traffic rules.
 named_record!(StreetStyle {
     road: String, sidewalk: String, kerb: String, lane: String, crossing: String,
     sidewalk_width: f32, kerb_width: f32, kerb_height: f32,
@@ -130,6 +128,8 @@ named_record!(PlantForm { model: String, spread: f32 });
 
 named_record!(BridgeStyle {
     slab: String, parapet: String, thickness: f32, parapet_height: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pier_spacing: Option<f32>,
 });
 
 named_record!(RailStyle {
@@ -162,11 +162,45 @@ named_record!(WeatherStyle {
 pub enum Finish {
     Plaster = 1, Brick = 2, Tiles = 3, StandingSeam = 4,
     Paving = 5, Grain = 6, Grass = 7, Foliage = 8,
-    // The two low tag bits hold a rectangle corner on upright glazing.
+    Asphalt = 9, Timber = 10, Concrete = 11, Water = 12, Evergreen = 13,
     Window = 16, ArchedWindow = 20,
 }
 
-// Keep existing Pack literals and the original decoder's field order.
+named_record!(Biome {
+    terrain: String,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    cover: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    placements: BTreeMap<String, String>,
+});
+
+named_record!(RegionalPreset {
+    biome: String,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    cover: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    placements: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    road: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    wall_palette: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    climate: Option<Atmosphere>,
+});
+
+/// Authoring profiles for a selected region. Keep the original Source for the scene.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Region {
+    pub pack: PackInput,
+    pub biome: String,
+    pub terrain: String,
+    pub cover: BTreeMap<String, String>,
+    pub placements: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate: Option<Atmosphere>,
+}
+
 contract!(PackInput {
     format: u32, id: String, version: String,
     #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
@@ -189,6 +223,10 @@ contract!(PackInput {
     finishes: BTreeMap<String, Finish>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     min_engine: Option<String>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    biomes: BTreeMap<String, Biome>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    regions: BTreeMap<String, RegionalPreset>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });
@@ -197,6 +235,16 @@ named_record!(Atmosphere {
     fog: f32, wind: f32, sun_scale: f32, snow_cover: f32,
 });
 
+impl Atmosphere {
+    pub(crate) fn valid(&self) -> bool {
+        [self.fog, self.wind, self.sun_scale, self.snow_cover].into_iter()
+            .all(|v| (0.0..=1.0).contains(&v))
+    }
+}
+
+named_record!(HeightFog { base: f32, scale: f32 });
+named_record!(SeasonWeights { spring: f32, summer: f32, autumn: f32, winter: f32 });
+
 named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
@@ -204,22 +252,64 @@ named_record!(Environment {
     moon: Option<Moon>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     atmosphere: Option<Atmosphere>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    height_fog: Option<HeightFog>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    seasons: Option<SeasonWeights>,
 });
 named_record!(Signals {
     headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
 });
+fn lens_tilt() -> f32 { 0.28 }
+fn focus_band() -> f32 { 0.07 }
+fn neutral() -> f32 { 1. }
+
+named_record!(RenderEffects {
+    #[serde(default = "lens_tilt")] tilt: f32,
+    #[serde(default = "focus_band")] focus_band: f32,
+    #[serde(default)] srgb_input: bool,
+    #[serde(default)] exposure: f32,
+    #[serde(default = "neutral")] saturation: f32,
+    #[serde(default)] warmth: f32,
+    #[serde(default)] vignette: f32,
+    #[serde(default)] bloom: f32,
+    #[serde(default)] relief: f32,
+    #[serde(default)] reflections: f32,
+    #[serde(default)] sky: f32,
+});
+
+impl Default for RenderEffects {
+    fn default() -> Self {
+        Self {
+            tilt: lens_tilt(), focus_band: focus_band(), srgb_input: false,
+            exposure: 0., saturation: neutral(),
+            warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
+        }
+    }
+}
+
+impl RenderEffects {
+    fn valid(&self) -> bool {
+        (-1.0..=1.0).contains(&self.tilt) && (0.0..=0.65).contains(&self.focus_band)
+            && (-5.0..=5.0).contains(&self.exposure) && (0.0..=2.0).contains(&self.saturation)
+            && (-1.0..=1.0).contains(&self.warmth)
+            && [self.vignette, self.bloom, self.relief, self.reflections, self.sky].into_iter()
+                .all(|v| (0.0..=1.0).contains(&v))
+    }
+}
+
 named_record!(FrameDynamics {
     version: u32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     environment: Option<Environment>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    effects: Option<RenderEffects>,
     #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
     /// Local X and Y rotations in radians, applied after scaling and before yaw.
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     tilts: BTreeMap<String, [f32; 2]>,
 });
 
-// Keep Frame and Actor struct literals source-compatible. The wire reader accepts
-// the original four fields and an optional, independently versioned extension.
 named_record!(FrameInput {
     tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -251,6 +341,9 @@ impl Frame {
         }
         if let Some(data) = dynamics {
             if data.version != 1 { return Err("unsupported dynamics version".into()); }
+            if data.effects.as_ref().is_some_and(|fx| !fx.valid()) {
+                return Err("invalid render effects".into());
+            }
             if let Some(e) = &data.environment {
                 use std::f32::consts::{FRAC_PI_2, TAU};
                 let sky = |azimuth: f32, elevation: f32| (0.0..=TAU).contains(&azimuth)
@@ -258,8 +351,11 @@ impl Frame {
                 if !sky(e.sun_azimuth, e.sun_elevation)
                     || e.moon.as_ref().is_some_and(|m| !sky(m.azimuth, m.elevation)
                         || !(0.0..=1.0).contains(&m.strength))
-                    || e.atmosphere.as_ref().is_some_and(|a|
-                        ![a.fog, a.wind, a.sun_scale, a.snow_cover].iter()
+                    || e.atmosphere.as_ref().is_some_and(|a| !a.valid())
+                    || e.height_fog.as_ref().is_some_and(|fog|
+                        !fog.base.is_finite() || !(0.1..=100_000.).contains(&fog.scale))
+                    || e.seasons.as_ref().is_some_and(|s|
+                        ![s.spring, s.summer, s.autumn, s.winter].iter()
                             .all(|v| (0.0..=1.0).contains(v)))
                     || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
                         .all(|v| (0.0..=1.0).contains(v)) {

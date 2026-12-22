@@ -60,7 +60,6 @@ fn rejects_malformed_or_ambiguous_wire_data() {
     let mut unknown = original.clone();
     unknown["dynamics"]["environment"]["fog"] = json!(0);
     assert!(checked(&unknown.to_string()).unwrap_err().contains("unknown field"));
-    // Duplicate keys can only be expressed on the wire.
     let key = r#""mobile/7":"#;
     let signal = &original["dynamics"]["signals"]["mobile/7"];
     let duplicate = original.to_string().replace(key, &format!("{key}{signal},{key}"));
@@ -128,4 +127,60 @@ fn atmospheric_controls_are_explicit_finite_fractions() {
         frame["dynamics"]["environment"]["atmosphere"] = bad;
         assert!(checked(&frame.to_string()).is_err());
     }
+}
+
+#[test]
+fn lens_and_surface_effects_are_opt_in_finite_named_values() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["effects"] = json!({});
+    let input: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+    let fx = input.dynamics.unwrap().effects.unwrap();
+    assert_eq!((fx.tilt, fx.focus_band, fx.saturation, fx.bloom), (0.28, 0.07, 1., 0.));
+    assert!(!fx.srgb_input);
+    frame["dynamics"]["effects"] = json!({
+        "tilt": -1, "focusBand": 0.65, "exposure": 5, "saturation": 2, "warmth": 1,
+        "bloom": 1, "relief": 1, "reflections": 1, "vignette": 0.8, "srgbInput": true
+    });
+    checked(&frame.to_string()).unwrap();
+    for invalid in [
+        json!({"tilt": 1.1}), json!({"focusBand": 0.66}), json!({"saturation": 2.5}),
+        json!({"exposure": -6}), json!({"warmth": -1.1}), json!({"bloom": 1.2}),
+        json!({"relief": -1}), json!({"reflections": 2}), json!({"srgbInput": 1}),
+        json!({"vignette": null}), json!({"unknown": 1}), json!([]), Value::Null,
+    ] {
+        frame["dynamics"]["effects"] = invalid;
+        assert!(checked(&frame.to_string()).is_err());
+    }
+    let (frame, data) = serde_json::from_str::<FrameInput>(DYNAMIC).unwrap().into_parts();
+    let mut data = data.unwrap();
+    data.effects = Some(map3d_engine::RenderEffects {
+        exposure: f32::NAN, ..Default::default()
+    });
+    assert_eq!(validate_frame(&frame, Some(&data)).unwrap_err(), "invalid render effects");
+}
+
+#[test]
+fn atmospheric_layers_and_growth_use_explicit_controls() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["environment"]["heightFog"] = json!({"base": -15, "scale": 45});
+    frame["dynamics"]["environment"]["seasons"] =
+        json!({"spring": 0.1, "summer": 0.6, "autumn": 0.2, "winter": 0});
+    frame["dynamics"]["effects"] = json!({"sky": 1});
+    checked(&frame.to_string()).unwrap();
+    for (field, invalid) in [
+        ("heightFog", json!({"base": 0, "scale": 0})),
+        ("heightFog", json!({"base": 0, "scale": 100001})),
+        ("heightFog", json!([1, 100])),
+        ("seasons", json!({"spring": 1, "summer": 1, "autumn": -0.5, "winter": 1})),
+        ("seasons", json!({"autumn": 1})),
+        ("seasons", Value::Null),
+    ] {
+        let mut candidate = frame.clone();
+        candidate["dynamics"]["environment"][field] = invalid;
+        assert!(checked(&candidate.to_string()).is_err());
+    }
+    frame["dynamics"]["effects"]["sky"] = json!(2);
+    assert!(checked(&frame.to_string()).is_err());
 }

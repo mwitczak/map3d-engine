@@ -1,10 +1,9 @@
 use crate::Environment;
 use glam::Vec3;
 use std::ops::Range;
+use crate::indirect;
 use wgpu::*;
 
-// One possible drop per 3 × 3 × 5 metre cell, with separate fields for
-// rain and snow. Use world coordinates so neighbouring tiles share a sky.
 const SIDE: u32 = 20;
 const LAYERS: u32 = 12;
 const FIELD: u32 = SIDE * SIDE * LAYERS;
@@ -16,6 +15,8 @@ pub(crate) struct Weather {
     fog: [f32; 4],
     drift: [f32; 4],
     field: [u32; 4],
+    layer: [f32; 4],
+    seasons: [f32; 4],
 }
 
 impl Weather {
@@ -31,6 +32,10 @@ impl Weather {
             fog: background.extend(fog * fog / 25.).to_array(),
             drift: [2. / size.width as f32, 2. / size.height as f32, seconds % 4., wind],
             field: [seeds[0], seeds[1], SIDE, LAYERS],
+            layer: environment.and_then(|e| e.height_fog.as_ref())
+                .map_or([0.; 4], |f| [f.base, 1. / f.scale, 0., 0.]),
+            seasons: environment.and_then(|e| e.seasons.as_ref())
+                .map_or([0.; 4], |s| [s.spring, s.summer, s.autumn, s.winter]),
         }
     }
 
@@ -46,48 +51,69 @@ impl Weather {
     }
 }
 
-pub(crate) struct Precipitation {
+pub(crate) struct Air {
+    sky: Layer,
+    precipitation: Layer,
+}
+
+struct Layer {
     pipeline: RenderPipeline,
     group: BindGroup,
 }
 
-impl Precipitation {
-    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, format: TextureFormat, samples: u32) -> Self {
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("precipitation"), layout: None,
-            vertex: VertexState {
-                module: shader, entry_point: Some("fall"), buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(FragmentState {
-                module: shader, entry_point: Some("dropColor"),
-                compilation_options: Default::default(),
-                targets: &[Some(ColorTargetState {
-                    format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleStrip, ..Default::default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float, depth_write_enabled: false,
-                depth_compare: CompareFunction::Less, stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
-        });
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: None, layout: &pipeline.get_bind_group_layout(0),
-            entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
-        });
-        Self { pipeline, group }
+impl Air {
+    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, format: TextureFormat, samples: u32, split: bool) -> Self {
+        let color = ColorTargetState {
+            format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
+        };
+        let surface = ColorTargetState {
+            format: indirect::SURFACE, write_mask: ColorWrites::COLOR, ..color.clone()
+        };
+        let targets = [Some(color), Some(surface)];
+        let layer = |vertex, fragment, compare| {
+            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(vertex), layout: None,
+                vertex: VertexState {
+                    module: shader, entry_point: Some(vertex), buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: shader, entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &targets[..1 + usize::from(split)],
+                }),
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleStrip, ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float, depth_write_enabled: false,
+                    depth_compare: compare, stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
+            });
+            let group = device.create_bind_group(&BindGroupDescriptor {
+                label: None, layout: &pipeline.get_bind_group_layout(0),
+                entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
+            });
+            Layer { pipeline, group }
+        };
+        Self {
+            sky: layer("horizon", if split { "skySplit" } else { "skyColor" }, CompareFunction::LessEqual),
+            precipitation: layer("fall", if split { "dropSplit" } else { "dropColor" }, CompareFunction::Less),
+        }
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, weather: &Weather) {
+    pub fn draw(&self, pass: &mut RenderPass<'_>, weather: &Weather, sky: bool) {
+        if sky {
+            pass.set_pipeline(&self.sky.pipeline);
+            pass.set_bind_group(0, &self.sky.group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         let instances = weather.instances();
         if instances.is_empty() { return; }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_pipeline(&self.precipitation.pipeline);
+        pass.set_bind_group(0, &self.precipitation.group, &[]);
         pass.draw(0..4, instances);
     }
 }
