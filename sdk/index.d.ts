@@ -6,7 +6,7 @@ export interface Material {
   metallic: number;
 }
 export interface Part {
-  shape: 'box' | 'frustum' | 'crown';
+  shape: 'box' | 'taperedBox' | 'frustum' | 'crown';
   material: string;
   center: Point;
   size: Point;
@@ -14,6 +14,8 @@ export interface Part {
   tilt: number;
   repeat: number;
   taper: number;
+  /** Preserve the material color when the actor is tinted. */
+  fixedColor?: boolean;
 }
 export interface Model {
   parts: Part[];

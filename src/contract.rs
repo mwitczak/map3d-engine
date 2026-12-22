@@ -16,11 +16,13 @@ macro_rules! contract {
 contract!(Material { color: Point, roughness: f32, metallic: f32 });
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Shape { Box, Frustum, Crown }
+pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox }
 
 contract!(Part {
     shape: Shape, material: String, center: Point, size: Point,
     yaw: f32, tilt: f32, repeat: u32, taper: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fixed_color: bool,
 });
 contract!(Model { parts: Vec<Part> });
 contract!(Pack {

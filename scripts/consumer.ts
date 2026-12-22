@@ -14,6 +14,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     actors: [], seconds: 0, tick: 0,
     camera: { eye: [3,-4,6], target: [0,0,1], up: [0,0,1], fovY: 1, near: 0.1, far: 100, focus: 6, blur: 1 },
   };
+  scene.materials.linen = { color: [0.8, 0.7, 0.52], roughness: 0.8, metallic: 0 };
+  scene.models.shade = { parts: [{
+    shape: 'taperedBox', material: 'linen', center: [0,0,1.5], size: [2,2,1],
+    taper: 0.4, repeat: 1, yaw: 0, tilt: 0, fixedColor: true,
+  }] };
   const { streets } = await readPack(scene.packs[0]);
   if (streets) scene.tiles[0].meshes.push({
     id: 'path', material: streets.sidewalk,

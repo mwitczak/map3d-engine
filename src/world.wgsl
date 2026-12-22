@@ -48,8 +48,17 @@ struct Surface {
 fn sunlight(p: vec3f, n: vec3f) -> f32 {
     let light = view.lightVP * vec4f(p + n * view.sun.w, 1);
     let uv = light.xy * vec2f(0.5,-0.5) + vec2f(0.5);
-    let coverage = textureSampleCompareLevel(shadowMap, comparison, uv, light.z - 0.00015);
     let edge = max(abs(light.x), abs(light.y));
+    if (edge >= 1.0) { return 1.0; }
+    let texel = 1.0 / f32(textureDimensions(shadowMap).x);
+    let z = light.z - 0.00015;
+    let a = vec2f(0.82, 0.36) * texel;
+    let b = vec2f(-a.y, a.x);
+    let coverage = 0.25 * (
+        textureSampleCompareLevel(shadowMap, comparison, uv - a, z) +
+        textureSampleCompareLevel(shadowMap, comparison, uv + a, z) +
+        textureSampleCompareLevel(shadowMap, comparison, uv - b, z) +
+        textureSampleCompareLevel(shadowMap, comparison, uv + b, z));
     return mix(coverage, 1.0, smoothstep(0.9, 1.0, edge));
 }
 
@@ -143,10 +152,14 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     let broad = 1.0 - smoothstep(0.3, 1.8, pixel);
     let speckle = cellNoise(floor(xy * 9.0)) * fine;
     let fleck = mottling(xy * 0.69) * broad;
-    if (tag == 1u) { return 0.91 + fleck * 0.31 + speckle * 0.19; }
+    if (tag == 1u) { return 0.91 + fleck * 0.21 + speckle * 0.12; }
     if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
     if (tag == 7u || tag == 8u) {
         let leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel));
+        if (tag == 8u) {
+            let clump = smoothstep(-0.15, 0.18, fleck + leaves * 0.75) - 0.5;
+            return 0.9 + clump * 0.54 + leaves * 0.64 + speckle * 0.56;
+        }
         return 0.96 + fleck * 0.36 + leaves * 0.43 + speckle * 0.37;
     }
 

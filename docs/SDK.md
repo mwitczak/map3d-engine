@@ -24,11 +24,16 @@ of that text and signed i32 priority. Higher priority wins. Reject equal-priorit
 collisions, repeated pack IDs and conflicts with scene definitions. No imports
 or code inside packs. Resolve references after merging. Record sources with
 the scene. Use unique JSON keys. A model consists of boxes, elliptical
-frustums (top/bottom radius ratio taper) and ellipsoid crowns. Positive size
+frustums, tapered boxes and ellipsoid crowns. A `taperedBox` scales both
+top dimensions by `taper` relative to its base. Frustums use the same ratio
+for their top radii. Plain boxes and crowns ignore `taper`. Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
 yaw and translation last. Tile instances and actors share model geometry
-and supply independent transforms. Only actors supply tint. Tile instances
+and supply independent transforms. Only actors supply tint. A part with
+`fixedColor: true` retains its material color when its actor changes color.
+This keeps a lens or a tire independent of the paint. The default is false.
+Rust callers set `fixed_color` on part literals. Tile instances
 preserve the original material color. CPU expansion computes normals after
 nonuniform scaling.
 

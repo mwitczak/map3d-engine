@@ -236,6 +236,7 @@ impl Library {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
             let material = &self.materials[&p.material];
+            let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
@@ -245,7 +246,7 @@ impl Library {
                 let before = out.len();
                 for &face in triangles {
                     let points = face.map(|v| transform.transform_point3(v));
-                    triangle(out, points, material, tint.into(), effect)?;
+                    triangle(out, points, material, color, effect)?;
                 }
                 if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
                     if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
@@ -261,14 +262,17 @@ impl Library {
 
 fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
     let mut triangles = Vec::new();
-    let sides = if matches!(p.shape, Shape::Box) { 4 } else { 8 };
+    let sides = if matches!(p.shape, Shape::Box | Shape::TaperedBox) { 4 } else { 8 };
     let rows = if matches!(p.shape, Shape::Crown) { 4 } else { 1 };
     let point = |i: usize, j: usize| {
         let angle = TAU * (i % sides) as f32 / sides as f32;
         let (s,c) = angle.sin_cos();
         let h = j as f32 / rows as f32;
         match p.shape {
-            Shape::Box => Vec3::new([1.,-1.,-1.,1.][i%4], [1.,1.,-1.,-1.][i%4], 2.*h-1.) * 0.5,
+            Shape::Box | Shape::TaperedBox => {
+                let side = if j > 0 && matches!(p.shape, Shape::TaperedBox) { p.taper } else { 1. };
+                Vec3::new([side,-side,-side,side][i%4], [side,side,-side,-side][i%4], 2.*h-1.) * 0.5
+            }
             Shape::Frustum => {
                 let r = 0.5 * (1. + (p.taper-1.)*h);
                 Vec3::new(c*r,s*r,h-0.5)
@@ -344,11 +348,39 @@ mod tests {
     }
 
     #[test]
+    fn a_tapered_shade_can_keep_its_color_on_a_tinted_stand() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let parts = &mut scene.models.get_mut("tower").unwrap().parts;
+        assert!(!parts[0].fixed_color);
+        assert!(serde_json::to_value(&parts[0]).unwrap().get("fixedColor").is_none());
+        parts[1] = serde_json::from_str(r#"{
+            "shape":"taperedBox","material":"felt","center":[0,0,3],"size":[2,4,1],
+            "yaw":0,"tilt":0,"repeat":1,"taper":0.5,"fixedColor":true
+        }"#).unwrap();
+        let (library, _) = Library::build(scene).unwrap();
+        let mut frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        frame.actors.push(Actor {
+            id: "stand".into(), model: "tower".into(), at: [0.; 3], yaw: 0.,
+            scale: [1.; 3], tint: [0.; 3],
+        });
+        let mut vertices = Vec::new();
+        library.actors(&frame, None, &mut vertices, None).unwrap();
+        assert_eq!(vertices[0].color, [0.; 3]);
+        let shade = &vertices[vertices.len()-48..];
+        assert!(shade.iter().all(|v| v.color == [0.18, 0.52, 0.42]));
+        assert_eq!(shade[0].position, [1., 2., 2.5]);
+        assert_eq!(shade[2].position, [-0.5, 1., 3.5]);
+        let mut plain = library.models["tower"][1].spec.clone();
+        plain.shape = Shape::Box;
+        assert_eq!(unit_triangles(&plain)[0][2], Vec3::new(-0.5, 0.5, 0.5));
+    }
+
+    #[test]
     fn repeated_parts_keep_the_original_transform_order_and_normals() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let part = Part {
             shape: Shape::Box, material: "clay".into(), center: [0.7, 0., 0.2],
-            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1.,
+            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1., fixed_color: false,
         };
         scene.models.get_mut("tower").unwrap().parts = vec![part.clone()];
         let (library, _) = Library::build(scene).unwrap();
