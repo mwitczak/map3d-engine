@@ -397,8 +397,10 @@ or emit consecutive ranges in global feature ID order. A tile boundary or
 alias cannot change this order. The application still chooses which tiles
 to submit and must ignore obsolete fetches before calling the SDK.
 
-Edits repair only affected feature boundaries. Every contiguous run from one
-buffer in global ID order shares a draw per pass. Interleaved IDs can still
-produce a draw per feature. Adapters can group immutable feature IDs by a
+Edits repair only affected feature boundaries. Each render pass skips tiles
+and blocks of triangles outside its own clip volume. Adjacent visible blocks
+in a contiguous run from the same buffer share a draw. This preserves global
+feature order and does not change CPU geometry or the resident vertex limit.
+Interleaved IDs can still produce a draw per feature. Adapters can group immutable feature IDs by a
 stable spatial namespace independent of buffer labels and loading order.
 Keep that namespace fixed across detail levels and reloads.

@@ -6,15 +6,17 @@ use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 #[derive(Clone, Copy)]
 pub(crate) enum Edit { Add, Replace }
 
-/// Axis-aligned extent of all submitted vertices in a tile.
+/// Axis-aligned extent of the vertices of a tile or a block.
 #[derive(Clone, Copy)]
 struct Bounds { min: Vec3, max: Vec3 }
 
 impl Bounds {
+    const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
+
     // An empty tile has no draws. Its inverted extent is never tested.
     fn new(vertices: &[Vertex]) -> Self {
         vertices.iter().map(|v| Vec3::from(v.position)).fold(
-            Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY },
+            Self::EMPTY,
             |b, p| Self { min: b.min.min(p), max: b.max.max(p) },
         )
     }
@@ -40,18 +42,39 @@ impl Bounds {
     }
 }
 
+// Vertices per culling block. A multiple of three keeps triangles whole.
+const BLOCK: u32 = 3 * 512;
+
 struct Resident<B> {
     buffer: B,
     bounds: Bounds,
+    blocks: Vec<Bounds>,
     lights: Vec<Light>,
     count: usize,
     keys: Vec<String>,
+}
+
+impl<B> Resident<B> {
+    // Join neighbouring blocks that meet the clip volume. Large meshes and many
+    // small features cull alike, and the vertices keep their order.
+    fn parts(&self, range: Range<u32>, clip: Mat4) -> impl Iterator<Item = Range<u32>> + '_ {
+        let mut at = range.start;
+        std::iter::from_fn(move || {
+            let meets = |at: u32| self.blocks[(at / BLOCK) as usize].meets(&clip);
+            let after = |at: u32| ((at / BLOCK + 1) * BLOCK).min(range.end);
+            while at < range.end && !meets(at) { at = after(at); }
+            let start = at;
+            while at < range.end && meets(at) { at = after(at); }
+            (start < at).then_some(start..at)
+        })
+    }
 }
 
 struct Candidate<B> {
     id: String,
     buffer: B,
     bounds: Bounds,
+    blocks: Vec<Bounds>,
     lights: Vec<Light>,
     count: usize,
     features: Vec<(String, Range<u32>)>,
@@ -158,10 +181,13 @@ impl<B> TileStore<B> {
                 return Err("invalid feature ID".into());
             }
         }
-        let bounds = Bounds::new(&geometry.vertices);
+        let blocks: Vec<_> = geometry.vertices.chunks(BLOCK as usize).map(Bounds::new).collect();
+        let bounds = blocks.iter().fold(Bounds::EMPTY, |a, b| Bounds {
+            min: a.min.min(b.min), max: a.max.max(b.max),
+        });
         let buffer = upload(geometry.vertices)?;
         pending.tiles.push(Candidate {
-            id: tile.id, buffer, bounds, count, features: geometry.features, lights: geometry.lights,
+            id: tile.id, buffer, bounds, blocks, count, features: geometry.features, lights: geometry.lights,
         });
         pending.count += count;
         Ok(())
@@ -179,7 +205,7 @@ impl<B> TileStore<B> {
     }
 
     fn insert(&mut self, tile: Candidate<B>) {
-        let Candidate { id, buffer, bounds, count, features, lights } = tile;
+        let Candidate { id, buffer, bounds, blocks, count, features, lights } = tile;
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
             let drawable = !range.is_empty();
@@ -187,7 +213,7 @@ impl<B> TileStore<B> {
             if drawable { self.repair(&key); }
             keys.push(key);
         }
-        self.tiles.insert(id, Resident { buffer, bounds, count, keys, lights });
+        self.tiles.insert(id, Resident { buffer, bounds, blocks, count, keys, lights });
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -245,11 +271,13 @@ impl<B> TileStore<B> {
         self.draws().map(|(tile, range)| (&tile.buffer, range))
     }
 
-    /// The same draws in the same order, without tiles outside a pass's own
-    /// clip volume. A shadow pass must test its light, not the camera.
+    /// The same vertices in the same order, without tiles and blocks outside a
+    /// pass's own clip volume. A shadow pass must test its light, not the camera.
     pub fn visible(&self, clip: Mat4) -> impl Iterator<Item = (&B, Range<u32>)> {
         self.draws().filter(move |(tile, _)| tile.bounds.meets(&clip))
-            .map(|(tile, range)| (&tile.buffer, range))
+            .flat_map(move |(tile, range)| {
+                tile.parts(range, clip).map(move |part| (&tile.buffer, part))
+            })
     }
 }
 
@@ -297,6 +325,7 @@ impl TileSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Mesh;
 
     #[test]
     fn lights_follow_material_priority_and_transactional_tile_ownership() {
@@ -608,5 +637,59 @@ mod tests {
         store.remove("second").unwrap();
         assert_eq!(store.commit(late).unwrap_err(), "unknown tile ID");
         assert_eq!(ids(&store), [1]);
+    }
+
+    // A row of triangles along X in one mesh, then the same row as features.
+    fn row(count: u32) -> [Tile; 2] {
+        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![] };
+        let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![] };
+        for i in 0..count {
+            let x = i as f32;
+            let points = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]];
+            mesh.indices.extend([0, 1, 2].map(|k| mesh.vertices.len() as u32 + k));
+            mesh.vertices.extend(points);
+            parts.meshes.push(Mesh {
+                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2],
+            });
+        }
+        [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![] }, parts]
+    }
+
+    #[test]
+    fn blocks_cull_inside_a_tile_without_losing_or_reordering_a_visible_triangle() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        // Several blocks per tile. The last one is only partly filled.
+        scene.tiles = row(BLOCK + 100).into();
+        // Another tile's feature splits the row, so a draw starts inside a block.
+        let mut wedge = scene.tiles[1].meshes[100].clone();
+        wedge.id.push('a');
+        scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![] });
+        let store = TileStore::load(scene, Ok).unwrap();
+        assert!(store.ranges().any(|(_, r)| r.start % BLOCK != 0));
+        let far = BLOCK as f32;
+        for (from, to) in [(-10., 5.), (100., 700.), (520., 600.), (far - 3., far + 200.), (-1., 2. * far), (far + 200., far + 300.)] {
+            let clip = Mat4::orthographic_rh(from, to, -2., 2., -2., 2.);
+            let all: Vec<_> = store.ranges().map(|(b, r)| (b.as_ptr(), r)).collect();
+            let kept: Vec<_> = store.visible(clip).map(|(b, r)| (b.as_ptr(), r)).collect();
+            // Parts of one draw are joined. Two draws can touch where a culled tile splits them.
+            assert!(kept.windows(2).all(|w| w[0].0 != w[1].0 || w[0].1.end < w[1].1.start
+                || w[0].1.end == w[1].1.start && all.iter().any(|(b, r)| *b == w[1].0 && r.start == w[1].1.start)));
+            assert!(kept.iter().all(|(_, r)| r.start < r.end && r.start % 3 == 0 && r.end % 3 == 0));
+            let (mut needed, mut drawn) = (0, 0);
+            for (buffer, range) in store.ranges() {
+                for t in range.step_by(3) {
+                    let on = kept.iter().any(|(b, r)| *b == buffer.as_ptr() && r.contains(&t));
+                    let x = [0, 1, 2].map(|k| buffer[t as usize + k].position[0]);
+                    let seen = x.iter().any(|&x| x >= from) && x.iter().any(|&x| x <= to);
+                    assert!(on || !seen, "triangle {t} is missing");
+                    needed += seen as u32;
+                    drawn += on as u32;
+                }
+            }
+            // Each end of a run can add at most one block of triangles per draw.
+            assert!(drawn <= needed + 6 * BLOCK / 3, "{drawn} for {needed}");
+            assert_eq!(needed == 0, kept.is_empty());
+            assert!(kept.iter().all(|(b, r)| all.iter().any(|(a, whole)| a == b && whole.start <= r.start && r.end <= whole.end)));
+        }
     }
 }
