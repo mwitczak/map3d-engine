@@ -25,7 +25,7 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     });
     if !materials_ok || !parts_ok { return Err("nonfinite pack number".into()); }
     if let Some(s) = &pack.streets {
-        for id in [&s.road, &s.sidewalk, &s.kerb, &s.lane, &s.crossing] {
+        for id in [&s.road, &s.sidewalk, &s.kerb, &s.lane, &s.crossing].into_iter().chain(&s.cycleway) {
             if id.is_empty() || !pack.materials.contains_key(id) {
                 return Err("unknown street material".into());
             }
@@ -61,7 +61,7 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         }
     }
     if let Some(v) = &pack.vegetation {
-        for id in [&v.terrain, &v.park, &v.garden] {
+        for id in [&v.terrain, &v.park, &v.garden].into_iter().chain(v.cover.values()) {
             if id.is_empty() || !pack.materials.contains_key(id) {
                 return Err("unknown vegetation material".into());
             }
@@ -72,7 +72,7 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
                 return Err("unknown vegetation model".into());
             }
         }
-        if !(0.0..=1.0).contains(&v.variation)
+        if !(0.0..=1.0).contains(&v.variation) || v.cover.keys().any(String::is_empty)
             || v.species.iter().any(|(id, f)| id.is_empty() || !(f.spread > 0. && f.spread.is_finite())) {
             return Err("invalid vegetation profile".into());
         }

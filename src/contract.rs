@@ -91,6 +91,8 @@ named_record!(StreetStyle {
     line_width: f32, dash_length: f32, dash_gap: f32,
     crossing_width: f32, stripe_width: f32, stripe_gap: f32,
     junction_clearance: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    cycleway: Option<String>,
 });
 
 named_record!(ArchitectureStyle {
@@ -112,6 +114,8 @@ named_record!(VegetationStyle {
     broadleaf: String, conifer: String, shrub: String,
     variation: f32,
     #[serde(deserialize_with = "unique")] species: BTreeMap<String, PlantForm>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    cover: BTreeMap<String, String>,
 });
 
 named_record!(PlantForm { model: String, spread: f32 });

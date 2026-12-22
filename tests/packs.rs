@@ -70,11 +70,16 @@ fn street_profiles_are_optional_checked_data() {
     scene.packs[0] = source(&pack.to_string(), 1);
     let style = read_pack(&scene.packs[0]).unwrap().streets.unwrap();
     assert_eq!(style.kerb, "wood");
+    assert!(style.cycleway.is_none());
+    pack["streets"]["cycleway"] = json!("jade");
+    assert_eq!(read_pack(&source(&pack.to_string(), 1)).unwrap().streets.unwrap()
+        .cycleway.as_deref(), Some("jade"));
     assert_eq!(style.sidewalk_width, 1.5);
     assert_eq!(bytes(scene.clone()), bytes(island()));
 
     for (field, value, reason) in [
         ("kerb", json!("absent"), "unknown street material"),
+        ("cycleway", json!("absent"), "unknown street material"),
         ("dashGap", json!(0), "invalid street dimension"),
         ("junctionClearance", json!(-1), "invalid street dimension"),
         ("extra", json!(1), "unknown field"),
@@ -173,10 +178,11 @@ fn vegetation_maps_local_species_to_existing_models() {
     pack["vegetation"] = json!({
         "terrain":"sand", "park":"leaf", "garden":"jade", "variation":0.1,
         "broadleaf":"palm", "conifer":"cactus", "shrub":"cactus",
-        "species":{"date":{"model":"palm","spread":0.95}}
+        "species":{"date":{"model":"palm","spread":0.95}}, "cover":{"oasis":"leaf"}
     });
     let checked = read_pack(&source(&pack.to_string(), 1)).unwrap().vegetation.unwrap();
     assert_eq!(checked.species["date"].model, "palm");
+    assert_eq!(checked.cover["oasis"], "leaf");
     let mut scene = island();
     scene.packs[0] = source(&pack.to_string(), 1);
     assert_eq!(bytes(scene), bytes(island()));
@@ -186,6 +192,8 @@ fn vegetation_maps_local_species_to_existing_models() {
         ("species", json!({"a":{"model":"missing","spread":1}}), "unknown vegetation model"),
         ("shrub", json!("missing"), "unknown vegetation model"),
         ("park", json!("missing"), "unknown vegetation material"),
+        ("cover", json!({"": "sand"}), "invalid vegetation profile"),
+        ("cover", json!({"oasis": "missing"}), "unknown vegetation material"),
     ] {
         let mut bad = pack.clone();
         bad["vegetation"][field] = value;

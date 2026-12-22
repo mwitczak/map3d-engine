@@ -89,7 +89,8 @@ original `Pack` literals remain valid.
 Scene load or bake still checks the combined registry and geometry.
 
 A profile names five materials defined in that pack (`road`, `sidewalk`,
-`kerb`, `lane`, `crossing`). Roles may share a material. A higher-priority
+`kerb`, `lane`, `crossing`) and an optional `cycleway` material for bicycle
+paths and their crossings. Roles may share a material. A higher-priority
 pack can override a material as usual. The adapter chooses one profile
 explicitly and emits ordinary indexed meshes. A profile alone draws nothing.
 
@@ -129,7 +130,10 @@ crown diameter multiplier in `species`. For example,
 for each instance, independent of the model name. Apply `spread` to X and
 Y and pass `variation` in [0,1] through to the instance. The adapter supplies
 plant positions, habitat boundaries and clipping. Omit the profile to use
-the primitive models directly.
+the primitive models directly. Use the optional `vegetation.cover` dictionary
+to bind additional land cover classes to local material IDs, for example
+`{ "dune": "sand", "oasis": "leaf" }`. The adapter defines these classes
+and resolves overlaps between them.
 
 An optional `bridges` profile names local `slab` and `parapet` materials and
 sets positive `thickness` and `parapetHeight` in metres. Use the same street

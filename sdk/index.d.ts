@@ -25,6 +25,8 @@ export interface StreetStyle {
   kerb: string;
   lane: string;
   crossing: string;
+  /** Optional finish for cycle paths and their crossings. */
+  cycleway?: string;
   sidewalkWidth: number;
   kerbWidth: number;
   kerbHeight: number;
@@ -71,6 +73,8 @@ export interface VegetationStyle {
   shrub: string;
   variation: number;
   species: Record<string, PlantForm>;
+  /** Map adapter-defined land cover classes to local materials. */
+  cover?: Record<string, string>;
 }
 export interface BridgeStyle {
   slab: string;
