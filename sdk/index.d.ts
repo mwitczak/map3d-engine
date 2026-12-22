@@ -57,6 +57,8 @@ export interface ArchitectureStyle {
   sillHeight: number;
   /** Rise divided by horizontal run. */
   roofSlope: number;
+  /** Fallback for missing roof data. Palette entries are local pitched roof materials. */
+  inferredRoof?: { maxRise: number; flatFromLevel: number; palette: string[] };
   occupied?: { glazing: string; fraction: number };
 }
 export interface PlantForm {

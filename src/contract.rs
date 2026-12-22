@@ -104,8 +104,12 @@ named_record!(ArchitectureStyle {
     bay_width: f32, storey_height: f32, window_width: f32, window_height: f32,
     sill_height: f32, roof_slope: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    inferred_roof: Option<InferredRoof>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     occupied: Option<OccupiedWindows>,
 });
+
+named_record!(InferredRoof { max_rise: f32, flat_from_level: u32, palette: Vec<String> });
 
 named_record!(OccupiedWindows { glazing: String, fraction: f32 });
 

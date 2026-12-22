@@ -120,6 +120,13 @@ ID, never by load order. All dimensions are positive metres. Keep
 run. The authoring adapter emits ordinary meshes and bounds repetition
 before allocating them. Profiles do not add geometry automatically.
 
+When a source has no roof measurements or shape, an adapter can use
+`inferredRoof` to cap the rise in metres (`maxRise`) and switch to flat roofs
+at a storey count (`flatFromLevel`). Both are positive and the storey count
+is an integer. Pick a pitched finish from the nonempty list of local materials
+in `palette`. Use a separate deterministic choice from the wall finish.
+Measured roof dimensions and explicit materials take precedence.
+
 ## Vegetation profiles
 
 An optional `vegetation` profile names three local ground materials

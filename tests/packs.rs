@@ -155,12 +155,23 @@ fn architecture_is_optional_and_resolves_local_materials() {
     });
     let checked = read_pack(&source(&pack.to_string(), 1)).unwrap().architecture.unwrap();
     assert_eq!(checked.facades["frame"], "wood");
+    assert!(checked.inferred_roof.is_none());
+    pack["architecture"]["inferredRoof"] =
+        json!({"maxRise":2.5,"flatFromLevel":4,"palette":["leaf","wood"]});
+    let style = read_pack(&source(&pack.to_string(), 1)).unwrap().architecture.unwrap();
+    assert_eq!(style.inferred_roof.unwrap().palette, ["leaf", "wood"]);
+    for (field, value) in [("maxRise", json!(0)), ("flatFromLevel", json!(0)), ("palette", json!([]))] {
+        let mut bad = pack.clone();
+        bad["architecture"]["inferredRoof"][field] = value;
+        assert!(read_pack(&source(&bad.to_string(), 1)).unwrap_err().contains("invalid inferred roof"));
+    }
     let invalid = "invalid architecture profile";
     let missing = "unknown architecture material";
     for (field, value, reason) in [
         ("windowWidth", json!(4), invalid), ("storeyHeight", json!(2), invalid),
         ("balconyEvery", json!(0), invalid), ("wallPalette", json!([]), invalid),
         ("roofSlope", json!(-1), invalid), ("trim", json!("missing"), missing),
+        ("inferredRoof", json!({"maxRise":1,"flatFromLevel":2,"palette":["missing"]}), missing),
         ("facades", json!({"frame":"missing"}), missing), ("extra", json!(true), "unknown field"),
     ] {
         let mut bad = pack.clone();

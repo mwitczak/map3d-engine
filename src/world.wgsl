@@ -131,7 +131,7 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     let broad = 1.0 - smoothstep(0.3, 1.8, pixel);
     let speckle = cellNoise(floor(xy * 9.0)) * fine;
     let fleck = mottling(xy * 0.69) * broad;
-    if (tag == 1u) { return 0.98 + fleck * 0.21 + speckle * 0.13; }
+    if (tag == 1u) { return 0.91 + fleck * 0.31 + speckle * 0.19; }
     if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
     if (tag == 7u || tag == 8u) {
         let leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel));
@@ -162,15 +162,17 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
 // Return the shaded albedo and the fraction of light visible from inside.
 fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
     let x = abs(uv.x - 0.5);
-    let top = 1.0 - select(0.0, 0.84 * x * x, arch);
+    let top = select(1.0, 0.69 + 0.31 * sqrt(max(0.0, 1.0 - 4.0 * x * x)), arch);
     let edge = min(0.5 - x, min(uv.y, top - uv.y));
-    let bar = min(x, abs(uv.y - 0.69));
+    let bar = min(select(x, 1.0, arch), abs(uv.y - 0.68));
     let w = clamp(pixel * 0.5, 0.002, 0.15);
-    let opening = smoothstep(0.063 - w, 0.063 + w, edge);
-    let clear = opening * smoothstep(0.018 - w, 0.018 + w, bar);
-    let frame = vec3f(0.56, 0.51, 0.42) * mix(0.68, 1.0, opening);
-    let depth = smoothstep(0.06, 0.17, edge) * (0.50 + 0.70 * uv.y);
-    let pane = base * (0.52 + depth) + vec3f(0.01, 0.015, 0.023) * uv.y;
+    let opening = smoothstep(0.045 - w, 0.045 + w, edge);
+    let clear = opening * smoothstep(0.015 - w, 0.015 + w, bar);
+    let sill = 1.0 - smoothstep(0.025 - w, 0.045 + w, uv.y);
+    let frame = vec3f(0.49, 0.43, 0.34) * (mix(0.77, 0.46, opening) + 0.48 * sill);
+    let depth = smoothstep(0.04, 0.13, edge) * (0.60 + 0.72 * uv.y);
+    let reflection = smoothstep(0.03, 0.43, uv.x - 0.32 * uv.y);
+    let pane = base * (0.42 + depth) + vec3f(0.019, 0.023, 0.031) * uv.y * reflection;
     let detail = 1.0 - smoothstep(0.17, 0.46, pixel);
     return mix(vec4f(base, 0.69), vec4f(mix(frame, pane, clear), clear), detail);
 }

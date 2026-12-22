@@ -39,10 +39,17 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     }
     if let Some(a) = &pack.architecture {
         let materials = [&a.flat_roof, &a.pitched_roof, &a.glazing, &a.trim].into_iter()
-            .chain(&a.wall_palette).chain(a.facades.values()).chain(a.roof_materials.values());
+            .chain(&a.wall_palette).chain(a.facades.values()).chain(a.roof_materials.values())
+            .chain(a.inferred_roof.iter().flat_map(|roof| &roof.palette));
         for id in materials {
             if id.is_empty() || !pack.materials.contains_key(id) {
                 return Err("unknown architecture material".into());
+            }
+        }
+        if let Some(roof) = &a.inferred_roof {
+            if !(roof.max_rise > 0. && roof.max_rise.is_finite())
+                || roof.flat_from_level == 0 || roof.palette.is_empty() {
+                return Err("invalid inferred roof".into());
             }
         }
         if let Some(occupied) = &a.occupied {
