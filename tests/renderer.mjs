@@ -188,11 +188,11 @@ try {
   const fixture = structuredClone(scene);
   const materials = { clay: fixture.materials.clay };
   delete fixture.materials.clay;
-  async function loadLamp(reach) {
+  async function loadLamp(reach, trigger = 'headlights') {
     fixture.packs = [await packSource(JSON.stringify({
       id: 'lamp', version: '1', format: 1, materials, models: {},
       lighting: { fixtures: {}, emitters: {
-        clay: { trigger: 'headlights', radiance: [3, 2, 1], reach },
+        clay: { trigger, radiance: [3, 2, 1], reach },
       } },
     }))];
     renderer.load(fixture);
@@ -210,6 +210,26 @@ try {
   check(renderer.draw(night) && canvas.toDataURL() !== glow, 'Beams light surrounding surfaces');
   signal.headlights = false;
   check(renderer.draw(night) && canvas.toDataURL() === dark, 'No stale beam');
+
+  await loadLamp(0, 'downlight');
+  check(renderer.draw(night), 'Self-lit downlight');
+  const bulb = canvas.toDataURL();
+  await loadLamp(12, 'downlight');
+  check(renderer.draw(night) && canvas.toDataURL() !== bulb, 'Downlight illuminates the floor');
+  const cone = canvas.toDataURL();
+  await loadLamp(12, 'night');
+  check(renderer.draw(night) && canvas.toDataURL() !== cone, 'Downlight limits lateral spill');
+  // Coincident copies leave the visible geometry unchanged. The 17th
+  // source displaces the most distant of the first 16.
+  const posts = fixture.tiles[0].instances;
+  for (let i = 0; i < 13; ++i) posts.push({ ...posts[0], id: 'copy/' + i });
+  await loadLamp(12, 'downlight');
+  check(renderer.draw(night), 'Sixteen local lights including the actor');
+  const full = canvas.toDataURL();
+  posts.push({ ...posts[0], id: 'last' });
+  renderer.load(fixture);
+  check(renderer.draw(night) && canvas.toDataURL() !== full, 'The last light slot affects shading');
+  check(renderer.draw(dynamic) && canvas.toDataURL() === lit, 'No local light in daylight');
 
   const outside = structuredClone(scene);
   outside.tiles[0].meshes[0].material = 'path';

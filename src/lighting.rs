@@ -27,11 +27,15 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     let sun = direction(e.sun_azimuth, e.sun_elevation);
     let mut sky = Sky {
         direction: sun, direct: Vec3::ZERO, night: e.night,
-        ambient: Vec3::new(0.085, 0.115, 0.21).lerp(Vec3::ONE, e.daylight),
+        ambient: Vec3::new(0.13, 0.17, 0.245).lerp(Vec3::ONE, e.daylight),
         background: Vec3::new(0.006, 0.012, 0.039).lerp(blue, e.daylight),
     };
     if sun.z > 0. {
-        let warmth = Vec3::new(4.4, 1.65, 0.66).lerp(daylight, (sun.z * 2.).min(1.));
+        let low = 1. - ((sun.z - 0.12) / 0.38).clamp(0., 1.);
+        let warmth = daylight.lerp(Vec3::new(5.3, 2.45, 0.95), low);
+        let warm = low * (sun.z * 9.).min(1.) * e.daylight;
+        sky.ambient *= Vec3::ONE.lerp(Vec3::new(1.38, 0.97, 0.68), warm);
+        sky.background = sky.background.lerp(Vec3::new(1.0, 0.61, 0.38), warm);
         sky.direct = warmth * (sun.z * 9.).min(1.) * e.daylight;
     } else if let Some(moon) = &e.moon {
         if moon.elevation > 0. {
@@ -52,7 +56,7 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
 pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seconds: f32) -> [u8; 4] {
     let Some(e) = source else { return [0; 4] };
     let night = match (e.trigger, signals) {
-        (Trigger::Night, _) => true,
+        (Trigger::Night | Trigger::Downlight, _) => true,
         (Trigger::Headlights, Some(s)) if s.headlights => true,
         (Trigger::Taillights, Some(s)) if s.taillights => !s.braking,
         (Trigger::Brake, Some(s)) if s.braking => false,
@@ -71,7 +75,7 @@ pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seco
     [r, g, b, u8::from(night)]
 }
 
-pub(crate) const LIGHTS: usize = 8;
+pub(crate) const LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -83,15 +87,15 @@ pub(crate) struct Light {
 
 impl Light {
     pub fn new(source: &Emitter, at: Vec3, forward: Vec3) -> Self {
-        let beam = if source.trigger == Trigger::Headlights {
-            forward.normalize_or_zero()
-        } else {
-            Vec3::ZERO
+        let beam = match source.trigger {
+            Trigger::Headlights => forward.normalize_or_zero().extend(0.),
+            Trigger::Downlight => Vec3::NEG_Z.extend(1.),
+            _ => Vec3::ZERO.extend(0.),
         };
         Self {
             position: at.extend(source.reach).to_array(),
             radiance: Vec3::from(source.radiance).extend(0.).to_array(),
-            forward: beam.extend(0.).to_array(),
+            forward: beam.to_array(),
         }
     }
 }
@@ -181,6 +185,13 @@ mod tests {
     }
 
     #[test]
+    fn downlights_face_the_ground_independently_of_heading() {
+        let e = Emitter { trigger: Trigger::Downlight, radiance: [1.; 3], reach: 18. };
+        assert_eq!(emission(Some(&e), None, 0.)[3], 1);
+        assert_eq!(Light::new(&e, Vec3::Z, Vec3::X).forward, [0., 0., -1., 1.]);
+    }
+
+    #[test]
     fn nearby_lights_are_bounded_and_ties_ignore_traversal_order() {
         let e = Emitter { trigger: Trigger::Night, radiance: [1.; 3], reach: 12. };
         let lights: Vec<_> = (-10..=10).map(|x| Light::new(&e, Vec3::X * x as f32, Vec3::Y)).collect();
@@ -189,6 +200,6 @@ mod tests {
         assert_eq!((n, m), (LIGHTS, LIGHTS));
         assert_eq!(bytemuck::bytes_of(&a), bytemuck::bytes_of(&b));
         assert_eq!(a[0].position, [0., 0., 0., 12.]);
-        assert_eq!(a[n-1].position[0].abs(), 4.);
+        assert_eq!(a[n-1].position[0].abs(), 8.);
     }
 }

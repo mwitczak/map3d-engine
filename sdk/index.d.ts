@@ -102,7 +102,7 @@ export interface RailStyle {
   mastSpacing: number;
 }
 export interface Emitter {
-  trigger: 'night' | 'headlights' | 'taillights' | 'brake' | 'reverse' | 'left' | 'right';
+  trigger: 'night' | 'downlight' | 'headlights' | 'taillights' | 'brake' | 'reverse' | 'left' | 'right';
   /** Linear RGB in [0,8]. */
   radiance: Point;
   /** Metres. Use zero for a self-lit surface only. */

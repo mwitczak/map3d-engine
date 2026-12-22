@@ -18,7 +18,7 @@ struct View {
     cutaway: vec4f,
     direct: vec4f,
     ambient: vec4f,
-    lights: array<LocalLight, 8>,
+    lights: array<LocalLight, 16>,
     weather: Weather,
 }
 @group(0) @binding(0) var<uniform> view: View;

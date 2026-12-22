@@ -126,7 +126,8 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             }
             if !emitter.radiance.iter().all(|v| (0.0..=8.0).contains(v))
                 || !emitter.reach.is_finite() || emitter.reach < 0.
-                || (emitter.reach > 0. && !matches!(emitter.trigger, Trigger::Night | Trigger::Headlights)) {
+                || (emitter.reach > 0. && !matches!(emitter.trigger,
+                    Trigger::Night | Trigger::Downlight | Trigger::Headlights)) {
                 return Err("invalid emission".into());
             }
         }

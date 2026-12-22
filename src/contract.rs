@@ -142,7 +142,7 @@ named_record!(LightingStyle {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum Trigger { Night, Headlights, Taillights, Brake, Reverse, Left, Right }
+pub enum Trigger { Night, Downlight, Headlights, Taillights, Brake, Reverse, Left, Right }
 
 named_record!(Emitter { trigger: Trigger, radiance: Point, reach: f32 });
 

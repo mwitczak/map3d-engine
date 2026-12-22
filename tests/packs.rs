@@ -272,6 +272,9 @@ fn night_materials_preserve_canonical_geometry_and_validate_references() {
     let lamp = read_pack(&lit.packs[0]).unwrap().lighting.unwrap();
     assert_eq!(lamp.emitters["flower"].trigger, Trigger::Night);
     assert_eq!(bytes(lit), bytes(island()));
+    pack["lighting"]["emitters"]["flower"]["trigger"] = json!("downlight");
+    let directed = read_pack(&source(&pack.to_string(), 1)).unwrap().lighting.unwrap();
+    assert_eq!(directed.emitters["flower"].trigger, Trigger::Downlight);
     for (field, value) in [
         ("fixtures", json!({"road":"missing"})),
         ("emitters", json!({"missing":{"trigger":"night","radiance":[1,1,1],"reach":0}})),

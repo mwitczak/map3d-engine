@@ -189,9 +189,11 @@ window material with the optional `architecture.occupied` object, using its
 `glazing` material and its `fraction` in [0,1] with a stable pane identity.
 
 Use `reach: 0` for emissive surfaces. A positive reach in metres on
-`night` or `headlights` adds a local light at each model part centre.
-Mesh surfaces have no part centre and only glow. Headlight beams point along
-the actor's local +Y. The eight closest active sources to the camera target
+`night`, `downlight` or `headlights` adds a local light at each model part centre.
+Downlights follow the night fraction and use a wide cone towards world −Z.
+Wet surfaces can reflect local light. Mesh surfaces have no part centre and
+only glow. Headlight beams point along
+the actor's local +Y. The sixteen closest active sources to the camera target
 light nearby surfaces without occlusion or additional shadows. Distant
 emitters still glow. Static sources are committed and removed with their
 tiles. The GPU vertex stride is 48 bytes. The public bake layout stays

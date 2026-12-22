@@ -18,7 +18,7 @@ struct View {
     cutaway: vec4f,
     direct: vec4f,
     ambient: vec4f,
-    lights: array<LocalLight, 8>,
+    lights: array<LocalLight, 16>,
     weather: Weather,
 }
 @group(0) @binding(0) var<uniform> view: View;
@@ -59,19 +59,31 @@ fn visibility(nd: f32, k: f32) -> f32 {
 
 // Local sources have finite range. A nonzero forward vector forms a beam
 // in the actor's travel direction. Neither case adds a shadow map.
-fn localLight(p: vec3f, n: vec3f) -> vec3f {
+fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
+    if (view.ambient.w == 0.0) { return vec3f(0); }
     var sum = vec3f(0);
+    let eye = normalize(view.eye.xyz - s.p);
     for (var i = 0u; i < u32(view.ambient.w); i++) {
         let lamp = view.lights[i];
-        let ray = lamp.position.xyz - p;
-        let d = max(length(ray), 0.001);
+        let ray = lamp.position.xyz - s.p;
+        let distance2 = dot(ray, ray);
+        if (distance2 >= lamp.position.w * lamp.position.w) { continue; }
+        let d = max(sqrt(distance2), 0.001);
         let fade = max(0.0, 1.0 - d / max(0.001, lamp.position.w));
         let l = ray / d;
         var power = fade * fade;
-        if (dot(lamp.forward.xyz, lamp.forward.xyz) > 0.5) {
+        if (lamp.forward.w > 0.5) {
+            power *= smoothstep(0.22, 0.81, l.z);
+        } else if (dot(lamp.forward.xyz, lamp.forward.xyz) > 0.5) {
             power *= smoothstep(0.76, 0.95, dot(-l, lamp.forward.xyz));
         }
-        sum += lamp.radiance.xyz * (power * max(0.0, dot(n, l)));
+        let cosine = max(0.0, dot(n, l));
+        var highlight = 0.0;
+        if (wet > 0.0 && cosine > 0.0) {
+            let alignment = clamp(dot(reflect(-l, n), eye), 0.0, 1.0);
+            highlight = wet * 0.32 * pow(alignment, 26.0);
+        }
+        sum += lamp.radiance.xyz * (power * cosine) * (s.color + vec3f(highlight));
     }
     return sum * view.direct.w;
 }
@@ -207,18 +219,19 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
     } else if (tag != 0u) {
         material.color *= pattern(tag, s.p, s.n, pixel);
     }
+    var wet = 0.0;
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
         let exposure = smoothstep(0.25, 0.85, s.n.z);
-        let wet = select(0.0, exposure * view.weather.surface.x, (flags & 2u) != 0u);
         let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u);
+        wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
         material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         material.params = mix(vec2f(s.params.x * (1.0 - 0.77 * wet), s.params.y), vec2f(0.9, 0), snow);
     }
     let direct = directional(material, n);
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u);
-    let fill = ambient * view.ambient.xyz + localLight(s.p, n);
-    let color = direct + fill * material.color + glow * lit;
+    let fill = ambient * view.ambient.xyz * material.color;
+    let color = direct + fill + localLight(material, n, wet) + glow * lit;
     let fog = view.weather.fog;
     if (fog.w == 0.0) { return vec4f(color, 1); }
     let transmission = exp(-fog.w * distance(view.eye.xyz, s.p));
