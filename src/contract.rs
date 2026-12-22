@@ -185,6 +185,8 @@ contract!(PackInput {
     weather: Option<WeatherStyle>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     finishes: BTreeMap<String, Finish>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    min_engine: Option<String>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });

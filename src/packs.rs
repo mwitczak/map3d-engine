@@ -6,6 +6,18 @@ pub fn content_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+// Packs name a stable release, never a range or a prerelease tag.
+fn release(text: &str) -> Option<[u32; 3]> {
+    let mut parts = text.split('.');
+    let mut version = [0; 3];
+    for n in &mut version {
+        let part = parts.next()?;
+        if part.starts_with('+') || (part.len() > 1 && part.starts_with('0')) { return None; }
+        *n = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
 /// Read authoring rules from one hash-checked source. Final registry
 /// conflicts, overrides and model references are checked at scene load.
 pub fn read_pack(source: &Source) -> Result<PackInput> {
@@ -13,6 +25,13 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     let pack: PackInput = serde_json::from_str(&source.text).map_err(|e| e.to_string())?;
     if pack.format != FORMAT || pack.id.is_empty() || pack.version.is_empty() {
         return Err("invalid or duplicate pack".into());
+    }
+    if let Some(min) = &pack.min_engine {
+        let required = release(min).ok_or("invalid minEngine")?;
+        let current = release(env!("CARGO_PKG_VERSION")).ok_or("expected a stable engine release")?;
+        if current < required {
+            return Err(format!("pack {} requires engine {min} or newer", pack.id));
+        }
     }
     // A JSON number may overflow f32. Serializing that value back to a
     // script would silently substitute null, even in a shadowed entry.

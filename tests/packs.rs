@@ -25,6 +25,36 @@ fn bytes(scene: Scene) -> Vec<u8> {
 }
 
 #[test]
+fn sdk_and_crate_share_a_release_version() {
+    let sdk: serde_json::Value = serde_json::from_str(include_str!("../sdk/package.json")).unwrap();
+    assert_eq!(sdk["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn minimum_engine_version_is_optional_and_compared_numerically() {
+    let mut pack: serde_json::Value = serde_json::from_str(DUNES).unwrap();
+    pack.as_object_mut().unwrap().remove("minEngine");
+    assert!(read_pack(&source(&pack.to_string(), 0)).unwrap().min_engine.is_none());
+    for min in ["0.0.0", "0.1.123", env!("CARGO_PKG_VERSION")] {
+        pack["minEngine"] = min.into();
+        assert_eq!(read_pack(&source(&pack.to_string(), 0)).unwrap().min_engine.as_deref(), Some(min));
+    }
+    for min in ["", "0.1", "01.2.0", "+0.1.0", "0.1.0-rc", "0.1.0.0", "4294967296.0.0"] {
+        pack["minEngine"] = min.into();
+        assert_eq!(read_pack(&source(&pack.to_string(), 0)).unwrap_err(), "invalid minEngine");
+    }
+    pack["minEngine"] = serde_json::Value::Null;
+    assert!(read_pack(&source(&pack.to_string(), 0)).is_err());
+    pack["minEngine"] = "999.0.0".into();
+    let future = source(&pack.to_string(), 1);
+    let error = read_pack(&future).unwrap_err();
+    assert!(error.contains("requires engine 999.0.0"));
+    let mut scene = island();
+    scene.packs = vec![future];
+    assert_eq!(bake(scene).unwrap_err(), error);
+}
+
+#[test]
 fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     use serde_json::{json, Value};
     let mut scene = island();

@@ -128,6 +128,8 @@ export interface Pack {
   format: 1;
   id: string;
   version: string;
+  /** Minimum stable engine release in major.minor.patch form. */
+  minEngine?: string;
   materials: Record<string, Material>;
   models: Record<string, Model>;
   streets?: StreetStyle;

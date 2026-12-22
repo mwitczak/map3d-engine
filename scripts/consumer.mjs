@@ -82,6 +82,9 @@ if (!isMainThread) {
   assert.ok((await portable(hello)).length > 0);
   const source = await packSource(readFileSync('dunes.json', 'utf8'));
   const plain = await readPack(source);
+  assert.equal(plain.minEngine, '0.2.0');
+  const future = await packSource(JSON.stringify({ ...plain, minEngine: '999.0.0' }));
+  await assert.rejects(readPack(future), error => String(error).includes('requires engine 999.0.0'));
   assert.equal(plain.streets, undefined);
   assert.deepEqual(plain.finishes, { sand: 'grain', leaf: 'foliage' });
   const streets = {

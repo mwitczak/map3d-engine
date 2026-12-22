@@ -1,5 +1,5 @@
 {
-  "id":"atelier.dunes","version":"1.1.0","format":1,
+  "id":"atelier.dunes","version":"1.2.0","format":1,"minEngine":"0.2.0",
   "finishes":{"sand":"grain","leaf":"foliage"},
   "materials":{
     "sand":{"color":[0.95,0.75,0.46],"roughness":0.92,"metallic":0},

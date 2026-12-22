@@ -1,4 +1,4 @@
-# Public contract · SDK 0.1.0
+# Public contract · SDK 0.2.0
 
 See src/contract.rs and sdk/index.d.ts. JSON uses camelCase. Format 1 and
 generator 1 are independent of package version. Reject unsupported versions.
@@ -10,6 +10,12 @@ along the optical axis and maximum blur radius in pixels. The caller supplies
 simulation tick (u32), elapsed seconds and complete actor poses. Drawing never
 steps time. Color and multiplicative tint are sRGB triples in [0,1]. Surface
 roughness and metallic are in [0,1]. Geometry numbers use finite f32.
+
+A pack can specify a minimum stable engine release with `"minEngine": "0.2.0"`.
+Use three dot-separated decimal integers without leading zeros. Each component
+must fit in a u32. Both the pack reader and scene loader reject later requirements
+or invalid values. Omit the field for older packs. The pack's own `version`
+identifies its content. It does not select an engine or change the file format.
 
 An optional camera `cutaway` keeps a subject visible without moving the lens.
 Supply a world-space `center` and a positive `radius`, both in metres.
