@@ -45,7 +45,10 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     }
     if let Some(air) = &e.atmosphere {
         sky.direct *= air.sun_scale;
-        let overcast = Vec3::splat(sky.background.dot(Vec3::new(0.21, 0.72, 0.07)));
+        // Heavy cloud reduces the brightness of scattered light in daylight.
+        // Retain diffuse skylight even under complete cloud cover.
+        let luminance = sky.background.dot(Vec3::new(0.21, 0.72, 0.07));
+        let overcast = Vec3::splat(luminance * (1. - 0.6 * e.daylight));
         sky.background = sky.background.lerp(overcast, 1. - air.sun_scale);
     }
     sky
@@ -161,6 +164,13 @@ mod tests {
         assert_eq!(cloudy.direction, clear.direction);
         assert_eq!(cloudy.direct, clear.direct * 0.5);
         assert_eq!(cloudy.ambient, clear.ambient);
+        assert!(cloudy.background.length() < clear.background.length());
+        e.atmosphere.as_mut().unwrap().sun_scale = 0.;
+        let grey = sky(Some(&e)).background;
+        assert_eq!(grey, Vec3::splat(grey.x));
+        assert!(grey.x > 0. && grey.length() < cloudy.background.length());
+        e.atmosphere.as_mut().unwrap().sun_scale = 1.;
+        assert_eq!(sky(Some(&e)).background, clear.background);
     }
 
     #[test]

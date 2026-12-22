@@ -258,8 +258,9 @@ use the depth buffer. They do not track collisions, shelter under roofs or
 changes to the terrain.
 
 When provided, `atmosphere` requires all four controls. Wind sets lateral
-drift. `sunScale` attenuates the directional light and desaturates the sky
-as cloud cover increases. A surface at distance `d` metres keeps a fraction
+drift. Lower `sunScale` values attenuate directional light and make the
+daytime sky and mist darker and less saturated. A surface at distance
+`d` metres keeps a fraction
 `exp(-fog² × d / 25)` of its radiance through the mist. Omission gives
 calm, clear air, full directional light and no deposited snow.
 
