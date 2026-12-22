@@ -86,6 +86,197 @@ pub(crate) struct Library {
     models: BTreeMap<String, Vec<ModelPart>>,
 }
 
+fn snorm16(v: f32) -> i16 {
+    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn unorm16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+fn linear_u16(c: f32) -> u16 {
+    unorm16(c.clamp(0.0, 1.0).powf(2.2))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ShadeAttr {
+    normal_metal: [i16; 4],
+    color_rough: [u16; 4],
+}
+
+impl ShadeAttr {
+    pub fn new(normal: Vec3, srgb_color: Point, roughness: f32, metallic: f32) -> Self {
+        Self {
+            normal_metal: [snorm16(normal.x), snorm16(normal.y), snorm16(normal.z), snorm16(metallic)],
+            color_rough: [
+                linear_u16(srgb_color[0]),
+                linear_u16(srgb_color[1]),
+                linear_u16(srgb_color[2]),
+                unorm16(roughness),
+            ],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuInstance {
+    pub at_yaw: [f32; 4],
+    pub scale_mov: [f32; 4],
+    pub tint: [f32; 4],
+}
+
+impl GpuInstance {
+    pub fn new(at: Point, yaw: f32, scale: Point, tint_srgb: Point, moving: bool) -> Self {
+        Self {
+            at_yaw: [at[0], at[1], at[2], yaw],
+            scale_mov: [scale[0], scale[1], scale[2], if moving { 1.0 } else { 0.0 }],
+            tint: [tint_srgb[0].powf(2.2), tint_srgb[1].powf(2.2), tint_srgb[2].powf(2.2), 0.0],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    pub const EMPTY: Self = Self {
+        min: Vec3::splat(f32::INFINITY),
+        max: Vec3::splat(f32::NEG_INFINITY),
+    };
+
+    pub fn is_empty(&self) -> bool {
+        self.min.x > self.max.x
+    }
+
+    pub fn expand(&mut self, p: Vec3) {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        if other.is_empty() { return; }
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
+    pub fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+
+    pub fn dist_sq(&self, eye: Vec3) -> f32 {
+        self.center().distance_squared(eye)
+    }
+
+    pub fn transformed_instance(&self, at: Vec3, yaw: f32, scale: Vec3) -> Self {
+        if self.is_empty() { return Self::EMPTY; }
+        let (s, c) = yaw.sin_cos();
+        let mut out = Self::EMPTY;
+        for &x in &[self.min.x, self.max.x] {
+            for &y in &[self.min.y, self.max.y] {
+                for &z in &[self.min.z, self.max.z] {
+                    let sx = x * scale.x;
+                    let sy = y * scale.y;
+                    let sz = z * scale.z;
+                    out.expand(Vec3::new(sx * c - sy * s + at.x, sx * s + sy * c + at.y, sz + at.z));
+                }
+            }
+        }
+        out
+    }
+}
+
+pub(crate) struct GpuModelInfo {
+    pub index: u32,
+    pub range: Range<u32>,
+    pub bounds: Aabb,
+    pub vertex_count: usize,
+}
+
+pub(crate) struct GpuModelLibrary {
+    pub positions: Vec<[f32; 3]>,
+    pub attrs: Vec<ShadeAttr>,
+    pub by_name: BTreeMap<String, u32>,
+    pub models: Vec<GpuModelInfo>,
+}
+
+pub(crate) struct GpuTileGeometry {
+    pub mesh_positions: Vec<[f32; 3]>,
+    pub mesh_attrs: Vec<ShadeAttr>,
+    pub mesh_bounds: Aabb,
+    pub instances: Vec<GpuInstance>,
+    pub inst_groups: Vec<(u32, Range<u32>)>,
+    pub inst_bounds: Aabb,
+    pub features: Vec<(String, Range<u32>)>,
+    pub logical_vertices: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct BinaryMeshMeta {
+    pub id: String,
+    pub material: String,
+    pub vertex_count: usize,
+    pub index_count: usize,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct BinaryTileMeta {
+    pub id: String,
+    pub meshes: Vec<BinaryMeshMeta>,
+    pub instances: Vec<Instance>,
+}
+
+fn push_gpu_triangle(
+    positions: &mut Vec<[f32; 3]>,
+    attrs: &mut Vec<ShadeAttr>,
+    bounds: &mut Aabb,
+    points: [Vec3; 3],
+    mat: &Material,
+) -> Result<()> {
+    let [a, b, c] = points;
+    let n = (b - a).cross(c - a);
+    if !n.is_finite() || positions.len() >= MAX_VERTICES {
+        return Err("invalid or oversized geometry".into());
+    }
+    let Some(normal) = n.try_normalize() else { return Ok(()) };
+    let attr = ShadeAttr::new(normal, mat.color, mat.roughness, mat.metallic);
+    for p in points {
+        positions.push(p.to_array());
+        attrs.push(attr);
+        bounds.expand(p);
+    }
+    Ok(())
+}
+
+pub(crate) fn pack_instance_groups(
+    mut entries: Vec<(u32, GpuInstance)>,
+    out: &mut Vec<GpuInstance>,
+    groups: &mut Vec<(u32, Range<u32>)>,
+) {
+    out.clear();
+    groups.clear();
+    if entries.is_empty() { return; }
+    entries.sort_by_key(|(idx, _)| *idx);
+    out.reserve(entries.len());
+    let mut start = 0u32;
+    let mut current = entries[0].0;
+    for (idx, inst) in entries {
+        if idx != current {
+            groups.push((current, start..out.len() as u32));
+            current = idx;
+            start = out.len() as u32;
+        }
+        out.push(inst);
+    }
+    groups.push((current, start..out.len() as u32));
+}
+
 pub(crate) struct TileGeometry {
     pub vertices: Vec<Vertex>,
     pub features: Vec<(String, Range<u32>)>,
@@ -133,7 +324,8 @@ impl Library {
                 return Err("invalid feature ID".into());
             }
         }
-        let mut out = Vec::new();
+        let est: usize = tile.meshes.iter().map(|m| m.indices.len()).sum();
+        let mut out = Vec::with_capacity(est);
         let mut ranges = Vec::with_capacity(features.len());
         for (id, feature) in features {
             let start = out.len() as u32;
@@ -163,6 +355,251 @@ impl Library {
         for a in frame.ordered_actors(dynamics)?.into_values() {
             self.append(out, InstanceState::from(a))?;
         }
+        Ok(())
+    }
+
+    pub fn build_gpu_models(&self) -> Result<GpuModelLibrary> {
+        let mut positions = Vec::new();
+        let mut attrs = Vec::new();
+        let mut by_name = BTreeMap::new();
+        let mut models = Vec::with_capacity(self.models.len());
+        for (name, parts) in &self.models {
+            let index = models.len() as u32;
+            let start = positions.len() as u32;
+            let mut bounds = Aabb::EMPTY;
+            for part in parts {
+                let p = &part.spec;
+                let triangles = part.triangles.get_or_init(|| unit_triangles(p));
+                let material = &self.materials[&p.material];
+                for j in 0..p.repeat {
+                    let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
+                    let transform = Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
+                        * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
+                    for &face in triangles {
+                        let points = face.map(|v| transform.transform_point3(v));
+                        push_gpu_triangle(&mut positions, &mut attrs, &mut bounds, points, material)?;
+                    }
+                }
+            }
+            let end = positions.len() as u32;
+            by_name.insert(name.clone(), index);
+            models.push(GpuModelInfo { index, range: start..end, bounds, vertex_count: (end - start) as usize });
+        }
+        Ok(GpuModelLibrary { positions, attrs, by_name, models })
+    }
+
+    pub fn gpu_tile(&self, tile: &Tile, models: &GpuModelLibrary) -> Result<GpuTileGeometry> {
+        enum Feature<'a> { Surface(&'a Mesh), Item(&'a Instance) }
+        let mut features = BTreeMap::new();
+        for m in &tile.meshes {
+            if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m)).is_some() {
+                return Err("invalid feature ID".into());
+            }
+        }
+        for i in &tile.instances {
+            if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
+                return Err("invalid feature ID".into());
+            }
+        }
+        let est: usize = tile.meshes.iter().map(|m| m.indices.len()).sum();
+        let mut mesh_positions = Vec::with_capacity(est);
+        let mut mesh_attrs = Vec::with_capacity(est);
+        let mut mesh_bounds = Aabb::EMPTY;
+        let mut inst_bounds = Aabb::EMPTY;
+        let mut inst_entries = Vec::with_capacity(tile.instances.len());
+        let mut ranges = Vec::with_capacity(features.len());
+        let mut logical_vertices = 0usize;
+        for (id, feature) in features {
+            match feature {
+                Feature::Surface(m) => {
+                    let mat = self.materials.get(&m.material).ok_or("unknown material")?;
+                    if m.indices.is_empty() || m.indices.len() % 3 != 0 ||
+                        m.indices.iter().any(|&i| i as usize >= m.vertices.len()) {
+                        return Err("invalid triangle indices".into());
+                    }
+                    let start = mesh_positions.len() as u32;
+                    for face in m.indices.chunks_exact(3) {
+                        let point = |i: usize| Vec3::from(m.vertices[face[i] as usize]);
+                        push_gpu_triangle(
+                            &mut mesh_positions, &mut mesh_attrs, &mut mesh_bounds,
+                            [point(0), point(1), point(2)], mat,
+                        )?;
+                    }
+                    let end = mesh_positions.len() as u32;
+                    if end == start { return Err("degenerate mesh".into()); }
+                    logical_vertices = logical_vertices.checked_add((end - start) as usize)
+                        .filter(|&n| n <= MAX_VERTICES)
+                        .ok_or("invalid or oversized geometry")?;
+                    ranges.push((id.clone(), start..end));
+                }
+                Feature::Item(i) => {
+                    let state = InstanceState::feature(i, self.seed)?;
+                    state.validate()?;
+                    let &model_idx = models.by_name.get(state.model).ok_or("unknown model")?;
+                    let info = &models.models[model_idx as usize];
+                    logical_vertices = logical_vertices.checked_add(info.vertex_count)
+                        .filter(|&n| n <= MAX_VERTICES)
+                        .ok_or("invalid or oversized geometry")?;
+                    inst_bounds.merge(info.bounds.transformed_instance(state.at.into(), state.yaw, state.scale.into()));
+                    inst_entries.push((model_idx, GpuInstance::new(state.at, state.yaw, state.scale, state.tint, false)));
+                    ranges.push((id.clone(), 0..0));
+                }
+            }
+        }
+        let mut instances = Vec::new();
+        let mut inst_groups = Vec::new();
+        pack_instance_groups(inst_entries, &mut instances, &mut inst_groups);
+        Ok(GpuTileGeometry {
+            mesh_positions, mesh_attrs, mesh_bounds,
+            instances, inst_groups, inst_bounds,
+            features: ranges, logical_vertices,
+        })
+    }
+
+    pub fn gpu_tile_binary(
+        &self,
+        meta: &BinaryTileMeta,
+        mesh_vertices: &[f32],
+        mesh_indices: &[u32],
+        models: &GpuModelLibrary,
+    ) -> Result<GpuTileGeometry> {
+        enum Feature<'a> {
+            Surface(&'a BinaryMeshMeta, &'a [f32], &'a [u32]),
+            Item(&'a Instance),
+        }
+        let mut features = BTreeMap::new();
+        let mut v_off = 0usize;
+        let mut i_off = 0usize;
+        for m in &meta.meshes {
+            let v_len = m.vertex_count.checked_mul(3).ok_or("invalid mesh buffer")?;
+            let v_end = v_off.checked_add(v_len).ok_or("invalid mesh buffer")?;
+            let i_end = i_off.checked_add(m.index_count).ok_or("invalid mesh buffer")?;
+            if v_end > mesh_vertices.len() || i_end > mesh_indices.len() {
+                return Err("invalid mesh buffer".into());
+            }
+            let verts = &mesh_vertices[v_off..v_end];
+            let idxs = &mesh_indices[i_off..i_end];
+            v_off = v_end;
+            i_off = i_end;
+            if m.id.is_empty() || features.insert(&m.id, Feature::Surface(m, verts, idxs)).is_some() {
+                return Err("invalid feature ID".into());
+            }
+        }
+        if v_off != mesh_vertices.len() || i_off != mesh_indices.len() {
+            return Err("invalid mesh buffer".into());
+        }
+        for i in &meta.instances {
+            if i.id.is_empty() || features.insert(&i.id, Feature::Item(i)).is_some() {
+                return Err("invalid feature ID".into());
+            }
+        }
+        let mut mesh_positions = Vec::with_capacity(mesh_indices.len());
+        let mut mesh_attrs = Vec::with_capacity(mesh_indices.len());
+        let mut mesh_bounds = Aabb::EMPTY;
+        let mut inst_bounds = Aabb::EMPTY;
+        let mut inst_entries = Vec::with_capacity(meta.instances.len());
+        let mut ranges = Vec::with_capacity(features.len());
+        let mut logical_vertices = 0usize;
+        for (id, feature) in features {
+            match feature {
+                Feature::Surface(m, verts, idxs) => {
+                    let mat = self.materials.get(&m.material).ok_or("unknown material")?;
+                    if idxs.is_empty() || idxs.len() % 3 != 0 ||
+                        idxs.iter().any(|&i| i as usize >= m.vertex_count) {
+                        return Err("invalid triangle indices".into());
+                    }
+                    let start = mesh_positions.len() as u32;
+                    for face in idxs.chunks_exact(3) {
+                        let point = |k: usize| {
+                            let base = face[k] as usize * 3;
+                            Vec3::new(verts[base], verts[base + 1], verts[base + 2])
+                        };
+                        push_gpu_triangle(
+                            &mut mesh_positions, &mut mesh_attrs, &mut mesh_bounds,
+                            [point(0), point(1), point(2)], mat,
+                        )?;
+                    }
+                    let end = mesh_positions.len() as u32;
+                    if end == start { return Err("degenerate mesh".into()); }
+                    logical_vertices = logical_vertices.checked_add((end - start) as usize)
+                        .filter(|&n| n <= MAX_VERTICES)
+                        .ok_or("invalid or oversized geometry")?;
+                    ranges.push((id.clone(), start..end));
+                }
+                Feature::Item(i) => {
+                    let state = InstanceState::feature(i, self.seed)?;
+                    state.validate()?;
+                    let &model_idx = models.by_name.get(state.model).ok_or("unknown model")?;
+                    let info = &models.models[model_idx as usize];
+                    logical_vertices = logical_vertices.checked_add(info.vertex_count)
+                        .filter(|&n| n <= MAX_VERTICES)
+                        .ok_or("invalid or oversized geometry")?;
+                    inst_bounds.merge(info.bounds.transformed_instance(state.at.into(), state.yaw, state.scale.into()));
+                    inst_entries.push((model_idx, GpuInstance::new(state.at, state.yaw, state.scale, state.tint, false)));
+                    ranges.push((id.clone(), 0..0));
+                }
+            }
+        }
+        let mut instances = Vec::new();
+        let mut inst_groups = Vec::new();
+        pack_instance_groups(inst_entries, &mut instances, &mut inst_groups);
+        Ok(GpuTileGeometry {
+            mesh_positions, mesh_attrs, mesh_bounds,
+            instances, inst_groups, inst_bounds,
+            features: ranges, logical_vertices,
+        })
+    }
+
+    pub fn validate_and_collect_actors(
+        &self,
+        frame: &Frame,
+        dynamics: Option<&FrameDynamics>,
+        models: &GpuModelLibrary,
+        scratch: &mut Vec<(u32, GpuInstance)>,
+        out: &mut Vec<GpuInstance>,
+        groups: &mut Vec<(u32, Range<u32>)>,
+    ) -> Result<()> {
+        if !frame.seconds.is_finite() || frame.seconds < 0. {
+            return Err("invalid time".into());
+        }
+        let mut ids: Vec<&str> = Vec::with_capacity(frame.actors.len());
+        for actor in &frame.actors {
+            if actor.id.is_empty() { return Err("invalid actor ID".into()); }
+            ids.push(actor.id.as_str());
+        }
+        ids.sort_unstable();
+        for pair in ids.windows(2) {
+            if pair[0] == pair[1] { return Err("invalid actor ID".into()); }
+        }
+        if let Some(data) = dynamics {
+            if data.version != 1 { return Err("unsupported dynamics version".into()); }
+            if let Some(e) = &data.environment {
+                use std::f32::consts::FRAC_PI_2;
+                if !(0.0..=TAU).contains(&e.sun_azimuth)
+                    || !(-FRAC_PI_2..=FRAC_PI_2).contains(&e.sun_elevation)
+                    || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
+                        .all(|v| (0.0..=1.0).contains(v)) {
+                    return Err("invalid frame environment".into());
+                }
+            }
+            for (id, value) in &data.signals {
+                if ids.binary_search(&id.as_str()).is_err() {
+                    return Err("unknown signal actor".into());
+                }
+                if !(-1..=2).contains(&value.indicator) {
+                    return Err("invalid indicator".into());
+                }
+            }
+        }
+        scratch.clear();
+        scratch.reserve(frame.actors.len());
+        for actor in &frame.actors {
+            let state = InstanceState::from(actor);
+            state.validate()?;
+            let &model_idx = models.by_name.get(state.model).ok_or("unknown model")?;
+            scratch.push((model_idx, GpuInstance::new(state.at, state.yaw, state.scale, state.tint, true)));
+        }
+        pack_instance_groups(std::mem::take(scratch), out, groups);
         Ok(())
     }
 
@@ -352,5 +789,31 @@ mod tests {
         assert_eq!(bake(scene.clone()).err().as_deref(), Some("invalid triangle indices"));
         scene.tiles[0].meshes[0].indices = vec![0,0,0];
         assert_eq!(bake(scene).err().as_deref(), Some("degenerate mesh"));
+    }
+
+    #[test]
+    fn shade_attr_packs_linear_color_and_normal() {
+        let attr = ShadeAttr::new(Vec3::Z, [0.5, 1.0, 0.0], 0.5, 1.0);
+        assert_eq!(attr.normal_metal, [0, 0, 32767, 32767]);
+        assert_eq!(attr.color_rough[1], 65535);
+        assert_eq!(attr.color_rough[2], 0);
+        let expected_r = (0.5f32.powf(2.2) * 65535.0).round() as u16;
+        assert_eq!(attr.color_rough[0], expected_r);
+        assert_eq!(attr.color_rough[3], 32768);
+    }
+
+    #[test]
+    fn transformed_aabb_bounds_rotated_scaled_instance() {
+        let mut box_bounds = Aabb::EMPTY;
+        box_bounds.expand(Vec3::new(-1.0, -0.5, 0.0));
+        box_bounds.expand(Vec3::new(1.0, 0.5, 2.0));
+        let world = box_bounds.transformed_instance(Vec3::new(10.0, 20.0, 3.0), std::f32::consts::FRAC_PI_2, Vec3::new(2.0, 4.0, 1.0));
+        assert!((world.min.x - 8.0).abs() < 1e-4);
+        assert!((world.max.x - 12.0).abs() < 1e-4);
+        assert!((world.min.y - 18.0).abs() < 1e-4);
+        assert!((world.max.y - 22.0).abs() < 1e-4);
+        assert!((world.min.z - 3.0).abs() < 1e-4);
+        assert!((world.max.z - 5.0).abs() < 1e-4);
+        assert!(Aabb::EMPTY.transformed_instance(Vec3::ZERO, 0.0, Vec3::ONE).is_empty());
     }
 }

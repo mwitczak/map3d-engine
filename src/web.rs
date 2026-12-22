@@ -12,7 +12,7 @@ pub fn read_pack(json: &str) -> Result<String, JsValue> {
 
 #[wasm_bindgen]
 pub struct TileUpload {
-    pending: crate::tiles::Pending<Buffer>,
+    pending: crate::tiles::Pending<gpu::GpuTile>,
 }
 
 #[wasm_bindgen]
@@ -76,6 +76,10 @@ impl CanvasRenderer {
         Ok(self.engine.load(scene)?)
     }
 
+    pub fn model_names(&self) -> Result<String, JsValue> {
+        Ok(self.engine.model_names_json()?)
+    }
+
     pub fn begin_tiles(&self, json: &str, replace: bool) -> Result<TileUpload, JsValue> {
         let ids = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let edit = if replace { Edit::Replace } else { Edit::Add };
@@ -91,6 +95,32 @@ impl CanvasRenderer {
         device.push_error_scope(ErrorFilter::OutOfMemory);
         device.push_error_scope(ErrorFilter::Validation);
         let prepared = self.engine.prepare_tile(&mut upload.pending, tile);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        prepared?;
+        Ok(future_to_promise(async move {
+            if let Some(error) = validation.await.or(memory.await) {
+                return Err(error.to_string().into());
+            }
+            Ok(upload.into())
+        }))
+    }
+
+    pub fn prepare_tile_binary(
+        &self,
+        mut upload: TileUpload,
+        id: &str,
+        meta_json: &str,
+        vertices: &[f32],
+        indices: &[u32],
+    ) -> Result<Promise, JsValue> {
+        let meta: crate::geometry::BinaryTileMeta =
+            serde_json::from_str(meta_json).map_err(|e| e.to_string())?;
+        if meta.id != id { return Err("tile ID changed during serialization".into()); }
+        let device = &self.engine.device;
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let prepared = self.engine.prepare_tile_binary(&mut upload.pending, &meta, vertices, indices);
         let validation = device.pop_error_scope();
         let memory = device.pop_error_scope();
         prepared?;
@@ -119,6 +149,18 @@ impl CanvasRenderer {
         )? else { return Ok(false); };
         if image.suboptimal { self.configured = false; }
         self.engine.draw(&frame, dynamics.as_ref(), &image.texture.create_view(&Default::default()))?;
+        image.present();
+        Ok(true)
+    }
+
+    pub fn draw_binary(&mut self, camera: &[f32], actors: &[f32], reset: bool) -> Result<bool, JsValue> {
+        if !self.prepare(reset)? { return Ok(false); }
+        let Some(image) = surface::acquire(
+            || self.surface.get_current_texture(),
+            || self.surface.configure(&self.engine.device, &self.config),
+        )? else { return Ok(false); };
+        if image.suboptimal { self.configured = false; }
+        self.engine.draw_binary(camera, actors, &image.texture.create_view(&Default::default()))?;
         image.present();
         Ok(true)
     }

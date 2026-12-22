@@ -60,13 +60,29 @@ pub(crate) struct TileStore<B> {
 
 impl<B> TileStore<B> {
     pub fn load(scene: Scene, mut upload: impl FnMut(Vec<Vertex>) -> Result<B>) -> Result<Self> {
+        Self::load_with(
+            scene,
+            |library, tile| {
+                let geometry = library.tile(tile)?;
+                let count = geometry.vertices.len();
+                Ok((geometry.vertices, count, geometry.features))
+            },
+            |vertices| upload(vertices),
+        )
+    }
+
+    pub fn load_with<G>(
+        scene: Scene,
+        mut build: impl FnMut(&Library, &Tile) -> Result<(G, usize, Vec<(String, Range<u32>)>)>,
+        mut upload: impl FnMut(G) -> Result<B>,
+    ) -> Result<Self> {
         let (library, tiles) = Library::build(scene)?;
         let mut store = Self {
             library, tiles: BTreeMap::new(), features: BTreeMap::new(),
             boundaries: BTreeMap::new(), count: 0,
         };
         for tile in tiles {
-            let pending = store.prepare(tile, Edit::Add, &mut upload)?;
+            let pending = store.prepare_with(tile, Edit::Add, &mut build, &mut upload)?;
             store.commit(pending)?;
         }
         Ok(store)
@@ -101,25 +117,78 @@ impl<B> TileStore<B> {
         Ok(pending)
     }
 
+    pub fn prepare_with<G>(
+        &self,
+        tile: Tile,
+        edit: Edit,
+        build: impl FnOnce(&Library, &Tile) -> Result<(G, usize, Vec<(String, Range<u32>)>)>,
+        upload: impl FnOnce(G) -> Result<B>,
+    ) -> Result<Pending<B>> {
+        let mut pending = Pending::new(vec![tile.id.clone()], edit)?;
+        self.stage_with(&mut pending, tile, build, upload)?;
+        Ok(pending)
+    }
+
     pub fn stage(&self, pending: &mut Pending<B>, tile: Tile,
                  upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<()> {
-        if !pending.ids.contains(&tile.id) || pending.tiles.iter().any(|t| t.id == tile.id) {
-            return Err("unexpected tile ID".into());
-        }
-        let geometry = self.library.tile(&tile)?;
-        let count = geometry.vertices.len();
+        self.stage_with(
+            pending,
+            tile,
+            |library, tile| {
+                let geometry = library.tile(tile)?;
+                let count = geometry.vertices.len();
+                Ok((geometry.vertices, count, geometry.features))
+            },
+            upload,
+        )
+    }
+
+    pub fn preflight(&self, pending: &Pending<B>, count: usize, features: &[(String, Range<u32>)]) -> Result<()> {
         self.budget(pending, count)?;
-        self.ownership(pending, &geometry.features)?;
-        // Library::tile emits sorted IDs. Do not copy them into a second index.
+        self.ownership(pending, features)?;
+        // Library::tile and gpu_tile emit sorted IDs. Do not copy them into a second index.
         for staged in &pending.tiles {
-            if geometry.features.iter().any(|(key, _)| {
+            if features.iter().any(|(key, _)| {
                 staged.features.binary_search_by(|(other, _)| other.cmp(key)).is_ok()
             }) {
                 return Err("invalid feature ID".into());
             }
         }
-        let buffer = upload(geometry.vertices)?;
-        pending.tiles.push(Candidate { id: tile.id, buffer, count, features: geometry.features });
+        Ok(())
+    }
+
+    pub fn stage_with<G>(
+        &self,
+        pending: &mut Pending<B>,
+        tile: Tile,
+        build: impl FnOnce(&Library, &Tile) -> Result<(G, usize, Vec<(String, Range<u32>)>)>,
+        upload: impl FnOnce(G) -> Result<B>,
+    ) -> Result<()> {
+        if !pending.ids.contains(&tile.id) || pending.tiles.iter().any(|t| t.id == tile.id) {
+            return Err("unexpected tile ID".into());
+        }
+        let (geom, count, features) = build(&self.library, &tile)?;
+        self.preflight(pending, count, &features)?;
+        let buffer = upload(geom)?;
+        pending.tiles.push(Candidate { id: tile.id, buffer, count, features });
+        pending.count += count;
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn stage_prebuilt(
+        &self,
+        pending: &mut Pending<B>,
+        tile_id: String,
+        buffer: B,
+        count: usize,
+        features: Vec<(String, Range<u32>)>,
+    ) -> Result<()> {
+        if !pending.ids.contains(&tile_id) || pending.tiles.iter().any(|t| t.id == tile_id) {
+            return Err("unexpected tile ID".into());
+        }
+        self.preflight(pending, count, &features)?;
+        pending.tiles.push(Candidate { id: tile_id, buffer, count, features });
         pending.count += count;
         Ok(())
     }
@@ -192,6 +261,10 @@ impl<B> TileStore<B> {
             let end = boundaries.peek().map_or(tile.count as u32, |next| next.previous_end);
             Some((&tile.buffer, first.start..end))
         })
+    }
+
+    pub fn tile_values(&self) -> impl Iterator<Item = &B> {
+        self.tiles.values().map(|r| &r.buffer)
     }
 }
 
