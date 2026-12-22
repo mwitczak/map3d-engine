@@ -2,11 +2,29 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { bake, decision, initialize, packSource, readPack, validateFrame } from '@map3d/engine';
+import { bake, decision, initialize, packSource, packTile, readPack, validateFrame } from '@map3d/engine';
 import { desert } from './region.js';
 
-// Concurrent callers share the failing attempt. A later call can supply valid bytes.
+// The worker encoder runs before WASM initialization.
 if (isMainThread) {
+  const mesh = { id: 'm/雪', material: 'clay', vertices: [[0, 0, 0], [1.1, 0, 0], [0, 2, 0.3]], indices: [0, 1, 2] };
+  const encode = item => packTile({ id: 'island', meshes: [item], instances: [] });
+  const buffer = encode(mesh);
+  const bytes = new DataView(buffer);
+  assert.equal(bytes.getUint32(0), 0x4d335431);
+  const length = bytes.getUint32(4, true);
+  assert.equal(length % 4, 0);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, length)));
+  assert.deepEqual(header.meshes, [{ ...mesh, vertices: 3, indices: 3 }]);
+  assert.equal(buffer.byteLength, 8 + length + 48);
+  assert.equal(bytes.getFloat32(8 + length + 12, true), Math.fround(1.1));
+  assert.equal(bytes.getUint32(buffer.byteLength - 4, true), 2);
+  for (const i of [-1, 0.5, 2 ** 32, NaN])
+    assert.throws(() => encode({ ...mesh, indices: [0, 1, i] }), /Invalid index/);
+  for (const p of [[1], [1, null, 2], [Infinity, 0, 0], [1e55, 0, 0]])
+    assert.throws(() => encode({ ...mesh, vertices: [p] }), /position|coordinates/);
+
+  // Concurrent callers share a failure. A later call can supply valid bytes.
   const bad = new Uint8Array([0]);
   const failed = await Promise.allSettled([initialize(bad), initialize(bad)]);
   assert.ok(failed.every(r => r.status === 'rejected' && r.reason instanceof WebAssembly.CompileError));

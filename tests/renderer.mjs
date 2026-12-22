@@ -1,5 +1,5 @@
 // Run from the isolated example server. Use a separate canvas and device.
-import { createRenderer, packSource } from '@map3d/engine';
+import { createRenderer, packSource, packTile } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -122,6 +122,18 @@ try {
   check(picture() === partial, 'Asynchronous input removes the small tower');
   await renderer.replaceTiles(pair, async id => encoded(id === tile.id ? tile : extra));
   check(picture() === original, 'Asynchronous JSON input matches object tiles');
+  const packed = t => ({ id: t.id, packed: packTile(t) });
+  await renderer.replaceTiles(pair, async id => packed(omitTowers(id)));
+  check(picture() !== original, 'Packed tiles remove the towers');
+  await renderer.replaceTiles(pair, async id => packed(id === tile.id ? tile : extra));
+  check(picture() === original, 'Packed input matches object tiles');
+  await rejects(() => renderer.replaceTile({ ...packed(tile), json: '{}' }), /one tile/);
+  await rejects(() => renderer.replaceTile({ ...packed(tile), ...tile }), /one tile/);
+  await rejects(() => renderer.replaceTile({ id: tile.id, packed: new Uint8Array() }), /tile bytes/);
+  await rejects(() => renderer.replaceTile({ id: tile.id, packed: packTile(extra) }), /ID changed/);
+  await rejects(() => renderer.replaceTiles(pair, id =>
+    id === tile.id ? packed(omitTowers(id)) : { id, packed: new ArrayBuffer(3) }), /truncated/);
+  check(picture() === original, 'Malformed packed input leaves the pair in place');
   await rejects(() => renderer.replaceTile({ id: tile.id, json: JSON.stringify(extra) }), /ID changed/);
   await rejects(() => renderer.replaceTiles([tile.id], async () => ({
     id: extra.id, json: JSON.stringify(tile),

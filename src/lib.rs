@@ -1,6 +1,8 @@
 //! Public scene format. See docs/SDK.md for coordinates and generation rules.
 mod contract;
 pub use contract::*;
+mod packed;
+pub use packed::unpack_tile;
 mod geometry;
 mod lighting;
 mod weather;

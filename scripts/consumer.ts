@@ -1,4 +1,4 @@
-import { bake, createRenderer, packSource, readPack, validateFrame, type Frame, type Scene } from '@map3d/engine';
+import { bake, createRenderer, packSource, packTile, readPack, validateFrame, type Frame, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4 });
@@ -55,6 +55,7 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     { signal },
   );
   await renderer.replaceTile({ id: tile.id, json: JSON.stringify(tile) });
+  await renderer.replaceTile({ id: tile.id, packed: packTile(tile) });
   await renderer.replaceTiles([tile.id], async id => ({ id, json: JSON.stringify(tile) }), { signal });
   renderer.removeTile(tile.id);
   renderer.draw(frame);

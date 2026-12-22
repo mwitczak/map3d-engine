@@ -365,7 +365,28 @@ await renderer.replaceTiles(ids, async id => {
 }, { signal });
 ```
 
-In this example the application supplies `prepareInWorker`. Pass the same
+For large meshes, call `packTile(tile)` in a worker. It needs no GPU or WASM
+initialization. Transfer the resulting buffer with
+`postMessage({ id: tile.id, packed }, [packed])` and pass the message data to
+`addTile` or `replaceTile`. Use one representation per tile. The transfer moves
+ownership of the buffer to the recipient. The renderer copies the bytes into
+WASM. Positions and indices skip decimal parsing.
+
+Rust callers can decode the same buffer with `unpack_tile(&bytes)?` before
+adding it to a tile set. Fields appear in this order, all little-endian.
+
+| Part | Content |
+|---|---|
+| Tag | The four bytes `M3T1` |
+| Header length | `u32`, in bytes |
+| Header | UTF-8 JSON `{ id, meshes, instances }`. Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays |
+| Positions | `f32` x, y, z of every vertex, mesh by mesh |
+| Indices | `u32` per index, mesh by mesh, relative to the mesh |
+
+Pad the header with spaces to a multiple of four bytes and include padding in
+the header length. The tile set checks geometry, IDs and materials on insertion.
+
+In the example above the application supplies `prepareInWorker`. Pass the same
 abort signal to it. A builder must settle even if cancelled. The SDK
 rechecks cancellation and ownership of the request after each wait.
 

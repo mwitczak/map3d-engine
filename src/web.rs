@@ -61,6 +61,25 @@ impl CanvasRenderer {
         }
         Ok(true)
     }
+
+    // Pop both scopes synchronously. The promise owns the candidates, never a
+    // borrow of the renderer. Drawing and disposal stay legal while it waits.
+    fn stage(&self, mut upload: TileUpload, id: &str, tile: Tile) -> Result<Promise, JsValue> {
+        if tile.id != id { return Err("tile ID changed during serialization".into()); }
+        let device = &self.engine.device;
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let prepared = self.engine.prepare_tile(&mut upload.pending, tile);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        prepared?;
+        Ok(future_to_promise(async move {
+            if let Some(error) = validation.await.or(memory.await) {
+                return Err(error.to_string().into());
+            }
+            Ok(upload.into())
+        }))
+    }
 }
 
 impl Drop for CanvasRenderer {
@@ -82,24 +101,12 @@ impl CanvasRenderer {
         Ok(TileUpload { pending: crate::tiles::Pending::new(ids, edit)? })
     }
 
-    // Pop both scopes synchronously. The promise owns the candidates, never a
-    // borrow of the renderer. Drawing and disposal stay legal while it waits.
-    pub fn prepare_tile(&self, mut upload: TileUpload, id: &str, json: &str) -> Result<Promise, JsValue> {
-        let tile: Tile = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        if tile.id != id { return Err("tile ID changed during serialization".into()); }
-        let device = &self.engine.device;
-        device.push_error_scope(ErrorFilter::OutOfMemory);
-        device.push_error_scope(ErrorFilter::Validation);
-        let prepared = self.engine.prepare_tile(&mut upload.pending, tile);
-        let validation = device.pop_error_scope();
-        let memory = device.pop_error_scope();
-        prepared?;
-        Ok(future_to_promise(async move {
-            if let Some(error) = validation.await.or(memory.await) {
-                return Err(error.to_string().into());
-            }
-            Ok(upload.into())
-        }))
+    pub fn prepare_tile(&self, upload: TileUpload, id: &str, json: &str) -> Result<Promise, JsValue> {
+        self.stage(upload, id, serde_json::from_str(json).map_err(|e| e.to_string())?)
+    }
+
+    pub fn prepare_packed_tile(&self, upload: TileUpload, id: &str, bytes: &[u8]) -> Result<Promise, JsValue> {
+        self.stage(upload, id, crate::unpack_tile(bytes)?)
     }
 
     pub fn commit_tile(&mut self, upload: TileUpload) -> Result<(), JsValue> {

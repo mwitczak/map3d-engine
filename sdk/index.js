@@ -12,12 +12,62 @@ function checkTileId(id) {
   }
 }
 
-// Workers can send the same Tile JSON directly to the Rust decoder. Check
+// Only the small descriptor and instances go through JSON. DataView also
+// fixes the byte order on platforms with big-endian typed arrays.
+export function packTile({ id, meshes, instances }) {
+  checkTileId(id);
+  let points = 0, count = 0;
+  const entries = meshes.map(({ id, material, vertices, indices }) => {
+    points += vertices.length;
+    count += indices.length;
+    return { id, material, vertices: vertices.length, indices: indices.length };
+  });
+  const header = new TextEncoder().encode(JSON.stringify({ id, meshes: entries, instances }));
+  const length = Math.ceil(header.length / 4) * 4;
+  if (length > 0xffffffff) throw new RangeError('Packed tile header too large');
+  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * count);
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  bytes.set([0x4d, 0x33, 0x54, 0x31]); // M3T1
+  view.setUint32(4, length, true);
+  bytes.set(header, 8);
+  bytes.fill(0x20, 8 + header.length, 8 + length);
+  let p = 8 + length, i = p + 12 * points;
+  for (const mesh of meshes) {
+    for (const point of mesh.vertices) {
+      if (point.length !== 3) throw new TypeError('Expected three coordinates');
+      for (let k = 0; k < 3; k++) {
+        const x = point[k];
+        if (typeof x !== 'number' || !Number.isFinite(Math.fround(x)))
+          throw new RangeError('Invalid position in ' + mesh.id);
+        view.setFloat32(p, x, true);
+        p += 4;
+      }
+    }
+    for (const index of mesh.indices) {
+      if (!Number.isInteger(index) || index < 0 || index > 0xffffffff)
+        throw new RangeError('Invalid index in ' + mesh.id);
+      view.setUint32(i, index, true);
+      i += 4;
+    }
+  }
+  return buffer;
+}
+
+// Workers can send Tile JSON or packed bytes directly to the Rust decoder. Check
 // the envelope here and the ID inside the payload before staging a buffer.
-function tileJSON(id, value) {
-  if (value && Object.hasOwn(value, 'json') && !Object.hasOwn(value, 'meshes') &&
-      !Object.hasOwn(value, 'instances')) {
+function tileData(id, value) {
+  const binary = value && Object.hasOwn(value, 'packed');
+  const text = value && Object.hasOwn(value, 'json');
+  if (binary || text) {
+    if ((binary && text) || Object.hasOwn(value, 'meshes') || Object.hasOwn(value, 'instances'))
+      throw new TypeError('Expected one tile representation');
     if (value.id !== id) throw new Error('Tile ID changed during serialization');
+    if (binary) {
+      const packed = value.packed;
+      if (!(packed instanceof ArrayBuffer)) throw new TypeError('Expected packed tile bytes');
+      return new Uint8Array(packed);
+    }
     const json = value.json;
     if (typeof json !== 'string' || /[\uD800-\uDFFF]/u.test(json)) {
       throw new TypeError('Expected tile JSON text');
@@ -82,13 +132,15 @@ export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {})
           tile = await tile;
           check();
         }
-        const json = tileJSON(id, tile);
+        const data = tileData(id, tile);
         check();
         // Each WASM call takes ownership, including on failure. Only one
         // candidate is built and submitted at a time.
         const prior = upload;
         upload = undefined;
-        upload = await current.prepare_tile(prior, id, json);
+        upload = await (typeof data === 'string'
+          ? current.prepare_tile(prior, id, data)
+          : current.prepare_packed_tile(prior, id, data));
         check();
       }
       const ready = upload;

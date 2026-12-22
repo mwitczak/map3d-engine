@@ -166,8 +166,13 @@ export interface Tile {
   meshes: Mesh[];
   instances: Instance[];
 }
-/** A tile or its complete JSON representation, for example from a worker. */
-export type TileInput = Tile | { id: string; json: string };
+/** A tile, its complete JSON or its packed bytes, for example from a worker. */
+export type TileInput =
+  | (Tile & { json?: never; packed?: never })
+  | { id: string; json: string; packed?: never; meshes?: never; instances?: never }
+  | { id: string; packed: ArrayBuffer; json?: never; meshes?: never; instances?: never };
+/** Encode in a worker and transfer the buffer. No renderer or WASM initialization needed. */
+export function packTile(tile: Tile): ArrayBuffer;
 export interface Scene {
   format: 1;
   generator: 1;

@@ -85,6 +85,8 @@ macro_rules! named_record {
     };
 }
 
+pub(crate) use named_record;
+
 // Adapters choose a profile from a source explicitly. Material roles and
 // dimensions are data, independent of any map format or traffic rules.
 named_record!(StreetStyle {
