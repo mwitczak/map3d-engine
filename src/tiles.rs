@@ -1,12 +1,48 @@
 use crate::lighting::Light;
 use crate::{geometry::{Library, Vertex, MAX_VERTICES}, Result, Scene, Tile};
+use glam::{Mat4, Vec3};
 use std::{collections::{BTreeMap, BTreeSet}, ops::Range};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Edit { Add, Replace }
 
+/// Axis-aligned extent of all submitted vertices in a tile.
+#[derive(Clone, Copy)]
+struct Bounds { min: Vec3, max: Vec3 }
+
+impl Bounds {
+    // An empty tile has no draws. Its inverted extent is never tested.
+    fn new(vertices: &[Vertex]) -> Self {
+        vertices.iter().map(|v| Vec3::from(v.position)).fold(
+            Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY },
+            |b, p| Self { min: b.min.min(p), max: b.max.max(p) },
+        )
+    }
+
+    // Reject only if every corner is beyond the same clipping plane. Then no
+    // triangle inside can produce a fragment. Boxes across a corner of the
+    // volume are kept. The margin covers rounding in the vertex shader.
+    fn meets(&self, clip: &Mat4) -> bool {
+        let mut outside = [true; 6];
+        for i in 0..8 {
+            let pick = |bit: usize, a: f32, b: f32| if i & bit == 0 { a } else { b };
+            let p = *clip * Vec3::new(
+                pick(1, self.min.x, self.max.x), pick(2, self.min.y, self.max.y),
+                pick(4, self.min.z, self.max.z),
+            ).extend(1.);
+            let margin = 1e-4 * (p.abs().max_element() + 1.);
+            let planes = [p.w + p.x, p.w - p.x, p.w + p.y, p.w - p.y, p.z, p.w - p.z];
+            for (out, distance) in outside.iter_mut().zip(planes) {
+                *out &= distance < -margin;
+            }
+        }
+        !outside.contains(&true)
+    }
+}
+
 struct Resident<B> {
     buffer: B,
+    bounds: Bounds,
     lights: Vec<Light>,
     count: usize,
     keys: Vec<String>,
@@ -15,6 +51,7 @@ struct Resident<B> {
 struct Candidate<B> {
     id: String,
     buffer: B,
+    bounds: Bounds,
     lights: Vec<Light>,
     count: usize,
     features: Vec<(String, Range<u32>)>,
@@ -121,9 +158,10 @@ impl<B> TileStore<B> {
                 return Err("invalid feature ID".into());
             }
         }
+        let bounds = Bounds::new(&geometry.vertices);
         let buffer = upload(geometry.vertices)?;
         pending.tiles.push(Candidate {
-            id: tile.id, buffer, count, features: geometry.features, lights: geometry.lights,
+            id: tile.id, buffer, bounds, count, features: geometry.features, lights: geometry.lights,
         });
         pending.count += count;
         Ok(())
@@ -141,7 +179,7 @@ impl<B> TileStore<B> {
     }
 
     fn insert(&mut self, tile: Candidate<B>) {
-        let Candidate { id, buffer, count, features, lights } = tile;
+        let Candidate { id, buffer, bounds, count, features, lights } = tile;
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
             let drawable = !range.is_empty();
@@ -149,7 +187,7 @@ impl<B> TileStore<B> {
             if drawable { self.repair(&key); }
             keys.push(key);
         }
-        self.tiles.insert(id, Resident { buffer, count, keys, lights });
+        self.tiles.insert(id, Resident { buffer, bounds, count, keys, lights });
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -193,14 +231,25 @@ impl<B> TileStore<B> {
         self.tiles.values().flat_map(|t| &t.lights)
     }
 
-    pub fn ranges(&self) -> impl Iterator<Item = (&B, Range<u32>)> {
+    fn draws(&self) -> impl Iterator<Item = (&Resident<B>, Range<u32>)> {
         let mut boundaries = self.boundaries.values().peekable();
         std::iter::from_fn(move || {
             let first = boundaries.next()?;
             let tile = &self.tiles[&first.tile];
             let end = boundaries.peek().map_or(tile.count as u32, |next| next.previous_end);
-            Some((&tile.buffer, first.start..end))
+            Some((tile, first.start..end))
         })
+    }
+
+    pub fn ranges(&self) -> impl Iterator<Item = (&B, Range<u32>)> {
+        self.draws().map(|(tile, range)| (&tile.buffer, range))
+    }
+
+    /// The same draws in the same order, without tiles outside a pass's own
+    /// clip volume. A shadow pass must test its light, not the camera.
+    pub fn visible(&self, clip: Mat4) -> impl Iterator<Item = (&B, Range<u32>)> {
+        self.draws().filter(move |(tile, _)| tile.bounds.meets(&clip))
+            .map(|(tile, range)| (&tile.buffer, range))
     }
 }
 
@@ -298,6 +347,102 @@ mod tests {
 
     fn draws(store: &TileStore<i32>) -> Vec<(i32, Range<u32>)> {
         store.ranges().map(|(buffer, range)| (*buffer, range)).collect()
+    }
+
+    fn block(id: &str, min: [f32; 3], max: [f32; 3]) -> Tile {
+        let mut tile = piece(id, &[id]);
+        tile.meshes[0].vertices = vec![min, [max[0], min[1], max[2]], max];
+        tile
+    }
+
+    fn residents(tiles: Vec<Tile>) -> TileStore<i32> {
+        let mut store = empty();
+        for (i, tile) in tiles.into_iter().enumerate() {
+            let edit = store.prepare(tile, Edit::Add, |_| Ok(i as i32)).unwrap();
+            store.commit(edit).unwrap();
+        }
+        store
+    }
+
+    fn seen(store: &TileStore<i32>, clip: Mat4) -> Vec<i32> {
+        store.visible(clip).map(|(buffer, _)| *buffer).collect()
+    }
+
+    fn view(eye: Vec3, target: Vec3) -> Mat4 {
+        Mat4::perspective_rh(0.8, 16. / 9., 0.5, 500.) * Mat4::look_at_rh(eye, target, Vec3::Z)
+    }
+
+    #[test]
+    fn culling_keeps_tiles_that_touch_or_enclose_the_view_and_their_draw_order() {
+        let camera = view(Vec3::new(0., 0., 20.), Vec3::new(0., 100., 0.));
+        let store = residents(vec![
+            block("a-ahead", [-20., 50., 0.], [20., 90., 10.]),
+            block("b-behind", [-20., -90., 0.], [20., -50., 10.]),
+            block("c-around", [-900., -900., -1.], [900., 900., 60.]),
+            block("d-left", [-900., 40., 0.], [-500., 60., 10.]),
+            block("e-edge", [-900., 40., 0.], [0., 60., 10.]),
+            block("f-far", [-20., 900., 0.], [20., 990., 10.]),
+            block("g-above", [-20., 40., 300.], [20., 60., 400.]),
+        ]);
+        assert_eq!(seen(&store, camera), [0, 2, 4]);
+        // The public layout and residency never depend on a camera.
+        assert_eq!(draws(&store).len(), 7);
+        assert_eq!(seen(&store, Mat4::from_cols_array(&[f32::NAN; 16])).len(), 7);
+    }
+
+    #[test]
+    fn a_caster_outside_the_camera_stays_in_the_shadow_pass() {
+        let target = Vec3::new(0., 60., 0.);
+        let camera = view(Vec3::new(0., 0., 30.), target);
+        let sun = Vec3::new(-0.6, -0.6, 0.5).normalize();
+        let radius = 100.;
+        let light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4. * radius)
+            * Mat4::look_at_rh(target + sun * (2. * radius), target, Vec3::Z);
+        let store = residents(vec![
+            block("caster", [-40., -40., 0.], [-20., -10., 40.]),
+            block("scene", [-10., 50., 0.], [10., 70., 10.]),
+            block("unrelated", [2000., 2000., 0.], [2100., 2100., 40.]),
+        ]);
+        assert_eq!(seen(&store, camera), [1]);
+        assert_eq!(seen(&store, light), [0, 1]);
+    }
+
+    #[test]
+    fn a_rejected_tile_has_no_point_inside_the_clip_volume() {
+        let mut state = 7u32;
+        let mut random = |low: f32, high: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low + (high - low) * (state >> 8) as f32 / 16_777_216.
+        };
+        let (mut rejected, mut kept) = (0, 0);
+        for _ in 0..4000 {
+            let min = Vec3::new(random(-900., 900.), random(-900., 900.), random(-20., 60.));
+            let max = min + Vec3::new(random(1., 600.), random(1., 600.), random(1., 90.));
+            let eye = Vec3::new(random(-300., 300.), random(-300., 300.), random(2., 200.));
+            let target = Vec3::new(random(-300., 300.), random(-300., 300.), 0.);
+            let clip = view(eye, target);
+            if (Bounds { min, max }).meets(&clip) { kept += 1; continue; }
+            rejected += 1;
+            for _ in 0..64 {
+                let t = Vec3::new(random(0., 1.), random(0., 1.), random(0., 1.));
+                let p = clip * (min + (max - min) * t).extend(1.);
+                assert!(!(p.x.abs() <= p.w && p.y.abs() <= p.w && p.z >= 0. && p.z <= p.w));
+            }
+        }
+        assert!(rejected > 500 && kept > 500, "{rejected} {kept}");
+    }
+
+    #[test]
+    fn replacing_a_tile_refreshes_its_bounds() {
+        let camera = view(Vec3::new(0., 0., 20.), Vec3::new(0., 100., 0.));
+        let mut store = residents(vec![block("a", [-20., -90., 0.], [20., -50., 10.])]);
+        assert!(seen(&store, camera).is_empty());
+        let edit = store.prepare(
+            block("a", [-20., 50., 0.], [20., 90., 10.]), Edit::Replace, |_| Ok(5)
+        ).unwrap();
+        assert!(seen(&store, camera).is_empty());
+        store.commit(edit).unwrap();
+        assert_eq!(seen(&store, camera), [5]);
     }
 
     #[test]

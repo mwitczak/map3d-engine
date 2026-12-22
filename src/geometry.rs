@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Vertex {
-    position: Point,
+    pub position: Point,
     normal: Point,
     color: Point,
     surface: [f32; 2],

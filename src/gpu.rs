@@ -303,9 +303,9 @@ impl Engine {
                 }), store: StoreOp::Store,
             },
         })];
-        for (pipeline, group, depth, attachments) in [
-            (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0]),
-            (&self.pipeline, &self.group, &self.targets.depth, &colors[..]),
+        for (pipeline, group, depth, attachments, clip) in [
+            (&self.shadow, &self.shadow_group, &self.shadow_map, &colors[..0], light),
+            (&self.pipeline, &self.group, &self.targets.depth, &colors[..], vp),
         ] {
             if attachments.is_empty() && sky.direct == Vec3::ZERO { continue; }
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -318,7 +318,7 @@ impl Engine {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
-            for (buffer, range) in scene.ranges() {
+            for (buffer, range) in scene.visible(clip) {
                 pass.set_vertex_buffer(0, buffer.0.slice(..));
                 pass.draw(range, 0..1);
             }
