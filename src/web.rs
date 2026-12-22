@@ -25,7 +25,7 @@ pub struct CanvasRenderer {
 }
 
 #[wasm_bindgen]
-pub async fn open(canvas: HtmlCanvasElement) -> Result<CanvasRenderer, JsValue> {
+pub async fn open(canvas: HtmlCanvasElement, samples: u32) -> Result<CanvasRenderer, JsValue> {
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
@@ -37,7 +37,7 @@ pub async fn open(canvas: HtmlCanvasElement) -> Result<CanvasRenderer, JsValue> 
     let size = surface::size(canvas.width(), canvas.height())?.unwrap_or(gpu::extent(1, 1)?);
     let config = surface.get_default_config(&adapter, size.width, size.height)
         .ok_or("no canvas format")?;
-    let engine = gpu::Engine::new(device, queue, config.format, size)?;
+    let engine = gpu::Engine::new(device, queue, config.format, size, samples)?;
     let mut renderer = CanvasRenderer { engine, surface, config, canvas, configured: false };
     renderer.prepare(false)?;
     Ok(renderer)

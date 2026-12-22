@@ -1,7 +1,7 @@
 import { bake, createRenderer, packSource, readPack, validateFrame, type Frame, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
-  const renderer = await createRenderer(canvas);
+  const renderer = await createRenderer(canvas, { samples: 4 });
   const scene: Scene = {
     format: 1, generator: 1, seed: 1, packs: [await packSource(pack)],
     materials: {}, models: {}, tiles: [{

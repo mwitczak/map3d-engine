@@ -21,7 +21,9 @@ canvas.width = 0;
 canvas.height = 540;
 const losses = [];
 const options = { onDeviceLost: error => losses.push(error) };
+await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
 const renderer = await createRenderer(canvas, options);
+let single;
 const context = canvas.getContext('webgpu');
 const destroy = GPUBuffer.prototype.destroy;
 let retired = 0;
@@ -51,6 +53,7 @@ try {
     return canvas.toDataURL();
   };
   const original = picture();
+  single = original;
   // Isolate lighting from precipitation during these comparisons.
   dynamic.dynamics.environment.rain = 0;
   const { dynamics, ...plain } = dynamic;
@@ -286,11 +289,20 @@ try {
 }
 await rejects(() => renderer.draw(frame), /disposed/);
 await rejects(() => renderer.load(scene), /disposed/);
-const replacement = await createRenderer(canvas, options);
+const replacement = await createRenderer(canvas, { ...options, samples: 4 });
 const { device } = context.getConfiguration();
 try {
   replacement.load(scene);
   check(replacement.draw(frame), 'Recreate after loss');
+  const smooth = canvas.toDataURL();
+  check(smooth !== single, 'Four samples change edge coverage');
+  canvas.width = 0;
+  check(!replacement.draw(frame), 'Suspend with multisampling');
+  canvas.width = 803;
+  dynamic.dynamics.environment.rain = 1;
+  check(replacement.draw(dynamic), 'Resize and draw precipitation with multisampling');
+  canvas.width = 640;
+  check(replacement.draw(frame) && canvas.toDataURL() === smooth, 'Restore multisampled targets');
   const pending = replacement.addTile({ id: 'new', meshes: [], instances: [] });
   replacement.dispose();
   await rejects(() => pending, /disposed/);

@@ -267,6 +267,13 @@ The effects do not rebuild geometry or change the CPU bake.
 
 ## Renderer lifetime
 
+The browser uses one sample per pixel by default. Pass
+`createRenderer(canvas, { samples: 4 })` for smoother geometry and
+precipitation edges. Four samples add about 39 MiB of color and depth
+storage at 1280 × 720. The setting persists across resizes. The lens
+uses resolved color and one depth sample. Shadow maps and native PNG
+output use a single sample. Other sample counts are rejected.
+
 Concurrent `initialize()` calls share one attempt. After rejection, supply
 valid bytes or retry the download. Use one live renderer per canvas.
 `draw(frame)` returns true for a submitted frame. A zero drawing buffer width

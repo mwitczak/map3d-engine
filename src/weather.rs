@@ -52,7 +52,7 @@ pub(crate) struct Precipitation {
 }
 
 impl Precipitation {
-    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, format: TextureFormat) -> Self {
+    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, format: TextureFormat, samples: u32) -> Self {
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("precipitation"), layout: None,
             vertex: VertexState {
@@ -74,7 +74,7 @@ impl Precipitation {
                 depth_compare: CompareFunction::Less, stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: Default::default(), multiview: None, cache: None,
+            multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
         });
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: None, layout: &pipeline.get_bind_group_layout(0),

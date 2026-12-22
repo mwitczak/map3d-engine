@@ -16,6 +16,7 @@ pub(crate) struct Engine {
     shadow_map: TextureView,
     lens: RenderPipeline,
     targets: Targets,
+    samples: u32,
     pub size: Extent3d,
     scene: Option<TileStore<TileBuffer>>,
     actors: Vec<Vertex>,
@@ -41,12 +42,18 @@ struct View {
     weather: Weather,
 }
 
-struct Targets { depth: TextureView, hdr: TextureView, group: BindGroup }
+struct Targets {
+    depth: TextureView,
+    hdr: TextureView,
+    multisampled: Option<TextureView>,
+    group: BindGroup,
+}
 
 impl Targets {
-    fn new(device: &Device, size: Extent3d, lens: &RenderPipeline, camera: &Buffer) -> Self {
-        let depth = attachment(device, size, TextureFormat::Depth32Float);
-        let hdr = attachment(device, size, HDR);
+    fn new(device: &Device, size: Extent3d, lens: &RenderPipeline, camera: &Buffer, samples: u32) -> Self {
+        let depth = attachment(device, size, TextureFormat::Depth32Float, samples);
+        let hdr = attachment(device, size, HDR, 1);
+        let multisampled = (samples > 1).then(|| attachment(device, size, HDR, samples));
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("lens"), layout: &lens.get_bind_group_layout(0),
             entries: &[
@@ -55,13 +62,13 @@ impl Targets {
                 BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&depth) },
             ],
         });
-        Self { depth, hdr, group }
+        Self { depth, hdr, multisampled, group }
     }
 }
 
-fn attachment(device: &Device, size: Extent3d, format: TextureFormat) -> TextureView {
+fn attachment(device: &Device, size: Extent3d, format: TextureFormat, samples: u32) -> TextureView {
     device.create_texture(&TextureDescriptor {
-        label: None, size, mip_level_count: 1, sample_count: 1,
+        label: None, size, mip_level_count: 1, sample_count: samples,
         dimension: TextureDimension::D2, format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING, view_formats: &[],
     }).create_view(&Default::default())
@@ -151,8 +158,29 @@ pub(crate) async fn request_device(adapter: &Adapter) -> Result<(Device, Queue)>
         .await.map_err(|e| e.to_string())
 }
 
+fn lens_shader(samples: u32) -> std::borrow::Cow<'static, str> {
+    let source = include_str!("lens.wgsl");
+    // textureLoad uses level zero for a regular depth texture and sample
+    // zero for MSAA. The photographic pass always reads resolved color.
+    if samples == 1 { source.into() }
+    else { source.replace("texture_depth_2d", "texture_depth_multisampled_2d").into() }
+}
+
+fn shadow_projection(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
+    let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
+    let mut light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4. * radius)
+        * Mat4::look_to_rh(center + sun * (2. * radius), -sun, up);
+    // Keep a fixed world point on the same texel grid while the camera
+    // moves. Rounding the translation leaves the depth range untouched.
+    let scale = SHADOW as f32 * 0.5;
+    light.w_axis.x = (light.w_axis.x * scale).round() / scale;
+    light.w_axis.y = (light.w_axis.y * scale).round() / scale;
+    light
+}
+
 impl Engine {
-    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d) -> Result<Self> {
+    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32) -> Result<Self> {
+        if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
         let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
         let targets = [Some(HDR.into())];
         let geometry = |shadow: bool| device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -177,11 +205,15 @@ impl Engine {
                 bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
                     else { Default::default() },
             }),
-            multisample: Default::default(), multiview: None, cache: None,
+            multisample: MultisampleState {
+                count: if shadow { 1 } else { samples }, ..Default::default()
+            }, multiview: None, cache: None,
         });
         let pipeline = geometry(false);
         let shadow = geometry(true);
-        let post = device.create_shader_module(include_wgsl!("lens.wgsl"));
+        let post = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("lens"), source: ShaderSource::Wgsl(lens_shader(samples)),
+        });
         let lens = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("lens"), layout: None,
             vertex: VertexState {
@@ -204,7 +236,7 @@ impl Engine {
             label: None, layout: &shadow.get_bind_group_layout(0),
             entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
         });
-        let shadow_map = attachment(&device, extent(SHADOW, SHADOW)?, TextureFormat::Depth32Float);
+        let shadow_map = attachment(&device, extent(SHADOW, SHADOW)?, TextureFormat::Depth32Float, 1);
         let sampler = device.create_sampler(&SamplerDescriptor {
             compare: Some(CompareFunction::LessEqual),
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -218,17 +250,18 @@ impl Engine {
             ],
         });
         Ok(Self {
-            targets: Targets::new(&device, size, &lens, &camera), moving: dynamic(&device, 256),
+            targets: Targets::new(&device, size, &lens, &camera, samples), moving: dynamic(&device, 256),
             shadow, shadow_group, shadow_map, lens,
-            precipitation: Precipitation::new(&device, &shader, &camera, HDR),
-            device, queue, pipeline, camera, group, size, scene: None, actors: Vec::new(),
+            precipitation: Precipitation::new(&device, &shader, &camera, HDR, samples),
+            device, queue, pipeline, camera, group, size, samples, scene: None, actors: Vec::new(),
             moving_lights: Vec::new(),
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
     pub fn resize(&mut self, size: Extent3d) {
         self.size = size;
-        self.targets = Targets::new(&self.device, size, &self.lens, &self.camera);
+        self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, self.samples);
     }
 
     pub fn load(&mut self, scene: Scene) -> Result<()> {
@@ -262,7 +295,6 @@ impl Engine {
         scene.library.actors(frame, dynamics, &mut self.actors, sources)?;
         let sky = lighting::sky(environment);
         let sun = sky.direction;
-        let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
         let radius = (c.focus * 1.3).clamp(16., 350.);
         let center = Vec3::from(c.target);
         let (lights, count) = if sky.night > 0. {
@@ -270,8 +302,7 @@ impl Engine {
         } else {
             ([Light::default(); LIGHTS], 0)
         };
-        let light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4.*radius)
-            * Mat4::look_at_rh(center + sun * (2.*radius), center, up);
+        let light = shadow_projection(center, sun, radius);
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
@@ -295,12 +326,14 @@ impl Engine {
         }
         if !bytes.is_empty() { self.queue.write_buffer(&self.moving, 0, bytes); }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let msaa = self.targets.multisampled.as_ref();
         let colors = [Some(RenderPassColorAttachment {
-            view: &self.targets.hdr, resolve_target: None, ops: Operations {
+            view: msaa.unwrap_or(&self.targets.hdr),
+            resolve_target: msaa.map(|_| &self.targets.hdr), ops: Operations {
                 load: LoadOp::Clear(Color {
                     r: sky.background.x as f64, g: sky.background.y as f64,
                     b: sky.background.z as f64, a: 1.,
-                }), store: StoreOp::Store,
+                }), store: if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store },
             },
         })];
         for (pipeline, group, depth, attachments, clip) in [
@@ -352,6 +385,25 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_translation_moves_by_whole_texels() {
+        let radius = 48.;
+        let texel = 2. * radius / SHADOW as f32;
+        let projection = |fraction| shadow_projection(Vec3::X * (texel * fraction), Vec3::Z, radius);
+        assert_eq!(projection(0.), projection(0.45));
+        let step = (projection(0.55).w_axis.x - projection(0.).w_axis.x).abs();
+        assert_eq!(step, 2. / SHADOW as f32);
+    }
+
+    #[test]
+    fn multisampled_depth_is_readable_in_the_lens_pass() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let source = lens_shader(4);
+        assert!(source.contains("texture_depth_multisampled_2d"));
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+    }
 
     #[test]
     fn shader_uniform_sizes_match_the_uploaded_view() {

@@ -29,7 +29,8 @@ function tileJSON(id, value) {
   return json;
 }
 
-export async function createRenderer(canvas, { onDeviceLost } = {}) {
+export async function createRenderer(canvas, { onDeviceLost, samples = 1 } = {}) {
+  if (samples !== 1 && samples !== 4) throw new RangeError('Expected 1 or 4 samples');
   await initialize();
   const context = canvas.getContext('webgpu');
   if (!context) throw new Error('WebGPU canvas unavailable');
@@ -37,7 +38,7 @@ export async function createRenderer(canvas, { onDeviceLost } = {}) {
   canvases.add(canvas);
   let renderer;
   try {
-    renderer = await open(canvas);
+    renderer = await open(canvas, samples);
   } catch (error) {
     canvases.delete(canvas);
     throw error;

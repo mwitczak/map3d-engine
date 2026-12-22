@@ -28,7 +28,7 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size)?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, 1)?;
     check()?;
     engine.load(scene)?;
     check()?;

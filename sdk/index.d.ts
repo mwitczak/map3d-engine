@@ -260,7 +260,7 @@ export interface StreamingRenderer extends Renderer {
 }
 export function createRenderer(
   canvas: HTMLCanvasElement,
-  options?: { onDeviceLost?: (error: Error) => void }
+  options?: { onDeviceLost?: (error: Error) => void; samples?: 1 | 4 }
 ): Promise<StreamingRenderer>;
 export function packSource(text: string, priority?: number): Promise<Source>;
 /** Decode one hash-checked pack before building meshes. */
