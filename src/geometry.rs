@@ -73,6 +73,17 @@ impl<'a> InstanceState<'a> {
 
 pub(crate) const MAX_VERTICES: usize = 6_000_000;
 
+// Each half of an upright rectangular pane contains both horizontal and
+// vertical extremes. Recover its UV corners even when the diagonal changes.
+fn pane_corners(points: [Vec3; 3], normal: Vec3) -> [u8; 3] {
+    let along = Vec3::Z.cross(normal);
+    let u = points.map(|p| (p - points[0]).dot(along));
+    let v = points.map(|p| p.z);
+    let middle = |[a, b, c]: [f32; 3]| 0.5 * a.min(b).min(c) + 0.5 * a.max(b).max(c);
+    let (x, y) = (middle(u), middle(v));
+    std::array::from_fn(|i| (u8::from(u[i] > x) << 3) | (u8::from(v[i] > y) << 4))
+}
+
 fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
@@ -81,10 +92,20 @@ fn triangle(out: &mut Vec<Vertex>, points: [Vec3; 3], mat: &Material, tint: Vec3
     }
     let Some(normal) = n.try_normalize() else { return Ok(()) };
     let color = Vec3::from(mat.color) * tint;
-    out.extend(points.map(|p| Vertex {
+    let mut vertices = points.map(|p| Vertex {
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
         surface: [mat.roughness, mat.metallic], effect,
-    }));
+    });
+    if effect[3] & 128 != 0 {
+        if normal.z.abs() < 0.001 {
+            for (v, corner) in vertices.iter_mut().zip(pane_corners(points, normal)) {
+                v.effect[3] |= corner;
+            }
+        } else {
+            for v in &mut vertices { v.effect[3] &= 7; }
+        }
+    }
+    out.extend(vertices);
     Ok(())
 }
 
@@ -423,6 +444,47 @@ mod tests {
         assert_eq!(library.actors(&frame, None, &mut expected, None).unwrap_err(), "invalid actor ID");
         frame.actors[0].id.clear();
         assert_eq!(library.actors(&frame, None, &mut expected, None).unwrap_err(), "invalid actor ID");
+    }
+
+    #[test]
+    fn pane_corners_match_across_both_diagonals_and_preserve_emission_and_weather() {
+        let material = Material { color: [0.4; 3], roughness: 0.3, metallic: 0.1 };
+        let a = Vec3::new(340., -270., 50.);
+        let b = a + Vec3::new(1.2, 0.8, 0.);
+        let points = [a, b, b + Vec3::Z * 2., a + Vec3::Z * 2.];
+        let corners = [0, 8, 24, 16];
+        for finish in [Finish::Window, Finish::ArchedWindow] {
+            let mask = ((finish as u8) << 3) | 7;
+            let mut out = Vec::new();
+            for face in [[0, 1, 2], [0, 2, 3], [0, 1, 3], [1, 2, 3]] {
+                out.clear();
+                triangle(&mut out, face.map(|i| points[i]), &material, Vec3::ONE, [10, 4, 2, mask]).unwrap();
+                assert_eq!(out.len(), 3);
+                for (v, i) in out.iter().zip(face) {
+                    assert_eq!(v.effect, [10, 4, 2, mask | corners[i]]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finishing_a_surface_preserves_weather_until_the_material_is_replaced() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let mut pack = serde_json::json!({
+            "format": 1, "id": "course", "version": "1", "models": {},
+            "materials": {"clay": scene.materials.remove("clay").unwrap()},
+            "weather": {"wet": ["clay"], "snow": []},
+            "finishes": {"clay": "tiles"}
+        });
+        let source = |text: String, priority| Source { sha256: content_hash(&text), text, priority };
+        scene.packs.push(source(pack.to_string(), 0));
+        let (library, _) = Library::build(scene.clone()).unwrap();
+        assert_eq!(library.effect("clay", None, 1.).0[3], 2 | ((Finish::Tiles as u8) << 3));
+        pack["id"] = serde_json::json!("solid");
+        pack.as_object_mut().unwrap().remove("finishes");
+        scene.packs.insert(0, source(pack.to_string(), 1));
+        let (overridden, _) = Library::build(scene).unwrap();
+        assert_eq!(overridden.effect("clay", None, 1.).0[3], 2);
     }
 
     #[test]

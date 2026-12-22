@@ -134,6 +134,9 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             }
         }
     }
+    if pack.finishes.keys().any(|id| id.is_empty() || !pack.materials.contains_key(id)) {
+        return Err("unknown finish material".into());
+    }
     Ok(pack)
 }
 
@@ -155,6 +158,9 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         }
         let mut emitters = pack.lighting.map(|s| s.emitters).unwrap_or_default();
         let mut flags = BTreeMap::<String, u8>::new();
+        for (id, finish) in pack.finishes {
+            flags.insert(id, (finish as u8) << 3);
+        }
         if let Some(weather) = pack.weather {
             for id in weather.wet { *flags.entry(id).or_default() |= 2; }
             for id in weather.snow { *flags.entry(id).or_default() |= 4; }

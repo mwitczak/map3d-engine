@@ -25,6 +25,30 @@ fn bytes(scene: Scene) -> Vec<u8> {
 }
 
 #[test]
+fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
+    use serde_json::{json, Value};
+    let mut scene = island();
+    let expected = bytes(scene.clone());
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    let styles = read_pack(&scene.packs[0]).unwrap().finishes;
+    assert_eq!(styles["sand"], Finish::Grain);
+    assert_eq!(styles["leaf"], Finish::Foliage);
+    pack.as_object_mut().unwrap().remove("finishes");
+    scene.packs[0] = source(&pack.to_string(), 1);
+    assert!(read_pack(&scene.packs[0]).unwrap().finishes.is_empty());
+    assert_eq!(bytes(scene.clone()), expected);
+    for bad in [Value::Null, json!([]), json!({"sand": 2}), json!({"sand": "unknown"}),
+                json!({"missing": "brick"}), json!({"": "grain"})] {
+        pack["finishes"] = bad;
+        scene.packs[0] = source(&pack.to_string(), 1);
+        assert!(read_pack(&scene.packs[0]).is_err());
+        assert!(bake(scene.clone()).is_err());
+    }
+    let duplicate = DUNES.replace(r#""sand":"grain""#, r#""sand":"grain","sand":"grass""#);
+    assert!(read_pack(&source(&duplicate, 1)).is_err());
+}
+
+#[test]
 fn street_profiles_are_optional_checked_data() {
     use serde_json::{json, Value};
     let mut scene = island();
@@ -102,8 +126,14 @@ fn conflicts_and_corruption_fail_for_the_right_reason() {
     assert_ne!(expected, bytes(island()));
     scene.packs.reverse();
     assert_eq!(expected, bytes(scene));
-    let duplicate = DUNES.replace("\"palm\":", "\"palm\":{\"parts\":[]},\"palm\":");
-    assert!(serde_json::from_str::<Pack>(&duplicate).unwrap_err().to_string().contains("duplicate registry ID"));
+    let duplicate = r#"{"id":"p","version":"1","format":1,"materials":{},
+        "models":{"palm":{"parts":[]},"palm":{"parts":[]}}}"#;
+    for error in [
+        serde_json::from_str::<Pack>(duplicate).unwrap_err(),
+        serde_json::from_str::<PackInput>(duplicate).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("duplicate registry ID"));
+    }
 }
 
 #[test]

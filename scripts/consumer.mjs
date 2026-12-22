@@ -83,6 +83,7 @@ if (!isMainThread) {
   const source = await packSource(readFileSync('dunes.json', 'utf8'));
   const plain = await readPack(source);
   assert.equal(plain.streets, undefined);
+  assert.deepEqual(plain.finishes, { sand: 'grain', leaf: 'foliage' });
   const streets = {
     road: 'sand', kerb: 'wood', sidewalk: 'sand', lane: 'flower', crossing: 'wood',
     sidewalkWidth: 1.5, kerbWidth: 0.1, kerbHeight: 0.08,

@@ -33,6 +33,7 @@ struct Surface {
     @location(3) params: vec2f,
     @location(4) @interpolate(flat) moving: u32,
     @location(5) @interpolate(flat) effect: vec4u,
+    @location(6) uv: vec2f,
 }
 @vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
     return view.lightVP * vec4f(p, 1);
@@ -40,7 +41,8 @@ struct Surface {
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f,
               @location(2) color: vec3f, @location(3) params: vec2f,
               @location(4) effect: vec4u, @builtin(instance_index) moving: u32) -> Surface {
-    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params, moving, effect);
+    let uv = vec2f(f32((effect.w >> 3u) & 1u), f32((effect.w >> 4u) & 1u));
+    return Surface(view.vp * vec4f(p, 1), p, n, pow(color, vec3f(2.2)), params, moving, effect, uv);
 }
 
 fn sunlight(p: vec3f, n: vec3f) -> f32 {
@@ -99,32 +101,122 @@ fn directional(s: Surface, n: vec3f) -> vec3f {
     return (diffuse + specular) * view.direct.xyz * nl * sunlight(s.p,n);
 }
 
+fn cellNoise(cell: vec2f) -> f32 {
+    let k = bitcast<vec2u>(vec2i(cell));
+    return jitter((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u)) - 0.5;
+}
+
+fn mottling(p: vec2f) -> f32 {
+    let cell = floor(p);
+    let f = smoothstep(vec2f(0), vec2f(1), fract(p));
+    let a = mix(cellNoise(cell), cellNoise(cell + vec2f(1,0)), f.x);
+    let b = mix(cellNoise(cell + vec2f(0,1)), cellNoise(cell + vec2f(1,1)), f.x);
+    return mix(a, b, f.y);
+}
+
+// Orient courses along the wall or ridge. Ground finishes use map coordinates
+// so that neighbouring triangles still meet on sloping terrain.
+fn courses(p: vec3f, n: vec3f) -> vec2f {
+    if (abs(n.z) > 0.995) { return p.xy; }
+    let along = normalize(vec3f(-n.y, n.x, 0));
+    return vec2f(dot(p, along), dot(p, cross(n, along)));
+}
+
+// Filter out features as the projected pixel footprint approaches their pitch.
+fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
+    var xy = p.xy;
+    if (tag <= 4u) { xy = courses(p, n); }
+    if (tag == 8u) { xy += p.z * vec2f(0.47, 0.81); }
+    let fine = 1.0 - smoothstep(0.035, 0.14, pixel);
+    let broad = 1.0 - smoothstep(0.3, 1.8, pixel);
+    let speckle = cellNoise(floor(xy * 9.0)) * fine;
+    let fleck = mottling(xy * 0.69) * broad;
+    if (tag == 1u) { return 0.98 + fleck * 0.21 + speckle * 0.13; }
+    if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
+    if (tag == 7u || tag == 8u) {
+        let leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel));
+        return 0.96 + fleck * 0.36 + leaves * 0.43 + speckle * 0.37;
+    }
+
+    var size = vec2f(0.5, 0.5);
+    if (tag == 2u) { size = vec2f(0.29, 0.095); }
+    if (tag == 3u) { size = vec2f(0.26, 0.34); }
+    if (tag == 4u) { size = vec2f(0.62, 2.4); }
+    var q = xy / size;
+    if (tag == 2u || tag == 3u) { q.x += 0.5 * (floor(q.y) % 2.0); }
+    let edge = (vec2f(0.5) - abs(fract(q) - vec2f(0.5))) * size;
+    let dist = min(edge.x, edge.y);
+    let fade = 1.0 - smoothstep(0.32 * size.y, 0.95 * size.y, pixel);
+    let width = max(pixel, 0.002);
+    let joint = 1.0 - smoothstep(0.005 - width, 0.005 + width, dist);
+    var relief = cellNoise(floor(q)) * 0.18 - joint * 0.42;
+    if (tag == 2u) { relief += joint * 0.74; }
+    if (tag == 3u) { relief += 0.21 * (fract(q.y) - 0.5) + 0.07 * cos(q.x * 6.2831853); }
+    if (tag == 4u) {
+        let seam = 1.0 - smoothstep(0.01, 0.02 + width, edge.x);
+        relief += seam * 0.62 * (1.0 - smoothstep(0.15, 0.5, pixel));
+    }
+    return 0.95 + 0.17 * fleck + 0.14 * speckle + relief * fade;
+}
+
+// Return the shaded albedo and the fraction of light visible from inside.
+fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
+    let x = abs(uv.x - 0.5);
+    let top = 1.0 - select(0.0, 0.84 * x * x, arch);
+    let edge = min(0.5 - x, min(uv.y, top - uv.y));
+    let bar = min(x, abs(uv.y - 0.69));
+    let w = clamp(pixel * 0.5, 0.002, 0.15);
+    let opening = smoothstep(0.063 - w, 0.063 + w, edge);
+    let clear = opening * smoothstep(0.018 - w, 0.018 + w, bar);
+    let frame = vec3f(0.56, 0.51, 0.42) * mix(0.68, 1.0, opening);
+    let depth = smoothstep(0.06, 0.17, edge) * (0.50 + 0.70 * uv.y);
+    let pane = base * (0.52 + depth) + vec3f(0.01, 0.015, 0.023) * uv.y;
+    let detail = 1.0 - smoothstep(0.17, 0.46, pixel);
+    return mix(vec4f(base, 0.69), vec4f(mix(frame, pane, clear), clear), detail);
+}
+
 @fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let pixel = max(length(dpdx(s.p)), length(dpdy(s.p)));
+    let panelPixel = max(length(dpdx(s.uv)), length(dpdy(s.uv)));
     // Clip only elevated scenery between the subject and eye. Keep actors and shadows intact.
     let area = view.cutaway;
     if (s.moving == 0u && area.w > 0.0 && s.p.z > area.z) {
         let axis = view.eye.xyz - area.xyz;
         let delta = s.p - area.xyz;
         let t = dot(delta, axis) / max(dot(axis, axis), 1e-8);
-        if (t > 0.0 && t < 1.0 && length(delta - axis * t) < area.w) { discard; }
+        let radius = length(delta - axis * t) / area.w;
+        if (t > 0.0 && t < 1.0 && radius < 1.35) {
+            let dither = fract(52.982 * fract(dot(floor(s.clip.xy), vec2f(0.06711, 0.00584))));
+            if (radius < 1.0 || dither >= smoothstep(1.0, 1.35, radius)) { discard; }
+        }
     }
     let n = select(-s.n, s.n, front);
     // The effect byte combines the night flag with independent wet and
     // snow permissions. Upright walls and slab undersides stay dry.
     let flags = s.effect.w;
     var material = s;
+    var lit = 1.0;
+    let tag = flags >> 3u;
+    if (tag >= 16u) {
+        let glass = glazing(s.uv, panelPixel, s.color, tag >= 20u);
+        material.color = glass.rgb;
+        material.params = mix(vec2f(0.8, 0), s.params, glass.a);
+        lit = glass.a;
+    } else if (tag != 0u) {
+        material.color *= pattern(tag, s.p, s.n, pixel);
+    }
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
         let exposure = smoothstep(0.25, 0.85, s.n.z);
         let wet = select(0.0, exposure * view.weather.surface.x, (flags & 2u) != 0u);
         let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u);
-        material.color = mix(s.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
+        material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         material.params = mix(vec2f(s.params.x * (1.0 - 0.77 * wet), s.params.y), vec2f(0.9, 0), snow);
     }
     let direct = directional(material, n);
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u);
     let fill = ambient * view.ambient.xyz + localLight(s.p, n);
-    let color = direct + fill * material.color + glow;
+    let color = direct + fill * material.color + glow * lit;
     let fog = view.weather.fog;
     if (fog.w == 0.0) { return vec4f(color, 1); }
     let transmission = exp(-fog.w * distance(view.eye.xyz, s.p));

@@ -14,7 +14,8 @@ roughness and metallic are in [0,1]. Geometry numbers use finite f32.
 An optional camera `cutaway` keeps a subject visible without moving the lens.
 Supply a world-space `center` and a positive `radius`, both in metres.
 The camera hides elevated static surfaces above the center inside the cylinder
-from the center to the eye. Actors and shadow casting stay intact. Omit the
+from the center to the eye. A dithered transition extends another 35% of the
+radius outside the clear area. Actors and shadow casting stay intact. Omit the
 field for normal occlusion. Rust callers use `cutaway: None` in camera literals.
 
 Materials and models have separate global string registries. IDs are nonempty,
@@ -57,6 +58,26 @@ Every source must pass decoding, integrity and conflict checks. Model references
 and material ranges are validated on the effective registry after overrides.
 Shadowed entries never reach geometry. The browser uses Web Crypto to identify
 source text independently of Rust. Prefix pack names as needed to avoid collisions.
+
+## Surface finishes
+
+The optional `finishes` dictionary assigns procedural detail to material IDs
+in the same pack. A higher-priority material replaces its finish, emission
+and weather settings together. Materials without a finish keep their solid
+colour. Finishes affect shading only. They leave the triangle count, picking
+and the 11-float output of `bake` unchanged.
+
+```json
+{ "finishes": { "sand": "grain", "leaf": "foliage", "porch": "paving" } }
+```
+
+Choose `grain`, `grass`, `foliage`, `plaster`, `brick`, `paving`, `tiles` or
+`standingSeam` for repeating details in world metres. Use these on stationary
+geometry so the surface stays aligned with its pattern across tile boundaries.
+For `window` and `archedWindow`, make each opening one upright rectangle of
+two triangles with consistent winding. Either diagonal works. The renderer
+fits a frame and glazing bars to the rectangle and masks emission behind
+them. The painted arch keeps the rectangular silhouette and shadow.
 
 ## Street profiles
 

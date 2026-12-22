@@ -143,6 +143,17 @@ named_record!(WeatherStyle {
     snow: Vec<String>,
 });
 
+/// Optional procedural detail. The discriminants match the GPU material tags.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum Finish {
+    Plaster = 1, Brick = 2, Tiles = 3, StandingSeam = 4,
+    Paving = 5, Grain = 6, Grass = 7, Foliage = 8,
+    // The two low tag bits hold a rectangle corner on upright glazing.
+    Window = 16, ArchedWindow = 20,
+}
+
 // Keep existing Pack literals and the original decoder's field order.
 contract!(PackInput {
     format: u32, id: String, version: String,
@@ -162,6 +173,8 @@ contract!(PackInput {
     lighting: Option<LightingStyle>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     weather: Option<WeatherStyle>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    finishes: BTreeMap<String, Finish>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });

@@ -113,6 +113,9 @@ export interface WeatherStyle {
   wet: string[];
   snow: string[];
 }
+/** World-scale surface detail. Window finishes use upright rectangular panels. */
+export type Finish = 'plaster' | 'brick' | 'tiles' | 'standingSeam' |
+  'paving' | 'grain' | 'grass' | 'foliage' | 'window' | 'archedWindow';
 export interface Pack {
   format: 1;
   id: string;
@@ -126,6 +129,8 @@ export interface Pack {
   rail?: RailStyle;
   lighting?: LightingStyle;
   weather?: WeatherStyle;
+  /** Map material IDs in this source to their surface finish. */
+  finishes?: Record<string, Finish>;
 }
 export interface Source {
   text: string;
