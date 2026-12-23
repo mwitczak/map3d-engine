@@ -337,7 +337,9 @@ materials. The two lists may overlap. Each accepts distinct nonempty IDs.
 Wetness darkens upward surfaces and reduces their roughness. Snow cover
 lightens and roughens them. The host sets `wetness` and `snowCover` for
 each frame, so it can continue to show a wet road or snow on the ground
-after precipitation stops. The winning material supplies both responses.
+after precipitation stops. Falling rain spreads the reflected sun over a
+wider area, so a wet slope does not flash white under cloud.
+The winning material supplies both responses.
 The effects do not rebuild geometry or change the CPU bake.
 
 ## Renderer lifetime

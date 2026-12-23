@@ -416,7 +416,9 @@ fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
         let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u);
         wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
         material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
-        material.params = mix(vec2f(s.params.x * (1.0 - 0.77 * wet), s.params.y), vec2f(0.9, 0), snow);
+        // Falling rain comes with cloud, which spreads the sun over the wet film.
+        let film = max(s.params.x * (1.0 - 0.77 * wet), min(s.params.x, 0.6 * view.weather.surface.z));
+        material.params = mix(vec2f(film, s.params.y), vec2f(0.9, 0), snow);
     }
     var reflected = vec3f(0);
     if (view.effects.w > 0.0 && (water || wet > 0.0)) {

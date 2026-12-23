@@ -322,6 +322,22 @@ try {
   const wet = weather({ wetness: 1 });
   check(wet !== control, 'Wet path without active rain');
   check(weather({ wetness: 1 }, 1, plain.camera, { reflections: 1 }) !== wet, 'Wet sky reflection');
+  const glare = changes => {
+    weather({ wetness: 1, ...changes });
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
+    copy.drawImage(canvas, 0, 0);
+    const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);
+    let bright = 0;
+    for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i + 1], data[i + 2]) > 235) bright++;
+    return bright;
+  };
+  let mirror = 0, facing = 0;
+  for (let azimuth = 0; azimuth < 6.28; azimuth += 0.2) {
+    const bright = glare({ sunAzimuth: azimuth });
+    if (bright > mirror) { mirror = bright; facing = azimuth; }
+  }
+  const veiled = glare({ sunAzimuth: facing, rain: 1 });
+  check(mirror > 500 && veiled < mirror / 4, `Rain cloud softens the sun on wet ground: ${mirror} to ${veiled}`);
   check(weather({}, 1, plain.camera, { reflections: 1 }) === control, 'Dry surfaces stay dry');
   check(weather({}, 1, plain.camera, { sky: 1 }) !== control, 'Directional sky');
   const mist = { atmosphere: { ...air, fog: 0.8 } };
