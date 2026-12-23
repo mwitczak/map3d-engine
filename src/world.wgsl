@@ -36,9 +36,8 @@ struct Surface {
     @location(1) n: vec3f,
     @location(2) color: vec3f,
     @location(3) params: vec2f,
-    @location(4) @interpolate(flat) moving: u32,
-    @location(5) @interpolate(flat) effect: vec4u,
-    @location(6) uv: vec2f,
+    @location(4) @interpolate(flat) effect: vec4u,
+    @location(5) uv: vec2f,
 }
 @vertex fn shadow(@location(0) p: vec3f) -> @builtin(position) vec4f {
     return view.lightVP * vec4f(p, 1);
@@ -51,7 +50,11 @@ fn direction(e: vec2f) -> vec3f {
 
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec2f,
               @location(2) color: vec4f, @location(3) params: vec2f,
-              @location(4) effect: vec4u, @builtin(instance_index) moving: u32) -> Surface {
+              @location(4) effect: vec4u) -> Surface {
+    return surfaceAt(p, direction(n), color.rgb, params, effect);
+}
+
+fn surfaceAt(p: vec3f, n: vec3f, color: vec3f, params: vec2f, effect: vec4u) -> Surface {
     let uv = vec2f(f32((effect.w >> 3u) & 1u), f32((effect.w >> 4u) & 1u));
     var baseColor: vec3f;
     if (view.display.z > 0.0) {
@@ -60,7 +63,40 @@ fn direction(e: vec2f) -> vec3f {
     } else {
         baseColor = pow(color.rgb, vec3f(2.2));
     }
-    return Surface(view.vp * vec4f(p, 1), p, direction(n), baseColor, params, moving, effect, uv);
+    return Surface(view.vp * vec4f(p, 1), p, n, baseColor, params, effect, uv);
+}
+
+fn rotated(q: vec4f, v: vec3f) -> vec3f {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+@vertex fn shadowModel(@location(0) p: vec3f, @location(5) at: vec3f,
+                       @location(6) scale: vec3f, @location(7) q: vec4f) -> @builtin(position) vec4f {
+    return view.lightVP * vec4f(rotated(q, p * scale) + at, 1);
+}
+
+@vertex fn vsModel(@location(0) p: vec3f, @location(1) n: vec2f,
+                   @location(2) color: vec4f, @location(3) params: vec2f,
+                   @location(4) effect: vec4u, @location(5) at: vec3f,
+                   @location(6) scale: vec3f, @location(7) q: vec4f,
+                   @location(8) tint: vec4u) -> Surface {
+    let position = rotated(q, p * scale) + at;
+    let normal = normalize(rotated(q, direction(n) / scale));
+    let code = u32(round(color.a * 255.0));
+    let rgb = select(color.rgb * (vec3f(tint.xyz) / 65535.0), color.rgb, (code & 1u) != 0u);
+    let channel = (code >> 1u) & 7u;
+    var material = effect;
+    if (channel != 0u) {
+        let mode = (tint.w >> (2u * channel)) & 3u;
+        if (mode == 0u) { material = vec4u(0, 0, 0, effect.w); }
+        if (mode == 3u) {
+            let rounding = (vec3u(code) >> vec3u(4, 5, 6)) & vec3u(1);
+            material = vec4u(effect.xyz / 4u + rounding, effect.w);
+        }
+        if (mode >= 2u) { material.w |= 1u; }
+    }
+    return surfaceAt(position, normal, rgb, params, material);
 }
 
 fn sunlight(p: vec3f, n: vec3f) -> f32 {
@@ -333,11 +369,9 @@ struct Shaded {
     transmission: f32,
 }
 
-fn shaded(s: Surface, front: bool) -> Shaded {
-    let pixel = max(length(dpdx(s.p)), length(dpdy(s.p)));
-    let panelPixel = max(length(dpdx(s.uv)), length(dpdy(s.uv)));
+fn cutout(s: Surface) {
     let area = view.cutaway;
-    if (s.moving == 0u && area.w > 0.0 && s.p.z > area.z) {
+    if (area.w > 0.0 && s.p.z > area.z) {
         let axis = view.eye.xyz - area.xyz;
         let delta = s.p - area.xyz;
         let t = dot(delta, axis) / max(dot(axis, axis), 1e-8);
@@ -347,6 +381,16 @@ fn shaded(s: Surface, front: bool) -> Shaded {
             if (radius < 1.0 || dither >= smoothstep(1.0, 1.35, radius)) { discard; }
         }
     }
+}
+
+fn footprint(s: Surface) -> vec2f {
+    return vec2f(max(length(dpdx(s.p)), length(dpdy(s.p))),
+                 max(length(dpdx(s.uv)), length(dpdy(s.uv))));
+}
+
+fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
+    let pixel = size.x;
+    let panelPixel = size.y;
     var normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel);
     let water = (s.effect.w >> 3u) == 12u && front && s.n.z > 0.0;
     if (water && view.effects.w > 0.0) { normal = waterNormal(s.p, normal, pixel); }
@@ -394,11 +438,20 @@ fn shaded(s: Surface, front: bool) -> Shaded {
     return Shaded(direct, fill, localLight(material, n, wet), glow * lit, material.color, transmission);
 }
 
-@fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    let light = shaded(s, front);
+fn litColor(light: Shaded) -> vec4f {
     let color = light.direct + light.fill + light.localLights + light.glow;
     if (view.weather.fog.w == 0.0) { return vec4f(color, 1); }
     return vec4f(mix(view.weather.fog.xyz, color, light.transmission), 1);
+}
+
+@fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return litColor(shaded(s, front, footprint(s)));
+}
+
+@fragment fn shadeCut(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let size = footprint(s);
+    cutout(s);
+    return litColor(shaded(s, front, size));
 }
 
 struct Split {
@@ -406,12 +459,21 @@ struct Split {
     @location(1) surface: vec4f,
 }
 
-@fragment fn shadeSplit(s: Surface, @builtin(front_facing) front: bool) -> Split {
-    let light = shaded(s, front);
+fn splitColor(s: Surface, front: bool, light: Shaded) -> Split {
     let up = select(-s.n.z, s.n.z, front) * 0.5 + 0.5;
     let color = light.direct + light.localLights + light.glow;
     return Split(vec4f(mix(view.weather.fog.xyz, color, light.transmission), 1),
         vec4f(light.albedo * light.transmission, up));
+}
+
+@fragment fn shadeSplit(s: Surface, @builtin(front_facing) front: bool) -> Split {
+    return splitColor(s, front, shaded(s, front, footprint(s)));
+}
+
+@fragment fn shadeSplitCut(s: Surface, @builtin(front_facing) front: bool) -> Split {
+    let size = footprint(s);
+    cutout(s);
+    return splitColor(s, front, shaded(s, front, size));
 }
 
 @vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {

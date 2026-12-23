@@ -78,7 +78,7 @@ impl CanvasRenderer {
     fn start(&self, upload: &mut TileUpload, id: &str, tile: Tile) -> Result<(), JsValue> {
         if tile.id != id { return Err("tile ID changed during serialization".into()); }
         if upload.step.is_some() { return Err("unfinished tile upload".into()); }
-        let build = TileBuild::new(self.engine.library()?, &tile)?;
+        let build = TileBuild::begin(self.engine.library()?, &tile, Some(&self.engine.models))?;
         upload.step = Some(TileStep::Building(tile, build));
         Ok(())
     }
@@ -90,7 +90,7 @@ impl CanvasRenderer {
             TileStep::Writing(writing) => writing,
         };
         let buffer = upload.pending.last_buffer().ok_or("missing tile buffer")?;
-        if !writing.write(&self.engine.queue, buffer, sliced) {
+        if !writing.write(&self.engine.queue, buffer, sliced)? {
             upload.step = Some(TileStep::Writing(writing));
         }
         Ok(())
@@ -133,7 +133,7 @@ impl CanvasRenderer {
             return Err("missing tile geometry".into());
         };
         let quota = if sliced { 3 * 16384 } else { usize::MAX };
-        let done = build.advance(self.engine.library()?, tile, quota).map_err(tile_error)?;
+        let done = build.expand(self.engine.library()?, tile, quota, Some(&self.engine.models)).map_err(tile_error)?;
         if !done {
             self.engine.check_budget(&upload.pending, build.vertex_count()).map_err(tile_error)?;
         }
@@ -191,9 +191,19 @@ impl CanvasRenderer {
     }
 
     pub fn draw(&mut self, json: &str, peak: f32) -> Result<bool, JsValue> {
+        self.present(decode_frame(json)?, peak)
+    }
+
+    pub fn draw_packed(&mut self, header: &str, poses: &[f32], peak: f32) -> Result<bool, JsValue> {
+        self.present(crate::packed::unpack_frame(header, poses)?, peak)
+    }
+}
+
+impl CanvasRenderer {
+    fn present(&mut self, input: FrameInput, peak: f32) -> Result<bool, JsValue> {
         if !(1.0..=8.0).contains(&peak) { return Err("invalid display peak".into()); }
         self.engine.display_peak = peak;
-        let (frame, dynamics) = decode_frame(json)?.into_parts();
+        let (frame, dynamics) = input.into_parts();
         let Some(image) = surface::acquire(
             || self.surface.get_current_texture(),
             || self.surface.configure(&self.engine.device, &self.config),

@@ -1,4 +1,4 @@
-import { createRenderer, packSource, packTile } from '@map3d/engine';
+import { createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -40,6 +40,7 @@ GPUBuffer.prototype.destroy = function () {
 };
 try {
   renderer.load(scene);
+  check(renderer.tileMemory().liveBytes === 6 * 28 + 2 * 48, 'Tile stores one floor and two poses');
   check(renderer.draw(frame) === false && canvas.width === 0, 'Initial zero width');
   canvas.width = 961;
   check(renderer.draw(frame), 'First presentation');
@@ -69,6 +70,28 @@ try {
   check(renderer.draw(dynamic), 'Dynamic presentation');
   const lit = canvas.toDataURL();
   check(lit !== withActor, 'The directional light should follow the supplied sun');
+  check(renderer.draw({ toJSON: () => dynamic }) && canvas.toDataURL() === lit,
+    'Packed poses and JSON use the same camera, actor and lighting');
+  const [actor] = plain.actors;
+  const named = { ...plain, actors: [{ ...actor, id: 'flèche/🚲' }] };
+  check(renderer.draw(named) && canvas.toDataURL() === withActor, 'UTF-8 actor ID');
+  let reads = 0;
+  const accessor = { ...actor, get yaw() { reads++; return reads === 1 ? actor.yaw : 9; } };
+  check(renderer.draw({ ...plain, actors: [accessor] }) && reads === 1 && canvas.toDataURL() === withActor,
+    'An accessor is serialized exactly once');
+  const hidden = Object.defineProperty({ ...plain }, 'actors', { enumerable: false });
+  for (const [invalid, reason] of [
+    [hidden, /missing field.*actors/],
+    [{ ...plain, camera: { ...plain.camera, typo: true } }, /unknown field/],
+    [{ ...plain, actors: [{ ...actor, obsolete: 1 }] }, /unknown field/],
+    [{ ...plain, actors: [actor, actor] }, /duplicate|invalid actor/i],
+    [{ ...plain, dynamics: null }, /null|invalid type/],
+    [{ ...plain, actors: [{ ...actor, scale: [1, 1] }] }, /length|element/],
+  ]) {
+    await rejects(() => validateFrame(invalid), reason);
+    await rejects(() => renderer.draw(invalid), reason);
+  }
+  check(renderer.draw(dynamic) && canvas.toDataURL() === lit, 'Invalid poses leave no stale state');
   const night = { ...dynamic, dynamics: { ...dynamics, environment: {
     ...dynamics.environment, night: 1, daylight: 0, sunElevation: -0.5,
     moon: { azimuth: 1, elevation: Math.PI / 2, strength: 1 },
@@ -117,6 +140,24 @@ try {
   }), /Second build failed/);
   check(retired === 3, 'Release the staged first member of a rejected group');
   check(picture() === original, 'Second failure preserves the first tile');
+  const observed = structuredClone(tile);
+  const positions = observed.meshes[0].vertices;
+  const firstPosition = positions[0];
+  let positionReads = 0;
+  Object.defineProperty(positions, 0, {
+    get() { return ++positionReads === 1 ? firstPosition : [0, 0, 0]; },
+  });
+  await renderer.replaceTile(observed);
+  check(positionReads === 1 && picture() === original, 'Read each mesh position once');
+  positionReads = 0;
+  let instanceReads = 0;
+  const second = positions[1], instance = observed.instances[0];
+  positions[1] = { toJSON(key) { check(key === '1', 'Position index'); return second; } };
+  observed.instances[0] = { toJSON() { instanceReads++; return instance; } };
+  await renderer.replaceTile(observed);
+  check(positionReads === 1 && instanceReads === 1 && picture() === original,
+    'A custom position must not cause another visit to earlier positions or instances');
+  await rejects(() => renderer.replaceTile({ ...tile, legacy: 1 }), /unknown field/);
   const beforeDuplicate = retired;
   await rejects(() => renderer.replaceTiles(pair, id => id === tile.id ? scene.tiles[0] : extra),
     /invalid feature ID/);

@@ -43,3 +43,54 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
     if !rest.is_empty() { return Err("trailing packed data".into()); }
     Ok(Tile { id: header.id, meshes, instances: header.instances })
 }
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn unpack_frame(json: &str, values: &[f32]) -> crate::Result<crate::FrameInput> {
+    use crate::{Actor, Camera, Cutaway, FrameDynamics, FrameInput};
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Poses {
+        tick: u32,
+        seconds: f32,
+        actors: Vec<[String; 2]>,
+        cutaway: Option<Cutaway>,
+        #[serde(default, deserialize_with = "crate::contract::present")]
+        dynamics: Option<FrameDynamics>,
+    }
+
+    let header: Poses = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let (c, data) = values.split_at_checked(14).ok_or("incomplete camera")?;
+    if data.len() % 10 != 0 || data.len() / 10 != header.actors.len() {
+        return Err("invalid actor buffer".into());
+    }
+    let camera = Camera {
+        eye: [c[0], c[1], c[2]], target: [c[3], c[4], c[5]], up: [c[6], c[7], c[8]],
+        fov_y: c[9], near: c[10], far: c[11], focus: c[12], blur: c[13], cutaway: header.cutaway,
+    };
+    let actors = header.actors.into_iter().zip(data.chunks_exact(10)).map(|([id, model], a)| Actor {
+        id, model, at: [a[0], a[1], a[2]], yaw: a[3],
+        scale: [a[4], a[5], a[6]], tint: [a[7], a[8], a[9]],
+    }).collect();
+    Ok(FrameInput { tick: header.tick, seconds: header.seconds, camera, actors, dynamics: header.dynamics })
+}
+
+#[cfg(test)]
+#[test]
+fn packed_poses_keep_ids_and_validate_the_same_dynamics_as_json() {
+    let input = include_str!("../fixtures/dynamic.json");
+    let original: crate::FrameInput = serde_json::from_str(input).unwrap();
+    let c = &original.camera;
+    let a = &original.actors[0];
+    let data = [&c.eye[..], &c.target, &c.up, &[c.fov_y, c.near, c.far, c.focus, c.blur],
+                &a.at, &[a.yaw], &a.scale, &a.tint].concat();
+    let mut meta = serde_json::json!({
+        "actors": [[a.id, a.model]], "tick": original.tick, "seconds": original.seconds,
+        "dynamics": original.dynamics, "cutaway": c.cutaway
+    });
+    let json = meta.to_string();
+    let decoded = unpack_frame(&json, &data).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), serde_json::to_value(original).unwrap());
+    for len in [0, 13, 14, 23] { assert!(unpack_frame(&json, &data[..len]).is_err()); }
+    meta["dynamics"] = serde_json::Value::Null;
+    assert!(unpack_frame(&meta.to_string(), &data).is_err());
+}

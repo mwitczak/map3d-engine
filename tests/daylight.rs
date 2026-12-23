@@ -3,8 +3,9 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 #[test]
 fn validate_all_shader_entry_points() {
     for (source, entries) in [
-        (include_str!("../src/world.wgsl"), &["shadow", "vs", "shade", "shadeSplit", "horizon", "skyColor", "skySplit", "fall", "dropColor", "dropSplit"][..]),
-        (include_str!("../src/lens.wgsl"), &["fullscreen", "linearOutput", "encodedOutput"][..]),
+        (include_str!("../src/world.wgsl"), &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
+            "shadeSplit", "shadeSplitCut", "horizon", "skyColor", "skySplit", "fall", "dropColor", "dropSplit"][..]),
+        (include_str!("../src/lens.wgsl"), &["fullscreen", "contactPass", "linearOutput", "encodedOutput"][..]),
         (include_str!("../src/bloom.wgsl"), &["fullscreen", "extract", "spread"][..]),
         (include_str!("../src/indirect.wgsl"), &["fullscreen", "prepare", "gather", "compose"][..]),
     ] {

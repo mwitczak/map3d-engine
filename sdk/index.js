@@ -4,6 +4,62 @@ import init, {
 
 let ready;
 const canvases = new WeakSet();
+const TILE = new Set(['id', 'meshes', 'instances']);
+const MESH = new Set(['id', 'material', 'vertices', 'indices']);
+const FRAME = new Set(['tick', 'seconds', 'camera', 'actors', 'dynamics']);
+const CAMERA = new Set(['eye', 'target', 'up', 'fovY', 'near', 'far', 'focus', 'blur', 'cutaway']);
+const ACTOR = new Set(['id', 'model', 'at', 'yaw', 'scale', 'tint']);
+
+function record(obj, fields) {
+  if (!obj || typeof obj !== 'object' || 'toJSON' in obj) return false;
+  const proto = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (!fields.has(key)) return false;
+    const field = Object.getOwnPropertyDescriptor(obj, key);
+    if (!field?.enumerable || !('value' in field)) return false;
+  }
+  return true;
+}
+
+function array(value) {
+  return Array.isArray(value) && !('toJSON' in value);
+}
+
+function writePoint(data, offset, value) {
+  if (!array(value) || value.length !== 3) return false;
+  const x = value[0], y = value[1], z = value[2];
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+  data[offset] = x;
+  data[offset + 1] = y;
+  data[offset + 2] = z;
+  return true;
+}
+
+function encodePoses(frame, data) {
+  if (!record(frame, FRAME) || !record(frame.camera, CAMERA) || !array(frame.actors)) return;
+  const { camera: c, actors } = frame;
+  const lens = [c.fovY, c.near, c.far, c.focus, c.blur];
+  if (!lens.every(Number.isFinite)) return;
+  const length = actors.length;
+  const count = 14 + length * 10;
+  if (data.length < count) data = new Float32Array(Math.max(count, data.length * 2));
+  if (!writePoint(data, 0, c.eye) || !writePoint(data, 3, c.target) || !writePoint(data, 6, c.up)) return;
+  data.set(lens, 9);
+  const names = new Array(length);
+  for (let i = 0, offset = 14; i < length; i++, offset += 10) {
+    const a = actors[i];
+    if (!record(a, ACTOR) || typeof a.id !== 'string' || typeof a.model !== 'string' ||
+        !Number.isFinite(a.yaw) || !writePoint(data, offset, a.at) ||
+        !writePoint(data, offset + 4, a.scale) || !writePoint(data, offset + 7, a.tint)) return;
+    names[i] = [a.id, a.model];
+    data[offset + 3] = a.yaw;
+  }
+  const header = JSON.stringify({
+    tick: frame.tick, seconds: frame.seconds, actors: names, cutaway: c.cutaway, dynamics: frame.dynamics,
+  });
+  return { header, data, count };
+}
 
 // WASM would replace an unpaired surrogate with U+FFFD, aliasing another tile.
 function checkTileId(id) {
@@ -14,7 +70,11 @@ function checkTileId(id) {
 
 // Only the small descriptor and instances go through JSON. DataView also
 // fixes the byte order on platforms with big-endian typed arrays.
-export function packTile({ id, meshes, instances }) {
+export function packTile(tile) {
+  return encodeTile(tile, false);
+}
+
+function encodeTile({ id, meshes, instances }, plain) {
   checkTileId(id);
   let points = 0, count = 0;
   const entries = meshes.map(({ id, material, vertices, indices }) => {
@@ -34,7 +94,13 @@ export function packTile({ id, meshes, instances }) {
   bytes.fill(0x20, 8 + header.length, 8 + length);
   let p = 8 + length, i = p + 12 * points;
   for (const mesh of meshes) {
-    for (const point of mesh.vertices) {
+    for (let j = 0; j < mesh.vertices.length; j++) {
+      let point = mesh.vertices[j];
+      if (plain && !array(point)) {
+        // Preserve the array index passed to toJSON without reading the whole tile again.
+        point = JSON.parse(JSON.stringify({ [j]: point }))[j];
+        if (!Array.isArray(point)) throw new TypeError('Expected three coordinates');
+      }
       if (point.length !== 3) throw new TypeError('Expected three coordinates');
       for (let k = 0; k < 3; k++) {
         const x = point[k];
@@ -71,6 +137,13 @@ function tileData(id, value) {
       throw new TypeError('Expected tile JSON text');
     }
     return json;
+  }
+  if (record(value, TILE) && value.id === id && array(value.instances) &&
+      array(value.meshes) && value.meshes.length) {
+    const meshes = value.meshes.slice();
+    if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices))) {
+      return new Uint8Array(encodeTile({ id, meshes, instances: value.instances }, true));
+    }
   }
   const json = JSON.stringify(value);
   if (typeof json !== 'string') throw new TypeError('Expected tile data');
@@ -165,6 +238,7 @@ export async function createRenderer(canvas, {
     return renderer;
   }
   const pending = new Map();
+  let poseBuffer = new Float32Array(14);
   async function update(labels, build, replace, { signal } = {}) {
     const current = live();
     if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
@@ -279,8 +353,13 @@ export async function createRenderer(canvas, {
       // canvas before entering wgpu. Do not take a different renderer's device.
       const config = context.getConfiguration?.();
       if (config && config.device !== device) throw new Error('GPU canvas in use');
+      const storage = poseBuffer;
+      poseBuffer = undefined;
+      let packed;
       try {
-        const json = JSON.stringify(frame);
+        packed = storage && encodePoses(frame, storage);
+        const json = packed ? packed.header : JSON.stringify(frame);
+        live();
         const hdr = extended();
         if (!current.sync_surface(config === null, hdr, samples)) return false;
         if (hdr && !enableHeadroom(context)) {
@@ -289,8 +368,11 @@ export async function createRenderer(canvas, {
         }
         activeSamples = samples;
         activePeak = hdr && supported ? displayPeak : 1;
-        return current.draw(json, activePeak);
+        return packed
+          ? current.draw_packed(json, packed.data.subarray(0, packed.count), activePeak)
+          : current.draw(json, activePeak);
       } finally {
+        if (storage) poseBuffer = packed?.data ?? storage;
         observe();
       }
     },

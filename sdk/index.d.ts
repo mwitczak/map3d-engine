@@ -106,7 +106,15 @@ export interface RailStyle {
   mastSpacing: number;
 }
 export interface Emitter {
-  trigger: 'night' | 'downlight' | 'headlights' | 'taillights' | 'brake' | 'reverse' | 'left' | 'right';
+  trigger:
+    | 'night'
+    | 'downlight'
+    | 'headlights'
+    | 'taillights'
+    | 'brake'
+    | 'reverse'
+    | 'left'
+    | 'right';
   /** Linear RGB in [0,8]. */
   radiance: Point;
   /** Metres. Use zero for a self-lit surface only. */
@@ -124,9 +132,22 @@ export interface WeatherStyle {
   snow: string[];
 }
 /** World-scale surface detail. Window finishes use upright rectangular panels. */
-export type Finish = 'plaster' | 'brick' | 'tiles' | 'standingSeam' |
-  'paving' | 'grain' | 'grass' | 'foliage' | 'asphalt' | 'timber' |
-  'concrete' | 'water' | 'evergreen' | 'window' | 'archedWindow';
+export type Finish =
+  | 'plaster'
+  | 'brick'
+  | 'tiles'
+  | 'standingSeam'
+  | 'paving'
+  | 'grain'
+  | 'grass'
+  | 'foliage'
+  | 'asphalt'
+  | 'timber'
+  | 'concrete'
+  | 'water'
+  | 'evergreen'
+  | 'window'
+  | 'archedWindow';
 export interface Biome {
   terrain: string;
   /** Adapter-defined surface roles mapped to local material IDs. */
@@ -198,8 +219,20 @@ export interface Tile {
 /** A tile, its complete JSON or its packed bytes, for example from a worker. */
 export type TileInput =
   | (Tile & { json?: never; packed?: never })
-  | { id: string; json: string; packed?: never; meshes?: never; instances?: never }
-  | { id: string; packed: ArrayBuffer; json?: never; meshes?: never; instances?: never };
+  | {
+      id: string;
+      json: string;
+      packed?: never;
+      meshes?: never;
+      instances?: never;
+    }
+  | {
+      id: string;
+      packed: ArrayBuffer;
+      json?: never;
+      meshes?: never;
+      instances?: never;
+    };
 /** Encode in a worker and transfer the buffer. No renderer or WASM initialization needed. */
 export function packTile(tile: Tile): ArrayBuffer;
 export interface Scene {
@@ -331,7 +364,11 @@ export interface StreamingRenderer extends Renderer {
   /** Request a new limit, 1..8, applied on the next presentation. */
   setDisplayPeak(peak: number): void;
   /** Requested tile bytes, high-water mark and explicit byte-budget rejections since opening. */
-  tileMemory(): { liveBytes: number; peakBytes: number; budgetRejections: number };
+  tileMemory(): {
+    liveBytes: number;
+    peakBytes: number;
+    budgetRejections: number;
+  };
   /** Stage one resident tile at a time and publish all replacements together.
    * TileVertexLimitError applies to the whole proposed replacement set. */
   replaceTiles(

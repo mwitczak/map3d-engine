@@ -1,5 +1,6 @@
 use crate::lighting::Light;
-use crate::{geometry::{Bounds, Library, TileBuild, TileGeometry, TileVertex, Vertex, BLOCK, MAX_VERTICES}, Result, Scene, Tile};
+use crate::geometry::instances::Instances;
+use crate::{geometry::{Bounds, Library, TileGeometry, Vertex, BLOCK, MAX_VERTICES}, Result, Scene, Tile};
 use glam::{Mat4, Vec3, Vec4};
 use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}, ops::Range, sync::Arc};
 
@@ -8,22 +9,28 @@ pub(crate) const VERTEX_LIMIT: &str = "tile vertex budget exceeded";
 #[derive(Clone, Copy)]
 pub(crate) enum Edit { Add, Replace }
 
-impl Bounds {
-    fn meets(&self, clip: &Mat4) -> bool {
-        let mut outside = [true; 6];
-        for i in 0..8 {
-            let pick = |bit: usize, a: f32, b: f32| if i & bit == 0 { a } else { b };
-            let p = *clip * Vec3::new(
-                pick(1, self.min.x, self.max.x), pick(2, self.min.y, self.max.y),
-                pick(4, self.min.z, self.max.z),
-            ).extend(1.);
-            let margin = 1e-4 * (p.abs().max_element() + 1.);
-            let planes = [p.w + p.x, p.w - p.x, p.w + p.y, p.w - p.y, p.z, p.w - p.z];
-            for (out, distance) in outside.iter_mut().zip(planes) {
-                *out &= distance < -margin;
-            }
+pub(crate) struct Frustum {
+    planes: [Vec4; 6],
+    error: Vec4,
+}
+
+impl Frustum {
+    pub fn new(clip: Mat4) -> Self {
+        let [x, y, z, w] = std::array::from_fn(|i| clip.row(i));
+        Self {
+            planes: [w + x, w - x, w + y, w - y, z, w - z],
+            error: x.abs().max(y.abs()).max(z.abs()).max(w.abs()),
         }
-        !outside.contains(&true)
+    }
+
+    pub(crate) fn meets(&self, b: &Bounds) -> bool {
+        if b.min.x > b.max.x { return false; }
+        let guard = 1e-4 * (self.error.dot(b.min.abs().max(b.max.abs()).extend(1.)) + 1.);
+        !self.planes.iter().any(|plane| {
+            let n = plane.truncate();
+            let far = Vec3::select(n.cmpge(Vec3::ZERO), b.max, b.min);
+            n.dot(far) + plane.w < -guard
+        })
     }
 }
 
@@ -63,7 +70,7 @@ impl Casters {
         Self { planes }
     }
 
-    fn include(&self, b: &Bounds) -> bool {
+    pub(crate) fn include(&self, b: &Bounds) -> bool {
         let (center, half) = ((b.min + b.max) * 0.5, (b.max - b.min) * 0.5);
         !self.planes.iter().any(|plane| {
             let normal = plane.truncate();
@@ -82,13 +89,13 @@ struct Resident<B> {
 }
 
 impl<B> Resident<B> {
-    fn parts<'a>(&'a self, range: Range<u32>, clip: Mat4,
+    fn parts<'a>(&'a self, range: Range<u32>, clip: &'a Frustum,
                  casters: &'a Casters) -> impl Iterator<Item = Range<u32>> + 'a {
         let mut at = range.start;
         std::iter::from_fn(move || {
             let meets = |at: u32| {
                 let block = &self.blocks[(at / BLOCK) as usize];
-                block.meets(&clip) && casters.include(block)
+                clip.meets(block) && casters.include(block)
             };
             let after = |at: u32| ((at / BLOCK + 1) * BLOCK).min(range.end);
             while at < range.end && !meets(at) { at = after(at); }
@@ -164,22 +171,21 @@ pub(crate) struct TileStore<B> {
 
 impl<B> TileStore<B> {
     pub fn load(scene: Scene, upload: impl FnMut(Vec<Vertex>) -> Result<B>) -> Result<Self> {
-        Self::load_as(scene, upload)
-    }
-
-    pub fn load_as<V: TileVertex>(scene: Scene, mut upload: impl FnMut(Vec<V>) -> Result<B>) -> Result<Self> {
         let (library, tiles) = Library::build(scene)?;
-        let mut store = Self {
-            library, tiles: BTreeMap::new(), features: BTreeMap::new(),
-            boundaries: BTreeMap::new(), count: 0,
-        };
+        let mut store = Self::empty(library);
+        let mut upload = upload;
         for tile in tiles {
-            let mut pending = Pending::new(vec![tile.id.clone()], Edit::Add)?;
-            let geometry = TileBuild::whole(&store.library, &tile)?;
-            store.stage_baked(&mut pending, tile.id, geometry, &mut upload)?;
+            let pending = store.prepare(tile, Edit::Add, &mut upload)?;
             store.commit(pending)?;
         }
         Ok(store)
+    }
+
+    pub fn empty(library: Library) -> Self {
+        Self {
+            library, tiles: BTreeMap::new(), features: BTreeMap::new(),
+            boundaries: BTreeMap::new(), count: 0,
+        }
     }
 
     pub fn budget(&self, pending: &Pending<B>, extra: usize) -> Result<usize> {
@@ -221,15 +227,15 @@ impl<B> TileStore<B> {
     pub fn stage(&self, pending: &mut Pending<B>, tile: Tile,
                  upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<()> {
         let geometry = self.library.tile(&tile)?;
-        self.stage_baked(pending, tile.id, geometry, upload)
+        self.stage_baked(pending, tile.id, geometry, |vertices, _| upload(vertices))
     }
 
     pub fn stage_baked<V>(&self, pending: &mut Pending<B>, id: String, geometry: TileGeometry<V>,
-                          upload: impl FnOnce(Vec<V>) -> Result<B>) -> Result<()> {
+                          upload: impl FnOnce(Vec<V>, Instances) -> Result<B>) -> Result<()> {
         if !pending.ids.contains(&id) || pending.tiles.iter().any(|t| t.id == id) {
             return Err("unexpected tile ID".into());
         }
-        let count = geometry.vertices.len();
+        let count = geometry.count();
         self.budget(pending, count)?;
         self.ownership(pending, &geometry.features)?;
         if pending.tiles.iter().any(|staged| share_id(&staged.features, &geometry.features)) {
@@ -239,7 +245,7 @@ impl<B> TileStore<B> {
         let bounds = blocks.iter().fold(Bounds::EMPTY, |a, b| Bounds {
             min: a.min.min(b.min), max: a.max.max(b.max),
         });
-        let buffer = upload(geometry.vertices)?;
+        let buffer = upload(geometry.vertices, geometry.instances)?;
         pending.tiles.push(Candidate {
             id, buffer, bounds, blocks, count, features: geometry.features, lights: geometry.lights,
         });
@@ -332,16 +338,16 @@ impl<B> TileStore<B> {
 
     /// The same vertices in the same order, without tiles and blocks outside a
     /// pass's own clip volume. A shadow pass must test its light, not the camera.
-    pub fn visible<'a>(&'a self, clip: Mat4,
+    pub fn visible<'a>(&'a self, clip: &'a Frustum,
                        casters: &'a Casters) -> impl Iterator<Item = (&'a B, Range<u32>)> + 'a {
-        self.draws().filter(move |(tile, _)| tile.bounds.meets(&clip) && casters.include(&tile.bounds))
+        self.draws().filter(move |(tile, _)| clip.meets(&tile.bounds) && casters.include(&tile.bounds))
             .flat_map(move |(tile, range)| {
                 tile.parts(range, clip, casters).map(move |part| (&tile.buffer, part))
             })
     }
 
-    pub fn heights(&self, clip: &Mat4) -> (f32, f32) {
-        self.tiles.values().filter(|tile| tile.bounds.meets(clip))
+    pub fn heights(&self, clip: &Frustum) -> (f32, f32) {
+        self.tiles.values().filter(|tile| clip.meets(&tile.bounds))
             .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), tile| {
                 (low.min(tile.bounds.min.z), high.max(tile.bounds.max.z))
             })
@@ -461,7 +467,7 @@ mod tests {
     }
 
     fn seen(store: &TileStore<i32>, clip: Mat4) -> Vec<i32> {
-        store.visible(clip, &Casters::default()).map(|(buffer, _)| *buffer).collect()
+        store.visible(&Frustum::new(clip), &Casters::default()).map(|(buffer, _)| *buffer).collect()
     }
 
     fn view(eye: Vec3, target: Vec3) -> Mat4 {
@@ -557,7 +563,7 @@ mod tests {
             let eye = Vec3::new(random(-300., 300.), random(-300., 300.), random(2., 200.));
             let target = Vec3::new(random(-300., 300.), random(-300., 300.), 0.);
             let clip = view(eye, target);
-            if (Bounds { min, max }).meets(&clip) { kept += 1; continue; }
+            if Frustum::new(clip).meets(&Bounds { min, max }) { kept += 1; continue; }
             rejected += 1;
             for _ in 0..64 {
                 let t = Vec3::new(random(0., 1.), random(0., 1.), random(0., 1.));
@@ -823,7 +829,7 @@ mod tests {
         for (from, to) in [(-10., 5.), (100., 700.), (520., 600.), (far - 3., far + 200.), (-1., 2. * far), (far + 200., far + 300.)] {
             let clip = Mat4::orthographic_rh(from, to, -2., 2., -2., 2.);
             let all: Vec<_> = store.ranges().map(|(b, r)| (b.as_ptr(), r)).collect();
-            let kept: Vec<_> = store.visible(clip, &Casters::default()).map(|(b, r)| (b.as_ptr(), r)).collect();
+            let kept: Vec<_> = store.visible(&Frustum::new(clip), &Casters::default()).map(|(b, r)| (b.as_ptr(), r)).collect();
             assert!(kept.windows(2).all(|w| w[0].0 != w[1].0 || w[0].1.end < w[1].1.start
                 || w[0].1.end == w[1].1.start && all.iter().any(|(b, r)| *b == w[1].0 && r.start == w[1].1.start)));
             assert!(kept.iter().all(|(_, r)| r.start < r.end && r.start % 3 == 0 && r.end % 3 == 0));

@@ -52,26 +52,39 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     sky
 }
 
+const CHANNELS: [Trigger; 7] = [Trigger::Night, Trigger::Headlights, Trigger::Taillights,
+    Trigger::Brake, Trigger::Reverse, Trigger::Left, Trigger::Right];
+
+pub(crate) fn channel(trigger: Trigger) -> u8 {
+    CHANNELS.iter().position(|&t| t == trigger).unwrap_or(0) as u8
+}
+
+fn mode(trigger: Trigger, signals: Option<&Signals>, seconds: f32) -> u16 {
+    match (trigger, signals) {
+        (Trigger::Night | Trigger::Downlight, _) => 2,
+        (Trigger::Headlights, Some(s)) if s.headlights => 2,
+        (Trigger::Taillights, Some(s)) if s.taillights => if s.braking { 1 } else { 3 },
+        (Trigger::Brake, Some(s)) if s.braking => 1,
+        (Trigger::Reverse, Some(s)) if s.reversing => 1,
+        (Trigger::Left | Trigger::Right, Some(s)) => {
+            let side = if trigger == Trigger::Left { -1 } else { 1 };
+            u16::from((s.indicator == 2 || s.indicator == side) && seconds.fract() < 0.5)
+        }
+        _ => 0,
+    }
+}
+
+pub(crate) fn modes(signals: Option<&Signals>, seconds: f32) -> u16 {
+    CHANNELS.iter().enumerate().fold(0, |mask, (i, &t)| mask | (mode(t, signals, seconds) << (2*i)))
+}
+
 pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seconds: f32) -> [u8; 4] {
     let Some(e) = source else { return [0; 4] };
-    let night = match (e.trigger, signals) {
-        (Trigger::Night | Trigger::Downlight, _) => true,
-        (Trigger::Headlights, Some(s)) if s.headlights => true,
-        (Trigger::Taillights, Some(s)) if s.taillights => !s.braking,
-        (Trigger::Brake, Some(s)) if s.braking => false,
-        (Trigger::Reverse, Some(s)) if s.reversing => false,
-        (Trigger::Left | Trigger::Right, Some(s)) => {
-            let side = if e.trigger == Trigger::Left { -1 } else { 1 };
-            if (s.indicator != 2 && s.indicator != side) || seconds.fract() >= 0.5 {
-                return [0; 4];
-            }
-            false
-        }
-        _ => return [0; 4],
-    };
-    let gain = if night && e.trigger == Trigger::Taillights { 0.25 } else { 1. };
+    let m = mode(e.trigger, signals, seconds);
+    if m == 0 { return [0; 4]; }
+    let gain = if m == 3 { 0.25 } else { 1. };
     let [r, g, b] = e.radiance.map(|v| (v * gain * (255. / 8.)).round() as u8);
-    [r, g, b, u8::from(night)]
+    [r, g, b, u8::from(m >= 2)]
 }
 
 pub(crate) const LIGHTS: usize = 16;

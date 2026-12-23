@@ -325,7 +325,7 @@ impl FrameInput {
 
 // Absence is allowed. Explicit null, including a nonfinite number stringified
 // by a JavaScript caller, must not silently erase an extension.
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
 

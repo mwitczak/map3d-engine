@@ -6,6 +6,9 @@ use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 use std::sync::OnceLock;
 
+pub(crate) mod instances;
+use instances::{Instances, Models};
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Vertex {
@@ -30,7 +33,7 @@ impl Vertex {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuVertex {
-    position: Point,
+    pub position: Point,
     normal: [i16; 2],
     color: [u8; 4],
     surface: [u16; 2],
@@ -86,6 +89,11 @@ pub(crate) struct Bounds { pub min: Vec3, pub max: Vec3 }
 impl Bounds {
     pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
 
+    fn include(&mut self, other: Self) {
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+    }
+
     fn new(vertices: &[impl TileVertex]) -> Self {
         vertices.iter().map(|v| Vec3::from(v.position())).fold(
             Self::EMPTY,
@@ -116,9 +124,19 @@ impl<'a> From<&'a Actor> for InstanceState<'a> {
 }
 
 impl<'a> InstanceState<'a> {
+    fn world(&self) -> Mat4 {
+        let mut world = Mat4::from_translation(self.at.into()) * Mat4::from_rotation_z(self.yaw);
+        if let Some([x, y]) = self.tilt {
+            world = world * Mat4::from_rotation_y(y) * Mat4::from_rotation_x(x);
+        }
+        world * Mat4::from_scale(self.scale.into())
+    }
+
     fn feature(i: &'a Instance, seed: u32) -> Result<Self> {
         if !unit(i.variation) { return Err("invalid variation".into()); }
-        let draw = |domain| (decision(seed, &i.id, domain, 0) >> 8) as f32 / 16777216.;
+        let draw = |domain| if i.variation == 0. { 0. } else {
+            (decision(seed, &i.id, domain, 0) >> 8) as f32 / 16777216.
+        };
         let factor = 1. + i.variation * (draw("scale")-0.5);
         Ok(Self {
             model: &i.model, at: i.at, tint: [1.; 3], tilt: None,
@@ -187,9 +205,14 @@ pub(crate) struct Library {
 
 pub(crate) struct TileGeometry<V = Vertex> {
     pub vertices: Vec<V>,
+    pub instances: Instances,
     pub blocks: Vec<Bounds>,
     pub lights: Vec<Light>,
     pub features: Vec<(String, Range<u32>)>,
+}
+
+impl<V> TileGeometry<V> {
+    pub fn count(&self) -> usize { self.vertices.len() + self.instances.corners }
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +235,10 @@ pub(crate) struct TileBuild<V> {
 
 impl<V: TileVertex> TileBuild<V> {
     pub fn new(lib: &Library, tile: &Tile) -> Result<Self> {
+        Self::begin(lib, tile, None)
+    }
+
+    pub fn begin(lib: &Library, tile: &Tile, models: Option<&Models>) -> Result<Self> {
         let mut order: Vec<_> = (0..tile.meshes.len()).map(Feature::Mesh)
             .chain((0..tile.instances.len()).map(Feature::Instance)).collect();
         order.sort_unstable_by(|a,b| a.id(tile).cmp(b.id(tile)));
@@ -220,11 +247,17 @@ impl<V: TileVertex> TileBuild<V> {
             return Err("invalid feature ID".into());
         }
         // Growing by doubling would copy large tiles and enlarge WASM memory for good.
-        let corners = tile.meshes.iter().map(|m| m.indices.len())
-            .chain(tile.instances.iter().map(|i| lib.corners(&i.model)))
-            .fold(0, usize::saturating_add);
+        let mut corners = tile.meshes.iter().map(|m| m.indices.len()).fold(0, usize::saturating_add);
+        for item in &tile.instances {
+            if let Some(cache) = models {
+                let state = InstanceState::feature(item, lib.seed)?;
+                if cache.for_pose(&state).is_some() { continue; }
+            }
+            corners = corners.saturating_add(lib.corners(&item.model));
+        }
         let output = TileGeometry {
             vertices: Vec::with_capacity(corners.min(MAX_VERTICES)),
+            instances: Instances::default(),
             blocks: Vec::new(),
             features: Vec::with_capacity(order.len()),
             lights: Vec::new(),
@@ -239,7 +272,7 @@ impl<V: TileVertex> TileBuild<V> {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn vertex_count(&self) -> usize { self.output.vertices.len() }
+    pub fn vertex_count(&self) -> usize { self.output.count() }
 
     pub fn finish(self) -> Result<TileGeometry<V>> {
         if self.output.features.len() != self.order.len() {
@@ -251,20 +284,15 @@ impl<V: TileVertex> TileBuild<V> {
     /// The quota counts input corners including discarded faces. An instance
     /// stays whole so one light or repeated part cannot be emitted twice.
     pub fn advance(&mut self, lib: &Library, tile: &Tile, quota: usize) -> Result<bool> {
-        let done = self.expand(lib, tile, quota)?;
-        let TileGeometry { vertices, blocks, .. } = &mut self.output;
-        let width = BLOCK as usize;
-        let start = blocks.len() * width;
-        let end = if done { vertices.len() } else { vertices.len() / width * width };
-        if end > start { blocks.extend(vertices[start..end].chunks(width).map(Bounds::new)); }
-        Ok(done)
+        self.expand(lib, tile, quota, None)
     }
 
-    fn expand(&mut self, lib: &Library, tile: &Tile, mut quota: usize) -> Result<bool> {
-        let TileGeometry { vertices, features, lights, .. } = &mut self.output;
+    pub fn expand(&mut self, lib: &Library, tile: &Tile, mut quota: usize, models: Option<&Models>) -> Result<bool> {
+        let TileGeometry { vertices, features, lights, blocks, instances } = &mut self.output;
         while let Some(&feature) = self.order.get(features.len()) {
             if quota < 3 { return Ok(false); }
             let start = features.last().map_or(0, |(_, range)| range.end);
+            let before = vertices.len();
             match feature {
                 Feature::Mesh(i) => {
                     let m = &tile.meshes[i];
@@ -283,19 +311,46 @@ impl<V: TileVertex> TileBuild<V> {
                     }
                     quota -= count;
                     self.offset += count;
-                    if self.offset < m.indices.len() { return Ok(false); }
-                    self.offset = 0;
-                    if vertices.len() == start as usize { return Err("degenerate mesh".into()); }
+                    if self.offset == m.indices.len() {
+                        self.offset = 0;
+                        if vertices.len() + instances.corners == start as usize { return Err("degenerate mesh".into()); }
+                    }
                 }
                 Feature::Instance(i) => {
                     let item = &tile.instances[i];
-                    lib.append(vertices, InstanceState::feature(item, lib.seed)?, None, 0., Some(lights))?;
-                    quota = quota.saturating_sub(lib.corners(&item.model).max(3));
+                    let state = InstanceState::feature(item, lib.seed)?;
+                    if let Some(model) = models.and_then(|m| m.for_pose(&state)) {
+                        quota = quota.saturating_sub(model.input_corners);
+                        let bounds = instances.push(model, &state, before, None, 0., Some(lights))?;
+                        let end = before + instances.corners;
+                        extend_blocks(blocks, start as usize, end, |_, _| bounds);
+                    } else {
+                        quota = quota.saturating_sub(lib.corners(&item.model).max(3));
+                        lib.append(vertices, state, None, 0., Some(lights))?;
+                    }
                 }
             }
-            features.push((feature.id(tile).to_owned(), start..vertices.len() as u32));
+            let end = vertices.len() + instances.corners;
+            if end > MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+            if before < vertices.len() {
+                let offset = instances.corners;
+                extend_blocks(blocks, before + offset, end, |a, b| Bounds::new(&vertices[a-offset..b-offset]));
+            }
+            if self.offset != 0 { return Ok(false); }
+            features.push((feature.id(tile).to_owned(), start..end as u32));
         }
         Ok(true)
+    }
+}
+
+fn extend_blocks(blocks: &mut Vec<Bounds>, mut at: usize, end: usize,
+                 bounds: impl Fn(usize, usize) -> Bounds) {
+    while at < end {
+        let i = at / BLOCK as usize;
+        if blocks.len() == i { blocks.push(Bounds::EMPTY); }
+        let next = end.min((i + 1) * BLOCK as usize);
+        blocks[i].include(bounds(at, next));
+        at = next;
     }
 }
 
@@ -342,23 +397,43 @@ impl Library {
 
     fn corners(&self, model: &str) -> usize {
         self.models.get(model).into_iter().flatten().map(|part| {
-            let triangles = part.triangles.get_or_init(|| unit_triangles(&part.spec));
-            3 * triangles.len() * part.spec.repeat as usize
-        }).sum()
+            let count = match part.spec.shape {
+                Shape::Box | Shape::TaperedBox => 48,
+                Shape::Frustum => 96,
+                Shape::Crown => 192,
+            };
+            count * part.spec.repeat as usize
+        }).fold(0, usize::saturating_add)
     }
 
     pub fn tile(&self, tile: &Tile) -> Result<TileGeometry> {
         TileBuild::whole(self, tile)
     }
 
-    pub fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>,
-                  mut lights: Option<&mut Vec<Light>>) -> Result<()> {
+    #[cfg(test)]
+    fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>,
+              lights: Option<&mut Vec<Light>>) -> Result<()> {
+        self.collect_actors(frame, dynamics, out, lights, None)
+    }
+
+    pub fn collect_actors<V: TileVertex>(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<V>,
+                  mut lights: Option<&mut Vec<Light>>, mut batches: Option<(&Models, &mut Instances)>) -> Result<()> {
         out.clear();
+        if let Some((_, instances)) = &mut batches { instances.clear(); }
         for a in frame.ordered_actors(dynamics)?.into_values() {
             let mut state = InstanceState::from(a);
             state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
             let signals = dynamics.and_then(|data| data.signals.get(&a.id));
+            if let Some((models, instances)) = &mut batches {
+                if let Some(model) = models.for_pose(&state) {
+                    instances.push(model, &state, out.len(), signals, frame.seconds, lights.as_deref_mut())?;
+                    continue;
+                }
+            }
             self.append(out, state, signals, frame.seconds, lights.as_deref_mut())?;
+            if out.len() + batches.as_ref().map_or(0, |(_, i)| i.corners) > MAX_VERTICES {
+                return Err(GEOMETRY_LIMIT.into());
+            }
         }
         Ok(())
     }
@@ -366,33 +441,35 @@ impl Library {
     fn append<V: TileVertex>(&self, out: &mut Vec<V>, state: InstanceState<'_>, signals: Option<&Signals>,
               seconds: f32, mut lights: Option<&mut Vec<Light>>) -> Result<()> {
         state.validate()?;
-        let InstanceState { model, at, yaw, tilt, scale, tint } = state;
-        let mut world = Mat4::from_translation(at.into()) * Mat4::from_rotation_z(yaw);
-        if let Some([x, y]) = tilt {
-            world = world * Mat4::from_rotation_y(y) * Mat4::from_rotation_x(x);
-        }
-        let world = world * Mat4::from_scale(scale.into());
+        let world = state.world();
+        self.visit_parts(state.model, world, |p, transform, triangles| {
+            let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
+            let (effect, emitter) = self.effect(&p.material, signals, seconds);
+            let before = out.len();
+            for &face in triangles {
+                let points = face.map(|v| transform.transform_point3(v));
+                triangle(out, points, &self.materials[&p.material], color, effect)?;
+            }
+            if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
+                if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
+                    sources.push(Light::new(e, transform.transform_point3(Vec3::ZERO),
+                        world.transform_vector3(Vec3::Y)));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn visit_parts(&self, model: &str, world: Mat4,
+                   mut visit: impl FnMut(&Part, Mat4, &[[Vec3; 3]]) -> Result<()>) -> Result<()> {
         for part in self.models.get(model).ok_or("unknown model")? {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
-            let material = &self.materials[&p.material];
-            let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(tint) };
-            let (effect, emitter) = self.effect(&p.material, signals, seconds);
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
                 let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
                     * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
-                let before = out.len();
-                for &face in triangles {
-                    let points = face.map(|v| transform.transform_point3(v));
-                    triangle(out, points, material, color, effect)?;
-                }
-                if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
-                    if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
-                        sources.push(Light::new(e, transform.transform_point3(Vec3::ZERO),
-                            world.transform_vector3(Vec3::Y)));
-                    }
-                }
+                visit(p, transform, triangles)?;
             }
         }
         Ok(())

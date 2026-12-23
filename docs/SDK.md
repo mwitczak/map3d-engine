@@ -247,7 +247,11 @@ the actor's local +Y. The sixteen closest active sources to the camera target
 light nearby surfaces without occlusion or additional shadows. Distant
 emitters still glow. Static sources are committed and removed with their
 tiles. The GPU vertex stride is 28 bytes, with 8 bits per color
-channel. The public bake layout stays at 11 full-precision floats per vertex.
+channel. Repeated models can share a vertex buffer across tiles and actors.
+Only adjacent instances of the same model are batched, preserving the global
+feature order. The public bake layout stays at 11 full-precision floats per
+expanded vertex. GPU transforms and tint quantization can produce small
+pixel differences compared with drawing expanded meshes.
 
 ## Dynamic frames
 
@@ -344,6 +348,10 @@ precipitation edges. Four samples add about 39 MiB of color and depth
 storage at 1280 × 720. The setting persists across resizes. The lens
 uses resolved color and one depth sample. Shadow maps and native PNG
 output use a single sample. Other sample counts are rejected.
+
+With one sample, the default contact shading uses a half-width, half-height
+visibility texture, about 225 KiB at 1280 × 720. Four samples use full-size
+depth for contact shading. Indirect lighting replaces both paths.
 
 Call `renderer.setSamples(1)` or `renderer.setSamples(4)` to change the
 setting on the next draw with a nonzero canvas size. `renderer.samples`
@@ -465,10 +473,18 @@ it reports the whole edit. The SDK never waits for this callback. An
 exception from the observer does not change the result of the edit.
 
 `tileBudgetBytes` limits the sum of resident and pending tile buffer sizes,
-including old buffers during replacement or reload. Each empty tile uses
-four bytes. Set it to a positive u32 to add this limit. Zero leaves only
-the static vertex and device limits. Textures, actors, queued driver work,
-and CPU allocations are outside this count. `renderer.tileMemory()` reports
+including old buffers during replacement or reload. Each mesh vertex uses
+28 bytes and each shared model pose uses 48 bytes. Models requiring
+world-space window coordinates, extreme transforms or extra space beyond
+the shared model budget expand into ordinary mesh vertices. The static
+vertex limit always counts expanded geometry. Each empty tile uses four
+bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
+the static vertex and device limits.
+
+The shared model buffer is separate and uses up to 8 MiB per scene.
+Both buffers can coexist during a scene reload. Textures, actors, queued
+driver work and CPU allocations also fall outside the tile budget.
+`renderer.tileMemory()` reports
 `liveBytes`, `peakBytes` and `budgetRejections` since the renderer opened.
 These count requested buffer sizes and explicit byte limit rejections. They
 exclude GPU allocation errors and the static vertex limit. The snapshot
