@@ -1,4 +1,4 @@
-import type { Actor, CardStyle, Environment, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
+import type { Actor, Camera, CardStyle, Environment, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
 
 type Ground = [number, number];
 /** Reads a value, such as a height, at a place on the ground. */
@@ -568,3 +568,170 @@ export function sweep(time: number, options?: { period?: number; beams?: number;
 export function sweepLights(time: number, options: {
   at: Point; radiance: Point; reach: number; dip?: number; period?: number; beams?: number; phase?: number;
 }): LocalLight[];
+
+/** Size of a full 35 mm film frame in millimetres. */
+export const FILM: Readonly<{ width: number; height: number }>;
+/** Angle of view in radians across `size` millimetres of film. The default 24 gives the vertical angle, 36 the horizontal one. */
+export function focalToFov(focal: number, size?: number): number;
+/** Focal length in millimetres that sees an angle across `size` millimetres of film. Default 24. */
+export function fovToFocal(fov: number, size?: number): number;
+/** Horizontal angle of view for a vertical one. `aspect` is width divided by height. */
+export function horizontalFov(fovY: number, aspect: number): number;
+/** Vertical angle of view for a horizontal one. `aspect` is width divided by height. */
+export function verticalFov(fovX: number, aspect: number): number;
+/** Angle of view after enlarging the image `zoom` times from the same place. */
+export function zoomFov(fov: number, zoom: number): number;
+/** Distance at which `height` metres fill the image. Use it to keep a subject's size when the lens changes. */
+export function framingDistance(fovY: number, height: number): number;
+export interface ZoomStop {
+  /** Metres from the target, > 0. */
+  distance: number;
+  pitch: number;
+  fovY: number;
+}
+/** One zoom control for distance, pitch and lens together, from `close` at 0 to `wide` at 1. */
+export function zoomRange(close: ZoomStop, wide: ZoomStop, t: number): ZoomStop;
+
+/** The parts of a camera that place it. Spread it into `stageFrame` or pass it to `cameraFrom`. */
+export interface Pose {
+  eye: Point;
+  target: Point;
+  /** Default +Z. */
+  up?: Point;
+}
+/** The parts of a camera that projection needs. An engine `Camera` fits. */
+export interface View extends Pose {
+  fovY: number;
+  near?: number;
+  far?: number;
+}
+/** Size of the image in the same pixels as the points in it. */
+export interface Viewport { width: number; height: number }
+export interface Ray {
+  origin: Point;
+  /** Unit length. */
+  direction: Point;
+}
+/** Unit vectors of a camera, matching the image that the engine draws. Throws a RangeError for a view without a direction. */
+export function cameraAxes(pose: Pose): { forward: Point; right: Point; up: Point };
+/** Ray through a point of the image, in pixels from its top left corner. */
+export function screenRay(camera: View, viewport: Viewport, at: [number, number]): Ray;
+/** Where a ray meets a plane, or undefined if it runs along the plane or away from it. Default plane: `z = 0`. */
+export function rayPlane(ray: Ray, point?: Point, normal?: Point): Point | undefined;
+/** Place on level ground at `height` under a point of the image, or undefined above the horizon. */
+export function screenToGround(camera: View, viewport: Viewport, at: [number, number], height?: number): Point | undefined;
+/** Place of a world point in the image, or undefined if it is not in front of the eye. `depth` is metres along the view. */
+export function worldToScreen(camera: View, viewport: Viewport, point: Point): { x: number; y: number; depth: number; visible: boolean } | undefined;
+
+/** The same angle in [-π, π). */
+export function wrapAngle(angle: number): number;
+export function mixPoint<P extends number[]>(a: P, b: P, t: number): P;
+/** Blend of two angles along the shorter way round. */
+export function mixAngle(a: number, b: number, t: number): number;
+/** Slow start and end for `t` from 0 to 1, with no jump in speed or acceleration. */
+export function ease(t: number): number;
+/** Move a value toward a goal. `rate` is per second and `dt` in seconds. Two short steps equal one long step. */
+export function damp(value: number, goal: number, rate: number, dt: number): number;
+/** `damp` for angles, along the shorter way round. */
+export function dampAngle(value: number, goal: number, rate: number, dt: number): number;
+/** Critically damped spring that starts and stops smoothly. `time` is roughly the delay in seconds. */
+export function smoothDamp(state: { value: number; velocity?: number }, goal: number, time: number, dt: number): { value: number; velocity: number };
+
+export interface Lens {
+  /** Vertical angle of view. Default 0.75. */
+  fovY?: number;
+  /** Default 0.5. */
+  near?: number;
+  /** Default 9000. */
+  far?: number;
+  /** Default: the distance to the target. */
+  focus?: number;
+  /** Default 0. */
+  blur?: number;
+}
+/** Complete engine camera from a pose and lens. */
+export function cameraFrom(pose: Pose, lens?: Lens): Camera;
+export interface Orbit {
+  target: Point;
+  /** Direction from the target to the eye, from +X toward +Y. */
+  yaw: number;
+  /** Angle of the eye above the ground. */
+  pitch: number;
+  distance: number;
+}
+export interface OrbitLimits {
+  /** Default 0.02. */
+  minPitch?: number;
+  /** Default π/2, straight down. */
+  maxPitch?: number;
+  /** Default 1. */
+  minDistance?: number;
+  /** Default 5000. */
+  maxDistance?: number;
+  /** Ground that the target may not leave. */
+  area?: { minX: number; minY: number; maxX: number; maxY: number };
+}
+export function orbitPose(orbit: Orbit): Required<Pose>;
+/** Orbit that gives an existing pose. */
+export function orbitFrom(pose: Pose): Orbit;
+/** Keep an orbit within its limits. */
+export function limitOrbit(orbit: Orbit, limits?: OrbitLimits): Orbit;
+/** Move the target over the ground in metres, to the right and away as seen in the image. */
+export function panOrbit(orbit: Orbit, right: number, away: number): Orbit;
+
+export interface Subject {
+  at: Point;
+  /** Zero faces +X and turns toward +Y. */
+  heading: number;
+}
+export interface ChaseOffsets {
+  /** Metres from the subject back to the eye. Default 8. */
+  back?: number;
+  /** Metres from the subject up to the eye. Default 3. */
+  height?: number;
+  /** Metres that the eye moves to the right. Default 0. */
+  side?: number;
+  /** Metres from the subject forward to the target. Default 4. */
+  ahead?: number;
+  /** Metres from the subject up to the target. Default 1. */
+  lift?: number;
+}
+export interface ChaseState extends Subject {
+  goal: Subject;
+  pose: Required<Pose>;
+}
+/** Pose behind a subject, without damping. */
+export function chasePose(subject: Subject, offsets?: ChaseOffsets): Required<Pose>;
+/**
+ * Advance a damped chase by `dt` seconds. Pass the returned state to the next
+ * call, and undefined to start or after a jump. The rates are per second:
+ * `follow` for the place, default 10, and `turn` for the heading, default 5.
+ * At a constant speed the camera trails by the speed divided by `follow`.
+ */
+export function chaseStep(state: ChaseState | undefined, subject: Subject, dt: number, options?: ChaseOffsets & { follow?: number; turn?: number }): ChaseState;
+/**
+ * Raise the eye to at least `clearance` metres above the ground, default 1.5.
+ * `radius` also checks eight places around the eye. Places without a finite
+ * height are ignored.
+ */
+export function clearTerrain<P extends Pose>(pose: P, height: (x: number, y: number) => number | undefined, options?: { clearance?: number; radius?: number }): P;
+
+export interface OrbitControls {
+  /** Returns the current orbit, which the application owns. */
+  read: () => Orbit;
+  /** Receives the changed orbit, already within `limits`. */
+  write: (orbit: Orbit) => void;
+  limits?: OrbitLimits;
+  /** Radians per pixel. Default 0.006. */
+  turnSpeed?: number;
+  /** Radians per pixel. Default 0.004. */
+  pitchSpeed?: number;
+  /** Change of the distance per pixel of the wheel. Default 0.001. */
+  zoomSpeed?: number;
+  /** Move the target with two fingers, the right button or Shift. Default true. */
+  pan?: boolean;
+  /** Vertical angle of view, so that the ground follows the pointer. Default 0.75. */
+  fovY?: number;
+}
+/** Drive an orbit with a pointer, wheel or two fingers. Returns a function that removes every listener. */
+export function attachOrbit(element: HTMLElement, controls: OrbitControls): () => void;

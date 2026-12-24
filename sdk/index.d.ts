@@ -671,3 +671,54 @@ export function selectDetail(
 ): string;
 export function estimateTileBytes(tile: TileInput): number;
 export function createTileStreamer(options: TileStreamerOptions): TileStreamer;
+
+export interface TimeSummary {
+  /** Milliseconds of the latest frame. */
+  last: number;
+  mean: number;
+  p95: number;
+  max: number;
+}
+export interface FrameTimerStats {
+  /** Frames since the start or the last reset. */
+  frames: number;
+  /** Frames in the rolling window. All values below cover these frames. */
+  samples: number;
+  budgetMs: number;
+  /** Frames with more CPU time than the budget. */
+  overBudget: number;
+  /** `overBudget` divided by `samples`. */
+  overBudgetShare: number;
+  /** Frames over the budget since the start or the last reset. */
+  overBudgetTotal: number;
+  /** Time in at least one phase. Nested phases count once. */
+  cpu: TimeSummary;
+  /** Time between `frame` calls, including waiting. */
+  interval: TimeSummary;
+  /** Time in each phase, with zero for a frame that did not use it. */
+  phases: Record<string, TimeSummary>;
+}
+export interface FrameTimer {
+  /** Start a phase. Different phases can overlap. One phase can run many times in a frame. */
+  begin(name: string): void;
+  end(name: string): void;
+  /** Time a synchronous function and return its result. Time spent waiting for a promise is not included. */
+  measure<T>(name: string, work: () => T): T;
+  /** Add milliseconds measured elsewhere, such as those that `onUploadEnd` reports. */
+  add(name: string, ms: number): void;
+  /** Mark the end of a frame. A phase that is still open continues in the next one. */
+  frame(): void;
+  /** Rolling results. Pass the previous result to fill the same object again. */
+  stats(out?: FrameTimerStats): FrameTimerStats;
+  /** Forget all times and close every phase, for example when a hidden page returns. */
+  reset(): void;
+}
+/** Measure the CPU time of named phases of a frame. `renderer.timings()` gives the GPU time. */
+export function createFrameTimer(options?: {
+  /** Milliseconds. Default 1000 / 60. */
+  budgetMs?: number;
+  /** Number of frames to keep, 1..100000. Default 240. */
+  window?: number;
+  /** Clock in milliseconds. Default `performance.now`. */
+  now?: () => number;
+}): FrameTimer;

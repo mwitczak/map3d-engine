@@ -1,6 +1,10 @@
 import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground } from '@map3d/city';
-import { Tiles, attach, boat, broadleafTree, car, convoy, deciduous, finish, fleet, flock, lightbar, model, part, polyline, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance } from '@map3d/kit';
-import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
+import {
+  Tiles, attach, attachOrbit, boat, broadleafTree, cameraFrom, car, chaseStep, clearTerrain, convoy, deciduous, finish, fleet, flock, lightbar,
+  model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
+  type Orbit,
+} from '@map3d/kit';
+import { bake, createFrameTimer, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
@@ -119,6 +123,15 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   await renderer.replaceTile({ id: tile.id, packed: packTile(tile) });
   await renderer.replaceTiles([tile.id], async id => ({ id, json: JSON.stringify(tile) }), { signal });
   renderer.removeTile(tile.id);
-  renderer.draw(frame);
+  let orbit: Orbit = { target: [0,0,0], yaw: 1, pitch: 0.5, distance: 20 };
+  const detach = attachOrbit(canvas, { read: () => orbit, write: next => { orbit = next; }, limits: { maxDistance: 90 } });
+  const chase = chaseStep(undefined, { at: [0,0,0], heading: 0 }, 0, { back: 6, follow: 8 });
+  const camera = cameraFrom(clearTerrain(orbitPose(orbit), () => 0), { fovY: 0.8 });
+  const place = screenToGround(camera, { width: 640, height: 360 }, [320, 180]);
+  const timer = createFrameTimer({ budgetMs: 8 });
+  const shown: boolean = timer.measure('draw', () => renderer.draw({ ...frame, camera: place ? camera : cameraFrom(chase.pose) }));
+  timer.frame();
+  if (shown && timer.stats().phases.draw!.p95 > 8) renderer.setSamples(1);
+  detach();
   renderer.dispose();
 }

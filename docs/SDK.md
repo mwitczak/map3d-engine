@@ -658,6 +658,33 @@ returns milliseconds for `shadow`, `mirror`, `scene`, `light`, `bloom`,
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum.
 
+`createFrameTimer` measures CPU time in named phases. It keeps the last 240
+frames, or `window`, in buffers of fixed size. A phase gets its buffer at the
+first use of its name.
+
+```js
+import { createFrameTimer } from '@map3d/engine';
+
+const timer = createFrameTimer({ budgetMs: 8 });
+function draw() {
+  timer.measure('plan', updateActors);
+  timer.measure('draw', () => renderer.draw(frame));
+  timer.frame();
+  requestAnimationFrame(draw);
+}
+let stats;
+setInterval(() => { stats = timer.stats(stats); }, 1000);
+```
+
+`stats` gives `last`, `mean`, `p95` and `max` in milliseconds for every
+phase, for `cpu` and for the `interval` between frames. `cpu` is the time in at
+least one phase, so nested phases count once and work outside all phases is
+missing. `overBudget` and `overBudgetShare` compare `cpu` with `budgetMs`.
+A long `interval` with a short `cpu` points to work that has no phase, the GPU
+or the browser. Read `stats` less often than every frame, since it sorts the
+window. Pass `onUploadEnd: ms => timer.add('upload', ms)` to `createRenderer` to
+include tile uploads. With `scheduleUpload`, also add the time it receives.
+
 The shared model buffer is separate and uses up to 8 MiB per scene.
 Both buffers can coexist during a scene reload. Textures, actors, queued
 driver work and CPU allocations also fall outside the tile budget.
@@ -751,7 +778,7 @@ or tile data. The engine never needs it.
 | Layer | Holds |
 |---|---|
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
-| `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes and the path of the sun |
+| `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes, camera math and the path of the sun |
 | `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
@@ -795,6 +822,7 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
   `noise`, `clamp`, `wrap`, `mix` and `step`.
 - Packs: `finish` lists one finish for several materials, `model` joins parts
   and drops empty ones, and `moved`, `axle` and `barrel` place parts.
+- Camera: lenses, projection, orbit and chase, described below.
 
 The same seed and input always give the same result.
 
@@ -879,6 +907,35 @@ the separate `bar` actor. Give the left lens an emitter with the `brake`
 trigger and the right one an emitter with `reverse`. These two work by day and
 by night, and the vehicle below keeps its own signals. `sweepLights` returns
 the turning beams of a lighthouse.
+
+### Camera
+
+```js
+import { attachOrbit, cameraFrom, clearTerrain, focalToFov, orbitPose, screenToGround } from '@map3d/kit';
+
+let orbit = { target: [0, 0, 0], yaw: -1.2, pitch: 0.6, distance: 80 };
+const detach = attachOrbit(canvas, {
+  read: () => orbit, write: next => { orbit = next; }, limits: { maxDistance: 900 },
+});
+const pose = clearTerrain(orbitPose(orbit), height, { clearance: 2 });
+const camera = cameraFrom(pose, { fovY: focalToFov(35) });
+const viewport = { width: canvas.clientWidth, height: canvas.clientHeight };
+const place = screenToGround(camera, viewport, [event.offsetX, event.offsetY]);
+```
+
+- Lens: `focalToFov`, `fovToFocal`, `horizontalFov`, `verticalFov`, `zoomFov`,
+  `framingDistance` and `zoomRange`, which changes distance, pitch and lens together.
+- Projection: `screenRay`, `rayPlane`, `screenToGround` and `worldToScreen` agree
+  with the image of the engine. Pixels count from the top left corner.
+- Orbit: `orbitPose`, `orbitFrom`, `limitOrbit` and `panOrbit`. Drag to turn, use
+  the wheel or two fingers to zoom, and the right button, Shift or two fingers to
+  move. `attachOrbit` sets `touch-action: none` on the element until `detach()`.
+- Chase: `chasePose` gives the place behind a subject. `chaseStep` adds damping
+  that does not depend on the frame rate while the subject moves evenly.
+- Ground: `clearTerrain` keeps the eye above a height function. It does not
+  look for hills between the eye and the target.
+- Motion: `damp`, `dampAngle`, `smoothDamp`, `ease`, `mixPoint`, `mixAngle` and
+  `wrapAngle`.
 
 ## City
 

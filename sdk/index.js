@@ -6,6 +6,7 @@ import {
 } from './streaming.js';
 
 export { tileRing, nearReach, selectDetail, estimateTileBytes };
+export { createFrameTimer } from './timing.js';
 
 let ready;
 const canvases = new WeakSet();
