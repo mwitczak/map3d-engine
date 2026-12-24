@@ -68,9 +68,51 @@ export function createCity(data) {
     (inside(b.outer, x, y) || (pad > 0 && distSqToPoly(x, y, b.outer) < pad * pad))
   );
 
+  const keyHash = key => {
+    let h = 2166136261;
+    const s = String(key);
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return h >>> 0;
+  };
   const preparedBuildings = buildingBoxes.map(b => {
     const zs = b.outer.map(([x, y]) => ground(x, y));
     const maxZ = Math.max(...zs), minZ = Math.min(...zs);
+    const kh = keyHash(b.key);
+    const levels = b.levels ?? Math.max(1, Math.round((b.height ?? 10) / 3.4));
+    const flat = !b.roof || b.roof.shape === 'flat' || (b.roof.assumed && levels >= 6);
+    const nearStreet = distToLines(b.cx, b.cy, data.streets) < 28;
+    const relief = {};
+    if (b.windows !== false) {
+      if (levels >= 2) relief.blindWalls = 'auto';
+      if (!flat && levels >= 3 && levels <= 5) {
+        relief.cornice = { depth: 0.30, height: 0.22, belts: true };
+        relief.eaves = 0.36;
+        if (b.kind === 'apartments' || ((!b.kind || b.kind === 'generic') && kh % 2 === 0)) {
+          relief.balconies = { style: kh % 4 === 0 ? 'bay' : 'railing', every: 2, depth: 0.85 };
+        }
+        if (nearStreet) {
+          relief.entrance = { canopy: true, steps: true };
+          if (b.kind === 'retail' || kh % 3 === 0) relief.shopfront = { awnings: true, lit: true };
+        }
+        relief.roofDetails = { chimneys: true, dormers: true };
+      } else if (flat && levels >= 3) {
+        relief.cornice = { depth: 0.24, height: 0.20, parapet: 0.55, belts: levels <= 6 };
+        if ((b.kind === 'apartments' || !b.kind || b.kind === 'generic') && levels <= 8 && kh % 2 === 0) {
+          relief.balconies = { style: 'railing', every: 2, depth: 0.88 };
+        }
+        if (nearStreet) relief.entrance = { canopy: true, steps: true };
+        if (b.kind === 'retail' && nearStreet) relief.shopfront = { awnings: true, lit: true };
+        relief.roofDetails = {
+          penthouses: true,
+          hvac: true,
+          skylights: b.kind === 'retail' || b.kind === 'office' || b.kind === 'university',
+        };
+      } else {
+        if (!flat) relief.eaves = 0.38;
+        if (nearStreet) relief.entrance = { canopy: true, steps: true };
+        relief.roofDetails = { chimneys: true, dormers: false };
+      }
+    }
     return {
       key: b.key,
       outer: b.outer,
@@ -83,6 +125,7 @@ export function createCity(data) {
       ...(b.facade ? { facade: b.facade } : {}),
       roof: b.roof,
       ...(b.windows === false ? { windows: false } : {}),
+      ...relief,
       _cx: b.cx, _cy: b.cy, _minX: b.minX, _maxX: b.maxX, _minY: b.minY, _maxY: b.maxY,
     };
   });

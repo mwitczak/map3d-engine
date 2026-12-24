@@ -21,6 +21,8 @@ const cityRules = {
   barriers: list, planters: list, lamps: list, signals: list, stops: list,
   benches: list, bollards: list, racks: list, signs: list,
 };
+const balconyStyles = ['solid', 'railing', 'bay'];
+const positiveInt = [v => Number.isInteger(v) && v >= 1, 'a whole number from 1'];
 const buildingRules = {
   key,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
@@ -28,6 +30,16 @@ const buildingRules = {
   holes: list,
   base: number,
   foot: number,
+  minHeight: size,
+  openGround: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  cornice: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  eaves: [v => typeof v === 'boolean' || (Number.isFinite(v) && v >= 0), 'true, false or a number that is not negative'],
+  balconies: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  shopfront: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  entrance: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  roofDetails: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  canopy: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  blindWalls: [v => v === 'auto' || typeof v === 'boolean', "true, false or 'auto'"],
   levels: positive,
   height: positive,
   wallHeight: positive,
@@ -36,6 +48,13 @@ const buildingRules = {
   facade: text,
   roof: object,
 };
+const openGroundRules = { height: positive, spacing: positive, columnWidth: positive, inset: size };
+const corniceRules = { depth: positive, height: positive, belts: truth, parapet: size };
+const balconyRules = { style: word(balconyStyles), every: positiveInt, depth: positive };
+const shopfrontRules = { awnings: truth, depth: positive, lit: truth };
+const entranceRules = { canopy: truth, steps: truth, width: positive, depth: positive };
+const roofDetailRules = { chimneys: truth, dormers: truth, penthouses: truth, hvac: truth, skylights: truth };
+const canopyRules = { platformHeight: positive, roofHeight: positive, postSpacing: positive, safetyLine: truth };
 const roofRules = {
   shape: word(shapes),
   assumed: truth,
@@ -129,6 +148,20 @@ function checkBuilding(building, at) {
   if (building.key === undefined) fail(where, 'key is missing');
   places(building.outer, where, 'outer');
   (building.holes ?? []).forEach((hole, i) => places(hole, where, `holes[${i}]`));
+  if (building.openGround !== undefined && isObject(building.openGround))
+    fields(building.openGround, openGroundRules, where, 'openGround.');
+  if (building.cornice !== undefined && isObject(building.cornice))
+    fields(building.cornice, corniceRules, where, 'cornice.');
+  if (building.balconies !== undefined && isObject(building.balconies))
+    fields(building.balconies, balconyRules, where, 'balconies.');
+  if (building.shopfront !== undefined && isObject(building.shopfront))
+    fields(building.shopfront, shopfrontRules, where, 'shopfront.');
+  if (building.entrance !== undefined && isObject(building.entrance))
+    fields(building.entrance, entranceRules, where, 'entrance.');
+  if (building.roofDetails !== undefined && isObject(building.roofDetails))
+    fields(building.roofDetails, roofDetailRules, where, 'roofDetails.');
+  if (building.canopy !== undefined && isObject(building.canopy))
+    fields(building.canopy, canopyRules, where, 'canopy.');
   const { levels, height, wallHeight, roof } = building;
   if (height !== undefined && wallHeight !== undefined) fail(where, 'give height or wallHeight, not both');
   if (levels === undefined && height === undefined && wallHeight === undefined)

@@ -62,6 +62,10 @@ test('all Jezyce city roles, tracks, masts and surround are built with valid mat
   }
 
   assert.ok(buildingMeshes > 250, 'buildings present');
+  assert.ok(materials.has('cornice') && materials.has('railing'), 'architectural cornices and railings present');
+  assert.ok(materials.has('awningGreen') || materials.has('awningRed'), 'shopfront awnings present');
+  assert.ok(city.tiles.some(t => t.meshes.some(m => m.id.endsWith('/chimneys') || m.id.endsWith('/dormers'))), 'pitched roof details present');
+  assert.ok(city.tiles.some(t => t.meshes.some(m => m.id.endsWith('/penthouses'))), 'flat roof penthouses present');
   assert.ok(streetMeshes >= 8, 'streets and crossings present');
   assert.ok(trackMeshes >= 6, 'tram and rail tracks present');
   assert.ok(materials.has('manhole') && materials.has('drain'), 'manholes and kerb drains present');

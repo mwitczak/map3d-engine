@@ -216,6 +216,26 @@ export interface Building {
   /** Where the walls start, usually a metre below the lowest ground along the outline. Default `base` - 1.
    * It is not compared with the height of the building. */
   foot?: number;
+  /** Offset in metres above `base` where an upper overhanging building part starts, adding a `-Z` soffit underside. */
+  minHeight?: number;
+  /** Open-ground colonnade with perimeter columns and recessed core below the upper floors. */
+  openGround?: boolean | BuildingOpenGround;
+  /** 3D projecting crown cornice, inter-floor belt courses, and optional flat-roof parapet. */
+  cornice?: boolean | BuildingCornice;
+  /** Sloped roof eaves overhang past exterior walls in metres (or `true` for 0.36 m). */
+  eaves?: boolean | number;
+  /** Explicit balcony configuration overriding `ArchitectureStyle.balconyKinds`. */
+  balconies?: boolean | BuildingBalconies;
+  /** Ground-floor shopfront fascia, fabric awnings, and optional night glow strip on street walls. */
+  shopfront?: boolean | BuildingShopfront;
+  /** Entrance canopy and front doorstep placed on the building's street entrance bay. */
+  entrance?: boolean | BuildingEntrance;
+  /** Roof superstructures (chimneys, dormers, penthouses, HVAC units, skylights). */
+  roofDetails?: boolean | BuildingRoofDetails;
+  /** Render this outline as an open transit platform and column-supported canopy instead of an enclosed building. */
+  canopy?: boolean | BuildingCanopy;
+  /** Suppress openings and trim along party walls buried against neighbouring buildings. */
+  blindWalls?: boolean | 'auto';
   /** Storeys above ground. Give this, `height` or `wallHeight`. By default it follows from the height.
    * A wall has at most `maxWindowRows` of the style rows of windows, 12 by default, so storeys are drawn taller
    * on higher buildings. */
@@ -234,6 +254,54 @@ export interface Building {
   facade?: string;
   /** Flat by default. */
   roof?: Roof;
+}
+
+export interface BuildingOpenGround {
+  height?: number;
+  spacing?: number;
+  columnWidth?: number;
+  inset?: number;
+}
+
+export interface BuildingCornice {
+  depth?: number;
+  height?: number;
+  belts?: boolean;
+  parapet?: number;
+}
+
+export interface BuildingBalconies {
+  style?: 'solid' | 'railing' | 'bay';
+  every?: number;
+  depth?: number;
+}
+
+export interface BuildingShopfront {
+  awnings?: boolean;
+  depth?: number;
+  lit?: boolean;
+}
+
+export interface BuildingEntrance {
+  canopy?: boolean;
+  steps?: boolean;
+  width?: number;
+  depth?: number;
+}
+
+export interface BuildingRoofDetails {
+  chimneys?: boolean;
+  dormers?: boolean;
+  penthouses?: boolean;
+  hvac?: boolean;
+  skylights?: boolean;
+}
+
+export interface BuildingCanopy {
+  platformHeight?: number;
+  roofHeight?: number;
+  postSpacing?: number;
+  safetyLine?: boolean;
 }
 
 export interface Roof {

@@ -153,7 +153,7 @@ function cottage(out, ring, ground, n) {
   const u = (u0 + u1) / 2, v = (v0 + v1) / 2, w = u1 - u0, d = v1 - v0;
   const x = u * c - v * s, y = u * s + v * c, place = frame([x, y, Math.min(...ring.map(p => ground(...p)))], yaw);
   house(out, place, { w, d, tall: w * d < 40 ? 2.2 : 3, pitch: 0.84, wall: n % 2 ? 'wall' : 'timber', roof: n % 3 ? 'roof' : 'slate',
-    trim: 'timber', window: 'lit', chimney: w * d < 40 ? undefined : 'roof' });
+    trim: 'timber', window: 'lit', chimney: w * d < 40 ? undefined : 'roof', canopy: w * d >= 40 && n % 2 === 0 });
 }
 
 /** A closed smooth course for boats and the camera at a given distance from the island. */

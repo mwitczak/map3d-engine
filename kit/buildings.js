@@ -3,7 +3,7 @@
  * X. `pitch` is the rise of the roof per metre. Leave out a material to leave
  * out what it is for.
  */
-export function house(out, place, { w, d, tall, pitch, wall, roof, trim, plinth, window, chimney }) {
+export function house(out, place, { w, d, tall, pitch, wall, roof, trim, plinth, window, chimney, canopy }) {
   const rise = d / 2 * pitch, e = 0.55, drop = e * pitch;
   if (plinth) out.box(plinth, place, [0, 0, 0.1], [w + 0.12, d + 0.12, 1.1]);
   // Without a plinth the walls reach into the ground.
@@ -24,4 +24,10 @@ export function house(out, place, { w, d, tall, pitch, wall, roof, trim, plinth,
     }
   }
   if (chimney) out.box(chimney, place, [w * 0.18, d * 0.07, top + rise * 0.95], [0.75, 0.6, 1.7]);
+  if (canopy && w >= 4) {
+    const cap = typeof canopy === 'string' ? canopy : roof;
+    const stepMat = trim ?? plinth ?? wall;
+    out.box(cap, place, [0, d / 2 + 0.44, Math.min(2.68, top - 0.15)], [1.7, 0.9, 0.13]);
+    out.box(stepMat, place, [0, d / 2 + 0.25, plinth ? 0.56 : 0.16], [1.4, 0.52, 0.16]);
+  }
 }

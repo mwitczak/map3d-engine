@@ -100,7 +100,7 @@ export function house(out: Shapes, place: (x: number, y: number, z: number) => P
   w: number; d: number; tall: number;
   /** Rise of the roof per metre. */
   pitch: number;
-  wall: string; roof: string; trim?: string; plinth?: string; window?: string; chimney?: string;
+  wall: string; roof: string; trim?: string; plinth?: string; window?: string; chimney?: string; canopy?: boolean | string;
 }): void;
 
 /** A grid of values that is read between its points. `values` run along X first, from `-half`. */

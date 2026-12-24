@@ -35,6 +35,9 @@ const colors = {
   sandstone: [0.76, 0.69, 0.56], sage: [0.66, 0.71, 0.61], rose: [0.78, 0.62, 0.56],
   paleGrey: [0.74, 0.74, 0.72], stone: [0.58, 0.56, 0.52], brick: [0.53, 0.28, 0.20],
   glassWall: [0.26, 0.34, 0.40], trim: [0.56, 0.53, 0.48],
+  cornice: [0.76, 0.73, 0.67], railing: [0.24, 0.26, 0.29],
+  awningGreen: [0.16, 0.34, 0.26], awningRed: [0.48, 0.19, 0.16], awningTrim: [0.86, 0.80, 0.66],
+  shopLit: [0.95, 0.76, 0.42], hvac: [0.46, 0.48, 0.50],
   clayRoof: [0.54, 0.25, 0.18], slateRoof: [0.27, 0.28, 0.30], copperRoof: [0.32, 0.52, 0.44], flatRoof: [0.34, 0.34, 0.35],
   glazing: [0.20, 0.24, 0.28], litGlass: [0.24, 0.27, 0.28], archGlass: [0.19, 0.23, 0.27], archLitGlass: [0.24, 0.27, 0.28],
   // Trees
@@ -57,10 +60,10 @@ const colors = {
 const roughness = {
   water: 0.15, glazing: 0.12, litGlass: 0.12, archGlass: 0.12, archLitGlass: 0.12,
   glassWall: 0.18, tramGlass: 0.12, shelterGlass: 0.14, steel: 0.35, copperRoof: 0.55,
-  headlight: 0.2, taillight: 0.2, lampSodium: 0.2, lampLed: 0.2, lampWarm: 0.2, signalGreen: 0.2,
-  lampPole: 0.45, lampHousing: 0.42, fenceMetal: 0.48,
+  headlight: 0.2, taillight: 0.2, lampSodium: 0.2, lampLed: 0.2, lampWarm: 0.2, signalGreen: 0.2, shopLit: 0.24,
+  lampPole: 0.45, lampHousing: 0.42, fenceMetal: 0.48, railing: 0.46, hvac: 0.52,
 };
-const metallic = { steel: 0.75, parapet: 0.5, wire: 0.4, tramRoof: 0.3, lampPole: 0.55, lampHousing: 0.5, fenceMetal: 0.55 };
+const metallic = { steel: 0.75, parapet: 0.5, wire: 0.4, tramRoof: 0.3, lampPole: 0.55, lampHousing: 0.5, fenceMetal: 0.55, railing: 0.58, hvac: 0.35 };
 
 const materials = Object.fromEntries(
   Object.entries(colors).map(([id, color]) => [id, { color, roughness: roughness[id] ?? 0.88, metallic: metallic[id] ?? 0 }])
@@ -246,6 +249,15 @@ export const pack = {
       terracotta: 'terracotta',
       arch: 'archGlass',
       occupiedArch: 'archLitGlass',
+      cornice: 'cornice',
+      railing: 'railing',
+      canopy: 'railing',
+      steps: 'stone',
+      awning: 'awningGreen',
+      awningAlt: 'awningRed',
+      awningTrim: 'awningTrim',
+      shopLit: 'shopLit',
+      hvac: 'hvac',
     },
     roofMaterials: {
       clay: 'clayRoof',
@@ -305,17 +317,17 @@ export const pack = {
   finishes: Object.fromEntries([
     ...finish('asphalt', ['asphalt', 'tunnel']),
     ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
-    ...finish('concrete', ['slab', 'manhole', 'drain', 'lampPole', 'lampHousing', 'fenceMetal']),
+    ...finish('concrete', ['slab', 'manhole', 'drain', 'lampPole', 'lampHousing', 'fenceMetal', 'railing', 'hvac']),
     ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'meadow', 'soil']),
     ...finish('grass', ['park', 'forest', 'embankment', 'hedge', 'hedgeTop']),
     ...finish('water', ['water']),
-    ...finish('plaster', [...walls, 'stone', 'sandstone', 'planterStone']),
+    ...finish('plaster', [...walls, 'stone', 'sandstone', 'planterStone', 'cornice', 'awningGreen', 'awningRed', 'awningTrim']),
     ...finish('timber', ['wood']),
     ...finish('brick', ['brick']),
     ...finish('rock', ['trim']),
     ...finish('tiles', ['clayRoof', 'slateRoof']),
     ...finish('standingSeam', ['copperRoof']),
-    ...finish('window', ['glazing', 'litGlass']),
+    ...finish('window', ['glazing', 'litGlass', 'shopLit']),
     ...finish('archedWindow', ['archGlass', 'archLitGlass']),
   ]),
   cards: Object.fromEntries([
@@ -338,6 +350,7 @@ export const pack = {
     emitters: {
       litGlass: { trigger: 'night', radiance: [3.2, 1.75, 0.65], reach: 0 },
       archLitGlass: { trigger: 'night', radiance: [3.4, 1.85, 0.7], reach: 0 },
+      shopLit: { trigger: 'night', radiance: [2.6, 1.75, 0.85], reach: 0 },
       lampSodium: { trigger: 'downlight', radiance: [4.2, 2.4, 0.95], reach: 20 },
       lampLed: { trigger: 'downlight', radiance: [3.4, 3.7, 4.2], reach: 20 },
       lampWarm: { trigger: 'night', radiance: [3.0, 2.2, 1.3], reach: 0 },

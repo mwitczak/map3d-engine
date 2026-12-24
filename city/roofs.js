@@ -43,7 +43,7 @@ export function roofFrame(outer, direction, acrossEdge, ridge) {
   const width = v1 - v0, span = u1 - u0;
   const compact = Math.max(width, span) < 1.5 * Math.min(width, span);
   const houseShape = compact && (!ridge || ridge.extent) ? 'hipped' : 'gabled';
-  return { front, length, along, across, u0, u1, v0, v1, width, span, houseShape };
+  return { front, length, ux, uy, along, across, u0, u1, v0, v1, width, span, houseShape };
 }
 
 /** The style's rules for a guessed roof. Any measured fact about the roof switches them off. */
@@ -62,9 +62,10 @@ export function roofProfile(outer, building, style, base) {
     r.orientation === 'across',
     r.ridge
   );
-  const { front, length, along, across, u0, u1, v0, v1, width, span } = frame;
+  const { front, length, ux, uy, along, across, u0, u1, v0, v1, width, span } = frame;
   const height = Math.max(2, building.height ?? building.wallHeight ?? building.levels * style.storeyHeight);
-  const flat = { eaves: base + height, planes: [], front };
+  const flatFrame = { ux, uy, u0, u1, v0, v1, width, span, rise: 0, shape: 'flat' };
+  const flat = { eaves: base + height, planes: [], front, frame: flatFrame };
   if (inferred && building.levels >= inferred.flatFromLevel) return flat;
   const shape = r.shape === 'pitched' ? frame.houseShape : r.shape;
   if (shape === 'flat' || length < 0.01 || Math.min(width, span) < 0.01) return flat;
@@ -89,7 +90,7 @@ export function roofProfile(outer, building, style, base) {
       for (const f of lower) planes.push(p => f(p) * 1.65, p => rise * 0.5 + f(p) * 0.5);
     }
   }
-  return { eaves, planes, front };
+  return { eaves, planes, front, frame: { ux, uy, u0, u1, v0, v1, width, span, rise, shape } };
 }
 
 /** Fills the mesh with the roof surface: the lowest of the planes over the outline. */

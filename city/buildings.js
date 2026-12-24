@@ -1,6 +1,7 @@
 import { checkCity, checkDetail, checkLimit, checkName, checkOnly, checkSeed, checkStyle } from './check.js';
 import { facades } from './facades.js';
 import { STREET_REACH } from './frontage.js';
+import { addColonnade, addEaves, addRoofDetails, addSoffit, addStationCanopy } from './relief.js';
 import { chimneys, cover, inferredRoof, roofProfile, wall } from './roofs.js';
 import { Near } from './near.js';
 import { MAX_INDICES, hash, spend, surface } from './shape.js';
@@ -74,28 +75,64 @@ function measure(entry, style) {
 }
 
 /** Adds the meshes of one measured entry. `context` is missing when facades are left out. */
-function block(meshes, id, { building, shell, rings, profile, base, bottom }, style, budget, seed, context, near) {
+function block(meshes, id, { building, shell, rings, profile, base, bottom }, style, budget, seed, context, detail) {
   const b = building;
+  const near = detail === 'near';
+  if (b.canopy) {
+    addStationCanopy(meshes, id, rings, shell, profile, base, bottom, b.canopy, style, detail, budget);
+    return;
+  }
   const entry = (map, name) => (name !== undefined && Object.hasOwn(map, name) ? map[name] : undefined);
   const palette = inferredRoof(b, style)?.palette;
   let finish = entry(style.roofMaterials, b.roof.material);
   if (!finish && palette && profile.planes.length)
     finish = palette[hash(JSON.stringify([1, seed, b.roof.group ?? b.key, 'roof'])) % palette.length];
+  const wallKey = hash(JSON.stringify([1, seed, b.key, 'facade']));
+  const wallMat = entry(style.facades, b.facade) ?? style.wallPalette[wallKey % style.wallPalette.length];
+
+  let wallBottom = bottom;
+  let facadeBase = base;
+  if (b.minHeight > 0 && base + b.minHeight < profile.eaves) {
+    wallBottom = base + b.minHeight;
+    facadeBase = wallBottom;
+  } else if (b.openGround) {
+    const cfg = b.openGround === true ? {} : b.openGround;
+    const openH = Math.min(cfg.height ?? style.storeyHeight, Math.max(0, profile.eaves - base - 2.2));
+    if (openH >= 2.0) {
+      addColonnade(meshes, id, rings, base, bottom, openH, cfg, wallMat, style.trim, budget, near);
+      wallBottom = base + openH;
+      facadeBase = wallBottom;
+    }
+  }
+
   const roof = surface(id + '/roof', finish ?? (profile.planes.length ? style.pitchedRoof : style.flatRoof));
   cover(roof, rings, profile);
   if (!roof.indices.length) return;
-  const wallKey = hash(JSON.stringify([1, seed, b.key, 'facade']));
-  const walls = surface(
-    id + '/walls',
-    entry(style.facades, b.facade) ?? style.wallPalette[wallKey % style.wallPalette.length]
-  );
+  const walls = surface(id + '/walls', wallMat);
   for (const ring of rings)
-    for (let i = 0; i < ring.length; i++) wall(walls, ring[i], ring[(i + 1) % ring.length], bottom, profile);
+    for (let i = 0; i < ring.length; i++) wall(walls, ring[i], ring[(i + 1) % ring.length], wallBottom, profile);
   if (!walls.indices.length) return;
   spend(budget, walls.indices.length + roof.indices.length);
   meshes.push(walls, roof);
-  if (context && b.windows !== false) {
-    facades(meshes, rings, id, b, base, profile.eaves - base, style, budget, seed, context, near, walls.material);
+
+  if (b.minHeight > 0 && wallBottom === base + b.minHeight) {
+    const soffit = surface(id + '/soffit', entry(style.facades, 'soffit') ?? style.trim);
+    addSoffit(soffit, rings, wallBottom, budget);
+    if (soffit.indices.length) meshes.push(soffit);
+  }
+
+  if (detail !== 'far' && b.eaves) {
+    const overhang = b.eaves === true ? 0.36 : b.eaves;
+    if (overhang > 0) addEaves(meshes, id, shell, profile, overhang, roof.material, style.trim, context, budget);
+  }
+
+  const facadeHeight = profile.eaves - facadeBase;
+  if (context && b.windows !== false && facadeHeight > 0.2) {
+    facades(meshes, rings, id, b, facadeBase, facadeHeight, style, budget, seed, context, near, walls.material, !profile.planes.length);
+  }
+  if (detail !== 'far' && b.roofDetails) {
+    addRoofDetails(meshes, id, profile, shell, rings.slice(1), b, style, walls.material, roof.material, detail, budget);
+  } else if (context && b.windows !== false) {
     const stack = entry(style.roofMaterials, 'chimney');
     // Chimneys would rise above a total height.
     if (stack && b.levels >= 2 && palette && b.height === undefined)
@@ -150,8 +187,9 @@ export class Buildings {
       const { key, part = 0 } = volume.building;
       if (only !== undefined && String(key) !== String(only)) continue;
       budget.where = `Building ${JSON.stringify(key)}`;
-      const context = level !== 'far' && volume.building.windows !== false ? this.#around(volume) : undefined;
-      block(meshes, `${name}/${key}/${part}`, volume, this.#style, budget, this.#seed, context, level === 'near');
+      const needContext = level !== 'far' && (volume.building.windows !== false || volume.building.blindWalls || volume.building.eaves);
+      const context = needContext ? this.#around(volume) : undefined;
+      block(meshes, `${name}/${key}/${part}`, volume, this.#style, budget, this.#seed, context, level);
     }
     return meshes;
   }

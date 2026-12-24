@@ -270,7 +270,7 @@ function settle({ next, tiles }) {
     if (side < 0 && y - stream(x) < 14 + pond(x)) continue;
     if (Math.abs(x + 60) < 11 && side > 0) continue;
     const wall = ['white', 'white', 'cream', 'ochre', 'brick'][Math.floor(next() * 5)];
-    if (!add(x, y, yaw + (gable ? Math.PI / 2 : 0) + 0.06 * (next() - 0.5), { w: 10 + 4 * next(), d: 7.5 + next(), tall: 3 + (next() < 0.25 ? 2.4 : 0.3), pitch: 0.95, wall, roof: next() < 0.78 ? 'tiles' : 'slate', chimney: 'brick', window: 'window', trim: 'trim', plinth: 'plinth' })) continue;
+    if (!add(x, y, yaw + (gable ? Math.PI / 2 : 0) + 0.06 * (next() - 0.5), { w: 10 + 4 * next(), d: 7.5 + next(), tall: 3 + (next() < 0.25 ? 2.4 : 0.3), pitch: 0.95, wall, roof: next() < 0.78 ? 'tiles' : 'slate', chimney: 'brick', window: 'window', trim: 'trim', plinth: 'plinth', canopy: next() < 0.65 })) continue;
     if (side > 0 || y - stream(x) > 60) {
       const back = side > 0 ? 21 : -14;
       if (next() < 0.7) add(x + 5 * next(), y + back + 3 * next(), yaw + (next() < 0.5 ? Math.PI / 2 : 0), { w: 12 + 7 * next(), d: 8.5, tall: 4, pitch: 0.85, wall: next() < 0.55 ? 'timber' : 'brick', roof: next() < 0.6 ? 'tiles' : 'slate', trim: 'trim', plinth: 'plinth' });
