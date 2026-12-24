@@ -110,7 +110,7 @@ function shoreDistance(outline, x, y) {
       let u = ring.at(-1)[0], v = ring.at(-1)[1];
       for (const p of ring) {
         const a = p[0], b = p[1];
-        if (b > y !== v > y && x < u + ((a - u) * (y - v)) / (v - b)) hit = !hit;
+        if (b > y !== v > y && x < u + ((a - u) * (y - v)) / (b - v)) hit = !hit;
         nearest = Math.min(nearest, toSegment(x, y, [u, v], p));
         u = a;
         v = b;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GeometryLimitError, Land, flatGround } from '../city/index.js';
+import { flattenLakes, lakeBank } from '../kit/index.js';
 
 const style = {
   terrain: 'earth',
@@ -121,4 +122,37 @@ test('validation rejects invalid areas, waterways, styles and limits', () => {
   assert.throws(() => new Land({}, { ...style, terrain: '' }), /terrain is missing/);
   assert.throws(() => new Land({}, { ...style, rows: { orchard: { pitch: 0.2, width: 0.15 } } }), /at least 0\.1 metres/);
   assert.throws(() => new Land({}, style).meshes('lim', { ground: flatGround([0, 0], [20, 20]), limit: 1 }), GeometryLimitError);
+});
+
+/** Turns points about the origin and moves them to `at`. */
+const turned = (points, angle, at = [0, 0]) => points.map(([x, y]) => [
+  at[0] + x * Math.cos(angle) - y * Math.sin(angle),
+  at[1] + x * Math.sin(angle) + y * Math.cos(angle),
+]);
+const box = (w, h) => [[-w, -h], [w, -h], [w, h], [-w, h]];
+
+test('lake banks tell water from land along slanted shores', () => {
+  const at = [30, -20];
+  for (const degrees of [0, 20, 45, 70, 90, 135, 200, 315]) for (const reverse of [false, true]) {
+    const angle = degrees * Math.PI / 180;
+    const rings = [turned(box(60, 40), angle, at), turned(box(15, 10), angle, at)];
+    if (reverse) for (const ring of rings) ring.reverse();
+    const bank = lakeBank({ outline: [rings], level: 3 }, () => 0, 200);
+    for (let u = -88; u <= 88; u += 6) for (let v = -67; v <= 67; v += 6) {
+      const [[x, y]] = turned([[u, v]], angle, at);
+      // The same distance in the frame of the lake, where all shores are straight along an axis.
+      const outer = Math.max(Math.abs(u) - 60, Math.abs(v) - 40), island = Math.max(Math.abs(u) - 15, Math.abs(v) - 10);
+      const wet = outer < 0 && island > 0, d = bank.distance(x, y);
+      assert.equal(d < 0, wet, `${degrees} degrees, reversed ${reverse}: ${d} at ${u}, ${v}`);
+      if (outer < 0 && island < 0) assert.ok(Math.abs(d + island) < 1e-9, `island shore ${d} at ${u}, ${v}`);
+    }
+  }
+});
+
+test('a lake turned by 45 degrees is level inside and leaves the land outside alone', () => {
+  const height = (x, y) => 100 + 0.1 * x, outline = [[turned(box(50, 50), Math.PI / 4)]];
+  assert.ok(Math.abs(lakeBank({ outline }, height, 10).level - 100) < 1e-9, 'level comes from water samples only');
+  const flat = flattenLakes(height, [{ outline, level: 90 }], { cell: 2 });
+  for (const [x, y] of [[0, 0], [60, 0], [-60, 0], [0, 60], [0, -60], [30, 30], [-30, 30]]) assert.equal(flat(x, y), 90, `water at ${x}, ${y}`);
+  for (const [x, y] of [[50, 50], [-50, 50], [50, -50], [-50, -50], [60, 30], [-60, -30]]) assert.equal(flat(x, y), height(x, y), `land at ${x}, ${y}`);
 });
