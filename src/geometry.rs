@@ -63,7 +63,13 @@ impl From<Vertex> for GpuVertex {
 }
 
 pub(crate) trait TileVertex: From<Vertex> {
+    /// Whether these vertices are drawn. Only shared models can draw cut-out cards.
+    const DRAWN: bool = false;
+
     fn position(&self) -> Point;
+
+    /// Take the corner of a card that is cut into leaves. Baked vertices keep their material instead.
+    fn cut(&mut self, _corner: [f32; 2]) {}
 
     fn flat(corners: [Vertex; 3]) -> [Self; 3] { corners.map(Self::from) }
 }
@@ -73,13 +79,21 @@ impl TileVertex for Vertex {
 }
 
 impl TileVertex for GpuVertex {
+    const DRAWN: bool = true;
+
     fn position(&self) -> Point { self.position }
 
+    fn cut(&mut self, corner: [f32; 2]) { self.surface = corner.map(|c| (c * 65535.) as u16); }
+
     fn flat(corners: [Vertex; 3]) -> [Self; 3] {
+        if corners[0].effect[3] & CUTOUT == CUTOUT { return corners.map(Self::from); }
         let shared = Self::from(&corners[0]);
         corners.map(|v| Self { position: v.position, effect: v.effect, ..shared })
     }
 }
+
+/// Material tags from 24 have both bits. Windows have only the higher one.
+const CUTOUT: u8 = 192;
 
 pub(crate) const BLOCK: u32 = 3 * 512;
 
@@ -178,7 +192,7 @@ fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, 
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
         surface: [mat.roughness, mat.metallic], effect,
     });
-    if effect[3] & 128 != 0 {
+    if effect[3] & CUTOUT == 128 {
         if normal.z.abs() < 0.001 {
             for (v, corner) in vertices.iter_mut().zip(pane_corners(points, normal)) {
                 v.effect[3] |= corner;
@@ -186,8 +200,34 @@ fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, 
         } else {
             for v in &mut vertices { v.effect[3] &= 7; }
         }
+    } else if effect[3] & CUTOUT == CUTOUT {
+        // Only a card has the corners that place a leaf pattern.
+        for v in &mut vertices { v.effect[3] &= 7; }
     }
     out.extend(V::flat(vertices));
+    Ok(())
+}
+
+/// Place the leaf pattern on one half of a card and light it as part of a round crown.
+fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward: Vec3,
+                       mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+    const CORNERS: [[f32; 2]; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+    let before = out.len();
+    let mut flat = Vec::<Vertex>::with_capacity(3);
+    triangle(&mut flat, points, mat, tint, effect)?;
+    if flat.is_empty() { return Ok(()); }
+    if before >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+    let normal = outward.try_normalize().unwrap_or(Vec3::Z).to_array();
+    for v in &mut flat {
+        v.normal = normal;
+        v.effect = effect;
+    }
+    let Ok(corners) = <[Vertex; 3]>::try_from(flat) else { return Ok(()) };
+    let mut corners = V::flat(corners);
+    if effect[3] & CUTOUT == CUTOUT {
+        for (v, i) in corners.iter_mut().zip([[0, 1, 2], [0, 2, 3]][half % 2]) { v.cut(CORNERS[i]); }
+    }
+    out.extend(corners);
     Ok(())
 }
 
@@ -200,6 +240,9 @@ pub(crate) struct Library {
     seed: u32,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
+    distant: BTreeMap<String, (String, f32)>,
+    /// The most vertices all tiles may hold, with every instance expanded.
+    pub vertex_limit: usize,
     effects: crate::packs::Effects,
 }
 
@@ -321,7 +364,7 @@ impl<V: TileVertex> TileBuild<V> {
                     let state = InstanceState::feature(item, lib.seed)?;
                     if let Some(model) = models.and_then(|m| m.for_pose(&state)) {
                         quota = quota.saturating_sub(model.input_corners);
-                        let bounds = instances.push(model, &state, before, None, 0., Some(lights))?;
+                        let bounds = instances.push(model, &state, before, lib.vertex_limit, None, 0., Some(lights))?;
                         let end = before + instances.corners;
                         extend_blocks(blocks, start as usize, end, |_, _| bounds);
                     } else {
@@ -331,7 +374,7 @@ impl<V: TileVertex> TileBuild<V> {
                 }
             }
             let end = vertices.len() + instances.corners;
-            if end > MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+            if end > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
             if before < vertices.len() {
                 let offset = instances.corners;
                 extend_blocks(blocks, before + offset, end, |a, b| Bounds::new(&vertices[a-offset..b-offset]));
@@ -365,6 +408,15 @@ impl Library {
                 return Err(format!("invalid material {id}"));
             }
         }
+        let distant: BTreeMap<_, _> = scene.models.iter()
+            .filter_map(|(id, m)| m.distant.as_ref().map(|d| (id.clone(), (d.model.clone(), d.from)))).collect();
+        for (id, (model, from)) in &distant {
+            // Growing distances also keep a chain of models from closing.
+            if !scene.models.contains_key(model) || !from.is_finite() || *from <= 0. || model == id
+                || distant.get(model).is_some_and(|(_, next)| next <= from) {
+                return Err(format!("invalid distant model in {id}"));
+            }
+        }
         let mut models = BTreeMap::new();
         for (id, model) in scene.models {
             if id.is_empty() || model.parts.is_empty() { return Err("empty model".into()); }
@@ -379,13 +431,20 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, materials: scene.materials, models, effects };
+        let lib = Self { seed: scene.seed, materials: scene.materials, models, distant, effects, vertex_limit: MAX_VERTICES };
         Ok((lib, scene.tiles))
+    }
+
+    /// Whether a model has a lighter one for the distance, or is one.
+    fn has_stand_in(&self, model: &str) -> bool {
+        self.distant.contains_key(model) || self.distant.values().any(|(other, _)| other == model)
     }
 
     pub fn weather_seeds(&self) -> [u32; 2] {
         ["rain", "snow"].map(|kind| decision(self.seed, "sky", kind, 0))
     }
+
+    pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
     fn effect(&self, material: &str, signals: Option<&Signals>, seconds: f32)
         -> ([u8; 4], Option<&Emitter>) {
@@ -401,6 +460,7 @@ impl Library {
                 Shape::Box | Shape::TaperedBox => 48,
                 Shape::Frustum => 96,
                 Shape::Crown => 192,
+                Shape::Card => 6,
             };
             count * part.spec.repeat as usize
         }).fold(0, usize::saturating_add)
@@ -426,7 +486,7 @@ impl Library {
             let signals = dynamics.and_then(|data| data.signals.get(&a.id));
             if let Some((models, instances)) = &mut batches {
                 if let Some(model) = models.for_pose(&state) {
-                    instances.push(model, &state, out.len(), signals, frame.seconds, lights.as_deref_mut())?;
+                    instances.push(model, &state, out.len(), MAX_VERTICES, signals, frame.seconds, lights.as_deref_mut())?;
                     continue;
                 }
             }
@@ -442,13 +502,20 @@ impl Library {
               seconds: f32, mut lights: Option<&mut Vec<Light>>) -> Result<()> {
         state.validate()?;
         let world = state.world();
-        self.visit_parts(state.model, world, |p, transform, triangles| {
+        self.visit_parts(state.model, world, |p, transform, triangles, outward| {
             let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             let before = out.len();
-            for &face in triangles {
+            for (i, &face) in triangles.iter().enumerate() {
                 let points = face.map(|v| transform.transform_point3(v));
-                triangle(out, points, &self.materials[&p.material], color, effect)?;
+                let mat = &self.materials[&p.material];
+                if matches!(p.shape, Shape::Card) {
+                    if V::DRAWN && effect[3] & CUTOUT == CUTOUT {
+                        return Err(format!("model {} has cut-out cards, which need even scales, no windows and room in the shared models", state.model));
+                    }
+                    card(out, points, i, outward, mat, color, effect)?;
+                }
+                else { triangle(out, points, mat, color, effect)?; }
             }
             if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
                 if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
@@ -461,15 +528,20 @@ impl Library {
     }
 
     fn visit_parts(&self, model: &str, world: Mat4,
-                   mut visit: impl FnMut(&Part, Mat4, &[[Vec3; 3]]) -> Result<()>) -> Result<()> {
-        for part in self.models.get(model).ok_or("unknown model")? {
+                   mut visit: impl FnMut(&Part, Mat4, &[[Vec3; 3]], Vec3) -> Result<()>) -> Result<()> {
+        let parts = self.models.get(model).ok_or("unknown model")?;
+        let cards = || parts.iter().map(|p| &p.spec).filter(|p| matches!(p.shape, Shape::Card));
+        let middle = cards().map(|p| p.center[2]).sum::<f32>() / cards().count().max(1) as f32;
+        for part in parts {
             let p = &part.spec;
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
             for j in 0..p.repeat {
                 let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
                 let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
                     * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
-                visit(p, transform, triangles)?;
+                let [x, y, z] = p.center;
+                let outward = Mat4::from_rotation_z(angle).transform_vector3(Vec3::new(x, y, z - middle));
+                visit(p, transform, triangles, world.transform_vector3(outward))?;
             }
         }
         Ok(())
@@ -477,6 +549,10 @@ impl Library {
 }
 
 fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
+    if matches!(p.shape, Shape::Card) {
+        let [a, b, c, d] = [(0.5, -0.5), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5)].map(|(x, y)| Vec3::new(x, y, 0.));
+        return vec![[a, b, c], [a, c, d]];
+    }
     let mut triangles = Vec::new();
     let sides = if matches!(p.shape, Shape::Box | Shape::TaperedBox) { 4 } else { 8 };
     let rows = if matches!(p.shape, Shape::Crown) { 4 } else { 1 };
@@ -498,6 +574,7 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
                 let (z,r) = (PI*(h-0.5)).sin_cos();
                 Vec3::new(c*r,s*r,z) * 0.5
             }
+            Shape::Card => Vec3::ZERO,
         }
     };
     for i in 0..sides {
@@ -520,6 +597,21 @@ mod tests {
 
     fn bytes(vertices: &[Vertex]) -> &[u8] {
         bytemuck::cast_slice(vertices)
+    }
+
+    #[test]
+    fn only_cards_carry_a_leaf_pattern_and_face_away_from_the_crown() {
+        let leaf = Material { color: [0.3, 0.4, 0.2], roughness: 0.9, metallic: 0. };
+        let points = [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y];
+        let effect = [0, 0, 0, crate::cards::FIRST << 3 | 4];
+        let (mut solid, mut baked, mut leaves) = (Vec::<Vertex>::new(), Vec::<Vertex>::new(), Vec::<GpuVertex>::new());
+        triangle(&mut solid, points, &leaf, Vec3::ONE, effect).unwrap();
+        card(&mut baked, points, 0, Vec3::new(0., 3., 0.), &leaf, Vec3::ONE, effect).unwrap();
+        card(&mut leaves, points, 0, Vec3::new(0., 3., 0.), &leaf, Vec3::ONE, effect).unwrap();
+        assert!(solid.iter().all(|v| v.effect[3] == 4 && v.surface == [0.9, 0.]));
+        assert!(baked.iter().all(|v| v.surface == [0.9, 0.] && v.normal == [0., 1., 0.]));
+        assert!(leaves.iter().all(|v| v.effect == effect && v.normal == [0, 32767]));
+        assert_eq!([0, 1, 2].map(|i| leaves[i].surface), [[0, 0], [65535, 0], [65535, 65535]]);
     }
 
     #[test]

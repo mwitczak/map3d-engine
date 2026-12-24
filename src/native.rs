@@ -18,7 +18,7 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
     let format = TextureFormat::Rgba8UnormSrgb;
-    let (device, queue) = pollster::block_on(gpu::request_device(&adapter))?;
+    let (device, queue) = pollster::block_on(gpu::request_device(&adapter, false))?;
     let failure = Arc::new(OnceLock::new());
     let report = failure.clone();
     device.set_device_lost_callback(move |reason, message| {
@@ -29,7 +29,7 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light)?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light, gpu::SHADOW)?;
     check()?;
     engine.load(scene)?;
     check()?;

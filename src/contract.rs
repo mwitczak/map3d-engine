@@ -16,7 +16,7 @@ macro_rules! contract {
 contract!(Material { color: Point, roughness: f32, metallic: f32 });
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox }
+pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card }
 
 contract!(Part {
     shape: Shape, material: String, center: Point, size: Point,
@@ -24,7 +24,12 @@ contract!(Part {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fixed_color: bool,
 });
-contract!(Model { parts: Vec<Part> });
+contract!(Distant { model: String, from: f32 });
+contract!(Model {
+    parts: Vec<Part>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    distant: Option<Distant>,
+});
 contract!(Pack {
     format: u32, id: String, version: String,
     #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
@@ -163,8 +168,38 @@ pub enum Finish {
     Plaster = 1, Brick = 2, Tiles = 3, StandingSeam = 4,
     Paving = 5, Grain = 6, Grass = 7, Foliage = 8,
     Asphalt = 9, Timber = 10, Concrete = 11, Water = 12, Evergreen = 13,
+    Rock = 14, Sea = 15,
     Window = 16, ArchedWindow = 20,
 }
+
+/// How a card is cut into leaves. The discriminants match the shader.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+#[repr(u8)]
+pub enum CardShape { Spray, Branch, Blades }
+
+named_record!(SeasonTints { spring: Point, summer: Point, autumn: Point, winter: Point });
+
+// The leaves on the cards of one material and their course through the year.
+named_record!(CardStyle {
+    shape: CardShape,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    tint: Option<SeasonTints>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turned: Vec<Point>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    turning: Option<SeasonWeights>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    bare: Option<SeasonWeights>,
+    #[serde(default)]
+    staggered: f32,
+    #[serde(default)]
+    variation: f32,
+    #[serde(default)]
+    even: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    accent: Option<Point>,
+});
 
 named_record!(Biome {
     terrain: String,
@@ -227,6 +262,8 @@ contract!(PackInput {
     biomes: BTreeMap<String, Biome>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     regions: BTreeMap<String, RegionalPreset>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    cards: BTreeMap<String, CardStyle>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });
@@ -242,7 +279,7 @@ impl Atmosphere {
     }
 }
 
-named_record!(HeightFog { base: f32, scale: f32 });
+named_record!(HeightFog { base: f32, scale: f32, #[serde(default = "haze")] haze: f32 });
 named_record!(SeasonWeights { spring: f32, summer: f32, autumn: f32, winter: f32 });
 
 named_record!(Environment {
@@ -263,6 +300,8 @@ named_record!(Signals {
 fn lens_tilt() -> f32 { 0.28 }
 fn focus_band() -> f32 { 0.07 }
 fn neutral() -> f32 { 1. }
+/// The share of fog that stays above its layer.
+fn haze() -> f32 { 0.25 }
 
 named_record!(RenderEffects {
     #[serde(default = "lens_tilt")] tilt: f32,
@@ -276,6 +315,19 @@ named_record!(RenderEffects {
     #[serde(default)] relief: f32,
     #[serde(default)] reflections: f32,
     #[serde(default)] sky: f32,
+    #[serde(default)] clouds: f32,
+    #[serde(default)] cloud_depth: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    mirror: Option<f32>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    shadow_range: Option<f32>,
+    #[serde(default)] soft_shadows: f32,
+    #[serde(default)] ground_variation: f32,
+    #[serde(default)] crown_shading: f32,
+    #[serde(default)] fog_glow: f32,
+    #[serde(default = "neutral")] precipitation: f32,
+    #[serde(default = "neutral")] waves: f32,
+    #[serde(default)] agx: bool,
 });
 
 impl Default for RenderEffects {
@@ -284,6 +336,8 @@ impl Default for RenderEffects {
             tilt: lens_tilt(), focus_band: focus_band(), srgb_input: false,
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
+            clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), agx: false,
         }
     }
 }
@@ -293,7 +347,12 @@ impl RenderEffects {
         (-1.0..=1.0).contains(&self.tilt) && (0.0..=0.65).contains(&self.focus_band)
             && (-5.0..=5.0).contains(&self.exposure) && (0.0..=2.0).contains(&self.saturation)
             && (-1.0..=1.0).contains(&self.warmth)
-            && [self.vignette, self.bloom, self.relief, self.reflections, self.sky].into_iter()
+            && self.mirror.is_none_or(f32::is_finite)
+            && self.shadow_range.is_none_or(|r| (1.0..=10_000.0).contains(&r))
+            && (1.0..=8.0).contains(&self.precipitation)
+            && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
+                self.soft_shadows, self.ground_variation, self.waves,
+                self.crown_shading, self.fog_glow].into_iter()
                 .all(|v| (0.0..=1.0).contains(&v))
     }
 }
@@ -353,7 +412,7 @@ impl Frame {
                         || !(0.0..=1.0).contains(&m.strength))
                     || e.atmosphere.as_ref().is_some_and(|a| !a.valid())
                     || e.height_fog.as_ref().is_some_and(|fog|
-                        !fog.base.is_finite() || !(0.1..=100_000.).contains(&fog.scale))
+                        !fog.base.is_finite() || !(0.1..=100_000.).contains(&fog.scale) || !(0.0..=1.0).contains(&fog.haze))
                     || e.seasons.as_ref().is_some_and(|s|
                         ![s.spring, s.summer, s.autumn, s.winter].iter()
                             .all(|v| (0.0..=1.0).contains(v)))

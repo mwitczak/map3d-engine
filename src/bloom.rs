@@ -49,18 +49,19 @@ impl Bloom {
         Targets { scene: bind(&self.extract, color), highlights: bind(&self.spread, &bright), bright, glow }
     }
 
-    pub fn draw(&self, encoder: &mut CommandEncoder, t: &Targets) {
-        for (pipeline, group, view) in [
+    pub fn draw<'a>(&self, encoder: &mut CommandEncoder, t: &Targets,
+                    timing: impl Fn(bool, bool) -> Option<RenderPassTimestampWrites<'a>>) {
+        for (i, (pipeline, group, view)) in [
             (&self.extract, &t.scene, &t.bright),
             (&self.spread, &t.highlights, &t.glow),
-        ] {
+        ].into_iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("bloom"), color_attachments: &[Some(RenderPassColorAttachment {
                     view, resolve_target: None, ops: Operations {
                         load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: timing(i == 0, i == 1), occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);

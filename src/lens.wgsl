@@ -25,6 +25,10 @@ struct View {
     photo: vec4f,
     effects: vec4f,
     display: vec4f,
+    extra: vec4f,
+    look: vec4f,
+    volume: vec4f,
+    air: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -112,6 +116,18 @@ fn aperture(p: vec2i, z: f32) -> vec3f {
     return sum / weight;
 }
 
+/// The AgX film curve. Bright saturated colours fade towards white instead of clipping.
+fn agx(color: vec3f) -> vec3f {
+    let inset = mat3x3f(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974);
+    let outset = mat3x3f(1.196879005, -0.052896852, -0.052971636, -0.098020881, 1.15190313, -0.098043450, -0.09902974, -0.098961177, 1.151073673);
+    let v = clamp((log2(max(inset * color, vec3f(1e-6))) + 12.47393) / 16.5, vec3f(0), vec3f(1));
+    let w = v * v;
+    var curve = 15.5 * w * w * w - 40.14 * w * w * v + 31.96 * w * w - 6.868 * w * v + 0.4298 * w + 0.1191 * v - 0.00232;
+    curve = pow(max(curve, vec3f(0)), vec3f(1.2));
+    curve = mix(vec3f(dot(curve, vec3f(0.2126, 0.7152, 0.0722))), curve, 1.25);
+    return pow(clamp(outset * curve, vec3f(0), vec3f(1)), vec3f(2.2));
+}
+
 fn photo(p: vec2i) -> vec3f {
     let d = textureLoad(depth, p, 0);
     let z = distanceFromDepth(d);
@@ -136,7 +152,8 @@ fn photo(p: vec2i) -> vec3f {
     x *= vec3f(1) + view.display.y * vec3f(0.18, 0.02, -0.17);
     let luma = dot(x, vec3f(0.2126, 0.7152, 0.0722));
     x = clamp(mix(vec3f(luma), x, view.photo.w), vec3f(0), vec3f(65504));
-    let mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
+    var mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
+    if (view.look.z > 0.0) { mapped = agx(x); }
     if (view.display.x <= 1.0) { return mapped; }
     let energy = max(luma, 0.5 * max(x.r, max(x.g, x.b)));
     let excess = max(0.0, energy - mix(0.55, 0.78, view.direct.w));

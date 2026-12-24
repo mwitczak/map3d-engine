@@ -1,6 +1,7 @@
 use super::*;
 use crate::lighting::{channel, modes};
 use glam::{Mat3, Quat};
+use std::sync::Arc;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -17,7 +18,17 @@ pub(super) struct Prototype {
     pub(super) input_corners: usize,
     bounds: Bounds,
     min_height: f32,
+    windows: bool,
     lamps: Vec<(Vec3, Emitter)>,
+    levels: Arc<[Level]>,
+}
+
+/// The vertices to draw from a distance, and whether they hold leaf cards.
+#[derive(Clone, Debug)]
+struct Level {
+    from: f32,
+    range: Range<u32>,
+    cutout: bool,
 }
 
 #[derive(Default)]
@@ -31,17 +42,17 @@ impl Models {
         // Outliers keep the ordinary per-feature expansion and validation path.
         let mut remaining = (8 << 20) / std::mem::size_of::<GpuVertex>();
         for (name, parts) in &lib.models {
-            // Window corners are assigned in world space, after actor tilt.
-            if parts.iter().any(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & 128 != 0)) {
-                continue;
-            }
+            // Window corners are assigned in world space, after actor tilt. Upright
+            // copies keep them, which lets a building use a lighter stand-in.
+            let windows = parts.iter().any(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == 128));
+            if windows && !lib.has_stand_in(name) { continue; }
             let corners = lib.corners(name);
             if corners > remaining { continue; }
             remaining -= corners;
             let start = vertices.len();
             let mut lamps = Vec::new();
             let mut min_height = f32::INFINITY;
-            let result = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles| {
+            let result = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, outward| {
                 let (mut effect, emitter) = lib.effect(&p.material, None, 0.);
                 let mut code = u8::from(p.fixed_color);
                 if let Some(e) = emitter {
@@ -56,7 +67,7 @@ impl Models {
                 }
                 let begin = vertices.len();
                 let mat = &lib.materials[&p.material];
-                for &face in triangles {
+                for (i, &face) in triangles.iter().enumerate() {
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
                     let points = face.map(|v| transform.transform_point3(v));
                     let [a, b, c] = points;
@@ -64,7 +75,8 @@ impl Models {
                     let height = (b-a).cross(c-a).length() / longest;
                     if !height.is_finite() || height == 0. { return Err("degenerate model".into()); }
                     min_height = min_height.min(height);
-                    triangle(&mut vertices, points, mat, Vec3::ONE, effect)?;
+                    if matches!(p.shape, Shape::Card) { card(&mut vertices, points, i, outward, mat, Vec3::ONE, effect)?; }
+                    else { triangle(&mut vertices, points, mat, Vec3::ONE, effect)?; }
                 }
                 for v in &mut vertices[begin..] { v.color[3] = code; }
                 if let Some(e) = emitter {
@@ -78,19 +90,48 @@ impl Models {
                 vertices.truncate(start);
                 continue;
             }
+            crown(&mut vertices[start..], &lib.card_styles());
             models.0.insert(name.clone(), Prototype {
                 bounds: Bounds::new(&vertices[start..]),
                 range: start as u32..vertices.len() as u32,
                 input_corners: corners,
                 min_height,
+                windows,
                 lamps,
+                levels: [Level {
+                    from: 0., range: start as u32..vertices.len() as u32,
+                    cutout: vertices[start..].iter().any(|v| v.effect[3] & CUTOUT == CUTOUT),
+                }].into(),
             });
         }
+        models.link(lib);
         (models, vertices)
     }
 
+    /// Give each model its lighter stand-ins and bounds that hold all of them.
+    fn link(&mut self, lib: &Library) {
+        let linked: Vec<_> = self.0.keys().filter(|name| lib.distant.contains_key(*name)).map(|name| {
+            let mut levels = self.0[name].levels.to_vec();
+            let mut bounds = self.0[name].bounds;
+            let mut next = lib.distant.get(name);
+            while let Some((model, from)) = next {
+                let Some(other) = self.0.get(model) else { break };
+                levels.push(Level { from: *from, ..other.levels[0].clone() });
+                bounds.include(other.bounds);
+                next = lib.distant.get(model);
+            }
+            (name.clone(), levels, bounds)
+        }).collect();
+        for (name, levels, bounds) in linked {
+            if let Some(model) = self.0.get_mut(&name) { (model.levels, model.bounds) = (levels.into(), bounds); }
+        }
+    }
+
+    pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.cutout)) }
+
     pub(super) fn for_pose(&self, state: &InstanceState) -> Option<&Prototype> {
         let model = self.0.get(state.model)?;
+        if model.windows && state.tilt.is_some_and(|t| t != [0.; 2]) { return None; }
         // Use the canonical triangle path when the world transform could
         // overflow a normal or collapse a small feature at a large offset.
         let scale = Vec3::from(state.scale);
@@ -104,12 +145,28 @@ impl Models {
     }
 }
 
+/// Sprays and branches carry the crown they belong to: the height of its middle,
+/// its radius and half its height. The renderer shades the crown as a volume.
+fn crown(vertices: &mut [GpuVertex], styles: &[crate::cards::Style]) {
+    let leafy = |v: &GpuVertex| (v.effect[3] >> 3).checked_sub(crate::cards::FIRST)
+        .and_then(|i| styles.get(usize::from(i))).is_some_and(crate::cards::Style::has_crown);
+    let mut bounds = Bounds::EMPTY;
+    for v in vertices.iter().filter(|v| leafy(v)) { bounds.include(Bounds { min: v.position.into(), max: v.position.into() }); }
+    if bounds.min.x > bounds.max.x { return; }
+    let wide = bounds.min.abs().max(bounds.max.abs());
+    let size = [0.5 * (bounds.min.z + bounds.max.z), wide.x.max(wide.y), 0.5 * (bounds.max.z - bounds.min.z)];
+    // A square root keeps shrubs precise and still reaches 64 metres.
+    let size = size.map(|v| ((v.max(0.) / 64.).sqrt() * 255.).round().clamp(1., 255.) as u8);
+    for v in vertices.iter_mut().filter(|v| leafy(v)) { v.effect[..3].copy_from_slice(&size); }
+}
+
 struct Batch {
     logical: Range<u32>,
     model: Range<u32>,
     first_pose: u32,
     preceding: u32,
     bounds: Bounds,
+    levels: Arc<[Level]>,
 }
 
 #[derive(Default)]
@@ -128,6 +185,8 @@ impl Default for Bounds {
 pub(crate) enum Draw {
     Mesh(Range<u32>),
     Model(Range<u32>, Range<u32>),
+    /// A model with leaf cards, whose shape is cut out by the shader.
+    Cutout(Range<u32>, Range<u32>),
 }
 
 impl Instances {
@@ -138,12 +197,12 @@ impl Instances {
         self.bounds = Bounds::EMPTY;
     }
 
-    pub(super) fn push(&mut self, model: &Prototype, state: &InstanceState, mesh: usize,
+    pub(super) fn push(&mut self, model: &Prototype, state: &InstanceState, mesh: usize, limit: usize,
                        signals: Option<&Signals>, seconds: f32, lights: Option<&mut Vec<Light>>) -> Result<Bounds> {
         state.validate()?;
         let start = mesh + self.corners;
         let end = start + model.range.len();
-        if end > MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+        if end > limit { return Err(GEOMETRY_LIMIT.into()); }
 
         let [x, y] = state.tilt.unwrap_or_default();
         let rotation = Quat::from_rotation_z(state.yaw) * Quat::from_rotation_y(y) * Quat::from_rotation_x(x);
@@ -173,7 +232,7 @@ impl Instances {
             last.bounds.include(bounds);
         } else {
             self.batches.push(Batch { logical: start as u32..end as u32, model: model.range.clone(),
-                first_pose: index, preceding: self.corners as u32, bounds });
+                first_pose: index, preceding: self.corners as u32, bounds, levels: model.levels.clone() });
         }
         self.corners += model.range.len();
         Ok(bounds)
@@ -182,7 +241,8 @@ impl Instances {
     // Tile ownership and culling use expanded vertex offsets. Every block
     // touched by an instance contains its entire box. Draw it at its first
     // logical vertex, including when a visible span ends inside the model.
-    pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a)
+    pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
+                     eye: Option<Vec3>)
         -> impl Iterator<Item = Draw> + 'a {
         let mut at = range.start;
         let mut i = self.batches.partition_point(|b| b.logical.end <= at);
@@ -205,7 +265,10 @@ impl Instances {
                 i += 1;
                 let end = pose(at);
                 if start < end && visible(&batch.bounds) {
-                    return Some(Draw::Model(batch.model.clone(), start..end));
+                    let away = eye.map_or(0., |e| e.distance(e.clamp(batch.bounds.min, batch.bounds.max)));
+                    let level = batch.levels.iter().rfind(|l| l.from <= away).unwrap_or(&batch.levels[0]);
+                    let draw = if level.cutout { Draw::Cutout } else { Draw::Model };
+                    return Some(draw(level.range.clone(), start..end));
                 }
             }
             None
@@ -249,13 +312,13 @@ mod tests {
         assert_eq!(gpu.instances.poses.len(), 17);
         let model = 0..vertices.len() as u32;
         let end = gpu.count() as u32;
-        assert_eq!(gpu.instances.draws(0..end, |_| true).collect::<Vec<_>>(), [
+        assert_eq!(gpu.instances.draws(0..end, |_| true, None).collect::<Vec<_>>(), [
             Draw::Model(model.clone(), 0..1), Draw::Mesh(0..6), Draw::Model(model.clone(), 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20.).collect::<Vec<_>>(), [
+        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20., None).collect::<Vec<_>>(), [
             Draw::Mesh(0..6), Draw::Model(model, 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |_| false).collect::<Vec<_>>(), [Draw::Mesh(0..6)]);
+        assert_eq!(gpu.instances.draws(0..end, |_| false, None).collect::<Vec<_>>(), [Draw::Mesh(0..6)]);
         let mut indices = Vec::new();
         for (i, block) in cpu.vertices.chunks(BLOCK as usize).enumerate() {
             let b = gpu.blocks[i];
@@ -265,11 +328,78 @@ mod tests {
                 assert!(p.cmple(b.max + Vec3::splat(1e-5)).all());
             }
             let start = i as u32 * BLOCK;
-            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true) {
+            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true, None) {
                 if let Draw::Model(_, poses) = draw { indices.extend(poses); }
             }
         }
         assert_eq!(indices, (0..17).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn lighter_models_stand_in_from_their_distance() {
+        let mut scene = fixture();
+        let mut light = scene.models["tower"].clone();
+        light.parts.truncate(1);
+        scene.models.insert("block".into(), light);
+        scene.models.get_mut("tower").unwrap().distant = Some(Distant { model: "block".into(), from: 100. });
+        let (lib, mut tiles) = Library::build(scene.clone()).unwrap();
+        let tile = &mut tiles[0];
+        tile.meshes.clear();
+        tile.instances.retain(|i| i.model == "tower");
+        let (models, _) = Models::build(&lib);
+        let gpu = sliced(&lib, tile, &models).unwrap();
+        let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, eye).map(|d| match d {
+            Draw::Model(vertices, _) => vertices.len(), _ => 0,
+        }).max().unwrap();
+        let (full, light) = (models.0["tower"].range.len(), models.0["block"].range.len());
+        assert!(light < full);
+        assert_eq!([drawn(None), drawn(Some(Vec3::ZERO)), drawn(Some(Vec3::Z * 500.))], [full, full, light]);
+        assert_eq!(gpu.count(), lib.tile(tile).unwrap().count(), "picking and limits keep the full model");
+        for (model, from) in [("missing", 10.), ("tower", 10.), ("block", 0.), ("block", f32::NAN)] {
+            scene.models.get_mut("tower").unwrap().distant = Some(Distant { model: model.into(), from });
+            assert!(Library::build(scene.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_building_with_windows_shares_its_model_only_beside_a_stand_in() {
+        let mut scene = fixture();
+        let glass = scene.models["tower"].parts[0].material.clone();
+        let shared = |scene: Scene, tilt| {
+            let (mut lib, _) = Library::build(scene).unwrap();
+            lib.effects.surfaces.insert(glass.clone(), 128);
+            let state = InstanceState { model: "tower", at: [0.; 3], yaw: 0.7, tilt, scale: [1.; 3], tint: [1.; 3] };
+            Models::build(&lib).0.for_pose(&state).map(|m| m.levels.len())
+        };
+        assert_eq!(shared(scene.clone(), None), None);
+        scene.models.insert("block".into(), scene.models["tower"].clone());
+        scene.models.get_mut("tower").unwrap().distant = Some(Distant { model: "block".into(), from: 100. });
+        assert_eq!(shared(scene.clone(), None), Some(2));
+        assert_eq!(shared(scene.clone(), Some([0.; 2])), Some(2));
+        assert_eq!(shared(scene, Some([0.1, 0.])), None);
+    }
+
+    #[test]
+    fn leaf_cards_are_never_drawn_as_plain_rectangles() {
+        let build = |scale: Point, glass: bool| {
+            let mut scene = fixture();
+            let mut parts = scene.models["tower"].parts.clone();
+            let material = parts[0].material.clone();
+            parts.push(Part { shape: Shape::Card, material: "leaf".into(), ..parts[0].clone() });
+            scene.models.insert("tree".into(), Model { parts, distant: None });
+            scene.materials.insert("leaf".into(), scene.materials[&material].clone());
+            scene.tiles[0].instances.truncate(1);
+            scene.tiles[0].instances[0].model = "tree".into();
+            scene.tiles[0].instances[0].scale = scale;
+            let (mut lib, tiles) = Library::build(scene).unwrap();
+            lib.effects.surfaces.insert("leaf".into(), crate::cards::FIRST << 3);
+            if glass { lib.effects.surfaces.insert(material, 128); }
+            sliced(&lib, &tiles[0], &Models::build(&lib).0).map(|_| ())
+        };
+        assert_eq!(build([1.; 3], false), Ok(()));
+        for error in [build([100., 1., 1.], false), build([1.; 3], true)] {
+            assert!(error.unwrap_err().starts_with("model tree has cut-out cards"));
+        }
     }
 
     #[test]

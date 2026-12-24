@@ -1,6 +1,6 @@
 use crate::lighting::Light;
 use crate::geometry::instances::Instances;
-use crate::{geometry::{Bounds, Library, TileGeometry, Vertex, BLOCK, MAX_VERTICES}, Result, Scene, Tile};
+use crate::{geometry::{Bounds, Library, TileGeometry, Vertex, BLOCK}, Result, Scene, Tile};
 use glam::{Mat4, Vec3, Vec4};
 use std::{cmp::Ordering, collections::{BTreeMap, BTreeSet}, ops::Range, sync::Arc};
 
@@ -198,7 +198,7 @@ impl<B> TileStore<B> {
                 (Edit::Replace, None) => return Err("unknown tile ID".into()),
             }
         }
-        if total > MAX_VERTICES { return Err(VERTEX_LIMIT.into()); }
+        if total > self.library.vertex_limit { return Err(VERTEX_LIMIT.into()); }
         Ok(total)
     }
 
@@ -398,6 +398,7 @@ impl TileSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::MAX_VERTICES;
     use crate::Mesh;
 
     #[test]

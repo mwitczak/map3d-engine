@@ -3,6 +3,7 @@ mod contract;
 pub use contract::*;
 mod packed;
 pub use packed::unpack_tile;
+mod cards;
 mod geometry;
 mod lighting;
 mod weather;

@@ -9,7 +9,13 @@ use wgpu::*;
 use crate::geometry::instances::{Instances, Models};
 
 mod streams;
-use streams::{Pipelines, Streams};
+use streams::{Inputs, Pipelines, Streams, Style};
+mod mirror;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod timer;
+pub(crate) use timer::PARTS;
+use timer::{Part, Timer};
+use mirror::Mirror;
 pub(crate) use streams::VertexUpload;
 
 pub(crate) struct Engine {
@@ -21,6 +27,10 @@ pub(crate) struct Engine {
     shadow: Pipelines,
     air: Air,
     shadow_map: TextureView,
+    shadow_size: u32,
+    blank: TextureView,
+    cards: Buffer,
+    mirror: Option<Mirror>,
     lens: Lens,
     indirect: Option<Indirect>,
     bloom: Option<Bloom>,
@@ -33,6 +43,8 @@ pub(crate) struct Engine {
     peak_tile_bytes: Cell<u64>,
     budget_rejections: Cell<u32>,
     pub tile_budget_bytes: u64,
+    pub vertex_limit: usize,
+    timer: Option<Timer>,
     pub models: Models,
     shared: Streams,
     actors: Vec<GpuVertex>,
@@ -41,8 +53,12 @@ pub(crate) struct Engine {
     moving: Streams,
 }
 
-const SHADOW: u32 = 1536;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const SHADOW: u32 = 1536;
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
+
+/// Cloud pattern widths per second. A wind change must not move clouds that already drifted.
+const CLOUD_SPEED: f32 = 0.006;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -60,6 +76,14 @@ struct View {
     photo: [f32; 4],
     effects: [f32; 4],
     display: [f32; 4],
+    /// How far the clouds have moved, their amount, seconds and a flag for the mirrored view.
+    extra: [f32; 4],
+    /// Shadow softness, ground variation, film curve and wave height.
+    look: [f32; 4],
+    /// Water mirror switch and its height, crown shading and sun glow in the fog.
+    volume: [f32; 4],
+    /// How much body the clouds have. The rest is free.
+    air: [f32; 4],
 }
 
 struct Targets {
@@ -206,8 +230,9 @@ pub(crate) async fn adapter(instance: &Instance, surface: Option<&Surface<'_>>) 
     }).await.ok_or_else(|| "no compatible GPU adapter".into())
 }
 
-pub(crate) async fn request_device(adapter: &Adapter) -> Result<(Device, Queue)> {
-    adapter.request_device(&DeviceDescriptor::default(), None)
+pub(crate) async fn request_device(adapter: &Adapter, timings: bool) -> Result<(Device, Queue)> {
+    let wanted = if timings { Features::TIMESTAMP_QUERY } else { Features::empty() };
+    adapter.request_device(&DeviceDescriptor { required_features: adapter.features() & wanted, ..Default::default() }, None)
         .await.map_err(|e| e.to_string())
 }
 
@@ -218,11 +243,11 @@ pub(crate) fn depth_shader(source: &'static str, samples: u32) -> std::borrow::C
     else { source.replace("texture_depth_2d", "texture_depth_multisampled_2d").into() }
 }
 
-fn shadow_projection(center: Vec3, sun: Vec3, radius: f32) -> Mat4 {
+fn shadow_projection(center: Vec3, sun: Vec3, radius: f32, size: u32) -> Mat4 {
     let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
     let mut light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4. * radius)
         * Mat4::look_to_rh(center + sun * (2. * radius), -sun, up);
-    let scale = SHADOW as f32 * 0.5;
+    let scale = size as f32 * 0.5;
     light.w_axis.x = (light.w_axis.x * scale).round() / scale;
     light.w_axis.y = (light.w_axis.y * scale).round() / scale;
     light
@@ -261,12 +286,15 @@ fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect:
     }
 }
 
-fn world_pipeline(device: &Device, shader: &ShaderModule, samples: u32,
-                  indirect: bool, vertex: &str, fragment: Option<&str>,
+#[allow(clippy::too_many_arguments)]
+fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
+                  vertex: &str, fragment: Option<&str>, cutout: bool,
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
-    let shadow = fragment.is_none();
+    let Style { samples, indirect, .. } = style;
     let targets = [Some(HDR.into()), Some(indirect::SURFACE.into())];
-    let targets = &targets[..1 + usize::from(indirect)];
+    let targets = if shadow { &[] } else { &targets[..1 + usize::from(indirect)] };
+    // Several samples turn the soft edge of a leaf into partial coverage.
+    let soft = cutout && !shadow && samples > 1;
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(if shadow { "sun" } else { "world" }), layout: None,
         vertex: VertexState {
@@ -285,15 +313,19 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, samples: u32,
                 else { Default::default() },
         }),
         multisample: MultisampleState {
-            count: if shadow { 1 } else { samples }, ..Default::default()
+            count: if shadow { 1 } else { samples }, alpha_to_coverage_enabled: soft, ..Default::default()
         }, multiview: None, cache: None,
     })
 }
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
-               shadow_map: &TextureView) -> BindGroup {
+               shadow_map: &TextureView, mirror: &TextureView,
+               cards: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
+        min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+    });
+    let linear = device.create_sampler(&SamplerDescriptor {
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
     });
     device.create_bind_group(&BindGroupDescriptor {
@@ -302,12 +334,15 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
             BindGroupEntry { binding: 1, resource: BindingResource::TextureView(shadow_map) },
             BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
-        ],
+            BindGroupEntry { binding: 3, resource: BindingResource::TextureView(mirror) },
+            BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
+        ].into_iter().chain(cards).collect::<Vec<_>>(),
     })
 }
 
 impl Engine {
-    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool) -> Result<Self> {
+    pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool,
+               shadow_size: u32) -> Result<Self> {
         if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
         let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
         let lens = lens_pipeline(&device, format, samples, indirect);
@@ -315,20 +350,28 @@ impl Engine {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
-        let shadow_map = attachment(&device, extent(SHADOW, SHADOW)?, TextureFormat::Depth32Float, 1);
-        let shadow = Pipelines::new(&device, &shader, &camera, None, 1, false, false);
-        let pipeline = Pipelines::new(&device, &shader, &camera, Some(&shadow_map), samples, indirect, false);
-        let cutaway = Pipelines::new(&device, &shader, &camera, Some(&shadow_map), samples, indirect, true);
+        let cards = device.create_buffer(&BufferDescriptor {
+            label: Some("cards"), size: size_of::<[crate::cards::Style; crate::cards::STYLES]>() as u64, mapped_at_creation: false,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        });
+        let shadow_map = attachment(&device, extent(shadow_size, shadow_size)?, TextureFormat::Depth32Float, 1);
+        let blank = attachment(&device, extent(1, 1)?, HDR, 1);
+        let inputs = Inputs { camera: &camera, shadow_map: Some(&shadow_map), mirror: &blank, cards: &cards };
+        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway });
+        let (pipeline, cutaway) = (pipelines(false), pipelines(true));
+        let shadow = Pipelines::new(&device, &shader, Inputs { shadow_map: None, ..inputs },
+            Style { samples: 1, indirect: false, cutaway: false });
         let split = indirect;
         let indirect = split.then(|| Indirect::new(&device, samples));
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadow_map, lens, bloom: None, display_peak: 1.,
+            shadow, cutaway, shadow_map, shadow_size, blank, cards, mirror: None, lens, bloom: None, display_peak: 1.,
             air: Air::new(&device, &shader, &camera, HDR, samples, split),
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
+            vertex_limit: crate::geometry::MAX_VERTICES, timer: None,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
         })
     }
@@ -341,8 +384,14 @@ impl Engine {
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
-            let pipelines = |cut| Pipelines::new(&self.device, &shader, &self.camera, Some(&self.shadow_map),
-                                                samples, split, cut);
+            let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards };
+            let leaves = self.pipeline.has_cutouts();
+            let pipelines = |cutaway| {
+                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway });
+                if leaves { set.support_cutouts(&self.device, &shader, inputs); }
+                set
+            };
             self.pipeline = pipelines(false);
             self.cutaway = pipelines(true);
             self.air = Air::new(&self.device, &shader, &self.camera, HDR, samples, split);
@@ -387,7 +436,8 @@ impl Engine {
     }
 
     pub fn load(&mut self, scene: Scene) -> Result<()> {
-        let (library, tiles) = Library::build(scene)?;
+        let (mut library, tiles) = Library::build(scene)?;
+        library.vertex_limit = self.vertex_limit;
         let (models, vertices) = Models::build(&library);
         let mut store = TileStore::empty(library);
         let mut shared = Streams::new(&self.device, "models", vertices.len(), 0);
@@ -404,6 +454,17 @@ impl Engine {
             })?;
             store.commit(pending)?;
         }
+        if models.any_cutout() && !self.pipeline.has_cutouts() {
+            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards };
+            self.pipeline.support_cutouts(&self.device, &shader, inputs);
+            self.cutaway.support_cutouts(&self.device, &shader, inputs);
+            self.shadow.support_cutouts(&self.device, &shader, Inputs { shadow_map: None, ..inputs });
+            if let Some(m) = &mut self.mirror { m.support_cutouts(&self.device, &shader, Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards }); }
+        }
+        let styles = store.library.card_styles();
+        if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
         self.models = models;
         self.shared = shared;
         self.scene = Some(store);
@@ -444,6 +505,26 @@ impl Engine {
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
 
+    /// Measure the GPU time of later frames, where the device supports it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn measure(&mut self) { self.timer = Timer::new(&self.device, &self.queue); }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn timings(&self) -> Option<[f64; PARTS]> { self.timer.as_ref()?.latest() }
+
+    fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, vp: Mat4, background: Vec3, eye: Vec3,
+                   timer: Option<&Timer>) {
+        let Some(scene) = &self.scene else { return };
+        let (clip, everything) = (Frustum::new(vp), Casters::default());
+        let visible = |b: &crate::geometry::Bounds| clip.meets(b);
+        let mut pass = mirror.pass(encoder, background, timer.map(|t| t.pass(Part::Mirror, true, true)));
+        mirror.pipeline.draw(&mut pass, &self.shared, scene.visible(&clip, &everything)
+            .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, eye);
+        let count = (self.actors.len() + self.poses.corners) as u32;
+        mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
+        mirror.air.draw_sky(&mut pass);
+    }
+
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let aspect = self.size.width as f32 / self.size.height as f32;
@@ -462,33 +543,60 @@ impl Engine {
             self.targets.bloom = Some(targets);
             self.targets.bind_lens(&self.device, &self.lens, &self.camera);
         }
+        let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
+        if level.is_some() && self.mirror.as_ref().is_none_or(|m| m.size != self.size) {
+            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards };
+            let mirror = Mirror::new(&self.device, &shader, self.size, inputs, self.pipeline.has_cutouts());
+            let inputs = Inputs { mirror: &mirror.color, ..inputs };
+            self.pipeline.bind(&self.device, inputs);
+            self.cutaway.bind(&self.device, inputs);
+            self.mirror = Some(mirror);
+        }
         let sky = lighting::sky(environment);
         let sun = sky.direction;
-        let radius = (c.focus * 1.3).clamp(16., 350.);
+        let radius = fx.shadow_range.unwrap_or((c.focus * 1.3).clamp(16., 350.));
+        let resolution = self.shadow_size as f32;
         let center = Vec3::from(c.target);
         let (lights, count) = if sky.night > 0. {
             lighting::nearest(center, scene.lights().chain(&self.moving_lights))
         } else {
             ([Light::default(); LIGHTS], 0)
         };
-        let light = shadow_projection(center, sun, radius);
+        let light = shadow_projection(center, sun, radius, self.shadow_size);
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
-            sun: sun.extend(radius / SHADOW as f32).to_array(),
+            sun: sun.extend(radius / resolution).to_array(),
             lens: [c.near, c.far, c.focus, c.blur],
             photo: [fx.tilt, fx.focus_band, fx.exposure.exp2(), fx.saturation],
             effects: [fx.vignette, fx.bloom, fx.relief, fx.reflections],
             display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
+            extra: [frame.seconds % 86_400. * CLOUD_SPEED, fx.clouds, frame.seconds % 86_400., 0.],
+            look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
+            volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
+            air: [fx.cloud_depth, 0., 0., 0.],
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
             lights,
             weather: Weather::new(environment, frame.seconds, sky.background,
-                scene.library.weather_seeds(), self.size),
+                scene.library.weather_seeds(), self.size, fx.precipitation),
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
+        let reflected = level.map(|level| mirror::view(vp, level));
+        if let (Some(vp), Some(level), Some(mirror)) = (reflected, level, &self.mirror) {
+            let [x, y, z, focal] = uniforms.eye;
+            let half = 0.5 * focal;
+            let mut weather = uniforms.weather;
+            weather.scale_pixels(mirror.pixels());
+            self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
+                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, half], cutaway: [0.; 4], weather,
+                extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
+                volume: [0., level, fx.crown_shading, fx.fog_glow], ..uniforms
+            }));
+        }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
         let limit = self.device.limits().max_buffer_size;
         if bytes > limit { return Err("actors exceed GPU buffer limit".into()); }
@@ -497,6 +605,8 @@ impl Engine {
         }
         self.moving.write(&self.queue, &self.actors, &self.poses.poses)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let timer = self.timer.as_ref().filter(|t| t.start());
+        let mut drawn = [false; PARTS];
         let msaa = self.targets.multisampled.as_ref();
         let store = if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store };
         let colors = [Some(RenderPassColorAttachment {
@@ -509,6 +619,7 @@ impl Engine {
             },
         }), self.targets.indirect.as_ref().map(|t| t.surface(store))];
         let colors = &colors[..1 + usize::from(self.indirect.is_some())];
+        let eye = Vec3::from(c.eye);
         let everything = Casters::default();
         let view_clip = Frustum::new(vp);
         let light_clip = Frustum::new(light);
@@ -518,7 +629,7 @@ impl Engine {
             let low = low.min(self.poses.bounds.min.z);
             let high = high.max(self.poses.bounds.max.z);
             let slack = 0.02 * radius;
-            Casters::new(pyramid(c, aspect), low - slack, high + slack, &light, 8. / SHADOW as f32)
+            Casters::new(pyramid(c, aspect), low - slack, high + slack, &light, 8. / resolution)
         };
         let world = if c.cutaway.is_some() { &self.cutaway } else { &self.pipeline };
         for (pipeline, depth, attachments, clip, casters) in [
@@ -526,59 +637,71 @@ impl Engine {
             (world, &self.targets.depth, &colors[..], &view_clip, &everything),
         ] {
             if attachments.is_empty() && sky.direct == Vec3::ZERO { continue; }
+            if let (false, Some(vp), Some(mirror)) = (attachments.is_empty(), reflected, &self.mirror) {
+                self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, timer);
+                drawn[Part::Mirror as usize] = true;
+            }
+            let part = if attachments.is_empty() { Part::Shadow } else { Part::Scene };
+            drawn[part as usize] = true;
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("geometry"), color_attachments: attachments,
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                     view: depth, depth_ops: Some(Operations {
                         load: LoadOp::Clear(1.), store: StoreOp::Store,
                     }), stencil_ops: None,
-                }), timestamp_writes: None, occlusion_query_set: None,
+                }), timestamp_writes: timer.map(|t| t.pass(part, true, true)), occlusion_query_set: None,
             });
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
             pipeline.draw(&mut pass, &self.shared, scene.visible(clip, casters)
-                .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible);
+                .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, eye);
             let actors = if attachments.is_empty() { &self.shadow } else { &self.pipeline };
             let count = self.actors.len() + self.poses.corners;
-            actors.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count as u32)], visible);
+            actors.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count as u32)], visible, eye);
             if !attachments.is_empty() {
                 self.air.draw(&mut pass, &uniforms.weather, fx.sky > 0.);
             }
         }
         if let (Some(indirect), Some(targets)) = (&self.indirect, &self.targets.indirect) {
-            indirect.draw(&mut encoder, targets);
+            indirect.draw(&mut encoder, targets, |first, last| timer.map(|t| t.pass(Part::Light, first, last)));
+            drawn[Part::Light as usize] = true;
         }
         if fx.bloom > 0. {
             if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {
-                bloom.draw(&mut encoder, targets);
+                bloom.draw(&mut encoder, targets, |first, last| timer.map(|t| t.pass(Part::Bloom, first, last)));
+                drawn[Part::Bloom as usize] = true;
             }
         }
         if let (Some((map, group)), Some(pipeline)) = (&self.targets.contact, &self.lens.contact) {
+            drawn[Part::Contact as usize] = true;
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("contact"), color_attachments: &[Some(RenderPassColorAttachment {
                     view: map, resolve_target: None, ops: Operations {
                         load: LoadOp::Clear(Color::WHITE), store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: timer.map(|t| t.pass(Part::Contact, true, true)), occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
+            drawn[Part::Photo as usize] = true;
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("photo"), color_attachments: &[Some(RenderPassColorAttachment {
                     view: output, resolve_target: None, ops: Operations {
                         load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: timer.map(|t| t.pass(Part::Photo, true, true)), occlusion_query_set: None,
             });
             pass.set_pipeline(&self.lens.photo);
             pass.set_bind_group(0, &self.targets.group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let Some(timer) = timer { timer.resolve(&mut encoder, drawn); }
         self.queue.submit(Some(encoder.finish()));
+        if let Some(timer) = timer { timer.read(drawn); }
         Ok(())
     }
 }
@@ -591,7 +714,7 @@ mod tests {
     fn shadow_translation_moves_by_whole_texels() {
         let radius = 48.;
         let texel = 2. * radius / SHADOW as f32;
-        let projection = |fraction| shadow_projection(Vec3::X * (texel * fraction), Vec3::Z, radius);
+        let projection = |fraction| shadow_projection(Vec3::X * (texel * fraction), Vec3::Z, radius, SHADOW);
         assert_eq!(projection(0.), projection(0.45));
         let step = (projection(0.55).w_axis.x - projection(0.).w_axis.x).abs();
         assert_eq!(step, 2. / SHADOW as f32);

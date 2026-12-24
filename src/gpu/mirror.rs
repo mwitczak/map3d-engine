@@ -1,0 +1,98 @@
+use super::{attachment, Inputs, Pipelines, Style, View, HDR};
+use crate::weather::Air;
+use glam::{Mat4, Vec3, Vec4};
+use wgpu::*;
+
+/// The scene seen from below a level water surface, at half the output size.
+pub(super) struct Mirror {
+    pub size: Extent3d,
+    pub color: TextureView,
+    pub camera: Buffer,
+    pub pipeline: Pipelines,
+    pub air: Air,
+    half: Extent3d,
+    depth: TextureView,
+}
+
+const SKIN: f32 = 0.05;
+const STYLE: Style = Style { samples: 1, indirect: false, cutaway: false };
+
+impl Mirror {
+    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, cutouts: bool) -> Self {
+        let half = Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size };
+        let camera = device.create_buffer(&BufferDescriptor {
+            label: Some("mirror"), size: size_of::<View>() as u64, mapped_at_creation: false,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        });
+        let inputs = Inputs { camera: &camera, ..world };
+        let mut pipeline = Pipelines::new(device, shader, inputs, STYLE);
+        if cutouts { pipeline.support_cutouts(device, shader, inputs); }
+        let air = Air::new(device, shader, &camera, HDR, 1, false);
+        Self {
+            color: attachment(device, half, HDR, 1), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
+            size, half, camera, pipeline, air,
+        }
+    }
+
+    pub fn support_cutouts(&mut self, device: &Device, shader: &ShaderModule, world: Inputs) {
+        let inputs = Inputs { camera: &self.camera, ..world };
+        self.pipeline.support_cutouts(device, shader, inputs);
+    }
+
+    pub fn pixels(&self) -> [f32; 2] { [2. / self.half.width as f32, 2. / self.half.height as f32] }
+
+    pub fn pass<'a>(&self, encoder: &'a mut CommandEncoder, background: Vec3,
+                    timestamp_writes: Option<RenderPassTimestampWrites>) -> RenderPass<'a> {
+        encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("mirror"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &self.color, resolve_target: None, ops: Operations {
+                    load: LoadOp::Clear(Color {
+                        r: background.x as f64, g: background.y as f64, b: background.z as f64, a: 1.,
+                    }), store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &self.depth, depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Discard }),
+                stencil_ops: None,
+            }), timestamp_writes, occlusion_query_set: None,
+        })
+    }
+}
+
+/// Reflect a view in level water. The near plane lies just above the water, so
+/// that neither the surface nor anything below it shows up in the reflection.
+pub(super) fn view(vp: Mat4, level: f32) -> Mat4 {
+    let flip = Mat4::from_translation(Vec3::Z * (2. * level)) * Mat4::from_scale(Vec3::new(1., 1., -1.));
+    let mirrored = vp * flip;
+    let water = Vec4::new(0., 0., 1., -level - SKIN);
+    let inverse = mirrored.inverse();
+    let local = inverse.transpose() * water;
+    let corner = inverse * Vec4::new(local.x.signum(), local.y.signum(), 1., 1.);
+    let near = water / water.dot(corner).max(1e-6);
+    let rows = mirrored.transpose();
+    Mat4::from_cols(rows.x_axis, rows.y_axis, near, rows.w_axis).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_points_stay_in_place_and_the_scene_turns_over_around_them() {
+        let vp = Mat4::perspective_rh(0.8, 1.6, 0.5, 900.)
+            * Mat4::look_at_rh(Vec3::new(20., -60., 14.), Vec3::new(3., 5., 4.), Vec3::Z);
+        let level = 2.5;
+        let reflected = view(vp, level);
+        for p in [Vec3::new(4., 8., level), Vec3::new(-9., 30., level)] {
+            let (a, b) = (vp.project_point3(p), reflected.project_point3(p));
+            assert!(a.truncate().distance(b.truncate()) < 1e-4);
+            assert!(b.z < 0. && b.z > -0.01, "the surface itself is cut off");
+        }
+        let top = Vec3::new(4., 8., level + 6.);
+        let below = Vec3::new(4., 8., level - 6.);
+        assert!(vp.project_point3(below).truncate().distance(reflected.project_point3(top).truncate()) < 1e-4);
+        assert!((0.0..=1.0).contains(&reflected.project_point3(top).z));
+        assert!(reflected.project_point3(below).z < 0.);
+    }
+}

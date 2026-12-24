@@ -6,7 +6,8 @@ export interface Material {
   metallic: number;
 }
 export interface Part {
-  shape: 'box' | 'taperedBox' | 'frustum' | 'crown';
+  /** A `card` is one flat rectangle in X and Y. A pack can cut it into leaves with `cards`. */
+  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card';
   material: string;
   center: Point;
   size: Point;
@@ -19,6 +20,8 @@ export interface Part {
 }
 export interface Model {
   parts: Part[];
+  /** A lighter model that stands in from a distance in metres. It can name a further one. */
+  distant?: { model: string; from: number };
 }
 /** Material IDs in this pack and street dimensions in metres. */
 export interface StreetStyle {
@@ -146,8 +149,38 @@ export type Finish =
   | 'concrete'
   | 'water'
   | 'evergreen'
+  | 'rock'
+  | 'sea'
   | 'window'
   | 'archedWindow';
+/** One value per season. The current season weights blend them. */
+export interface Seasonal<T> {
+  spring: T;
+  summer: T;
+  autumn: T;
+  winter: T;
+}
+/** How the `card` parts of a material are cut into leaves, and what the seasons do to them. */
+export interface CardStyle {
+  /** `spray` is a round cluster of leaves, `branch` has combed needles and `blades` stand upright. */
+  shape: 'spray' | 'branch' | 'blades';
+  /** Multiplies the material colour in each season. */
+  tint?: Seasonal<Point>;
+  /** One to three linear RGB colours that plants take on when they turn. Each plant takes one. Needs `turning`. */
+  turned?: Point[];
+  /** How far plants turn in each season, 0..1. Needs `turned`. */
+  turning?: Seasonal<number>;
+  /** How many leaves fall in each season, 0..1, which shows the twigs. Not for `blades`. */
+  bare?: Seasonal<number>;
+  /** Spreads the start of a change over the plants, 0..1. At full change all of them are done. Default 0. */
+  staggered?: number;
+  /** How much plants differ in brightness, 0..1. Default 0. */
+  variation?: number;
+  /** Gives `blades` one height and more of them a plume, 0..1. Use it for crops. Default 0. */
+  even?: number;
+  /** Colour of the twigs, or of the plumes of `blades`. Darkened material colour by default. */
+  accent?: Point;
+}
 export interface Biome {
   terrain: string;
   /** Adapter-defined surface roles mapped to local material IDs. */
@@ -191,6 +224,8 @@ export interface Pack {
   finishes?: Record<string, Finish>;
   biomes?: Record<string, Biome>;
   regions?: Record<string, RegionalPreset>;
+  /** Map material IDs in this source to the look of their `card` parts. A scene holds eight different styles. */
+  cards?: Record<string, CardStyle>;
 }
 export interface Source {
   text: string;
@@ -282,10 +317,10 @@ export interface Environment {
   /** Same angles as the sun and a phase-adjusted light fraction. */
   moon?: { azimuth: number; elevation: number; strength: number };
   atmosphere?: Atmosphere;
-  /** Metres above scene zero and density scale height in metres (0.1..100000). */
-  heightFog?: { base: number; scale: number };
+  /** Metres above scene zero, density scale height in metres (0.1..100000) and the share of fog that stays above, 0..1. Default `haze` is 0.25. */
+  heightFog?: { base: number; scale: number; haze?: number };
   /** Independent 0..1 palette weights. All zero preserves the pack tones. */
-  seasons?: { spring: number; summer: number; autumn: number; winter: number };
+  seasons?: Seasonal<number>;
 }
 export interface Signals {
   headlights: boolean;
@@ -318,6 +353,28 @@ export interface RenderEffects {
   reflections?: number;
   /** Horizon gradient and solar or lunar disc, 0..1. */
   sky?: number;
+  /** Shade a tree crown as a volume with a sunny side and a dark inside, 0..1. For `spray` and `branch` cards. */
+  crownShading?: number;
+  /** Sunlight that fog scatters towards the camera, 0..1. */
+  fogGlow?: number;
+  /** Clouds in the sky and their shadows on the ground, 0..1. Clear nights show stars. */
+  clouds?: number;
+  /** Give clouds a flat base, round tops and a shaded side, 0..1. Needs `clouds`. */
+  cloudDepth?: number;
+  /** Height in metres of level water that reflects the scene. Other water reflects the sky. Costs another scene pass. */
+  mirror?: number;
+  /** Distance in metres around the camera target that casts shadows, 1..10000. */
+  shadowRange?: number;
+  /** Shadows that soften away from the object, 0..1. */
+  softShadows?: number;
+  /** Large dry and lush patches on `grass` and `grain`, 0..1. */
+  groundVariation?: number;
+  /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
+  waves?: number;
+  /** Rain and snow density, 1..8. Default 1. */
+  precipitation?: number;
+  /** Use the AgX film curve instead of the default one. */
+  agx?: boolean;
 }
 export interface FrameDynamics {
   version: 1;
@@ -354,6 +411,19 @@ export interface Renderer {
   draw(frame: Frame): boolean;
   dispose(): void;
 }
+export interface Timings {
+  shadow: number;
+  mirror: number;
+  /** Everything visible, with the sky, rain and snow. */
+  scene: number;
+  /** Indirect light. */
+  light: number;
+  bloom: number;
+  /** Contact shading at half resolution. */
+  contact: number;
+  /** Focus, colour and tone curve. */
+  photo: number;
+}
 export interface StreamingRenderer extends Renderer {
   /** Active geometry sample count. */
   readonly samples: 1 | 4;
@@ -363,6 +433,9 @@ export interface StreamingRenderer extends Renderer {
   readonly displayPeak: number;
   /** Request a new limit, 1..8, applied on the next presentation. */
   setDisplayPeak(peak: number): void;
+  /** GPU milliseconds of a recent frame. Null before the first result, without the `timings`
+   * option, or where the browser has no timestamp queries. */
+  timings(): Timings | null;
   /** Requested tile bytes, high-water mark and explicit byte-budget rejections since opening. */
   tileMemory(): {
     liveBytes: number;
@@ -383,10 +456,16 @@ export function createRenderer(
     onDeviceLost?: (error: Error) => void;
     samples?: 1 | 4;
     indirectLight?: boolean;
+    /** Width of the square shadow map in pixels, 512..8192. Default 1536. */
+    shadowSize?: number;
     /** Maximum linear brightness relative to SDR white, 1..8. Default 1. */
     displayPeak?: number;
     /** Maximum resident plus staged tile buffer bytes. Zero adds no extra limit. */
     tileBudgetBytes?: number;
+    /** Most vertices in all tiles, counting every instance in full, 1..48000000. Default 6000000. */
+    vertexLimit?: number;
+    /** Measure GPU time per part of a frame for `renderer.timings()`. Default false. */
+    timings?: boolean;
     /** Soft CPU time slice in ms. Decoding, single instances and commits remain atomic. */
     uploadBudgetMs?: number;
     /** Reserve work with the host. Receives CPU time spent since the previous call. */

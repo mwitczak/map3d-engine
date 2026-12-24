@@ -1,4 +1,4 @@
-use crate::{Emitter, Trigger, PackInput, Region, Result, Scene, Source, FORMAT};
+use crate::{cards, Emitter, Trigger, PackInput, Region, Result, Scene, Source, FORMAT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -164,6 +164,13 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     if pack.finishes.keys().any(|id| id.is_empty() || !pack.materials.contains_key(id)) {
         return Err("unknown finish material".into());
     }
+    for (id, style) in &pack.cards {
+        if id.is_empty() || !pack.materials.contains_key(id) { return Err("unknown card material".into()); }
+        if pack.finishes.contains_key(id) || pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(id)) {
+            return Err(format!("card material {id} has a finish or an emitter"));
+        }
+        style.validate().map_err(|e| format!("card material {id}: {e}"))?;
+    }
     validate_regions(&pack)?;
     Ok(pack)
 }
@@ -229,6 +236,8 @@ pub fn read_region(source: &Source, name: &str) -> Result<Region> {
 pub(crate) struct Effects {
     pub emitters: BTreeMap<String, Emitter>,
     pub surfaces: BTreeMap<String, u8>,
+    /// Card styles in the order of their material tags.
+    pub cards: Vec<cards::Style>,
 }
 
 pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
@@ -249,8 +258,9 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
             for id in weather.wet { *flags.entry(id).or_default() |= 2; }
             for id in weather.snow { *flags.entry(id).or_default() |= 4; }
         }
+        let mut leaves = pack.cards;
         for (id, value) in pack.materials {
-            let effect = (emitters.remove(&id), flags.remove(&id));
+            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id));
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
@@ -264,7 +274,8 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         }
     }
     let mut effects = Effects::default();
-    for ((_, id), (m, (emitter, flags))) in materials {
+    let mut leafy = BTreeMap::new();
+    for ((_, id), (m, (emitter, flags, leaves))) in materials {
         if let Some(e) = emitter {
             effects.emitters.insert(id.clone(), e);
         } else {
@@ -275,7 +286,18 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         } else {
             effects.surfaces.remove(&id);
         }
+        if let Some(style) = leaves {
+            leafy.insert(id.clone(), cards::Style::from(&style));
+        } else {
+            leafy.remove(&id);
+        }
         scene.materials.insert(id, m);
+    }
+    for (id, style) in leafy {
+        let slot = effects.cards.iter().position(|s| *s == style).unwrap_or(effects.cards.len());
+        if slot == cards::STYLES { return Err("more than eight card styles".into()); }
+        if slot == effects.cards.len() { effects.cards.push(style); }
+        *effects.surfaces.entry(id).or_default() |= (cards::FIRST + slot as u8) << 3;
     }
     for ((_, id), m) in models { scene.models.insert(id, m); }
     Ok(effects)

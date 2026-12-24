@@ -25,6 +25,10 @@ struct View {
     photo: vec4f,
     effects: vec4f,
     display: vec4f,
+    extra: vec4f,
+    look: vec4f,
+    volume: vec4f,
+    air: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

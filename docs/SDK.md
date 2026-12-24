@@ -1,4 +1,4 @@
-# Public contract · SDK 0.3.0
+# Public contract · SDK 0.4.0
 
 See src/contract.rs and sdk/index.d.ts. JSON uses camelCase. Format 1 and
 generator 1 are independent of package version. Reject unsupported versions.
@@ -32,7 +32,8 @@ or code inside packs. Resolve references after merging. Record sources with
 the scene. Use unique JSON keys. A model consists of boxes, elliptical
 frustums, tapered boxes and ellipsoid crowns. A `taperedBox` scales both
 top dimensions by `taper` relative to its base. Frustums use the same ratio
-for their top radii. Plain boxes and crowns ignore `taper`. Positive size
+for their top radii. Plain boxes and crowns ignore `taper`. A `card` is
+one flat rectangle in local X and Y. It ignores its Z size. Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
 yaw and translation last. Tile instances and actors share model geometry
@@ -118,7 +119,7 @@ and the 11-float output of `bake` unchanged.
 { "finishes": { "sand": "grain", "leaf": "foliage", "porch": "paving" } }
 ```
 
-Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `asphalt`, `timber`,
+Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`,
 `concrete`, `plaster`, `brick`, `paving`, `tiles` or
 `standingSeam` for repeating details in world metres. Use these on stationary
 geometry so the surface stays aligned with its pattern across tile boundaries.
@@ -126,6 +127,78 @@ For `window` and `archedWindow`, make each opening one upright rectangle of
 two triangles with consistent winding. Either diagonal works. The renderer
 fits a frame and glazing bars to the rectangle and masks emission behind
 them. The painted arch keeps the rectangular silhouette and shadow.
+
+`rock` draws bent layers, ledges and cracks from world position, so they
+continue across the facets of a cliff. Level parts carry some lichen. The
+`relief` effect adds the matching surface normals.
+
+`sea` suits open water. It combines waves of several lengths and drops each
+one before it becomes too small for the image. Pale material colours show
+moving light on the sea bed, and strong wind adds foam. Like `water`, the
+waves need `reflections` and repeat every four seconds.
+
+### Leaf cards
+
+`cards` cuts the flat `card` parts of a material into leaves:
+
+```json
+"cards": {
+  "maple": {
+    "shape": "spray",
+    "staggered": 1,
+    "variation": 1,
+    "turned": [[0.9, 0.5, 0.1], [0.8, 0.2, 0.05]],
+    "turning": { "spring": 0, "summer": 0, "autumn": 0.8, "winter": 1 },
+    "bare": { "spring": 0, "summer": 0, "autumn": 0.4, "winter": 1 },
+    "accent": [0.13, 0.1, 0.08]
+  }
+}
+```
+
+It has no effect on other shapes, and a card without a style stays a plain
+rectangle. Do not confuse it with the `foliage` finish, which gives solid
+crowns a leafy surface. A material has either a finish or a card style, and
+leaf cards do not emit light.
+
+`spray` draws a round cluster of leaves, `branch` combed needles and `blades`
+an upright clump of reeds or grass. Only `shape` is required. Without the
+other fields the plant looks the same all year.
+
+- `tint` multiplies the material colour in each season.
+- `turned` lists one to three colours, and `turning` how far plants take them
+  on in each season. Use both together.
+- `bare` tells how many leaves of a `spray` or `branch` fall in each season,
+  which shows the twigs.
+- `staggered` lets plants start one after another. The change is complete on
+  all of them when it reaches 1.
+- `variation` makes some plants darker and others lighter.
+- `even` gives `blades` one height and most of them a plume, as in a field of
+  grain. At 0 they grow as wild as reeds.
+- `accent` colours the twigs, or the plumes of `blades`.
+
+Between two seasons the values lie between those of both. A scene holds eight
+different styles. Materials with equal values share one.
+
+The cards of a model are lit together as one round crown, except for
+`blades`. Wind moves the cards, and gusts travel over a field of `blades` and
+bend it together with their shadows. Shadows of other cards stay still. Build a tree from a
+trunk and 40 to 60 cards, and use `samples: 4` for soft edges. The optional
+[kit](#kit) builds such trees. Loading or drawing fails for a model with leaf
+cards that also has window materials, is stretched more than 64 times along
+one axis, or no longer fits into the 8 MB of shared models.
+
+A model can name a lighter one for the distance:
+
+```json
+{ "oak": { "parts": [], "distant": { "model": "oakFar", "from": 150 } } }
+```
+
+From 150 metres the renderer draws `oakFar` in the image, the shadows and the
+reflection. `oakFar` can name a further model at a longer distance. The switch
+applies to a row of equal instances at once, so keep the outline and colour of
+both models close. Picking, lamps and scene limits use the full model.
+Buildings with window finishes can use this too. A tilted actor with windows
+and a model beyond the shared model budget always draw in full.
 
 ## Street profiles
 
@@ -268,7 +341,7 @@ object carries `version: 1`, a required `signals` map and optional
 | `environment.moon` | Optional object with `azimuth`, `elevation` in the same angle ranges and a phase-adjusted `strength` in [0,1] |
 | `environment.daylight`, `night` | Independent light fractions in [0,1] |
 | `environment.atmosphere` | Optional object with `fog`, `wind`, `sunScale` and `snowCover`, each in [0,1] |
-| `environment.heightFog` | Optional `base` elevation and exponential `scale` height in metres. Scale accepts 0.1 to 100000. |
+| `environment.heightFog` | Optional `base` elevation and exponential `scale` height in metres. Scale accepts 0.1 to 100000. Optional `haze` in [0,1], default 0.25. |
 | `environment.seasons` | Four independent weights `spring`, `summer`, `autumn` and `winter` in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
@@ -310,22 +383,57 @@ daytime sky and mist darker and less saturated. A surface at distance
 `exp(-fog² × d / 25)` of its radiance through the mist. Omission gives
 calm, clear air, full directional light and no deposited snow.
 
-With `heightFog`, extinction stays constant below the base elevation. Above it,
-three quarters of the density falls off exponentially. The other quarter
-remains as distant haze. The shader averages density over the sight line.
+With `heightFog`, extinction stays constant below the base elevation. Above it
+the density falls off exponentially down to the share `haze`, which remains as
+distant haze. A quarter remains by default. For mist that lies in a valley
+under clear air, use a small `scale`, strong fog and a `haze` near 0. The shader averages density over the sight line.
 A zero fog setting still gives clear air at every height.
 
 The host can vary the four `seasons` weights continuously without replacing
 tiles. Grass and deciduous foliage respond to all four. Evergreens keep their
 colour in autumn and take a cooler tint in winter. These are colour changes.
-Trunks, crowns, picking and shadow geometry stay fixed. All zero preserves
-the source palette.
+Trunks, crowns and picking geometry stay fixed. The
+`cards` of a pack set their own course through the year, and leaves that
+fall also leave the shadow. All zero preserves the source palette.
 
 The `water` finish uses world coordinates for ripples. With reflections
 enabled, the water normal follows frame time and wind. Sky and local light
-reflections use the view direction and material normal. Reflected scenery,
-occlusion of reflected sources and refraction are outside this model.
+reflections use the view direction and material normal. Set the `mirror`
+effect to the height of level water to reflect the scene in it. This draws
+the scene once more at half the output size, for one water level per frame.
+Water more than 0.25 metres above or below it still reflects the sky. `waves`
+lowers the `sea` finish from open sea at 1 to a sheltered lake at 0.
+Without it, water reflects only the sky. Refraction is outside this model.
 The optional sky gradient and disc follow the same light as the scene.
+`clouds` adds moving clouds and their shadows, from a few at 0.2 to a closed
+cover at 1. It needs `sky`, and shows stars on clear nights. Clouds drift at
+a steady pace with frame time, whatever the wind. `cloudDepth` from 0 to 1
+turns the flat layer into heaped clouds with a level base, round tops and a
+shaded side. Their shadows stay where the base is. It costs time on every
+pixel of the sky, and less on water and wet surfaces that reflect it.
+
+With `heightFog`, fog thins out above its base for the scene and for the sky
+behind it, so a far shore fades into the horizon. Without it the whole sky is
+equally hazy. A mirrored view starts
+its fog at the water. `fogGlow` from 0 to 1 lets fog scatter sunlight towards
+the camera, which brightens it around the sun.
+
+`crownShading` from 0 to 1 lights the `spray` and `branch` cards of a model
+as one crown around its vertical axis, with a sunny side, a shaded side and a
+dark inside. Fewer leaves let more light through. Give each tree its own
+model; several trees in one model share one wide crown.
+
+Shadows cover a circle around the camera target. `shadowRange` sets its
+radius in metres. Raise `shadowSize` in `createRenderer` with it to keep
+the edges sharp over a wide landscape. `softShadows` from 0 to 1 widens the
+edge of a shadow with the distance to the object that casts it. Leaf cards
+keep the plain edge.
+
+`groundVariation` from 0 to 1 adds large dry and lush patches to the `grass`
+and `grain` finishes. `precipitation` from 1 to 8 multiplies the number of
+rain drops and snow flakes near the camera. `agx: true` replaces the default
+tone curve with AgX, which fades bright saturated colours towards white and
+lowers the contrast.
 
 For surface changes, opt in by material ID in the pack defining those
 materials. The two lists may overlap. Each accepts distinct nonempty IDs.
@@ -440,7 +548,7 @@ returns false for an absent ID. Every ID must be nonempty. Await each edit
 before drawing its result. Existing buffers remain visible during upload.
 Validation, capacity and reported WebGPU allocation failures reject the
 edit without changing prior tiles. The engine checks feature ownership and
-the 6,000,000 static vertex limit before upload and again at commit.
+the static vertex limit before upload and again at commit.
 An incremental edit over the aggregate limit rejects with a `RangeError`
 named `TileVertexLimitError`. A host can then reduce detail and resubmit
 the whole edit. Invalid geometry and device failures remain separate errors.
@@ -476,12 +584,20 @@ exception from the observer does not change the result of the edit.
 
 `tileBudgetBytes` limits the sum of resident and pending tile buffer sizes,
 including old buffers during replacement or reload. Each mesh vertex uses
-28 bytes and each shared model pose uses 48 bytes. Models requiring
-world-space window coordinates, extreme transforms or extra space beyond
+28 bytes and each shared model pose uses 48 bytes. Models with windows and
+no lighter stand-in, extreme transforms or extra space beyond
 the shared model budget expand into ordinary mesh vertices. The static
-vertex limit always counts expanded geometry. Each empty tile uses four
+vertex limit always counts expanded geometry. It is 6,000,000 unless
+`vertexLimit` in `createRenderer` raises it for a scene with many copies of
+shared models. One tile and the actors keep the default. Each empty tile uses four
 bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
+
+`timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
+returns milliseconds for `shadow`, `mirror`, `scene`, `light`, `bloom`,
+`contact` and `photo` of a recent frame, or null where the browser has no
+timestamp queries. Browsers may round the values, and parts can overlap on
+some GPUs, so average many frames and do not expect an exact sum.
 
 The shared model buffer is separate and uses up to 8 MiB per scene.
 Both buffers can coexist during a scene reload. Textures, actors, queued
@@ -566,3 +682,43 @@ feature order and does not change CPU geometry or the resident vertex limit.
 Interleaved IDs can still produce a draw per feature. Adapters can group immutable feature IDs by a
 stable spatial namespace independent of buffer labels and loading order.
 Keep that namespace fixed across detail levels and reloads.
+
+## Kit
+
+`@map3d/kit` is a separate optional package that builds packs and tiles. It
+is plain JavaScript without a GPU, and everything it returns is ordinary pack
+or tile data. The engine never needs it.
+
+| Layer | Holds |
+|---|---|
+| `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
+| `@map3d/kit` | Generators for plants, ground, shores, houses and the path of the sun |
+| Pack | Species, colours, seasons, building styles and surfaces of a region |
+| Application | Map data, camera, weather and time |
+
+```js
+import { Tiles, broadleafTree, deciduous, withDistance } from '@map3d/kit';
+
+const maple = broadleafTree(1, { bark: 'bark', leaves: 'maple', width: 10, low: 0.2, sprays: 60, size: 4 });
+pack.cards = { maple: deciduous([[0.7, 0.45, 0.07], [0.6, 0.2, 0.04]]) };
+pack.models = withDistance({ maple }, [
+  { from: 150, every: 2, grow: 1.3, trunk: true },
+  { from: 520, every: 4, grow: 1.6 },
+]);
+
+const tiles = new Tiles(170);
+tiles.plant('maple', [12, 40, 3], 0.7, [1, 1, 1.1]);
+for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, packed: packTile(tile) });
+```
+
+- Plants: `broadleafTree`, `coniferTree`, `shrub`, `grove`, `clump`,
+  `lighter`, `withDistance` and the card styles `deciduous`, `evergreen`, `reeds`.
+- Ground: `field` reads a grid, `levelled` joins cells of different sizes
+  without gaps, `shoreField` gives the distance to the water and `Tiles`
+  splits a map.
+- Buildings: `house` for a gabled house.
+- Sun: `declination` and `sunAt` for a latitude, day and hour.
+- Shapes: `Shapes`, `part`, `frame`, `cut`, `inside`, `toSegment`, `random`,
+  `noise`, `clamp`, `mix` and `step`.
+
+The same seed and input always give the same result.

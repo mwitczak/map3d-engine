@@ -172,6 +172,7 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
     for (field, invalid) in [
         ("heightFog", json!({"base": 0, "scale": 0})),
         ("heightFog", json!({"base": 0, "scale": 100001})),
+        ("heightFog", json!({"base": 0, "scale": 10, "haze": 1.5})),
         ("heightFog", json!([1, 100])),
         ("seasons", json!({"spring": 1, "summer": 1, "autumn": -0.5, "winter": 1})),
         ("seasons", json!({"autumn": 1})),
@@ -183,4 +184,13 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
     }
     frame["dynamics"]["effects"]["sky"] = json!(2);
     assert!(checked(&frame.to_string()).is_err());
+    frame["dynamics"]["effects"] = json!({"clouds": 0.6, "mirror": -2.5, "shadowRange": 800,
+        "softShadows": 1, "groundVariation": 0.5, "precipitation": 8, "waves": 0, "crownShading": 1, "fogGlow": 0.5, "cloudDepth": 1, "agx": true});
+    checked(&frame.to_string()).unwrap();
+    for effects in [json!({"clouds": 1.1}), json!({"mirror": null}), json!({"shadowRange": 0}),
+        json!({"softShadows": 1.1}), json!({"groundVariation": -0.1}), json!({"precipitation": 0.5}),
+        json!({"precipitation": 9}), json!({"waves": 1.5}), json!({"crownShading": 2}), json!({"fogGlow": -1}), json!({"cloudDepth": 1.1}), json!({"agx": 1})] {
+        frame["dynamics"]["effects"] = effects;
+        assert!(checked(&frame.to_string()).is_err());
+    }
 }

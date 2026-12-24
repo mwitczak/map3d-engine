@@ -63,7 +63,7 @@ fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     let styles = read_pack(&scene.packs[0]).unwrap().finishes;
     assert_eq!(styles["sand"], Finish::Grain);
     assert_eq!(styles["leaf"], Finish::Foliage);
-    for finish in ["concrete", "asphalt", "timber", "water", "evergreen"] {
+    for finish in ["concrete", "asphalt", "timber", "water", "evergreen", "rock", "sea"] {
         pack["finishes"]["sand"] = json!(finish);
         scene.packs[0] = source(&pack.to_string(), 1);
         assert!(read_pack(&scene.packs[0]).is_ok());
@@ -82,6 +82,62 @@ fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     }
     let duplicate = DUNES.replace(r#""sand":"grain""#, r#""sand":"grain","sand":"grass""#);
     assert!(read_pack(&source(&duplicate, 1)).is_err());
+}
+
+#[test]
+fn card_styles_are_checked_pack_data_and_do_not_change_baked_geometry() {
+    use serde_json::{json, Value};
+    let mut scene = island();
+    let pack: Value = serde_json::from_str(DUNES).unwrap();
+    let full = json!({
+        "shape": "spray", "staggered": 1, "accent": [0.1, 0.1, 0.1], "turned": [[0.8, 0.5, 0.1], [0.6, 0.3, 0.1]],
+        "turning": {"spring": 0, "summer": 0, "autumn": 1, "winter": 0},
+        "bare": {"spring": 0, "summer": 0, "autumn": 0.7, "winter": 1},
+        "tint": {"spring": [1.5, 1.4, 0.8], "summer": [1, 1, 1], "autumn": [1, 1, 1], "winter": [1, 1, 1]}
+    });
+    let mut with = |cards: Value| {
+        let mut pack = pack.clone();
+        pack["finishes"].as_object_mut().unwrap().remove("leaf");
+        pack["cards"] = cards;
+        pack["models"]["palm"]["parts"][1]["shape"] = "card".into();
+        scene.packs[0] = source(&pack.to_string(), 1);
+        bake(scene.clone()).map(|_| bytes(scene.clone()))
+    };
+    let expected = with(json!({})).unwrap();
+    for good in [json!({"leaf": full}), json!({"leaf": {"shape": "blades"}}), json!({"leaf": {"shape": "branch"}})] {
+        assert_eq!(with(good).unwrap(), expected);
+    }
+    for (key, value) in [("shape", json!("fern")), ("staggered", json!(2)), ("accent", json!([5, 0, 0])), ("turned", json!([])),
+        ("turned", json!([[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]])), ("turning", Value::Null),
+        ("bare", json!({"spring": 0, "summer": 0, "autumn": 0, "winter": 2})), ("variation", json!(-1)), ("extra", json!(1))] {
+        let mut bad = full.clone();
+        bad[key] = value;
+        assert!(with(json!({"leaf": bad})).is_err(), "{key}");
+    }
+    assert!(with(json!({"missing": full})).is_err());
+    assert_eq!(with(json!({"sand": full})).unwrap_err(), "card material sand has a finish or an emitter");
+    let error = with(json!({"leaf": {"shape": "blades", "bare": full["bare"]}})).unwrap_err();
+    assert_eq!(error, "card material leaf: blades do not fall");
+    assert!(with(json!({"leaf": {"shape": "blades", "even": 1}})).is_ok());
+    assert_eq!(with(json!({"leaf": {"shape": "spray", "even": 1}})).unwrap_err(), "card material leaf: even needs blades");
+}
+
+#[test]
+fn a_scene_holds_eight_different_card_styles() {
+    use serde_json::json;
+    let kinds = |count: usize, different: bool| {
+        let material = json!({"color": [0.3, 0.4, 0.2], "roughness": 0.9, "metallic": 0});
+        let names: Vec<_> = (0..count).map(|i| format!("leaf{i}")).collect();
+        let style = |i: usize| json!({"shape": "spray", "staggered": if different { i as f32 / 16. } else { 0. }});
+        let mut scene = island();
+        scene.packs.push(source(&json!({"format": 1, "id": "woods", "version": "1", "models": {},
+            "materials": names.iter().map(|n| (n.clone(), material.clone())).collect::<serde_json::Map<_, _>>(),
+            "cards": names.iter().enumerate().map(|(i, n)| (n.clone(), style(i))).collect::<serde_json::Map<_, _>>(),
+        }).to_string(), 2));
+        bake(scene).map(|_| ())
+    };
+    assert!(kinds(8, true).is_ok() && kinds(20, false).is_ok());
+    assert_eq!(kinds(9, true).unwrap_err(), "more than eight card styles");
 }
 
 #[test]

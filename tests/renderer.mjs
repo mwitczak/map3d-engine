@@ -23,6 +23,7 @@ const options = { onDeviceLost: error => losses.push(error) };
 await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
 await rejects(() => createRenderer(canvas, { indirectLight: 1 }), /true or false/);
 await rejects(() => createRenderer(canvas, { tileBudgetBytes: 2 ** 32 }), /tileBudgetBytes/);
+await rejects(() => createRenderer(canvas, { vertexLimit: 0 }), /vertexLimit/);
 await rejects(() => createRenderer(canvas, { uploadBudgetMs: NaN }), /uploadBudgetMs/);
 await rejects(() => createRenderer(canvas, { scheduleUpload: true }), /scheduleUpload/);
 await rejects(() => createRenderer(canvas, { onUploadEnd: true }), /onUploadEnd/);
@@ -378,11 +379,89 @@ try {
   const crest = waves(1);
   check(waves(2) !== crest && waves(1) === crest, 'Water follows supplied time without history');
   check(weather({}, 1) === weather({}, 2), 'Reflections disabled freeze the surface');
+  await finish('sea');
+  const still = waves(1);
+  check(still !== crest && waves(2) !== still && waves(5) === still, 'Sea follows supplied time and repeats after four seconds');
+  await finish('rock');
+  check(waves(1) === waves(2), 'Rock stays still');
   const autumn = { seasons: { spring: 0, summer: 0, autumn: 1, winter: 0 } };
   await finish('foliage');
   check(weather(autumn) !== weather(), 'Deciduous foliage changes in autumn');
   await finish('evergreen');
   check(weather(autumn) === weather(), 'Conifers keep their needles in autumn');
+  const cards = [0, 1, 2, 3].map(i => ({ shape: 'card', center: [0.6, 0, 2.5], size: [4, 4, 1], yaw: i * 0.8, tilt: 1.3, repeat: 1, taper: 1 }));
+  const bush = material => ({ parts: cards.map(p => ({ ...p, material })) });
+  /** A lake with one bush, or with two of different styles. */
+  const planted = async (style, other, target = renderer) => {
+    const leaf = { color: [0.3, 0.45, 0.2], roughness: 0.9, metallic: 0 };
+    const source = await packSource(JSON.stringify({
+      id: 'plant', version: '1', format: 1, finishes: { lake: 'sea' },
+      ...(style && { cards: { leaf: style, ...(other && { other }) } }),
+      materials: { lake: { color: [0.1, 0.2, 0.2], roughness: 0.2, metallic: 0 }, leaf, other: leaf },
+      models: { bush: bush('leaf'), second: bush('other') },
+    }));
+    const stand = (model, x) => ({ id: model, model, at: [x, 0, 0], yaw: 0, scale: [1, 1, 1], variation: 0 });
+    target.load({ ...outside, packs: [...outside.packs, source], tiles: [{
+      id: 'lake', instances: other ? [stand('bush', -3), stand('second', 3)] : [stand('bush', 0)],
+      meshes: [{ id: 'water', material: 'lake', vertices: [[-40, -40, 0], [40, -40, 0], [40, 40, 0], [-40, 40, 0]], indices: [0, 1, 2, 0, 2, 3] }],
+    }] });
+  };
+  const plant = (style, other) => planted(style, other);
+  const low = { ...plain.camera, eye: [0, -14, 2.5], target: [0, 0, 1.5], focus: 14, blur: 0 };
+  const lake = (effects = {}, environment = {}) => weather(environment, 1, low, { sky: 1, reflections: 1, ...effects });
+  const winter = { seasons: { spring: 0, summer: 0, autumn: 0, winter: 1 } };
+  const season = (spring, summer, autumn, winter) => ({ spring, summer, autumn, winter });
+  const leafy = { shape: 'spray', staggered: 1, turned: [[0.7, 0.4, 0.1]], turning: season(0, 0, 1, 0), bare: season(0, 0, 0.2, 1) };
+  await plant(leafy);
+  const summer = lake(), golden = lake({}, autumn);
+  check(lake({}, autumn) !== summer && lake({}, winter) !== lake({}, autumn), 'Leaves turn and fall');
+  check(lake({ mirror: 0 }) !== summer && lake() === summer, 'Level water reflects the scene on request');
+  check(lake({ mirror: -5 }) === summer, 'Water away from the mirror height reflects the sky');
+  check(lake({ waves: 0 }) !== summer && lake({ waves: 1 }) === summer, 'Waves calm down on request');
+  check(lake({ crownShading: 1 }) !== summer && lake({ crownShading: 0 }) === summer, 'Crowns are shaded on request');
+  const haze = { atmosphere: { ...air, fog: 0.6 } };
+  check(lake({ fogGlow: 1 }, haze) !== lake({}, haze) && lake({ fogGlow: 1 }) === summer, 'Only fog glows');
+  const layer = haze => lake({}, { atmosphere: { ...air, fog: 0.6 }, heightFog: { base: 0, scale: 2, ...haze } });
+  check(layer({}) === layer({ haze: 0.25 }) && layer({}) !== layer({ haze: 0 }), 'The air above a fog layer clears on request');
+  check(lake({ clouds: 0.6 }) !== summer && lake({ clouds: 0 }) === summer, 'Clouds are optional');
+  check(lake({ clouds: 0.6, cloudDepth: 1 }) !== lake({ clouds: 0.6 }) && lake({ cloudDepth: 1 }) === summer, 'Clouds get a body on request');
+  check(lake({ clouds: 0.6, cloudDepth: 0.1 }) !== lake({ clouds: 0.6, cloudDepth: 0.2 }), 'Flat clouds grow into heaps');
+  check(lake({ shadowRange: 60 }) !== '', 'Shadow range is accepted');
+  check(lake({ agx: true }) !== summer && lake({ agx: false }) === summer, 'The AgX curve is optional');
+  const snowfall = { snow: 1 };
+  check(lake({ precipitation: 8 }, snowfall) !== lake({}, snowfall) && lake({ precipitation: 8 }) === summer, 'Precipitation gets denser on request');
+  await plant({ ...leafy, turned: [[0.1, 0.2, 0.7]] });
+  check(lake() === summer && lake({}, autumn) !== golden, 'A pack chooses the colours of autumn');
+  await plant({ ...leafy, tint: season([2, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1]) });
+  check(lake() === summer && lake({}, { seasons: season(1, 0, 0, 0) }) !== summer, 'A tint changes one season');
+  const always = { shape: 'spray', turned: [[0.1, 0.2, 0.7]], turning: season(1, 1, 1, 1), bare: season(0.6, 0.6, 0.6, 0.6), tint: season([2, 1, 1], [2, 1, 1], [2, 1, 1], [2, 1, 1]) };
+  await plant(always);
+  const steady = lake({}, winter);
+  check(lake({}, { seasons: season(0, 0, 0.5, 0.5) }) === steady && lake({}, { seasons: season(0.25, 0.25, 0.25, 0.25) }) === steady,
+    'A style that is equal in all seasons does not change between them');
+  const red = { shape: 'spray', turned: [[0.8, 0.1, 0.1]], turning: season(1, 1, 1, 1) };
+  const blue = { ...red, turned: [[0.1, 0.1, 0.8]], shape: 'branch' };
+  await plant(red, blue);
+  const two = lake({}, winter);
+  await plant(red, red);
+  const same = lake({}, winter);
+  await plant(blue, red);
+  check(two !== same && lake({}, winter) !== two && lake({}, winter) !== same, 'Two styles in one scene keep their own look');
+  await plant({ shape: 'branch' });
+  const needles = lake();
+  check(needles !== summer && lake({}, autumn) === needles, 'Leaf cards without seasons keep their look');
+  await plant({ shape: 'branch', bare: season(0, 0, 0, 1) });
+  check(lake() === needles && lake({}, winter) !== needles, 'A branch can shed its needles');
+  await plant({ shape: 'blades', turned: [[0.6, 0.5, 0.3]], turning: season(0, 0, 0, 1) });
+  check(lake() !== needles && lake({}, winter) !== lake(), 'Blades dry out');
+  const reedy = lake(), windy = (wind, seconds) => weather({ atmosphere: { ...air, wind } }, seconds, low, { sky: 1, reflections: 1 });
+  check(windy(0, 1) === windy(0, 9) && windy(0.8, 1) !== windy(0.8, 9) && windy(0.8, 9) === windy(0.8, 9), 'Gusts bend blades with the time of the frame');
+  await plant({ shape: 'blades', even: 1, turned: [[0.6, 0.5, 0.3]], turning: season(0, 0, 0, 1) });
+  check(lake() !== reedy, 'Blades can grow to one height');
+  await plant();
+  const rectangle = lake();
+  await plant(leafy);
+  check(rectangle !== summer && lake() === summer, 'Styles are replaced with the scene');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;
@@ -452,6 +531,34 @@ try {
   capped.dispose();
 }
 await capDevice.lost;
+
+const small = await createRenderer(canvas, { ...options, vertexLimit: 3 });
+const smallDevice = context.getConfiguration().device;
+try {
+  small.load({ ...scene, tiles: [] });
+  const error = await small.addTile(scene.tiles[0]).then(() => null, e => e);
+  check(error?.name === 'TileVertexLimitError', 'The host sets the vertex limit');
+} finally {
+  small.dispose();
+}
+await smallDevice.lost;
+
+const timed = await createRenderer(canvas, { ...options, timings: true });
+const timedDevice = context.getConfiguration().device;
+try {
+  timed.load(scene);
+  check(timed.timings() === null, 'No timings before the first result');
+  for (let i = 0; i < 60 && !timed.timings(); i++) {
+    timed.draw(frame);
+    await new Promise(requestAnimationFrame);
+  }
+  const times = timed.timings();
+  check(!timedDevice.features.has('timestamp-query') || (times.scene >= 0 && times.photo >= 0 && times.mirror === 0),
+    'Timings arrive for the parts that were drawn');
+} finally {
+  timed.dispose();
+}
+await timedDevice.lost;
 
 let waits = 0;
 let charged = 0;

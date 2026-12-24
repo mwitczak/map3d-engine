@@ -53,22 +53,25 @@ pub struct CanvasRenderer {
 
 #[wasm_bindgen]
 pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
-                  tile_budget_bytes: u32, extended: bool) -> Result<CanvasRenderer, JsValue> {
+                  tile_budget_bytes: u32, extended: bool, shadow_size: u32,
+                  vertex_limit: u32, timings: bool) -> Result<CanvasRenderer, JsValue> {
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
     let surface = instance.create_surface(SurfaceTarget::Canvas(canvas.clone()))
         .map_err(|e| e.to_string())?;
     let adapter = gpu::adapter(&instance, Some(&surface)).await?;
-    let (device, queue) = gpu::request_device(&adapter).await?;
+    let (device, queue) = gpu::request_device(&adapter, timings).await?;
     // Keep scene loading available while the canvas is hidden. Never configure a zero surface.
     let size = surface::size(canvas.width(), canvas.height())?.unwrap_or(gpu::extent(1, 1)?);
     let mut config = surface.get_default_config(&adapter, size.width, size.height)
         .ok_or("no canvas format")?;
     let standard = config.format;
     if extended { config.format = gpu::HDR; }
-    let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light)?;
+    let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light, shadow_size)?;
     engine.tile_budget_bytes = u64::from(tile_budget_bytes);
+    engine.vertex_limit = vertex_limit as usize;
+    if timings { engine.measure(); }
     let mut renderer = CanvasRenderer { engine, surface, config, standard, canvas, configured: false };
     renderer.sync_surface(false, extended, samples)?;
     Ok(renderer)
@@ -109,6 +112,8 @@ impl CanvasRenderer {
         let scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
         Ok(self.engine.load(scene)?)
     }
+
+    pub fn timings(&self) -> Option<Vec<f64>> { self.engine.timings().map(|t| t.to_vec()) }
 
     pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
 

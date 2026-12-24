@@ -21,7 +21,7 @@ pub(crate) struct Weather {
 
 impl Weather {
     pub fn new(environment: Option<&Environment>, seconds: f32, background: Vec3,
-               seeds: [u32; 2], size: Extent3d) -> Self {
+               seeds: [u32; 2], size: Extent3d, density: f32) -> Self {
         let air = environment.and_then(|e| e.atmosphere.as_ref());
         let fog = air.map_or(0., |a| a.fog);
         let wind = air.map_or(0., |a| a.wind);
@@ -33,20 +33,26 @@ impl Weather {
             drift: [2. / size.width as f32, 2. / size.height as f32, seconds % 4., wind],
             field: [seeds[0], seeds[1], SIDE, LAYERS],
             layer: environment.and_then(|e| e.height_fog.as_ref())
-                .map_or([0.; 4], |f| [f.base, 1. / f.scale, 0., 0.]),
+                .map_or([0., 0., density.round(), 0.], |f| [f.base, 1. / f.scale, density.round(), f.haze]),
             seasons: environment.and_then(|e| e.seasons.as_ref())
                 .map_or([0.; 4], |s| [s.spring, s.summer, s.autumn, s.winter]),
         }
     }
 
+    pub fn scale_pixels(&mut self, [x, y]: [f32; 2]) {
+        self.drift[0] = x;
+        self.drift[1] = y;
+    }
+
     fn instances(&self) -> Range<u32> {
         let rain = self.surface[2] > 0.;
         let snow = self.surface[3] > 0.;
+        let field = FIELD * self.layer[2] as u32;
         match (rain, snow) {
             (false, false) => 0..0,
-            (true, false) => 0..FIELD,
-            (false, true) => FIELD..2 * FIELD,
-            (true, true) => 0..2 * FIELD,
+            (true, false) => 0..field,
+            (false, true) => field..2 * field,
+            (true, true) => 0..2 * field,
         }
     }
 }
@@ -104,12 +110,14 @@ impl Air {
         }
     }
 
+    pub fn draw_sky(&self, pass: &mut RenderPass<'_>) {
+        pass.set_pipeline(&self.sky.pipeline);
+        pass.set_bind_group(0, &self.sky.group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
     pub fn draw(&self, pass: &mut RenderPass<'_>, weather: &Weather, sky: bool) {
-        if sky {
-            pass.set_pipeline(&self.sky.pipeline);
-            pass.set_bind_group(0, &self.sky.group, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        if sky { self.draw_sky(pass); }
         let instances = weather.instances();
         if instances.is_empty() { return; }
         pass.set_pipeline(&self.precipitation.pipeline);
@@ -128,7 +136,7 @@ mod tests {
         let input: FrameInput = serde_json::from_str(include_str!("../fixtures/dynamic.json")).unwrap();
         let mut e = input.dynamics.unwrap().environment.unwrap();
         let volume = |environment: Option<&Environment>, seconds| {
-            Weather::new(environment, seconds, Vec3::ONE, [2, 3], crate::gpu::extent(256, 128).unwrap())
+            Weather::new(environment, seconds, Vec3::ONE, [2, 3], crate::gpu::extent(256, 128).unwrap(), 1.)
         };
         let empty = volume(None, 0.);
         assert!(empty.instances().is_empty());

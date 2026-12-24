@@ -187,13 +187,21 @@ function enableHeadroom(context) {
   }
 }
 
+const PARTS = ['shadow', 'mirror', 'scene', 'light', 'bloom', 'contact', 'photo'];
+
 export async function createRenderer(canvas, {
   onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
-  tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd,
+  tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
+  vertexLimit = 6_000_000, timings = false,
 } = {}) {
   checkPeak(displayPeak);
   checkSamples(samples);
   if (typeof indirectLight !== 'boolean') throw new TypeError('Expected indirectLight to be true or false');
+  if (!Number.isInteger(shadowSize) || shadowSize < 512 || shadowSize > 8192)
+    throw new RangeError('Expected shadowSize in 512..8192');
+  if (typeof timings !== 'boolean') throw new TypeError('Expected timings to be true or false');
+  if (!Number.isInteger(vertexLimit) || vertexLimit < 1 || vertexLimit > 48_000_000)
+    throw new RangeError('Expected vertexLimit in 1..48000000');
   if (!Number.isInteger(tileBudgetBytes) || tileBudgetBytes < 0 || tileBudgetBytes > 0xffffffff)
     throw new RangeError('Expected tileBudgetBytes to be a nonnegative u32');
   if (!Number.isFinite(uploadBudgetMs) || uploadBudgetMs < 0)
@@ -215,7 +223,7 @@ export async function createRenderer(canvas, {
   canvases.add(canvas);
   let renderer;
   try {
-    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended());
+    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings);
   } catch (error) {
     canvases.delete(canvas);
     throw error;
@@ -329,6 +337,10 @@ export async function createRenderer(canvas, {
       live();
       checkPeak(peak);
       displayPeak = peak;
+    },
+    timings() {
+      const times = live().timings();
+      return times ? Object.fromEntries(PARTS.map((part, i) => [part, times[i]])) : null;
     },
     tileMemory() {
       if (!renderer) throw new Error('Renderer disposed');

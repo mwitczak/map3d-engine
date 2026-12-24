@@ -1,6 +1,6 @@
 {
   "name": "@map3d/engine",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
   "files": ["index.js", "index.d.ts", "wasm/map3d_engine.js", "wasm/map3d_engine_bg.wasm"]
