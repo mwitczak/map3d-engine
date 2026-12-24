@@ -9,3 +9,7 @@ export * from './furniture.js';
 export * from './sky.js';
 export * from './weather.js';
 export * from './stage.js';
+export * from './models.js';
+export * from './vehicles.js';
+export * from './polyline.js';
+export * from './strobe.js';

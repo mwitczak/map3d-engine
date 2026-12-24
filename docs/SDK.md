@@ -751,7 +751,7 @@ or tile data. The engine never needs it.
 | Layer | Holds |
 |---|---|
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
-| `@map3d/kit` | Generators for plants, ground, shores, houses and the path of the sun, planting and lookups on the ground |
+| `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes and the path of the sun |
 | `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
@@ -784,9 +784,17 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
   without gaps, `shoreField` gives the distance to the water and `Tiles`
   splits a map.
 - Buildings: `house` for a gabled house.
+- Vehicles: `car`, `van`, `bus`, `tram`, `tramSections`, `locomotive`,
+  `wagon`, `boat` and `lightbar`.
+- Props: `bird`, `mast`, `tower` and `hut`.
+- Movement: `polyline`, `fleet`, `convoy`, `attach`, `aim`, `sway` and `flock`.
+- Strobes: `STROBES`, `strobe`, `strobeLights`, `strobeSignals`, `sweep` and
+  `sweepLights`.
 - Sun: `declination` and `sunAt` for a latitude, day and hour.
 - Shapes: `Shapes`, `part`, `frame`, `cut`, `inside`, `toSegment`, `random`,
-  `noise`, `clamp`, `mix` and `step`.
+  `noise`, `clamp`, `wrap`, `mix` and `step`.
+- Packs: `finish` lists one finish for several materials, `model` joins parts
+  and drops empty ones, and `moved`, `axle` and `barrel` place parts.
 
 The same seed and input always give the same result.
 
@@ -819,6 +827,58 @@ for (const { model, at, yaw, scale, variation } of [...rows, ...wood]) tiles.pla
 - `alley` leaves out plants that would stand closer to the line than its edge
   and `offset`, as on the inner side of a sharp bend. `spread` widens a row to
   a band, for example of reeds along a stream.
+
+### Vehicles and movement
+
+Models take the names of materials in the pack and sizes in metres. Vehicles
+head along +Y and stand on `z = 0`, and boats float with their waterline
+there. The actor tint colours only the `body`, so one model serves a street of
+different cars. A lamp appears when its material is given, and an emitter of
+that material with the trigger of the same purpose lights it.
+
+```js
+import { attach, car, convoy, fleet, lightbar, polyline, strobeLights, strobeSignals, tramSections } from '@map3d/kit';
+
+pack.models.sedan = car({ style: 'sedan', body: 'paint', glass: 'glass', tyre: 'rubber', headlight: 'headlight', taillight: 'taillight' });
+pack.models.bar = lightbar({ base: 'rubber', left: 'lensLeft', right: 'lensRight' });
+tramSections(3, { body: 'paint', glass: 'glass', frame: 'steel', length: 9, wire: 5.5 })
+  .forEach((section, i) => { pack.models['tram' + i] = section; });
+
+const street = polyline([[0, 0], [120, 0, 3], [120, 80, 3]]);
+const [lead, ...others] = fleet(street, time, { count: 4, speed: 12, base: 2.7 });
+const tram = convoy(street, time * 8, [9, 9, 9], { mode: 'pingpong' });
+```
+
+A place on a line has `at`, `yaw`, `pitch`, a `tangent` and `reversed`. Use
+`[pitch, 0]` as the tilt of its actor. The modes are `clamp`, `loop` and
+`pingpong`. `base` is the distance between the axles that stand on the line,
+which leads a long vehicle smoothly through corners. `convoy` keeps the
+sections of a train together and never turns it round at the end of a line. To
+run a symmetric train with its cab in front on the way back, assign the models
+to the places in reverse order and add π to their yaw when `reversed` is true.
+Negate the pitch as well.
+
+### Strobes
+
+A pattern lists the flashes of its channels in seconds. `double` and `triple`
+alternate between two sides, `warning` and `crossing` light two lamps in turn,
+and `work` and `beacon` have one. The level depends only on the time.
+
+```js
+const lamps = [
+  { at: [-0.4, 0, 1.6], radiance: [0.2, 0.6, 8], reach: 14, channel: 0 },
+  { at: [0.4, 0, 1.6], radiance: [8, 0.3, 0.2], reach: 14, channel: 1 },
+];
+dynamics.lights = strobeLights('double', time, lamps, { pose: lead });
+dynamics.signals.bar = strobeSignals('double', time);
+actors.push({ id: 'bar', model: 'bar', at: attach(lead, [0, 0, 1.44]), yaw: lead.yaw, scale: [1, 1, 1], tint: [1, 1, 1] });
+```
+
+`strobeLights` lights the surroundings. The lenses glow through the signals of
+the separate `bar` actor. Give the left lens an emitter with the `brake`
+trigger and the right one an emitter with `reverse`. These two work by day and
+by night, and the vehicle below keeps its own signals. `sweepLights` returns
+the turning beams of a lighthouse.
 
 ## City
 

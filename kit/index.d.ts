@@ -1,4 +1,4 @@
-import type { Actor, CardStyle, Environment, Frame, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
+import type { Actor, CardStyle, Environment, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
 
 type Ground = [number, number];
 /** Reads a value, such as a height, at a place on the ground. */
@@ -6,6 +6,8 @@ export type Field = (x: number, y: number) => number;
 
 /** Seeded numbers in [0,1). The same seed always gives the same row. */
 export function random(seed: number): () => number;
+/** A value moved into [0, length). The default length is one turn in radians. */
+export function wrap(value: number, length?: number): number;
 /** Smooth value noise around zero, about -1 to 1. */
 export function noise(seed: number): (x: number, y: number, octaves?: number) => number;
 export function clamp(value: number, low?: number, high?: number): number;
@@ -372,3 +374,197 @@ export function bench(options: { wood: string; frame: string; length?: number; b
 export function bollard(options: { body: string; band?: string; height?: number; width?: number }): Model;
 /** Inverted-U bicycle rack hoops along `X`, optionally covered. */
 export function bicycleRack(options: { metal: string; roof?: string; hoops?: number; covered?: boolean }): Model;
+
+/** One finish or card style for several materials, as entries for `Object.fromEntries`. */
+export function finish<T>(kind: T, ids: readonly string[]): [string, T][];
+/** Parts in nested lists. Empty values stand for parts that are left out. */
+export type Parts = Part | false | 0 | '' | null | undefined | readonly Parts[];
+/** A model from parts and nested lists of parts. */
+export function model(parts: Parts, options?: { distant?: Model['distant'] }): Model;
+/** The same parts moved by local metres. Rings of repeated parts are written out when they leave the axis. */
+export function moved(parts: readonly Part[], offset: Point): Part[];
+/** A round part that lies across the model, along X, such as a wheel. */
+export function axle(material: string, center: Point, diameter: number, width: number, extra?: Partial<Part>): Part;
+/** A round part that lies along the model, along Y, such as a boiler. `size` is width, length and height. */
+export function barrel(material: string, center: Point, size: Point, extra?: Partial<Part>): Part;
+/** A bird with spread wings that flies along `+Y`. Scale the actor in Z to flap them. */
+export function bird(options: { body: string; wing?: string; tip?: string; span?: number; length?: number }): Model;
+/** A slim mast grounded at `z = 0`, with optional `arms` of `arm` metres along `+X` and a lamp on top. */
+export function mast(options: {
+  pole: string; brace?: string; lamp?: string; height?: number; width?: number; arm?: number; arms?: number;
+}): Model;
+/** A round tower grounded at `z = 0`. `lamp` adds a lantern room below the roof. */
+export function tower(options: {
+  /** Wall materials that repeat from the bottom up over `rows`. */
+  bands: string[];
+  roof: string; gallery?: string; lamp?: string;
+  /** Height with the roof and width at the ground in metres. */
+  height?: number; width?: number;
+  rows?: number;
+  /** Width at the top as a share of the width at the ground. */
+  taper?: number;
+}): Model;
+/** A small house with a hipped roof, grounded at `z = 0`, with its door facing `-Y`. */
+export function hut(options: {
+  wall: string; roof: string; door?: string; window?: string; chimney?: string;
+  /** Size of the walls, and the height with the roof, in metres. */
+  width?: number; depth?: number; height?: number;
+  /** Share of the height that is roof, 0..1. */
+  pitch?: number;
+}): Model;
+
+/** Overall size in metres. */
+export interface VehicleSize { length?: number; width?: number; height?: number }
+/** Materials of lamps. Leave one out to leave out its lamps. Emitters with the trigger of the same name light them. */
+export interface VehicleLamps { headlight?: string; taillight?: string; left?: string; right?: string }
+/** Vehicles head along `+Y` and stand on `z = 0`. Only `body` takes the tint of an actor. */
+export interface RoadVehicle extends VehicleSize, VehicleLamps { body: string; glass: string; tyre: string; trim?: string }
+/** A passenger car. */
+export function car(options: RoadVehicle & { style?: 'hatchback' | 'sedan' | 'estate' | 'suv' }): Model;
+/** A delivery van. With `windows` it carries people instead of goods. */
+export function van(options: RoadVehicle & { windows?: boolean }): Model;
+/** A city bus. `side` is where its doors are, 1 on the right and -1 on the left. */
+export function bus(options: RoadVehicle & { roof?: string; door?: string; sign?: string; accent?: string; side?: 1 | -1 }): Model;
+export interface RailVehicle extends VehicleSize {
+  body: string; glass: string; frame: string; roof?: string; accent?: string; headlight?: string; taillight?: string;
+  /** Height of the contact wire. Adds a pantograph when it is above the roof. */
+  wire?: number;
+}
+export interface TramStyle extends RailVehicle { door?: string; sign?: string; side?: 1 | -1 }
+/** One section of a tram. `ends` says where it has a cab. White lamps are in front and red ones at the rear. */
+export function tram(options: TramStyle & { ends?: 'both' | 'front' | 'rear' | 'none' }): Model;
+/** The sections of a tram from the front to the rear, each with the size in `options`. Place them with `convoy`. */
+export function tramSections(count: number, options: TramStyle): Model[];
+/** An electric locomotive, or a diesel one without a `wire` height. */
+export function locomotive(options: RailVehicle): Model;
+/** A railway wagon for passengers or goods. */
+export function wagon(options: VehicleSize & {
+  body: string; frame: string; roof?: string; accent?: string; taillight?: string;
+  /** Material of a tank or of what lies on a flat wagon. */
+  load?: string;
+} & ({ style?: 'passenger'; glass: string } | { style: 'box' | 'flat' | 'tank'; glass?: string })): Model;
+/** A boat that heads along `+Y` and floats with its waterline at `z = 0`. `height` is the freeboard. */
+export function boat(options: VehicleSize & {
+  style?: 'sailboat' | 'motorboat' | 'rowboat' | 'kayak';
+  hull: string; deck?: string; trim?: string; sail?: string; glass?: string;
+  /** Seats someone in the boat. */
+  clothes?: string; skin?: string;
+  /** Adds a light at the highest point. */
+  lamp?: string;
+}): Model;
+/** A bar with a lens on each side for the roof of a vehicle, as an actor of its own. Switch it with `strobeSignals`. */
+export function lightbar(options: {
+  base: string;
+  /** Material whose emitter has the trigger `brake`. */
+  left: string;
+  /** Material whose emitter has the trigger `reverse`. */
+  right?: string;
+  width?: number; depth?: number; height?: number;
+}): Model;
+
+export type TravelMode = 'clamp' | 'loop' | 'pingpong';
+/** A place on a line. `at` and `yaw` fit an actor, and `[pitch, 0]` fits its tilt. */
+export interface LinePlace {
+  at: Point;
+  /** Unit vector in the direction of travel. */
+  tangent: Point;
+  yaw: number;
+  /** Rise over the ground in radians, positive uphill. */
+  pitch: number;
+  /** Metres from the start of the line. */
+  distance: number;
+  /** Whether the way leads back to the start. */
+  reversed: boolean;
+}
+export interface Polyline {
+  readonly points: Point[];
+  readonly length: number;
+  readonly closed: boolean;
+  /**
+   * The place at a distance in metres. `base` is the distance between two axles
+   * that both stand on the line, which turns a long vehicle smoothly through
+   * corners. The default mode is `loop` for a closed line and `clamp` for others.
+   */
+  at(distance: number, options?: { mode?: TravelMode; base?: number }): LinePlace;
+  /** The same for a share of the length, 0..1. */
+  share(u: number, options?: { mode?: TravelMode; base?: number }): LinePlace;
+}
+/** A line that is read by the metres along it. Doubled points are left out. */
+export function polyline(points: readonly (Ground | Point)[], options?: { closed?: boolean }): Polyline;
+/** Evenly spaced places on a line that all move at `speed` metres per second. */
+export function fleet(line: Polyline, time: number, options: {
+  count: number; speed: number;
+  /** Metres that the first one is ahead at time zero. */
+  phase?: number;
+  mode?: 'loop' | 'pingpong'; base?: number;
+}): LinePlace[];
+/**
+ * Places of coupled vehicles from the first to the last. `distance` is how far
+ * the set has moved since its tail stood at the start of the line. With
+ * `pingpong` the set never turns round and `reversed` tells which end leads.
+ */
+export function convoy(line: Polyline, distance: number, vehicles: readonly (number | { length: number; base?: number })[], options?: {
+  /** Metres between two vehicles. Default 0.4. */
+  gap?: number;
+  mode?: TravelMode;
+}): LinePlace[];
+/** The pose of an actor. `tilt` is its entry in the tilts of a frame and replaces `pitch`. */
+export interface Pose { at: Point; yaw?: number; pitch?: number; tilt?: [number, number]; scale?: Point }
+/** A direction in the frame of an actor, turned into the world as the engine turns the actor. */
+export function aim(pose: Omit<Pose, 'at' | 'scale'>, direction: Point): Point;
+/** A place on an actor in local metres, such as its roof, as a place in the world. */
+export function attach(pose: Pose, offset: Point): Point;
+/** How a floating thing moves on the waves. `lift` is in metres, and `tilt` goes into the tilts of a frame. */
+export function sway(time: number, options?: {
+  lift?: number; pitch?: number; roll?: number;
+  /** Steady lean to one side in radians, such as from the wind. */
+  heel?: number;
+  /** Seconds per wave. */
+  period?: number; phase?: number;
+}): { lift: number; tilt: [number, number] };
+/** Actors for birds that circle a place in a wedge and beat their wings. */
+export function flock(time: number, options?: {
+  count?: number; at?: Point; radius?: number;
+  /** Metres per second. */
+  speed?: number;
+  /** Metres between birds. */
+  spacing?: number;
+  /** Wing beats per second. */
+  beat?: number;
+  model?: string;
+  /** Start of the actor IDs. Defaults to `model`. */
+  id?: string;
+  scale?: number; tint?: Point;
+}): Actor[];
+
+export interface StrobePattern {
+  /** Seconds until the pattern starts over. */
+  period: number;
+  /** Seconds in which a flash fades in and out. Default 0. */
+  ramp?: number;
+  /** For every channel its flashes as `[start, end]` in seconds. */
+  channels: [start: number, end: number][][];
+}
+export type StrobeName = 'double' | 'triple' | 'warning' | 'work' | 'crossing' | 'beacon';
+/** Two and three quick flashes per side, two lamps in turn, a swelling lamp, a level crossing and a slow beacon. */
+export const STROBES: Record<StrobeName, StrobePattern>;
+export interface StrobeTiming {
+  /** Seconds that the pattern is ahead. */
+  phase?: number;
+  /** Speed of the pattern. Default 1. */
+  rate?: number;
+}
+/** Brightness of one channel at a time in seconds, 0 to 1. A channel past the last one starts over. */
+export function strobe(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming & { channel?: number }): number;
+/** Lights for the `lights` of a frame, with the dark ones left out. The lamps are local to `pose` when there is one. */
+export function strobeLights(
+  pattern: StrobeName | StrobePattern, time: number, lamps: readonly (LocalLight & { channel?: number })[], options?: StrobeTiming & { pose?: Pose },
+): LocalLight[];
+/** Signals that switch the two lenses of a `lightbar` actor with channels 0 and 1. */
+export function strobeSignals(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming): Signals;
+/** Headings of evenly spread beams that turn once in `period` seconds. */
+export function sweep(time: number, options?: { period?: number; beams?: number; phase?: number }): number[];
+/** Turning spot lights for the `lights` of a frame. `dip` is how far the beams point down in radians. */
+export function sweepLights(time: number, options: {
+  at: Point; radiance: Point; reach: number; dip?: number; period?: number; beams?: number; phase?: number;
+}): LocalLight[];

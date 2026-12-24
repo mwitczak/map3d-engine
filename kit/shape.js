@@ -16,6 +16,9 @@ export function step(low, high, v) {
   return t * t * (3 - 2 * t);
 }
 
+/** A value moved into [0, length), such as an angle into one turn. */
+export const wrap = (v, length = Math.PI * 2) => ((v % length) + length) % length;
+
 /** Smooth value noise around zero, about -1 to 1. */
 export function noise(seed) {
   const corner = (x, y) => {

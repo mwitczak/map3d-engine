@@ -4,7 +4,7 @@ root=$PWD
 trial=$(mktemp -d)
 echo "Trial directory $trial"
 cargo test
-node --test tests/kit.mjs tests/village.mjs tests/city.mjs tests/streets.mjs tests/tracks.mjs tests/poznan.mjs
+node --test tests/kit.mjs tests/models.mjs tests/polyline.mjs tests/strobe.mjs tests/village.mjs tests/city.mjs tests/streets.mjs tests/tracks.mjs tests/poznan.mjs
 node scripts/independence.mjs
 cargo build --release --example canonical
 bash "$root/scripts/build-wasm.sh"

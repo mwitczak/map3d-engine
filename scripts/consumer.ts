@@ -1,5 +1,5 @@
 import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground } from '@map3d/city';
-import { Tiles, broadleafTree, deciduous, sunAt, withDistance } from '@map3d/kit';
+import { Tiles, attach, boat, broadleafTree, car, convoy, deciduous, finish, fleet, flock, lightbar, model, part, polyline, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance } from '@map3d/kit';
 import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
@@ -62,6 +62,23 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   if (streets) scene.tiles[0].meshes.push({
     id: 'path', material: streets.sidewalk,
     vertices: [[0,0,0],[1,0,0],[0,streets.sidewalkWidth,0]], indices: [0,1,2],
+  });
+  const line = polyline([[0, 0], [80, 0, 4], [80, 60, 4]], { closed: true });
+  const [lead] = fleet(line, 2, { count: 3, speed: 12, base: 2.7 });
+  const paint = { body: 'linen', glass: 'linen', tyre: 'linen', frame: 'linen' };
+  Object.assign(woods.models, {
+    car: car({ ...paint, style: 'estate', left: 'linen' }), coach: wagon(paint), bar: lightbar({ base: 'linen', left: 'linen' }), bird: boat({ hull: 'linen' }),
+    box: model([part('box', 'linen', [0, 0, 1], [1, 1, 1]), null], { distant: { model: 'coach', from: 200 } }),
+  });
+  woods.finishes = Object.fromEntries(finish('plaster', ['linen']));
+  const cars = convoy(line, 20, [...tramSections(2, { ...paint, length: 9 }).map(() => 9), { length: 12, base: 7 }], { gap: 0.5 });
+  if (lead) await validateFrame({
+    ...frame,
+    actors: [{ id: 'bar', model: 'bar', at: attach(lead, [0, 0, 1.5]), yaw: lead.yaw, scale: [1, 1, 1], tint: [1, 1, 1] }, ...flock(2, { count: cars.length })],
+    dynamics: {
+      version: 1, signals: { bar: strobeSignals('double', 2) }, tilts: { bar: sway(2).tilt },
+      lights: [...strobeLights('triple', 2, [{ at: [0, 0, 1], radiance: [0, 1, 8], reach: 9, channel: 1 }], { pose: lead }), ...sweepLights(2, { at: [0, 0, 9], radiance: [4, 4, 3], reach: 60 })],
+    },
   });
   await bake(scene);
   await validateFrame(frame);
