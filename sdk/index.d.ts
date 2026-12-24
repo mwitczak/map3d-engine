@@ -384,6 +384,9 @@ export interface RenderEffects {
   mirror?: number;
   /** Distance in metres around the camera target that casts shadows, 1..10000. */
   shadowRange?: number;
+  /** Half the width in metres of a second, sharper shadow map on the ground ahead of the camera, 1..10000.
+   * It blends into the wide map at its border, and is never wider than it. Omit it to draw only the wide map. */
+  nearShadowRange?: number;
   /** Shadows that soften away from the object, 0..1. */
   softShadows?: number;
   /** Large dry and lush patches on `grass` and `grain`, 0..1. */
@@ -407,6 +410,9 @@ export interface LocalLight {
   kind?: 'point' | 'downlight' | 'spot';
   /** Spot direction vector (required when `kind` is `'spot'`). */
   direction?: Point;
+  /** Let buildings and other obstacles stop this light. Only for `'spot'`, and for one light per frame:
+   * the closest to the camera target. Default false. */
+  castShadow?: boolean;
 }
 export interface FrameDynamics {
   version: 1;
@@ -492,6 +498,10 @@ export function createRenderer(
     indirectLight?: boolean;
     /** Width of the square shadow map in pixels, 512..8192. Default 1536. */
     shadowSize?: number;
+    /** Width of the map for `nearShadowRange` in pixels, 512..8192. Default `shadowSize`, but at most 2048. */
+    nearShadowSize?: number;
+    /** Width of the map for a light with `castShadow` in pixels, 256..4096. Default 1024. */
+    spotShadowSize?: number;
     /** Maximum linear brightness relative to SDR white, 1..8. Default 1. */
     displayPeak?: number;
     /** Maximum resident plus staged tile buffer bytes. Zero adds no extra limit. */

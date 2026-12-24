@@ -202,6 +202,7 @@ const PARTS = ['shadow', 'mirror', 'scene', 'light', 'bloom', 'contact', 'photo'
 export async function createRenderer(canvas, {
   onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
   tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
+  nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
   vertexLimit = 6_000_000, timings = false,
 } = {}) {
   checkPeak(displayPeak);
@@ -209,6 +210,10 @@ export async function createRenderer(canvas, {
   if (typeof indirectLight !== 'boolean') throw new TypeError('Expected indirectLight to be true or false');
   if (!Number.isInteger(shadowSize) || shadowSize < 512 || shadowSize > 8192)
     throw new RangeError('Expected shadowSize in 512..8192');
+  if (!Number.isInteger(nearShadowSize) || nearShadowSize < 512 || nearShadowSize > 8192)
+    throw new RangeError('Expected nearShadowSize in 512..8192');
+  if (!Number.isInteger(spotShadowSize) || spotShadowSize < 256 || spotShadowSize > 4096)
+    throw new RangeError('Expected spotShadowSize in 256..4096');
   if (typeof timings !== 'boolean') throw new TypeError('Expected timings to be true or false');
   if (!Number.isInteger(vertexLimit) || vertexLimit < 1 || vertexLimit > 48_000_000)
     throw new RangeError('Expected vertexLimit in 1..48000000');
@@ -233,7 +238,7 @@ export async function createRenderer(canvas, {
   canvases.add(canvas);
   let renderer;
   try {
-    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings);
+    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings, nearShadowSize, spotShadowSize);
   } catch (error) {
     canvases.delete(canvas);
     throw error;

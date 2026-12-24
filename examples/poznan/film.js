@@ -98,7 +98,7 @@ export function frameAt(city, time, aspect, choice = {}, free) {
     actors,
     signals,
     tilts,
-    effects: { shadowRange: 180 },
+    effects: { shadowRange: 180, nearShadowRange: 40 },
   });
   return { chosen, fade, frame: base };
 }

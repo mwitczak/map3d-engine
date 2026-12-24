@@ -376,7 +376,8 @@ Downlights follow the night fraction and use a wide cone towards world −Z.
 Wet surfaces can reflect local light. Mesh surfaces have no part centre and
 only glow. Headlight beams point along
 the actor's local +Y. Active sources light nearby surfaces without occlusion
-or additional shadows. Of more than 2048, those closest to the camera target
+or additional shadows. One [frame light](#lights-for-a-frame) can cast shadows.
+Of more than 2048, those closest to the camera target
 count. Emitters beyond that still glow. Static sources are committed and removed with their
 tiles. The GPU vertex stride is 28 bytes, with 8 bits per color
 channel. Repeated models can share a vertex buffer across tiles and actors.
@@ -423,6 +424,30 @@ above the horizon. At night a visible moon takes over as the directional
 source. Without a moon the night sky still provides ambient light.
 Omitting the environment restores the original fixed studio light.
 The renderer does not advance a clock on its own.
+
+## Lights for a frame
+
+`dynamics.lights` adds lights that move, up to a few hundred. They follow
+`environment.night`, like the lights of a pack. Each has `at`, `radiance` in
+[0,8] and `reach` in metres. `kind` is `point`, `downlight` or `spot`, and a
+spot needs a `direction`.
+
+`castShadow: true` on a spot stops its light at walls, trees and other
+obstacles. One light per frame has a shadow map. When several ask for it, the
+one closest to the camera target gets it, and the others shine through as
+before. For the headlights of a vehicle, use one wide spot between the lamps,
+or let one of the two cast the shadow. Objects within 0.3 metres in front of
+the light do not block it, so it can sit just inside a lamp. Put it ahead of
+the body of the vehicle.
+
+```js
+frame.dynamics.lights = [{ at: [2, 5, 0.8], radiance: [7, 6.5, 5.5], reach: 45,
+  kind: 'spot', direction: [0, 1, -0.08], castShadow: true }];
+```
+
+`spotShadowSize` in `createRenderer` sets the width of that map, 1024 pixels
+by default. It exists from the first frame that uses it. Rust callers that
+build `LocalLight` directly add `cast_shadow: false`.
 
 ## Weather
 
@@ -487,6 +512,27 @@ radius in metres. Raise `shadowSize` in `createRenderer` with it to keep
 the edges sharp over a wide landscape. `softShadows` from 0 to 1 widens the
 edge of a shadow with the distance to the object that casts it. Leaf cards
 keep the plain edge.
+
+A camera close to the street shows kerbs and cars that are smaller than a few
+pixels of that wide map. `nearShadowRange` adds a second map for the ground
+ahead of the camera, from the lower edge of the picture towards the target. It
+covers about that many metres to each side of its centre and blends into the
+wide map at its border. Both maps hold the same tall buildings, however small
+the near range is. Use 30 to 60 with a `shadowRange` of a few hundred metres.
+A near range above `shadowRange` is limited to it. `nearShadowSize` in
+`createRenderer` sets its width in pixels. The default is `shadowSize`, but at
+most 2048.
+
+```js
+const renderer = await createRenderer(canvas, { shadowSize: 2048, nearShadowSize: 2048 });
+frame.dynamics.effects = { shadowRange: 250, nearShadowRange: 40, softShadows: 0.5 };
+```
+
+The near map takes memory (four bytes per pixel) from the first frame that asks
+for it, and draws the objects around it once more. Trees with leaf cards cost
+the most there: four times the pixels take about four times as long. Compare
+`shadow` in `renderer.timings()` before you raise `nearShadowSize`. Frames
+without `nearShadowRange` look and cost the same as before.
 
 `groundVariation` from 0 to 1 adds large dry and lush patches to the `grass`
 and `grain` finishes. `precipitation` from 1 to 8 multiplies the number of
@@ -654,7 +700,7 @@ bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
-returns milliseconds for `shadow`, `mirror`, `scene`, `light`, `bloom`,
+returns milliseconds for `shadow` (all shadow maps together), `mirror`, `scene`, `light`, `bloom`,
 `contact` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum.

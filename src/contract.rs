@@ -342,6 +342,8 @@ named_record!(RenderEffects {
     mirror: Option<f32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     shadow_range: Option<f32>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    near_shadow_range: Option<f32>,
     #[serde(default)] soft_shadows: f32,
     #[serde(default)] ground_variation: f32,
     #[serde(default)] crown_shading: f32,
@@ -358,7 +360,7 @@ impl Default for RenderEffects {
             tilt: lens_tilt(), focus_band: focus_band(), srgb_input: false,
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
-            clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None,
+            clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
         }
     }
@@ -370,7 +372,7 @@ impl RenderEffects {
             && (-5.0..=5.0).contains(&self.exposure) && (0.0..=2.0).contains(&self.saturation)
             && (-1.0..=1.0).contains(&self.warmth)
             && self.mirror.is_none_or(f32::is_finite)
-            && self.shadow_range.is_none_or(|r| (1.0..=10_000.0).contains(&r))
+            && [self.shadow_range, self.near_shadow_range].into_iter().flatten().all(|r| (1.0..=10_000.0).contains(&r))
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
@@ -396,6 +398,9 @@ named_record!(LocalLight {
     kind: LightKind,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     direction: Option<Point>,
+    /// Only for spots. The one closest to the camera target gets a shadow map.
+    #[serde(default)]
+    cast_shadow: bool,
 });
 
 named_record!(FrameDynamics {
@@ -481,7 +486,8 @@ impl Frame {
                     || !light.radiance.iter().all(|v| (0.0..=8.0).contains(v))
                     || !light.reach.is_finite() || light.reach <= 0.
                     || (light.kind == LightKind::Spot && !light.direction.is_some_and(valid_dir))
-                    || light.direction.is_some_and(|d| !valid_dir(d)) {
+                    || light.direction.is_some_and(|d| !valid_dir(d))
+                    || (light.cast_shadow && light.kind != LightKind::Spot) {
                     return Err("invalid local light".into());
                 }
             }

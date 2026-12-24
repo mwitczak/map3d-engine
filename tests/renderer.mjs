@@ -109,6 +109,18 @@ try {
   }
   check(renderer.draw({ ...dynamic, dynamics: { ...dynamics, effects: {} } }) &&
     canvas.toDataURL() === lit, 'Empty effects preserve the grade');
+  check(renderer.draw({ ...dynamic, dynamics: { ...dynamics, effects: { nearShadowRange: 6 } } }) &&
+    canvas.toDataURL() !== lit, 'A near cascade sharpens the shadows');
+  check(renderer.draw(dynamic) && canvas.toDataURL() === lit, 'Without a near cascade the shadows are as before');
+  const beam = changes => {
+    const lights = [{ at: [-6, -0.5, 1], radiance: [8, 8, 8], reach: 30, kind: 'spot', direction: [1, 0.05, -0.05], ...changes }];
+    check(renderer.draw({ ...night, dynamics: { ...night.dynamics, lights } }), 'Night with a spot light');
+    return canvas.toDataURL();
+  };
+  const through = beam();
+  check(beam({ castShadow: false }) === through, 'A spot light casts no shadow by default');
+  check(beam({ castShadow: true }) !== through, 'A tower stops the light of a spot that casts shadows');
+  check(beam() === through && renderer.draw(dynamic) && canvas.toDataURL() === lit, 'The spot shadow leaves no state');
   const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
   check(renderer.draw(sloped) && canvas.toDataURL() !== lit, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
@@ -555,6 +567,16 @@ try {
   const times = timed.timings();
   check(!timedDevice.features.has('timestamp-query') || (times.scene >= 0 && times.photo >= 0 && times.mirror === 0),
     'Timings arrive for the parts that were drawn');
+  // Two cascades of moonlight and a spot light need three shadow passes in one frame.
+  const { dynamics } = dynamic;
+  const environment = { ...dynamics.environment, sunElevation: -0.5, daylight: 0, night: 1, moon: { azimuth: 1, elevation: 1, strength: 1 } };
+  const lights = [{ at: [-6, 0, 1], radiance: [8, 8, 8], reach: 30, kind: 'spot', direction: [1, 0, 0], castShadow: true }];
+  timedDevice.pushErrorScope('validation');
+  for (let i = 0; i < 4; i++) {
+    timed.draw({ ...dynamic, dynamics: { ...dynamics, environment, lights, effects: { nearShadowRange: 6 } } });
+    await new Promise(requestAnimationFrame);
+  }
+  check(!await timedDevice.popErrorScope(), 'Timings work with every shadow map');
 } finally {
   timed.dispose();
 }

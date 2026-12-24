@@ -87,6 +87,19 @@ pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seco
     [r, g, b, u8::from(m >= 2)]
 }
 
+/// Cosine of the angle at which a beam ends. The shader holds the same number.
+pub(crate) const SPOT_EDGE: f32 = 0.76;
+
+/// Mark the light with a shadow map in `radiance[3]`: the closest one to the target that asks for it.
+pub(crate) fn mark_caster(sources: &[crate::LocalLight], lights: &mut [Light], target: Vec3) -> Option<Light> {
+    let distance = |l: &Light| Vec3::from_slice(&l.position).distance_squared(target);
+    let light = sources.iter().zip(lights)
+        .filter(|(s, _)| s.cast_shadow && s.kind == crate::LightKind::Spot && s.radiance != [0.; 3])
+        .map(|(_, l)| l).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    light.radiance[3] = 1.;
+    Some(*light)
+}
+
 pub(crate) const MAX_LIGHTS: usize = 2048;
 pub(crate) const GRID_SIDE: usize = 64;
 pub(crate) const GRID_CELLS: usize = GRID_SIDE * GRID_SIDE;
@@ -308,9 +321,28 @@ mod tests {
         assert_eq!(Light::new(&e, Vec3::Z, Vec3::X).forward, [0., 0., -1., 1.]);
         let local = crate::LocalLight {
             at: [1., 2., 5.], radiance: [3., 2., 1.], reach: 16.,
-            kind: crate::LightKind::Spot, direction: Some([2., 0., 0.]),
+            kind: crate::LightKind::Spot, direction: Some([2., 0., 0.]), cast_shadow: false,
         };
         assert_eq!(Light::from_local(&local).forward, [1., 0., 0., 0.]);
+    }
+
+    #[test]
+    fn the_closest_spot_that_asks_for_a_shadow_gets_the_map() {
+        let source = |x: f32, kind, cast_shadow| crate::LocalLight {
+            at: [x, 0., 1.], radiance: [3., 2., 1.], reach: 30., kind, direction: Some([0., 1., 0.]), cast_shadow,
+        };
+        use crate::LightKind::{Point, Spot};
+        let mut sources = vec![source(9., Spot, true), source(0., Spot, false), source(4., Spot, true), source(1., Point, true)];
+        let mark = |sources: &[crate::LocalLight]| {
+            let mut lights: Vec<_> = sources.iter().map(Light::from_local).collect();
+            let chosen = mark_caster(sources, &mut lights, Vec3::ZERO);
+            (chosen.map(|l| l.position[0]), lights.iter().map(|l| l.radiance[3]).collect::<Vec<_>>())
+        };
+        assert_eq!(mark(&sources), (Some(4.), vec![0., 0., 1., 0.]));
+        sources[2].radiance = [0.; 3];
+        assert_eq!(mark(&sources), (Some(9.), vec![1., 0., 0., 0.]));
+        assert_eq!(mark(&sources[1..2]), (None, vec![0.]));
+        assert!(include_str!("world.wgsl").contains(&format!("smoothstep({SPOT_EDGE}, ")));
     }
 
     #[test]

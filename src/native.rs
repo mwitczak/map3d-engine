@@ -29,7 +29,7 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light, gpu::SHADOW)?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light, gpu::ShadowSizes::default())?;
     check()?;
     engine.load(scene)?;
     check()?;

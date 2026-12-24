@@ -24,6 +24,10 @@ struct View {
     look: vec4f,
     volume: vec4f,
     air: vec4f,
+    nearVP: mat4x4f,
+    spotVP: mat4x4f,
+    nearSun: vec4f,
+    spotShadow: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

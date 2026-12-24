@@ -29,6 +29,10 @@ struct View {
     look: vec4f,
     volume: vec4f,
     air: vec4f,
+    nearVP: mat4x4f,
+    spotVP: mat4x4f,
+    nearSun: vec4f,
+    spotShadow: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -68,6 +72,8 @@ const GRID: u32 = 256u;
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
 @group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
 @group(0) @binding(8) var<storage, read> lightCells: array<u32>;
+@group(0) @binding(9) var nearShadowMap: texture_depth_2d;
+@group(0) @binding(10) var spotShadowMap: texture_depth_2d;
 
 struct Surface {
     @builtin(position) clip: vec4f,
@@ -158,46 +164,101 @@ fn placed(p: vec3f, n: vec2f,
     return surfaceAt(position, normal, rgb, params, material);
 }
 
-/// Shadows that widen with the distance between an object and its shadow.
-fn softSunlight(uv: vec2f, z: f32) -> f32 {
-    let size = vec2f(textureDimensions(shadowMap));
+/// Four samples around a place in a shadow map. `slope` is the depth of the lit surface per unit of `uv`.
+fn shadowTaps(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f) -> f32 {
+    let a = vec2f(0.82, 0.36) / f32(textureDimensions(map).x);
+    let b = vec2f(-a.y, a.x);
+    let da = dot(a, slope);
+    let db = dot(b, slope);
+    return 0.25 * (
+        textureSampleCompareLevel(map, comparison, uv - a, z - da) +
+        textureSampleCompareLevel(map, comparison, uv + a, z + da) +
+        textureSampleCompareLevel(map, comparison, uv - b, z - db) +
+        textureSampleCompareLevel(map, comparison, uv + b, z + db));
+}
+
+/// Shadows that widen with the distance between an object and its shadow, up to
+/// `widest` texels. `scale` is the number of texels as long as the whole depth.
+/// Fewer `taps` leave more grain in a wide edge.
+fn softShadow(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f, scale: f32, widest: f32, taps: i32) -> f32 {
+    let size = vec2f(textureDimensions(map));
     let turn = 6.2831853 * fract(52.9829189 * fract(dot(uv * size * 3.7, vec2f(0.06711056, 0.00583715))));
     var depth = 0.0;
     var blockers = 0.0;
-    for (var i = 0; i < 6; i++) {
-        let r = sqrt((f32(i) + 0.5) / 6.0) * 6.0;
+    let probes = taps * 3 / 5;
+    for (var i = 0; i < probes; i++) {
+        let r = sqrt((f32(i) + 0.5) / f32(probes)) * (widest - 1.0);
         let a = f32(i) * 2.3999632 + turn;
-        let d = textureLoad(shadowMap, clamp(vec2i(uv * size + r * vec2f(cos(a), sin(a))), vec2i(0), vec2i(size) - vec2i(1)), 0);
+        let offset = r * vec2f(cos(a), sin(a));
+        let d = textureLoad(map, clamp(vec2i(uv * size + offset), vec2i(0), vec2i(size) - vec2i(1)), 0)
+            - dot(offset / size, slope);
         if (d < z) { depth += d; blockers += 1.0; }
     }
     if (blockers == 0.0) { return 1.0; }
-    // The light covers 4 radii in depth and 2 radii over the width of the map.
-    let gap = (z - depth / blockers) * 2.0 * size.x;
-    let spread = clamp(0.028 * view.look.x * gap, 0.9, 7.0) / size.x;
+    let gap = (z - depth / blockers) * scale;
+    let spread = clamp(0.028 * view.look.x * gap, 0.9, widest) / size.x;
     var lit = 0.0;
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < taps; i++) {
         let a = f32(i) * 2.3999632 + turn;
-        lit += textureSampleCompareLevel(shadowMap, comparison, uv + sqrt((f32(i) + 0.5) / 10.0) * spread * vec2f(cos(a), sin(a)), z);
+        let offset = sqrt((f32(i) + 0.5) / f32(taps)) * spread * vec2f(cos(a), sin(a));
+        lit += textureSampleCompareLevel(map, comparison, uv + offset, z + dot(offset, slope));
     }
-    return lit / 10.0;
+    return lit / f32(taps);
 }
 
-fn sunlight(p: vec3f, n: vec3f, soft: bool) -> f32 {
+fn mapPlace(clip: vec2f) -> vec2f { return clip * vec2f(0.5, -0.5) + vec2f(0.5); }
+
+fn farSunlight(p: vec3f, n: vec3f, soft: bool) -> f32 {
     let light = view.lightVP * vec4f(p + n * view.sun.w, 1);
-    let uv = light.xy * vec2f(0.5,-0.5) + vec2f(0.5);
+    let uv = mapPlace(light.xy);
     let edge = max(abs(light.x), abs(light.y));
     if (edge >= 1.0) { return 1.0; }
-    let texel = 1.0 / f32(textureDimensions(shadowMap).x);
     let z = light.z - 0.00015;
-    if (soft && view.look.x > 0.0) { return mix(softSunlight(uv, z), 1.0, smoothstep(0.9, 1.0, edge)); }
-    let a = vec2f(0.82, 0.36) * texel;
-    let b = vec2f(-a.y, a.x);
-    let coverage = 0.25 * (
-        textureSampleCompareLevel(shadowMap, comparison, uv - a, z) +
-        textureSampleCompareLevel(shadowMap, comparison, uv + a, z) +
-        textureSampleCompareLevel(shadowMap, comparison, uv - b, z) +
-        textureSampleCompareLevel(shadowMap, comparison, uv + b, z));
-    return mix(coverage, 1.0, smoothstep(0.9, 1.0, edge));
+    var lit = 0.0;
+    // The light covers 4 radii in depth and 2 radii over the width of the map.
+    if (soft && view.look.x > 0.0) { lit = softShadow(shadowMap, uv, z, vec2f(0), 2.0 * f32(textureDimensions(shadowMap).x), 7.0, 10); }
+    else { lit = shadowTaps(shadowMap, uv, z, vec2f(0)); }
+    return mix(lit, 1.0, smoothstep(0.9, 1.0, edge));
+}
+
+/// Depth of a flat surface in the near cascade per unit of `uv`. Wide filters
+/// follow it, so that a slope neither shades itself nor needs a large bias.
+fn nearSlope(face: vec3f) -> vec2f {
+    let m = view.nearVP;
+    let x = vec3f(m[0].x, m[1].x, m[2].x);
+    let y = vec3f(m[0].y, m[1].y, m[2].y);
+    let z = vec3f(m[0].z, m[1].z, m[2].z);
+    let depth = length(z);
+    let away = min(dot(z, face) / depth, -0.1);
+    return vec2f(-dot(x, face) / dot(x, x), dot(y, face) / dot(y, y)) * (2.0 * depth / away);
+}
+
+/// The part of the sun that reaches a place. `face` is the normal without surface detail.
+/// The two cascades blend over the border of the near one.
+fn sunlight(p: vec3f, n: vec3f, face: vec3f, soft: bool) -> f32 {
+    if (view.nearSun.x == 0.0) { return farSunlight(p, n, soft); }
+    let light = view.nearVP * vec4f(p + face * view.nearSun.x, 1);
+    let blend = smoothstep(0.8, 0.97, max(abs(light.x), abs(light.y)));
+    if (blend >= 1.0) { return farSunlight(p, n, soft); }
+    let uv = mapPlace(light.xy);
+    let z = light.z - view.nearSun.y;
+    var lit = 0.0;
+    if (soft && view.look.x > 0.0) { lit = softShadow(nearShadowMap, uv, z, nearSlope(face), view.nearSun.z, view.nearSun.w, 16); }
+    else if (soft) { lit = shadowTaps(nearShadowMap, uv, z, nearSlope(face)); }
+    else { lit = shadowTaps(nearShadowMap, uv, z, vec2f(0)); }
+    if (blend <= 0.0) { return lit; }
+    return mix(lit, farSunlight(p, n, soft), blend);
+}
+
+/// The part of the main spot light that reaches a place. `ray` leads to the lamp.
+fn spotlight(p: vec3f, n: vec3f, ray: vec3f) -> f32 {
+    let distance = length(ray);
+    let texel = view.spotShadow.x * distance;
+    let light = view.spotVP * vec4f(p + texel * (1.5 * n + ray / distance), 1);
+    // The map leaves out what is closest to the lamp.
+    if (light.w <= 0.0 || light.z <= 0.0) { return 1.0; }
+    let place = light.xyz / light.w;
+    return shadowTaps(spotShadowMap, mapPlace(place.xy), min(place.z, 1.0), vec2f(0));
 }
 
 fn visibility(nd: f32, k: f32) -> f32 {
@@ -230,6 +291,7 @@ fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
             power *= smoothstep(0.76, 0.95, dot(-l, lamp.forward.xyz));
         }
         let cosine = max(0.0, dot(n, l));
+        if (lamp.radiance.w > 0.5 && power * cosine > 0.0) { power *= spotlight(s.p, n, ray); }
         var highlight = 0.0;
         if (wet > 0.0 && cosine > 0.0) {
             let alignment = clamp(dot(reflect(-l, n), eye), 0.0, 1.0);
@@ -269,7 +331,7 @@ fn directional(s: Surface, n: vec3f) -> vec3f {
     let f = f0 + (vec3f(1) - f0) * pow(1.0 - hv, 5.0);
     let specular = distribution * masking * f / max(4.0*nl*nv, 0.001);
     let diffuse = (vec3f(1) - f) * (1.0 - metal) * s.color / 3.141593;
-    return (diffuse + specular) * view.direct.xyz * nl * sunlight(s.p, n, true) * cloudShade(s.p);
+    return (diffuse + specular) * view.direct.xyz * nl * sunlight(s.p, n, select(-s.n, s.n, dot(s.n, l) > 0.0), true) * cloudShade(s.p);
 }
 
 fn cellNoise(cell: vec2f) -> f32 {
@@ -1202,7 +1264,7 @@ fn shadedLeaves(s: Surface, cover: vec3f, crown: vec2f) -> Shaded {
     var direct = vec3f(0);
     if (any(view.direct.xyz > vec3f(0))) {
         // Leaves deep in a crown still get some light from their neighbours.
-        let sun = sunlight(s.p, n, false);
+        let sun = sunlight(s.p, n, n, false);
         let open = min(sun, mix(0.14, 1.0, crown.x)) * cloudShade(s.p);
         let shine = min(sun, sqrt(crown.x)) * cloudShade(s.p);
         // Light that passes through a leaf takes on more of its colour.

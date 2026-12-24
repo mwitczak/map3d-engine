@@ -114,8 +114,8 @@ type Pipeline = (RenderPipeline, BindGroup);
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
-    /// The shadow map, or nothing for the pass that draws it.
-    pub shadow_map: Option<&'a TextureView>,
+    /// The far, near and spot shadow maps, or nothing for the passes that draw them.
+    pub shadows: Option<[&'a TextureView; 3]>,
     pub mirror: &'a TextureView,
     /// The card styles of the scene, for leaf cards only.
     pub cards: &'a Buffer,
@@ -149,7 +149,7 @@ enum Kind { Mesh, Model, Cutout, Wire }
 impl Pipelines {
     pub fn new(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style) -> Self {
         let create = |kind| Self::create(device, shader, inputs, style, kind);
-        Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, wire: None, shadow: inputs.shadow_map.is_none(), style }
+        Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, wire: None, shadow: inputs.shadows.is_none(), style }
     }
 
     /// Leaf cards need their own shaders. Build them once a scene has any.
@@ -179,23 +179,39 @@ impl Pipelines {
         }
     }
 
+    /// The same shadow pipelines for the view of another light.
+    pub fn twin(&self, device: &Device, camera: &Buffer, cards: &Buffer) -> Self {
+        let copy = |(pipeline, _): &Pipeline, kind| (pipeline.clone(), Self::caster_group(device, pipeline, camera, cards, kind));
+        Self {
+            mesh: copy(&self.mesh, Kind::Mesh), model: copy(&self.model, Kind::Model),
+            cutout: self.cutout.as_ref().map(|p| copy(p, Kind::Cutout)), wire: None, shadow: self.shadow, style: self.style,
+        }
+    }
+
+    fn cards(cards: &Buffer, kind: Kind) -> Option<BindGroupEntry<'_>> {
+        (kind == Kind::Cutout).then_some(BindGroupEntry { binding: 5, resource: cards.as_entire_binding() })
+    }
+
+    fn caster_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, cards: &Buffer, kind: Kind) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }].into_iter()
+                .chain(Self::cards(cards, kind)).collect::<Vec<_>>(),
+        })
+    }
+
     fn group(device: &Device, pipeline: &RenderPipeline, inputs: Inputs, kind: Kind) -> BindGroup {
-        let cards = (kind == Kind::Cutout).then_some(BindGroupEntry { binding: 5, resource: inputs.cards.as_entire_binding() });
-        match inputs.shadow_map {
-            Some(map) => super::world_group(
-                device, pipeline, inputs.camera, map, inputs.mirror, inputs.grids,
-                inputs.lights, inputs.light_cells, cards,
+        match inputs.shadows {
+            Some(maps) => super::world_group(
+                device, pipeline, inputs.camera, maps, inputs.mirror, inputs.grids,
+                inputs.lights, inputs.light_cells, Self::cards(inputs.cards, kind),
             ),
-            None => device.create_bind_group(&BindGroupDescriptor {
-                label: None, layout: &pipeline.get_bind_group_layout(0),
-                entries: &[BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() }].into_iter()
-                    .chain(cards).collect::<Vec<_>>(),
-            }),
+            None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }
     }
 
     fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
-        let shadow = inputs.shadow_map.is_none();
+        let shadow = inputs.shadows.is_none();
         let pos = VertexBufferLayout {
             array_stride: POSITION as u64, step_mode: VertexStepMode::Vertex,
             attributes: &vertex_attr_array![0 => Float32x3],

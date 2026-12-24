@@ -184,12 +184,13 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
     }
     frame["dynamics"]["effects"]["sky"] = json!(2);
     assert!(checked(&frame.to_string()).is_err());
-    frame["dynamics"]["effects"] = json!({"clouds": 0.6, "mirror": -2.5, "shadowRange": 800,
+    frame["dynamics"]["effects"] = json!({"clouds": 0.6, "mirror": -2.5, "shadowRange": 800, "nearShadowRange": 40,
         "softShadows": 1, "groundVariation": 0.5, "precipitation": 8, "waves": 0, "crownShading": 1, "fogGlow": 0.5, "cloudDepth": 1, "wireAa": false, "agx": true});
     checked(&frame.to_string()).unwrap();
     let parsed: FrameInput = serde_json::from_str(DYNAMIC).unwrap();
     assert!(parsed.dynamics.as_ref().and_then(|d| d.effects.as_ref()).is_none_or(|e| e.wire_aa));
     for effects in [json!({"clouds": 1.1}), json!({"mirror": null}), json!({"shadowRange": 0}),
+        json!({"nearShadowRange": 0.5}), json!({"nearShadowRange": 10_001}), json!({"nearShadowRange": null}),
         json!({"softShadows": 1.1}), json!({"groundVariation": -0.1}), json!({"precipitation": 0.5}),
         json!({"precipitation": 9}), json!({"waves": 1.5}), json!({"crownShading": 2}), json!({"fogGlow": -1}), json!({"cloudDepth": 1.1}), json!({"wireAa": 1}), json!({"agx": 1})] {
         frame["dynamics"]["effects"] = effects;
@@ -204,9 +205,13 @@ fn frame_local_lights_validate_kind_reach_radiance_and_spot_direction() {
     frame["dynamics"]["lights"] = json!([
         {"at": [1, 2, 5], "radiance": [3, 2, 1], "reach": 16},
         {"at": [4, 5, 6], "radiance": [4, 3, 2], "reach": 20, "kind": "downlight"},
-        {"at": [0, 0, 3], "radiance": [6, 5, 4], "reach": 24, "kind": "spot", "direction": [1, 0, -0.2]}
+        {"at": [0, 0, 3], "radiance": [6, 5, 4], "reach": 24, "kind": "spot", "direction": [1, 0, -0.2]},
+        {"at": [0, 0, 3], "radiance": [6, 5, 4], "reach": 24, "kind": "spot", "direction": [1, 0, 0], "castShadow": true}
     ]);
     checked(&frame.to_string()).unwrap();
+    let input: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+    let casts: Vec<_> = input.dynamics.unwrap().lights.iter().map(|l| l.cast_shadow).collect();
+    assert_eq!(casts, [false, false, false, true], "shadows are opt-in");
 
     for invalid in [
         json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 0}]),
@@ -216,6 +221,9 @@ fn frame_local_lights_validate_kind_reach_radiance_and_spot_direction() {
         json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot"}]),
         json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot", "direction": [0, 0, 0]}]),
         json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "laser"}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "castShadow": true}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "downlight", "castShadow": true}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot", "direction": [1, 0, 0], "castShadow": 1}]),
         json!(null),
         json!([[0, 0, 1], [1, 1, 1], 10]),
     ] {

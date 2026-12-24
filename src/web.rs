@@ -54,7 +54,7 @@ pub struct CanvasRenderer {
 #[wasm_bindgen]
 pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
                   tile_budget_bytes: u32, extended: bool, shadow_size: u32,
-                  vertex_limit: u32, timings: bool) -> Result<CanvasRenderer, JsValue> {
+                  vertex_limit: u32, timings: bool, near_shadow_size: u32, spot_shadow_size: u32) -> Result<CanvasRenderer, JsValue> {
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
@@ -68,7 +68,8 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
         .ok_or("no canvas format")?;
     let standard = config.format;
     if extended { config.format = gpu::HDR; }
-    let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light, shadow_size)?;
+    let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light,
+        gpu::ShadowSizes { far: shadow_size, near: near_shadow_size, spot: spot_shadow_size })?;
     engine.tile_budget_bytes = u64::from(tile_budget_bytes);
     engine.vertex_limit = vertex_limit as usize;
     if timings { engine.measure(); }
