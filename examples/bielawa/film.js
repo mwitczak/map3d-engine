@@ -1,6 +1,5 @@
-import { mix, step } from '@map3d/kit';
-import { flock, frame, sceneAt } from '../viewer/frame.js';
-import { conditions } from '../viewer/weather.js';
+import { conditions, mix, sceneAt, stageFrame, step } from '@map3d/kit';
+import { flock } from '../viewer/frame.js';
 
 const PLACE = { latitude: 53.607 * Math.PI / 180 };
 
@@ -60,5 +59,5 @@ export function frameAt(land, time, aspect, choice = {}, free) {
   const now = conditions(chosen, PLACE);
   let { eye, target } = free ?? shot(land, scene.move, u);
   eye = [eye[0], eye[1], Math.max(1.3, land.ground(eye[0], eye[1]) + 1.7, eye[2])];
-  return { chosen, fade, frame: frame({ time, aspect, eye, target, near: 0.5, high: eye[2] > 60, now, ...animate(land, time, now) }) };
+  return { chosen, fade, frame: stageFrame({ time, aspect, eye, target, near: 0.5, high: eye[2] > 60, now, ...animate(land, time, now) }) };
 }

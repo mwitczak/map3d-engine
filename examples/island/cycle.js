@@ -1,4 +1,4 @@
-import { clamp, mix, step } from '@map3d/kit';
+import { clamp, keyframes, mix, stageFrame, step } from '@map3d/kit';
 
 /** One loop shows a summer day, a storm, a night and a winter day. */
 export const LOOP = 96;
@@ -25,12 +25,7 @@ const keys = [
 ];
 
 /** Interpolate the day at a time in seconds. */
-export function moment(time) {
-  const t = ((time % LOOP) + LOOP) % LOOP;
-  const i = keys.findIndex((k, n) => n + 1 === keys.length - 1 || t < keys[n + 1][0]);
-  const a = keys[i], b = keys[i + 1], u = step(a[0], b[0], t);
-  return Object.fromEntries(fields.map((name, k) => [name, mix(a[k + 1], b[k + 1], u)]));
-}
+export const moment = time => keyframes(keys, fields, time, LOOP);
 
 const wrap = angle => ((angle % TURN) + TURN) % TURN;
 
@@ -151,15 +146,23 @@ export function frameAt(island, time, aspect, view = {}) {
     const size = Math.max(0.01, step(9, 24, gap + 10 * step(0.55, 0.3, t)));
     a.scale = a.scale.map(v => v * size);
   }
-  return {
-    tick: Math.floor(time * 60), seconds: time, actors,
-    camera: { eye, target, up: [0, 0, 1], fovY, near: 1, far: 3000, focus: reach, blur: 3.2 },
-    dynamics: {
-      version: 1, signals, tilts, environment: environment(now, turn),
-      effects: {
-        tilt: 0.12, focusBand: 0.16, exposure: now.exposure, saturation: 1.04, warmth: 0.05, vignette: 0.22,
-        bloom: 0.32, relief: 0.55, reflections: 0.7, sky: 1, srgbInput: true,
-      },
+  return stageFrame({
+    time,
+    aspect,
+    eye,
+    target,
+    fovY,
+    near: 1,
+    far: 3000,
+    focus: reach,
+    blur: 3.2,
+    environment: environment(now, turn),
+    actors,
+    signals,
+    tilts,
+    effects: {
+      tilt: 0.12, focusBand: 0.16, exposure: now.exposure, saturation: 1.04, warmth: 0.05, vignette: 0.22,
+      bloom: 0.32, relief: 0.55, reflections: 0.7, sky: 1, srgbInput: true,
     },
-  };
+  });
 }

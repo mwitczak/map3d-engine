@@ -1,4 +1,4 @@
-import type { CardStyle, Mesh, Model, Part, Point, Seasonal, Tile } from '@map3d/engine';
+import type { Actor, CardStyle, Environment, Frame, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
 
 type Ground = [number, number];
 /** Reads a value, such as a height, at a place on the ground. */
@@ -144,6 +144,81 @@ export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers:
 export function declination(day: number): number;
 /** Azimuth and elevation of the sun in radians at an hour of local solar time. */
 export function sunAt(options: { latitude: number; tilt: number; hour: number }): { azimuth: number; elevation: number };
+/** Days since J2000.0 for a UTC timestamp in milliseconds, ISO string, or Date. */
+export function ephemerisDays(time: number | string | Date): number;
+/** Low-order solar ephemeris returning `azimuth` and `elevation` in radians for UTC time and radian coordinates. */
+export function sunPosition(options: { latitude: number; longitude?: number; time: number | string | Date }): { azimuth: number; elevation: number };
+/** Lunar sky angles and brightness, either from an opposite-sun shorthand or full ephemeris in radians. */
+export function moonAt(input: { azimuth: number; elevation: number }): { azimuth: number; elevation: number; strength: number };
+export function moonAt(input: { latitude: number; longitude?: number; time: number | string | Date; sunElevation?: number }): {
+  azimuth: number; elevation: number; illumination: number; age: number; strength: number;
+};
+/** Smooth daylight/night weights and phase name from solar elevation in radians. */
+export function twilight(elevation: number): { daylight: number; night: number; phase: 'night' | 'blue' | 'golden' | 'day' };
+
+export type SeasonName = 'spring' | 'summer' | 'autumn' | 'winter';
+export type WeatherName = 'clear' | 'fair' | 'cloudy' | 'rain' | 'storm' | 'fog' | 'snow';
+
+export const SEASONS: Record<SeasonName, { tilt: number; weights: [number, number, number, number] }>;
+export const WEATHER: Record<WeatherName, {
+  clouds: number; sun: number; fog: number; wind: number; rain: number; snow: number; wet: number; light: number;
+}>;
+
+export interface Conditions {
+  environment: Environment;
+  warmth: number;
+  clouds: number;
+  soft: number;
+  wind: number;
+  day: number;
+  sun: { azimuth: number; elevation: number };
+  glow: number;
+  exposure: number;
+}
+
+/** Sun direction for a season, hour and latitude, lifting low winter noon slightly. */
+export function lifted(season: SeasonName, hour: number, latitude: number): { azimuth: number; elevation: number };
+/** Light, weather and atmosphere settings for a season, hour and weather preset. */
+export function conditions(
+  state: { season: SeasonName; hour: number; weather: WeatherName },
+  place: { latitude: number; mist?: { height: number; fog: number; haze: number }; clear?: number },
+): Conditions;
+/** Cyclic smoothstep keyframe interpolation over `[t, ...values]` rows. */
+export function keyframes<K extends string>(table: number[][], fields: readonly K[], time: number, loop?: number): Record<K, number>;
+
+export interface FilmScene {
+  season: SeasonName;
+  hour: number;
+  weather: WeatherName;
+}
+/** Select the active scene of a film at `time`, applying optional `choice` overrides. */
+export function sceneAt<S extends FilmScene>(scenes: S[], length: number, time: number, choice?: Partial<FilmScene>, free?: unknown): {
+  scene: S;
+  u: number;
+  fade: number;
+  chosen: FilmScene;
+};
+/** Build a complete engine `Frame` from camera, environment or `Conditions`, actors and effects. */
+export function stageFrame(options: {
+  time: number;
+  aspect: number;
+  eye: Point;
+  target: Point;
+  up?: Point;
+  near?: number;
+  far?: number;
+  fovY?: number;
+  zoom?: number;
+  focus?: number;
+  blur?: number;
+  high?: boolean;
+  now?: Conditions;
+  environment?: Environment;
+  actors?: Actor[];
+  signals?: Record<string, Signals>;
+  tilts?: Record<string, [number, number]>;
+  effects?: RenderEffects;
+}): Frame;
 
 /** Street or park lamp grounded at `z = 0`. */
 export function streetLamp(options: {

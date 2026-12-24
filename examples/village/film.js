@@ -1,6 +1,5 @@
-import { mix, step } from '@map3d/kit';
-import { flock, frame, sceneAt } from '../viewer/frame.js';
-import { conditions } from '../viewer/weather.js';
+import { conditions, mix, sceneAt, stageFrame, step } from '@map3d/kit';
+import { flock } from '../viewer/frame.js';
 import { CHURCH, across, avenue, height } from './land.js';
 
 const PLACE = { latitude: 51.2 * Math.PI / 180, mist: { height: 9, fog: 0.72, haze: 0.035 }, clear: 0.6 };
@@ -36,7 +35,7 @@ export function frameAt(world, time, aspect, choice = {}, free) {
   eye = [eye[0], eye[1], Math.max(eye[2], ground + 1.7)];
   return {
     chosen, fade, ready: world.season === chosen.season,
-    frame: frame({ time, aspect, eye, target, near: free ? 0.4 : 2.2, zoom: free ? 1 : scene.move.zoom, high: eye[2] - ground > 40, now,
+    frame: stageFrame({ time, aspect, eye, target, near: free ? 0.4 : 2.2, zoom: free ? 1 : scene.move.zoom, high: eye[2] - ground > 40, now,
       actors: flock(time, now, { y: 150, radius: 340, height: 75 }) }),
   };
 }

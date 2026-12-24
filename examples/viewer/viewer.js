@@ -1,5 +1,5 @@
 import { createRenderer } from '@map3d/engine';
-import { SEASONS, WEATHER } from './weather.js';
+import { SEASONS, WEATHER } from '@map3d/kit';
 
 const canvas = document.querySelector('canvas'), status = document.querySelector('output'), veil = document.querySelector('#veil');
 const film = document.querySelector('#film'), hour = document.querySelector('input'), clock = document.querySelector('#clock');
