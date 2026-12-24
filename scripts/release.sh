@@ -9,7 +9,7 @@ root=$PWD
 trial=$(mktemp -d)
 echo "Trial directory $trial"
 cargo test
-node --test tests/kit.mjs
+node --test tests/kit.mjs tests/village.mjs
 node scripts/independence.mjs
 cargo build --release --example canonical
 cargo build --release --lib --target wasm32-unknown-unknown

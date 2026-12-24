@@ -1,0 +1,19 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #10181a; color: #f4f2ec; font: 14px/1.4 system-ui, sans-serif }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
+canvas:active { cursor: grabbing }
+#veil { position: fixed; inset: 0; background: #0a0f10; pointer-events: none; opacity: 0 }
+form { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); translate: -50% 0; max-width: calc(100vw - 24px); box-sizing: border-box;
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 16px; padding: 8px 12px; border-radius: 12px; background: #10181ad9 }
+fieldset { display: flex; flex-wrap: wrap; margin: 0; padding: 0; border: 0 }
+button { min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; font: inherit; background: none; color: #c9cdc8; cursor: pointer }
+button:hover { color: #fff }
+button[aria-pressed=true] { background: #f4f2ec; color: #10181a }
+label { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums }
+input { width: 150px; height: 36px; accent-color: #d9b36a }
+:focus-visible { outline: 2px solid #d9b36a; outline-offset: 2px }
+output { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; pointer-events: none }
+output:empty { display: none }
+.timed output { place-items: start; text-align: left; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000 }
+small { position: fixed; right: 10px; top: 8px; color: #f4f2ecb8; text-shadow: 0 1px 2px #000a; font-size: 11px }
+small a { color: inherit }
+.bare form, .bare small { display: none }
