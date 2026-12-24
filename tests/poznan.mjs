@@ -77,8 +77,13 @@ test('all Jezyce city roles, tracks, masts and surround are built with valid mat
 test('all film scenes produce valid frames across seasons and weather', () => {
   for (let i = 0; i < SCENES.length; i++) {
     const out = frameAt(city, i * 12 + 3, 16 / 9);
-    assert.ok(out.frame.camera.eye.every(Number.isFinite));
-    assert.ok(out.frame.camera.target.every(Number.isFinite));
+    const { eye, target } = out.frame.camera;
+    assert.ok(eye.every(Number.isFinite));
+    assert.ok(target.every(Number.isFinite));
+    const height = eye[2] - city.ground(eye[0], eye[1]);
+    assert.ok(height >= 4 && height <= 20, `scene ${i} camera height ${height.toFixed(1)} m outside TPP range`);
+    const dist = Math.hypot(target[0] - eye[0], target[1] - eye[1]);
+    assert.ok(dist <= 180, `scene ${i} look distance ${dist.toFixed(1)} m too far`);
     assert.ok(out.frame.actors.some(a => a.model === 'tram'));
   }
 });

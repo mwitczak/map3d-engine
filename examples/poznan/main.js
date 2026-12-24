@@ -7,8 +7,8 @@ import { pack } from './pack.js';
 run({
   scene: LENGTH,
   loop: LOOP,
-  reach: 1400,
-  area: 360,
+  reach: 320,
+  area: 260,
   vertexLimit: 24_000_000,
   frameAt,
   async open(renderer, say) {
