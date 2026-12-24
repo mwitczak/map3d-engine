@@ -2,18 +2,19 @@ import { mix, step } from '@map3d/kit';
 import { flock, frame, sceneAt } from '../viewer/frame.js';
 import { conditions } from '../viewer/weather.js';
 
-const PLACE = { latitude: 52.4086 * Math.PI / 180 };
+const PLACE = { latitude: 52.4158 * Math.PI / 180 };
 
+// Nine views framing Owalnica on ul. Kościelna (Jeżyce, Poznań) from the air, street level and across seasons.
 export const SCENES = [
-  { season: 'summer', hour: 9.2, weather: 'clear', move: { from: [320, -290, 175], to: [180, -320, 130], aim: [-20, -20, 12] } },
-  { season: 'summer', hour: 12.6, weather: 'clear', move: { from: [-105, -240, 40], to: [-240, -195, 34], aim: [-190, -105, 14] } },
-  { season: 'summer', hour: 16.5, weather: 'fair', move: { from: [20, -155, 62], to: [110, -145, 52], aim: [90, 20, 14] } },
-  { season: 'summer', hour: 15.8, weather: 'storm', move: { from: [165, 195, 58], to: [-20, 170, 44], aim: [75, 10, 12] } },
-  { season: 'autumn', hour: 15.4, weather: 'clear', move: { from: [-45, -190, 56], to: [155, -210, 62], aim: [85, -20, 13] } },
-  { season: 'autumn', hour: 21.1, weather: 'clear', move: { from: [-90, -235, 68], to: [155, -225, 52], aim: [20, -35, 15] } },
-  { season: 'winter', hour: 11.5, weather: 'clear', move: { from: [-280, 260, 165], to: [240, 260, 145], aim: [0, -20, 12] } },
-  { season: 'winter', hour: 13.8, weather: 'snow', move: { from: [-130, -220, 34], to: [-225, -165, 28], aim: [-165, -90, 14] } },
-  { season: 'spring', hour: 8.6, weather: 'clear', move: { from: [215, 235, 92], to: [45, 240, 68], aim: [85, -10, 14] } },
+  { season: 'summer', hour: 9.2, weather: 'clear', move: { from: [-140, -315, 165], to: [-40, -325, 145], aim: [18, 32, 8] } },
+  { season: 'summer', hour: 12.6, weather: 'clear', move: { from: [-102, -245, 20], to: [-68, -172, 17], aim: [22, 65, 9] } },
+  { season: 'summer', hour: 16.4, weather: 'fair', move: { from: [-15, -95, 23], to: [12, -15, 21], aim: [55, 155, 9] } },
+  { season: 'summer', hour: 15.8, weather: 'storm', move: { from: [140, 260, 48], to: [70, 265, 42], aim: [-8, -25, 11] } },
+  { season: 'autumn', hour: 15.4, weather: 'clear', move: { from: [115, 255, 58], to: [60, 225, 48], aim: [-5, -30, 10] } },
+  { season: 'autumn', hour: 21.1, weather: 'clear', move: { from: [-115, -205, 58], to: [55, -215, 52], aim: [15, 35, 11] } },
+  { season: 'winter', hour: 11.5, weather: 'clear', move: { from: [195, 325, 165], to: [85, 340, 150], aim: [8, 10, 10] } },
+  { season: 'winter', hour: 13.8, weather: 'snow', move: { from: [82, 190, 26], to: [38, 115, 22], aim: [-18, -45, 10] } },
+  { season: 'spring', hour: 8.6, weather: 'clear', move: { from: [95, -275, 86], to: [35, -260, 74], aim: [5, 35, 10] } },
 ];
 export const LENGTH = 12;
 export const LOOP = SCENES.length * LENGTH;
@@ -51,18 +52,17 @@ function animate(city, time, now) {
     const total = routeLength(route);
     if (total < 40) return;
     const speed = 7.5;
-    const travel = (time * speed + idx * total * 0.45 + 150) % (total * 2);
+    const travel = (time * speed + idx * total * 0.45 + 60) % (total * 2);
     const forward = travel <= total;
     const dist = forward ? travel : 2 * total - travel;
     const p = samplePolyline(route, dist);
     const yaw = forward ? p.yaw : (p.yaw + Math.PI) % (Math.PI * 2);
-    const onBridge = idx === 0 && p.x >= -245 && p.x <= -135 && p.y >= -155 && p.y <= -65;
-    const z = (onBridge ? Math.max(city.ground(p.x, p.y), city.bridgeHeight(p.x)) : city.ground(p.x, p.y)) + 0.17;
+    const z = city.ground(p.x, p.y) + 0.17;
     const id = `tram/${idx}`;
     actors.push({ id, model: 'tram', at: [p.x, p.y, z], yaw, scale: [1, 1, 1], tint: WHITE });
     signals[id] = { headlights: lightsOn, taillights: lightsOn, braking: false, reversing: false, indicator: 0 };
   });
-  actors.push(...flock(time, now, { x: 80, y: -15, radius: 220, height: 68 }));
+  actors.push(...flock(time, now, { x: 15, y: 30, radius: 210, height: 66 }));
   return { actors, signals, tilts };
 }
 

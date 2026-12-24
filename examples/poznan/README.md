@@ -1,9 +1,10 @@
-# Poznań
+# Poznań — Owalnica na ul. Kościelnej
 
-A 680 × 680 m section of central Poznań, Poland, at true scale — covering
-Plac Mickiewicza, Park Mickiewicza and its reflecting basin, Zamek Cesarski,
-Teatr Wielki (Opera), Most Uniwersytecki viaduct with tram tracks, and the
-adjacent railway cutting.
+A 700 × 700 m section of Jeżyce in Poznań, Poland, centered on the historic
+oval square **Owalnica na ul. Kościelnej** (ul. Kościelna, św. Wawrzyńca,
+Jeżycka and Nad Wierzbakiem, extending to ul. Dąbrowskiego tram lines and the
+northern railway corridor), surrounded by a 2200 × 2200 m urban context at true
+scale.
 
 `poznan.json` is built with `convert.mjs` from two public data sources:
 

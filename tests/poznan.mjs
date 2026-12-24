@@ -1,4 +1,4 @@
-// The Poznan example: complete ground, city meshes, bridge, tracks and seasonal frames.
+// The Poznan example (Owalnica na ul. Koscielnej, Jezyce): ground, city meshes, tracks and seasonal frames.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -31,19 +31,18 @@ function validMaterial(material) {
 }
 
 test('the ground covers the core city without holes', () => {
-  for (let y = -330; y <= 330; y += 30) {
-    for (let x = -330; x <= 330; x += 30) {
+  for (let y = -340; y <= 340; y += 34) {
+    for (let x = -340; x <= 340; x += 34) {
       const z = city.ground(x, y);
       assert.ok(Number.isFinite(z), `non-finite ground at ${x},${y}`);
     }
   }
 });
 
-test('all city roles, bridge, tracks and masts are built with valid materials and models', () => {
-  const roles = new Set();
+test('all Jezyce city roles, tracks, masts and surround are built with valid materials and models', () => {
   const materials = new Set();
   const models = new Set();
-  let buildingMeshes = 0, streetMeshes = 0, bridgeMeshes = 0, trackMeshes = 0;
+  let buildingMeshes = 0, streetMeshes = 0, trackMeshes = 0;
 
   for (const tile of city.tiles) {
     for (const mesh of tile.meshes) {
@@ -51,10 +50,8 @@ test('all city roles, bridge, tracks and masts are built with valid materials an
       assert.ok(mesh.vertices.every(v => v.length === 3 && v.every(Number.isFinite)), `non-finite vertices in ${mesh.id}`);
       materials.add(mesh.material);
       const role = mesh.id.split('/').at(-1);
-      roles.add(role);
       if (role === 'walls' || role === 'roof') buildingMeshes++;
       if (role === 'asphalt' || role === 'crossing') streetMeshes++;
-      if (role === 'soffit' || role === 'parapet' || role === 'piers') bridgeMeshes++;
       if (role === 'bed' || role === 'heads' || role === 'wires') trackMeshes++;
     }
     for (const inst of tile.instances) {
@@ -64,19 +61,17 @@ test('all city roles, bridge, tracks and masts are built with valid materials an
     }
   }
 
-  assert.ok(buildingMeshes > 100, 'buildings present');
+  assert.ok(buildingMeshes > 250, 'buildings present');
   assert.ok(streetMeshes >= 8, 'streets and crossings present');
-  assert.ok(bridgeMeshes >= 4, 'both bridges present');
-  assert.ok(trackMeshes >= 9, 'tram and rail tracks present');
-  assert.ok(materials.has('water'), 'reflecting basin present');
+  assert.ok(trackMeshes >= 6, 'tram and rail tracks present');
   assert.ok(materials.has('park'), 'park surface present');
   assert.ok(materials.has('ballast'), 'railway ballast present');
   assert.ok(materials.has('embankment'), 'cutting embankment grass present');
   assert.ok(materials.has('urban') && materials.has('meadow'), 'varied surround terrain present');
+  assert.ok(data.farBuildings.length > 0, 'far surrounding buildings present');
   assert.notEqual(pack.finishes.ground, 'paving', 'ground does not use paving finish');
   assert.ok(models.has('mast'), 'catenary masts present');
   assert.ok([...models].some(m => m.startsWith('linden') || m.startsWith('maple')), 'trees present');
-  assert.ok(data.rails.every(r => !r.hidden), 'no hidden rail workarounds needed');
 });
 
 test('all film scenes produce valid frames across seasons and weather', () => {

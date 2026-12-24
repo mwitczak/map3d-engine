@@ -232,7 +232,7 @@ export function createCity(data) {
         if (surfIdx[kind].length) meshes.push({ id: `${id}/${kind}`, material: kind, vertices: surfVerts[kind], indices: surfIdx[kind] });
       }
 
-      // Water basin in Park Mickiewicza.
+      // Water basins if present.
       for (let wIdx = 0; wIdx < data.water.length; wIdx++) {
         const w = data.water[wIdx];
         const wcx = w.outer.reduce((s, p) => s + p[0], 0) / w.outer.length;
@@ -266,7 +266,7 @@ export function createCity(data) {
       // Streets, crossings and paths on ground.
       meshes.push(...groundStreets.meshes(id, { ground: tileGround, joints: allJoints }));
 
-      // Both viaducts (Most Uniwersytecki road+tram bridge and northern pedestrian/cycle footbridge).
+      // Bridges if present in the core tile.
       const allBridgeOutlines = [];
       const instances = [];
       bridgeProfiles.forEach((b, bIdx) => {
@@ -309,11 +309,11 @@ export function createCity(data) {
         })
       );
 
-      // Real OSM trees inside this tile, excluding buildings and railway beds.
+      // Real OSM trees inside this tile, excluding buildings, carriageways and railway beds.
       for (let i = 0; i < treeList.length; i += 4) {
         const tx = treeList[i] / 10, ty = treeList[i + 1] / 10;
         if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) continue;
-        if (inBuilding(tx, ty, 0.8) || distToLines(tx, ty, data.rails) < 4) continue;
+        if (inBuilding(tx, ty, 0.8) || distToLines(tx, ty, data.rails) < 4 || distToLines(tx, ty, data.streets) < 2.5) continue;
         const tall = treeList[i + 2] / 50;
         const sp = data.species[treeList[i + 3]] ?? 'linden';
         const variant = sp === 'pine' || sp === 'spruce' ? '1' : String(1 + ((i / 4) % 2));
@@ -329,7 +329,7 @@ export function createCity(data) {
         });
       }
 
-      // Embankment shrubs along grassy railway cutting slopes.
+      // Embankment shrubs along grassy railway slopes.
       let shrubIdx = 0;
       for (let sy = y0 + 5; sy < y1; sy += 9) {
         for (let sx = x0 + 5; sx < x1; sx += 9) {
@@ -338,7 +338,6 @@ export function createCity(data) {
           const dRail = distToLines(jitterX, jitterY, data.rails);
           if (dRail < 10 || dRail > 22) continue;
           if (inBuilding(jitterX, jitterY, 1.5) || distToLines(jitterX, jitterY, data.streets) < 6) continue;
-          if (jitterY > -155 && jitterY < -55 && jitterX > -250 && jitterX < -135) continue;
           const h = ((Math.sin(jitterX * 19.1 + jitterY * 43.7) * 913.7) % 1 + 1) % 1;
           if (h > 0.42) continue;
           const sc = 0.75 + h * 1.1;
@@ -444,5 +443,5 @@ export function createCity(data) {
 
   tiles.push(...wide.list('poznan-far'));
 
-  return { tiles, ground, bridgeHeight: bridgeProfiles[0].height, tramRoutes: data.tramRoutes };
+  return { tiles, ground, bridgeHeight: bridgeProfiles[0]?.height ?? ground, tramRoutes: data.tramRoutes };
 }
