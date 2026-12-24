@@ -31,6 +31,59 @@ export class Shapes {
   meshes(name: string): Mesh[];
 }
 
+/** An upright box on the ground: `[minX, minY, maxX, maxY]`. */
+export type Bounds = [number, number, number, number];
+/** A turned box on the ground. `size` runs along its own X and Y. */
+export interface TurnedBox {
+  at: Ground;
+  size: [number, number];
+  yaw: number;
+}
+/** Smallest upright box around points. */
+export function bounds(points: Iterable<readonly number[]>): Bounds;
+/** Distance from a point to a line of several points, `Infinity` without points. */
+export function toLine(x: number, y: number, line: Ground[]): number;
+/** Whether a point lies in an area of rings: the outline first, then its holes. */
+export function insideArea(rings: Ground[][], x: number, y: number): boolean;
+/** Box around a ring, turned along the longest edge of the ring. */
+export function orientedBox(ring: Ground[]): TurnedBox;
+/** The four corners of a turned box, counterclockwise. */
+export function boxRing(box: TurnedBox): Ground[];
+/** Finds items by their upright boxes, through a grid of square cells. */
+export class SpatialIndex<T> {
+  /** Cell size in metres, near the size of a usual item. Default 16. */
+  constructor(cell?: number);
+  readonly cell: number;
+  readonly size: number;
+  add(item: T, box: Bounds): void;
+  /** Items whose boxes touch the given one, in the order in which they were added. */
+  query(box: Bounds): T[];
+  /** Items whose boxes touch a square of `reach` metres around a point. Default 0. */
+  near(x: number, y: number, reach?: number): T[];
+}
+/** Places that are taken, such as roads, water, buildings and trunks. More can be added at any time. */
+export class Obstacles {
+  /** Cell size of the index in metres. Default 16. */
+  constructor(cell?: number);
+  circle(at: Ground, radius: number): this;
+  /** A line of the given full width, with round ends. Default 0. */
+  line(points: Ground[], width?: number): this;
+  /** An area of rings: the outline first, then its holes. */
+  area(rings: Ground[][]): this;
+  /** Distance to the nearest obstacle: 0 in one, and `Infinity` if none is within `reach` metres. */
+  distance(x: number, y: number, reach?: number): number;
+  /** Whether a circle of `radius` metres touches no obstacle. Default 0. */
+  free(x: number, y: number, radius?: number): boolean;
+}
+
+export type TypedArray = Int8Array | Uint8Array | Uint8ClampedArray | Int16Array | Uint16Array | Int32Array | Uint32Array
+  | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+/** Base64 text of the bytes of a typed array, a `DataView` or an `ArrayBuffer`. */
+export function toBase64(data: ArrayBufferView | ArrayBuffer): string;
+/** Typed array of Base64 text, `Uint8Array` by default. Numbers keep the byte order of the machine, which is little-endian on all common ones. */
+export function fromBase64(text: string): Uint8Array;
+export function fromBase64<T extends TypedArray>(text: string, Type: new (buffer: ArrayBuffer) => T): T;
+
 /** One value per season. */
 export function year<T>(spring: T, summer: T, autumn: T, winter: T): Seasonal<T>;
 /** Card style of a tree that takes on the `turned` colours in autumn and is bare in winter. */
@@ -94,6 +147,79 @@ export function lighter(model: Model, options: Thinning): Model;
 /** Add stand-ins to plants. Each step is used from its distance in metres. They are named `id/1`, `id/2` and so on. */
 export function withDistance(plants: Record<string, Model>, steps: (Thinning & { from: number })[]): Record<string, Model>;
 
+/** One kind of plant in a mix. */
+export interface PlantKind {
+  model: string;
+  /** Share in the mix, relative to the other kinds. Default 1. */
+  weight?: number;
+  /** Scale of the model, or its range. Default 1. */
+  scale?: number | [number, number];
+  /** Width in relation to the height, or its range. Default 1. */
+  broad?: number | [number, number];
+  /** Radius in metres that `free` gets for this kind. Default 0. */
+  room?: number;
+}
+/** A plant with the fields of an engine instance, apart from its ID. */
+export interface Plant {
+  model: string;
+  at: Point;
+  yaw: number;
+  scale: Point;
+  /** In [0,1). */
+  variation: number;
+}
+export interface Planting {
+  /** The mix of plants, or the mix at a place. */
+  kinds: PlantKind[] | ((x: number, y: number) => PlantKind[]);
+  /** Share of the places that get a plant, 0..1. Default 1. */
+  density?: number | Field;
+  /** Whether a plant may stand at a place, with `room` metres around it. */
+  free?(at: Ground, room: number): boolean;
+  /** Ground height. A place without a finite height stays empty. Default 0. */
+  height?: Field;
+  /** Steepest ground for a plant, as rise per metre. Needs `height`. */
+  steep?: number;
+  /** Metres that plants stand in the ground. Default 0. */
+  sink?: number;
+  /** Default 0. */
+  seed?: number;
+}
+/** One of `kinds` by weight, for a number in [0,1). */
+export function pick<K extends { weight?: number }>(kinds: K[], value: number): K | undefined;
+/**
+ * Plants over an area, a box or the part of an area in a box. Boxes side by side
+ * give the same plants as one large box. `free` and the fields may therefore be
+ * asked about places up to `apart` metres and one cell outside the box.
+ */
+export function scatter(options: Planting & {
+  /** Rings of the area: the outline first, then its holes. */
+  area?: Ground[][];
+  /** Its high sides belong to the next box. */
+  box?: Bounds;
+  /** Cell size of the grid in metres. A cell has one plant at most. */
+  spacing: number;
+  /** Share of its cell over which a plant can move, 0..1. Default 0.8. */
+  jitter?: number;
+  /** Least distance between two plants. Of plants that are too close, some are left out. Default 0. */
+  apart?: number;
+}): Plant[];
+/** Plants in rows along a line, at equal distances measured on the line. */
+export function alley(options: Planting & {
+  line: Ground[];
+  /** Distance between the plants of a row in metres. */
+  spacing: number;
+  /** Full width of what the rows stand beside. Default 0. */
+  width?: number;
+  /** Metres from the edge to a row. Default 0. */
+  offset?: number;
+  /** Further metres outwards over which plants vary. Default 0. */
+  spread?: number;
+  /** Seen along the line. Default `both`. */
+  sides?: 'left' | 'right' | 'both';
+  /** Share of the spacing over which a plant can move along the line, 0..1. Default 0. */
+  jitter?: number;
+}): Plant[];
+
 /** A gabled building with its ridge along local X. Leave out a material to leave out what it is for. */
 export function house(out: Shapes, place: (x: number, y: number, z: number) => Point, options: {
   /** Length, depth and wall height in metres. */
@@ -113,7 +239,7 @@ export function shoreField(options: { land: Ground[][]; lake: Ground[][]; half: 
 export class Tiles {
   constructor(size: number);
   at(x: number, y: number): Shapes;
-  plant(model: string, at: Point, yaw: number, scale: Point): void;
+  plant(model: string, at: Point, yaw: number, scale: Point, variation?: number): void;
   list(name: string): Tile[];
 }
 

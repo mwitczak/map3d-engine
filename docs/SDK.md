@@ -751,7 +751,7 @@ or tile data. The engine never needs it.
 | Layer | Holds |
 |---|---|
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
-| `@map3d/kit` | Generators for plants, ground, shores, houses and the path of the sun |
+| `@map3d/kit` | Generators for plants, ground, shores, houses and the path of the sun, planting and lookups on the ground |
 | `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
@@ -773,6 +773,13 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
 
 - Plants: `broadleafTree`, `coniferTree`, `shrub`, `grove`, `clump`,
   `lighter`, `withDistance` and the card styles `deciduous`, `evergreen`, `reeds`.
+- Planting: `scatter` fills an area and `alley` follows a line. See
+  [Planting](#planting).
+- Places: `Obstacles` tells what is taken, `SpatialIndex` finds items by their
+  boxes, and `bounds`, `toLine`, `insideArea`, `orientedBox` and `boxRing`
+  measure lines and rings.
+- Data: `toBase64` and `fromBase64` store typed arrays in JSON, in browsers
+  and in Node.
 - Ground: `field` reads a grid, `levelled` joins cells of different sizes
   without gaps, `shoreField` gives the distance to the water and `Tiles`
   splits a map.
@@ -782,6 +789,36 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
   `noise`, `clamp`, `mix` and `step`.
 
 The same seed and input always give the same result.
+
+### Planting
+
+```js
+import { Obstacles, Tiles, alley, scatter } from '@map3d/kit';
+
+const taken = new Obstacles().line(road, 7).area([lakeShore, island]).area([house]);
+const free = ([x, y], room) => taken.free(x, y, room);
+const trees = [
+  { model: 'maple', weight: 3, scale: [0.8, 1.2], room: 2 },
+  { model: 'spruce', scale: [0.9, 1.4], broad: 0.9, room: 1.5 },
+];
+
+const rows = alley({ line: road, width: 7, offset: 2, spacing: 11, kinds: trees, free, height, seed: 1 });
+for (const { at } of rows) taken.circle(at, 3);
+const wood = scatter({ area: [outline, clearing], spacing: 6, apart: 3, kinds: trees, free, height, steep: 0.6, seed: 2 });
+
+const tiles = new Tiles(170);
+for (const { model, at, yaw, scale, variation } of [...rows, ...wood]) tiles.plant(model, at, yaw, scale, variation);
+```
+
+- The application names the models and their weights. `kinds` and `density` can
+  be functions of the place, for example for reeds near a `shoreField`.
+- `scatter` takes a `box` to plant one tile. Tiles side by side join without
+  doubled or missing plants, also with `apart`, if all calls have the same
+  options and `free` gives the same answers. Do not add the plants of one tile
+  to the obstacles of the next.
+- `alley` leaves out plants that would stand closer to the line than its edge
+  and `offset`, as on the inner side of a sharp bend. `spread` widens a row to
+  a band, for example of reeds along a stream.
 
 ## City
 

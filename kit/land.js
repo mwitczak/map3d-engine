@@ -79,10 +79,10 @@ export class Tiles {
     if (!this.shapes.has(k)) this.shapes.set(k, new Shapes());
     return this.shapes.get(k);
   }
-  plant(model, at, yaw, scale) {
+  plant(model, at, yaw, scale, variation = 0) {
     const k = key(at[0], at[1], this.size);
     if (!this.plants.has(k)) this.plants.set(k, []);
-    this.plants.get(k).push({ model, at: [...at], yaw, scale: [...scale], variation: 0 });
+    this.plants.get(k).push({ model, at: [...at], yaw, scale: [...scale], variation });
   }
   list(name) {
     return [...new Set([...this.shapes.keys(), ...this.plants.keys()])].map(k => {
