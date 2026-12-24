@@ -1,5 +1,6 @@
 import { checkBridgeStyle, checkGround, checkLimit, checkName, checkPiers, checkRise, checkStreetDetail, checkStreetOptions, checkStreetStyle, checkStreets } from './check.js';
 import { SLIVER, TOUCH, areasOf, edgeKey, edges, overlaps, partition, subtract, sweep, withoutSlivers } from './cut.js';
+import { addRoundabouts, addStepHandrails, addTunnelPortals } from './details.js';
 import { Ground } from './ground.js';
 import { markStreets } from './marks.js';
 import { bounds, streetPlan } from './plan.js';
@@ -32,9 +33,23 @@ function farWalls(mesh, grid, outline, lips, height, include) {
 }
 
 /** The material of the style for each kind of surface. */
-const finish = { arrow: 'lane', path: 'sidewalk', bikeLane: 'cycleway', bikeCrossing: 'cycleway' };
+const finish = {
+  arrow: 'lane',
+  stop: 'crossing',
+  yield: 'lane',
+  parking: 'lane',
+  calmingMark: 'lane',
+  calming: 'kerb',
+  manhole: 'manhole',
+  drain: 'drain',
+  path: 'sidewalk',
+  steps: 'sidewalk',
+  tread: 'lane',
+  bikeLane: 'cycleway',
+  bikeCrossing: 'cycleway',
+};
 
-const isPath = p => p.role === 'path' || p.role === 'cycleway';
+const isPath = p => p.role === 'path' || p.role === 'cycleway' || p.role === 'steps' || p.role === 'tread';
 
 /** Streets, paths and crossings of a city as surfaces that do not overlap. */
 export class Streets {
@@ -64,7 +79,7 @@ export class Streets {
     const height = ROAD_LIFT + this.#style.kerbHeight;
     const verge = surface(name + '/path-wall', raised?.style.slab);
     const banks = [];
-    const laid = this.#lay(name, grid, margin, joints, strips => {
+    const laid = this.#lay(name, grid, margin, joints, detail, strips => {
       const stay = raised ? staying(strips) : new Set();
       const climbs = raised ? climbing(strips, grid, low) : stay;
       return {
@@ -83,7 +98,7 @@ export class Streets {
       };
     });
     if (!laid) return [];
-    const { mesh, meshes, exposed, ends, high, under } = laid;
+    const { strips, mesh, meshes, exposed, ends, high, under } = laid;
     const sides = mesh('street-edge', 'kerb');
     // Streets that stay on the ground have an outline of their own, so that the raised ones have walls beside them.
     for (const [{ outline, lips }, support] of [[high, grid], [under, low]]) {
@@ -91,6 +106,13 @@ export class Streets {
         support.walls(sides, outline, 0, ROAD_LIFT, exposed);
         support.walls(sides, lips, ROAD_LIFT, height, exposed);
       } else farWalls(sides, support, outline, lips, height, exposed);
+    }
+    if (detail === 'near') {
+      addStepHandrails(meshes, strips, grid, this.#style, name);
+      addRoundabouts(meshes, this.#city.roundabouts, grid, this.#style, name);
+      addTunnelPortals(meshes, this.#city.tunnels, grid, this.#style, name);
+    } else if (this.#city.roundabouts?.length) {
+      addRoundabouts(meshes, this.#city.roundabouts, grid, this.#style, name);
     }
     const result = [...meshes.values()];
     if (raised) {
@@ -123,7 +145,7 @@ export class Streets {
     const low = new Ground(ground, { left: limit, where: 'Streets' });
     const grid = raise(low, { height, folds }, 'Streets');
     const top = ROAD_LIFT + this.#style.kerbHeight;
-    const laid = this.#lay(name, grid, margin, joints, () => ({
+    const laid = this.#lay(name, grid, margin, joints, 'bridge', () => ({
       stays: () => false,
       place(p) {
         const up = p.role === 'kerb' || p.role === 'sidewalk' || isPath(p);
@@ -162,13 +184,13 @@ export class Streets {
   }
 
   /** Cuts all surfaces to one another and lays each on the ground that `placing` gives it. */
-  #lay(name, grid, margin, joints, placing) {
+  #lay(name, grid, margin, joints, detail, placing) {
     const style = this.#style;
     const { areas, strips, caps, ends } = streetPlan(this.#city, style, margin, joints);
     if (!areas.length) return;
     for (const s of strips)
       for (const span of s.half ? [2 * s.half, s.kerb, s.left, s.right] : [s.left + s.right]) grid.checkSpan(span, s.where);
-    markStreets(areas, strips, this.#city, style, margin, grid);
+    markStreets(areas, strips, this.#city, style, margin, grid, detail);
     const { place, stays } = placing(strips);
     const { left, top, right, bottom } = grid;
     const inside = polygons => sweep(clip.intersection, polygons, [grid.box()]);
@@ -176,7 +198,7 @@ export class Streets {
     const meshes = new Map();
     const mesh = (id, role) => {
       let result = meshes.get(id);
-      if (!result) meshes.set(id, (result = surface(name + '/' + id, style[finish[role] ?? role])));
+      if (!result) meshes.set(id, (result = surface(name + '/' + id, style[role] ?? style[finish[role] ?? role])));
       return result;
     };
     for (const p of partition(areas, grid, ({ id, role }) => (isPath({ role }) ? undefined : stays(id)))) {

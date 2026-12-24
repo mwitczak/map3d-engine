@@ -18,20 +18,38 @@ const suffix = {
   bikeLane: 'bike-lane',
   crossing: 'crossing',
   bikeCrossing: 'bike-crossing',
+  stop: 'stop',
+  yield: 'yield',
+  parking: 'parking',
+  calming: 'calming',
+  calmingMark: 'calming-mark',
+  manhole: 'manhole',
+  drain: 'drain',
   cycleway: 'cycleway',
-  path: 'path'
+  path: 'path',
+  steps: 'steps',
+  tread: 'tread',
 };
 const priority = {
   crossing: 0,
   bikeCrossing: 1,
+  stop: 1,
+  yield: 1,
+  calmingMark: 1,
   lane: 2,
   arrow: 2,
   bikeLane: 2,
+  parking: 2,
+  calming: 2.5,
+  manhole: 2.7,
+  drain: 2.7,
   road: 3,
   kerb: 4,
   sidewalk: 5,
+  tread: 5.5,
   cycleway: 6,
-  path: 7
+  path: 7,
+  steps: 7,
 };
 
 function shape({ id, role, ring }, grid, low) {

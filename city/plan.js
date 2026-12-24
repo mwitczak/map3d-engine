@@ -32,7 +32,7 @@ export function band(s, from, to, lo, hi) {
 
 /** What is painted on one piece of a street. A piece points east or south, so it can run against its street. */
 function paintOf(street, flip, style) {
-  const paint = { lanes: 0, divider: 0 };
+  const paint = { lanes: 0, divider: 0, oneway: 0 };
   const { lanes, bikes, turns } = street;
   const { left = 0, right = 0 } = bikes ?? {};
   if (style.cycleway && left + right) paint.bikes = flip ? [right, left] : [left, right];
@@ -40,12 +40,21 @@ function paintOf(street, flip, style) {
   const { forward = 0, backward = 0 } = lanes;
   paint.lanes = forward + backward;
   paint.divider = forward && backward ? (flip ? forward : backward) : 0;
+  if (forward && !backward) paint.oneway = flip ? -1 : 1;
+  else if (backward && !forward) paint.oneway = flip ? 1 : -1;
   const shown = [
     { direction: flip ? -1 : 1, arrows: turns?.forward },
     { direction: flip ? 1 : -1, arrows: turns?.backward },
   ].filter(({ arrows }) => arrows?.some(Boolean));
   if (shown.length) paint.turns = shown;
   return paint;
+}
+
+function endFlags(value, first, last, flip) {
+  if (!value) return undefined;
+  const start = (last && flip && !!value.end) || (first && !flip && !!value.start);
+  const end = (last && !flip && !!value.end) || (first && flip && !!value.start);
+  return start || end ? [start, end] : undefined;
 }
 
 /** Two lines meet where they give a node the same name, or else where their places agree to a centimetre. */
@@ -72,6 +81,12 @@ function pieces({ streets = [], paths = [] }, style, margin) {
       const reach = Math.hypot(half + kerb + Math.max(left, right), street ? MAX_TAPER : 0);
       if (reach >= margin) throw new RangeError(`${where}: reaches ${reach.toFixed(1)} m, further than the margin`);
       const sign = flip ? -1 : 1;
+      const first = i === 1, last = i === line.length - 1;
+      const parking = street?.parking
+        ? [flip ? street.parking.right : street.parking.left, flip ? street.parking.left : street.parking.right]
+        : undefined;
+      const giveWay = street ? endFlags(street.yield, first, last, flip) : undefined;
+      const stop = street ? endFlags(street.stop, first, last, flip) : undefined;
       unique.set(id, {
         id,
         where,
@@ -87,8 +102,16 @@ function pieces({ streets = [], paths = [] }, style, margin) {
         left: flip ? right : left,
         right: flip ? left : right,
         paved,
-        ...(paved ? paintOf(street, flip, style) : { lanes: 0, divider: 0 }),
+        ...(paved ? paintOf(street, flip, style) : { lanes: 0, divider: 0, oneway: 0 }),
+        ...(parking?.some(Boolean) ? { parking } : {}),
+        ...(giveWay ? { yield: giveWay } : {}),
+        ...(stop ? { stop } : {}),
+        ...(street?.manholes === false ? { manholes: false } : {}),
         ...(path ? { path } : {}),
+        ...(path === 'steps' ? {
+          tread: more.tread,
+          handrail: flip && more.handrail === 'left' ? 'right' : flip && more.handrail === 'right' ? 'left' : more.handrail,
+        } : {}),
         ...(street?.onGround ? { onGround: true } : {}),
       });
     }
@@ -100,10 +123,11 @@ function pieces({ streets = [], paths = [] }, style, margin) {
     add('road/' + key, `Street ${JSON.stringify(key)}`, street, half, left, right, { kerb, paved, street });
   }
   for (const path of paths) {
-    const { key, width, kind = 'path' } = path;
+    const { key, width, kind = 'path', tread = 0.4, handrail } = path;
     if (kind === 'cycleway' && !style.cycleway) continue;
     const prefix = kind === 'sidewalk' ? 'walk' : kind;
-    add(prefix + '/' + key, `Path ${JSON.stringify(key)}`, path, 0, width / 2, width / 2, kind === 'sidewalk' ? {} : { path: kind });
+    add(prefix + '/' + key, `Path ${JSON.stringify(key)}`, path, 0, width / 2, width / 2,
+      kind === 'sidewalk' ? {} : { path: kind, tread, handrail });
   }
   return [...unique.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
 }
@@ -196,7 +220,7 @@ export function streetPlan(city, style, margin, joints = []) {
     if (s.path) return role === s.path;
     return role === 'sidewalk' && (s.left > 0 || s.right > 0);
   }
-  for (const role of ['road', 'kerb', 'sidewalk', 'path', 'cycleway']) {
+  for (const role of ['road', 'kerb', 'sidewalk', 'path', 'cycleway', 'steps']) {
     for (const { s, a, b } of ends) {
       if (!enabled(s, role)) continue;
       const margin = Math.min(0.9, s.half * 0.4);

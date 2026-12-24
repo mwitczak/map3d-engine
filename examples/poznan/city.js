@@ -1,6 +1,6 @@
 import { Buildings, Land, Streets, Tracks } from '@map3d/city';
 import { Tiles, clamp, field, frame, inside } from '@map3d/kit';
-import { TREE, land as landStyle, pack } from './pack.js';
+import { TREE, land as landStyle, pack, streetDetails } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const shorts = text => new Int16Array(bytes(text).buffer);
@@ -99,8 +99,15 @@ export function createCity(data) {
 
   const land = new Land({ areas: data.areas ?? [], waterways: data.waterways ?? [] }, landStyle, { seed: 7 });
   const groundStreets = new Streets(
-    { streets: data.streets, paths: data.paths, crossings: data.crossings },
-    pack.streets
+    {
+      streets: data.streets,
+      paths: data.paths,
+      crossings: data.crossings,
+      roundabouts: data.roundabouts ?? [],
+      calming: data.calming ?? [],
+      tunnels: data.tunnels ?? [],
+    },
+    { ...pack.streets, ...streetDetails }
   );
   const groundTrams = new Tracks({ tracks: data.trams }, pack.rail);
   const groundRails = new Tracks({ tracks: data.rails }, pack.rail);

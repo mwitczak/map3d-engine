@@ -15,7 +15,7 @@ const object = [isObject, 'an object'];
 const word = words => [v => words.includes(v), 'one of ' + words.join(', ')];
 const key = [isKey, 'text that is not empty or a finite number'];
 
-const cityRules = { buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list, areas: list, waterways: list };
+const cityRules = { buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list, areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list };
 const buildingRules = {
   key,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
@@ -54,9 +54,27 @@ const streetRules = {
   lanes: object,
   bikes: object,
   turns: object,
+  parking: object,
+  yield: object,
+  stop: object,
+  manholes: truth,
 };
-const pathRules = { line: list, key, nodes: list, width: positive, kind: word(['path', 'cycleway', 'sidewalk']) };
-const crossingRules = { at: list, line: list, width: positive, cycle: truth, marked: truth };
+const parkingKinds = ['parallel', 'diagonal', 'perpendicular'];
+const handrails = ['left', 'right', 'both'];
+const calmingKinds = ['hump', 'table', 'cushion', 'rumble'];
+const pathRules = {
+  line: list,
+  key,
+  nodes: list,
+  width: positive,
+  kind: word(['path', 'cycleway', 'sidewalk', 'steps']),
+  tread: positive,
+  handrail: [v => v === false || handrails.includes(v), 'false or one of left, right, both'],
+};
+const crossingRules = { at: list, line: list, width: positive, cycle: truth, marked: truth, stop: truth };
+const roundaboutRules = { key, island: list, apron: size, fill: truth };
+const calmingRules = { key, at: list, kind: word(calmingKinds), length: positive };
+const tunnelRules = { key, at: list, direction: list, width: positive, height: positive };
 const trackRules = { line: list, key, gauge: positive, wire: truth, hidden: list };
 const lanes = [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'];
 const arrows = ['straight', 'left', 'right', 'straight-left', 'straight-right', 'merge-left', 'merge-right'];
@@ -153,9 +171,15 @@ function checkWay(way, rules, at, name) {
 
 function checkStreet(street, at) {
   const where = checkWay(street, streetRules, at, 'Street');
-  const { width, walks, bikes, lanes: counts, turns } = street;
+  const { width, walks, bikes, lanes: counts, turns, parking, yield: giveWay, stop } = street;
   if (walks) fields(walks, { left: size, right: size }, where, 'walks.');
   if (counts) fields(counts, { forward: lanes, backward: lanes }, where, 'lanes.');
+  if (parking) {
+    const kind = word(parkingKinds);
+    fields(parking, { left: kind, right: kind }, where, 'parking.');
+  }
+  if (giveWay) fields(giveWay, { start: truth, end: truth }, where, 'yield.');
+  if (stop) fields(stop, { start: truth, end: truth }, where, 'stop.');
   if (bikes) {
     fields(bikes, { left: size, right: size }, where, 'bikes.');
     if (!((bikes.left ?? 0) + (bikes.right ?? 0) < width)) fail(where, 'bikes must be narrower than the street');
@@ -184,11 +208,39 @@ function checkCrossing(crossing, where) {
   }
 }
 
+function checkRoundabout(item, at) {
+  if (!isObject(item)) fail(at, 'must be an object');
+  const where = isKey(item.key) ? `Roundabout ${JSON.stringify(item.key)}` : at;
+  fields(item, roundaboutRules, where);
+  places(item.island, where, 'island');
+  if (item.island.length < 3) fail(where, 'island must have three or more places');
+}
+
+function checkCalming(item, at) {
+  if (!isObject(item)) fail(at, 'must be an object');
+  const where = isKey(item.key) ? `Calming ${JSON.stringify(item.key)}` : at;
+  fields(item, calmingRules, where);
+  if (!isPlace(item.at)) fail(where, 'at must be a place of two finite numbers');
+}
+
+function checkTunnel(item, at) {
+  if (!isObject(item)) fail(at, 'must be an object');
+  const where = isKey(item.key) ? `Tunnel ${JSON.stringify(item.key)}` : at;
+  fields(item, tunnelRules, where);
+  if (!isPlace(item.at)) fail(where, 'at must be a place of two finite numbers');
+  if (!isPlace(item.direction) || Math.hypot(item.direction[0], item.direction[1]) <= 1e-6)
+    fail(where, 'direction must be a non-zero vector');
+  if (item.width === undefined) fail(where, 'width is missing');
+}
+
 function checkWays(city) {
   (city.streets ?? []).forEach((street, i) => checkStreet(street, `City streets[${i}]`));
   (city.paths ?? []).forEach((path, i) => checkWay(path, pathRules, `City paths[${i}]`, 'Path'));
   (city.crossings ?? []).forEach((crossing, i) => checkCrossing(crossing, `City crossings[${i}]`));
   (city.tracks ?? []).forEach((track, i) => checkTrack(track, `City tracks[${i}]`));
+  (city.roundabouts ?? []).forEach((item, i) => checkRoundabout(item, `City roundabouts[${i}]`));
+  (city.calming ?? []).forEach((item, i) => checkCalming(item, `City calming[${i}]`));
+  (city.tunnels ?? []).forEach((item, i) => checkTunnel(item, `City tunnels[${i}]`));
 }
 
 function checkTrack(track, at) {
@@ -241,7 +293,9 @@ export function checkStreetStyle(style) {
   if (!isObject(style)) fail('Style', 'must be an object');
   for (const name of ['road', 'sidewalk', 'kerb', 'lane', 'crossing'])
     if (!text[0](style[name])) fail('Style', `${name} must be text`);
-  if (style.cycleway !== undefined && !text[0](style.cycleway)) fail('Style', 'cycleway must be text');
+  for (const name of ['cycleway', 'manhole', 'drain', 'calming', 'island', 'apron', 'handrail', 'portal', 'tunnel'])
+    if (style[name] !== undefined && !(text[0](style[name]) && style[name])) fail('Style', `${name} must be text`);
+  if (style.stopBar !== undefined && !truth[0](style.stopBar)) fail('Style', 'stopBar must be true or false');
   for (const name of ['kerbWidth', 'kerbHeight', 'lineWidth', 'dashLength', 'dashGap', 'crossingWidth', 'stripeWidth', 'stripeGap'])
     if (!positive[0](style[name])) fail('Style', `${name} must be a positive number`);
   if (!size[0](style.junctionClearance)) fail('Style', 'junctionClearance must be a number that is not negative');

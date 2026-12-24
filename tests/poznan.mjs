@@ -64,6 +64,11 @@ test('all Jezyce city roles, tracks, masts and surround are built with valid mat
   assert.ok(buildingMeshes > 250, 'buildings present');
   assert.ok(streetMeshes >= 8, 'streets and crossings present');
   assert.ok(trackMeshes >= 6, 'tram and rail tracks present');
+  assert.ok(materials.has('manhole') && materials.has('drain'), 'manholes and kerb drains present');
+  assert.ok(materials.has('tunnel') && materials.has('slab'), 'tunnel portal meshes present');
+  assert.ok(city.tiles.some(t => t.meshes.some(m => m.id.endsWith('/stop'))), 'crossing stop bars present');
+  assert.ok(city.tiles.some(t => t.meshes.some(m => m.id.endsWith('/yield'))), 'minor-to-major yield markings present');
+  assert.ok(city.tiles.some(t => t.meshes.some(m => m.id.endsWith('/tread') || m.id.endsWith('/handrail'))), 'steps treads and handrails present');
   assert.ok(materials.has('park'), 'park surface present');
   assert.ok(materials.has('parking'), 'parking surface present');
   assert.ok(materials.has('courtyard'), 'urban courtyard surface present');

@@ -19,6 +19,12 @@ export interface City {
   paths?: Path[];
   /** Places where people cross a street. */
   crossings?: Crossing[];
+  /** Raised central islands for roundabouts on top of street surfaces. */
+  roundabouts?: Roundabout[];
+  /** Speed humps, raised tables, cushions and rumble strips placed on paved streets. */
+  calming?: TrafficCalming[];
+  /** Portal frames placed where surface streets enter a tunnel. */
+  tunnels?: TunnelPortal[];
   /** Tracks of trams and trains, one for each pair of rails. */
   tracks?: Track[];
   /** Landcover and standing water polygons, clipped cleanly against each other. */
@@ -89,8 +95,17 @@ export interface Street {
   /** Arrows of the lanes, from left to right for their drivers, null for none. Each straight piece of the line that
    * is long enough shows them once. */
   turns?: { forward?: (TurnArrow | null)[]; backward?: (TurnArrow | null)[] };
+  /** Marked parking bays drawn along the sides of the carriageway. */
+  parking?: { left?: ParkingKind; right?: ParkingKind };
+  /** Draw yield triangle rows at the start or end of the street line. */
+  yield?: { start?: boolean; end?: boolean };
+  /** Draw stop bars at the start or end of the street line. */
+  stop?: { start?: boolean; end?: boolean };
+  /** Set false to omit manhole covers and kerb drains along this street. Default true. */
+  manholes?: boolean;
 }
 
+export type ParkingKind = 'parallel' | 'diagonal' | 'perpendicular';
 export type TurnArrow = 'straight' | 'left' | 'right' | 'straight-left' | 'straight-right' | 'merge-left' | 'merge-right';
 
 export interface Path {
@@ -101,9 +116,13 @@ export interface Path {
   nodes?: (string | null)[];
   /** Metres, needed to draw the path. */
   width?: number;
-  /** `path` and `cycleway` lie on the ground. `sidewalk` has the height and finish of the sidewalks of streets. A
-   * `cycleway` needs a `cycleway` in the style. It is painted across the streets that it crosses, as a crossing is. Default `path`. */
-  kind?: 'path' | 'cycleway' | 'sidewalk';
+  /** `path` and `cycleway` lie on the ground. `sidewalk` has the height and finish of the sidewalks of streets.
+   * `steps` draws step treads and optional 3D handrails. Default `path`. */
+  kind?: 'path' | 'cycleway' | 'sidewalk' | 'steps';
+  /** Tread spacing in metres for `steps`. Default 0.4. */
+  tread?: number;
+  /** Handrail placement along `steps`, or `false` for none. Default `both`. */
+  handrail?: false | 'left' | 'right' | 'both';
 }
 
 /** Give `at` or `line`. */
@@ -119,6 +138,46 @@ export interface Crossing {
   cycle?: boolean;
   /** False for a crossing without paint, which also keeps other crossings within 2 m from being painted. Default true. */
   marked?: boolean;
+  /** True to paint a stop bar ahead of the crossing. */
+  stop?: boolean;
+}
+
+export interface Roundabout {
+  key?: Key;
+  /** Outer ring of the central island, X east and Y north. */
+  island: Place[];
+  /** Mountable inner apron ring width in metres. Default 0. */
+  apron?: number;
+  /** False to draw only a kerb ring around the island. Default true. */
+  fill?: boolean;
+}
+
+export interface TrafficCalming {
+  key?: Key;
+  at: Place;
+  kind?: 'hump' | 'table' | 'cushion' | 'rumble';
+  length?: number;
+}
+
+export interface TunnelPortal {
+  key?: Key;
+  at: Place;
+  /** Outward tangent pointing from the tunnel mouth toward open air, `[dx, dy]`. */
+  direction: Place;
+  width: number;
+  height?: number;
+}
+
+export interface StreetDetailStyle {
+  manhole?: string;
+  drain?: string;
+  calming?: string;
+  island?: string;
+  apron?: string;
+  handrail?: string;
+  portal?: string;
+  tunnel?: string;
+  stopBar?: boolean;
 }
 
 /** One outline with walls and a roof. A building of several parts has one entry for each part, all with the same key. */
@@ -287,8 +346,8 @@ interface StreetOptions {
 
 /** Streets, sidewalks, paths and what is painted on them, as surfaces that do not overlap. */
 export class Streets {
-  /** Checks the streets, paths and crossings. Bad data fails here with the key of the street. */
-  constructor(city: Pick<City, 'streets' | 'paths' | 'crossings'>, style: StreetStyle);
+  /** Checks the streets, paths, crossings and details. Bad data fails here with the key of the element. */
+  constructor(city: Pick<City, 'streets' | 'paths' | 'crossings' | 'roundabouts' | 'calming' | 'tunnels'>, style: StreetStyle & StreetDetailStyle);
   /** Meshes for a tile, cut at the border of the ground. Their names, such as `name/road/key/node/node/asphalt`, only
    * tell them apart. The surfaces of streets lie 0.12 m above the ground, sidewalks also `kerbHeight` higher and paths
    * 0.02 m. The same data gives the same meshes. */

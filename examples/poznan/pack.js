@@ -10,6 +10,7 @@ const colors = {
   // Streets & bridges
   asphalt: [0.22, 0.22, 0.24], sidewalk: [0.56, 0.54, 0.50], kerb: [0.48, 0.46, 0.43],
   lane: [0.86, 0.85, 0.80], crossing: [0.88, 0.87, 0.82], cycleway: [0.55, 0.25, 0.20],
+  manhole: [0.27, 0.27, 0.26], drain: [0.21, 0.23, 0.22], tunnel: [0.06, 0.07, 0.09],
   slab: [0.52, 0.50, 0.47], parapet: [0.36, 0.38, 0.40],
   // Rails & trams
   ballast: [0.34, 0.32, 0.29], steel: [0.58, 0.59, 0.61], wire: [0.20, 0.24, 0.22],
@@ -96,6 +97,18 @@ const walls = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'pal
 const roofs = ['clayRoof', 'slateRoof', 'copperRoof', 'flatRoof'];
 const leaves = ['linden', 'maple', 'oak', 'birch'];
 const needles = ['pine', 'spruce'];
+
+export const streetDetails = {
+  manhole: 'manhole',
+  drain: 'drain',
+  calming: 'kerb',
+  island: 'park',
+  apron: 'sidewalk',
+  handrail: 'parapet',
+  portal: 'slab',
+  tunnel: 'tunnel',
+  stopBar: true,
+};
 
 export const land = {
   terrain: 'ground',
@@ -211,9 +224,9 @@ export const pack = {
     mastSpacing: 26,
   },
   finishes: Object.fromEntries([
-    ...finish('asphalt', ['asphalt']),
+    ...finish('asphalt', ['asphalt', 'tunnel']),
     ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
-    ...finish('concrete', ['slab']),
+    ...finish('concrete', ['slab', 'manhole', 'drain']),
     ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'meadow']),
     ...finish('grass', ['park', 'forest', 'embankment']),
     ...finish('water', ['water']),
@@ -233,8 +246,8 @@ export const pack = {
     ...finish(evergreen(), needles),
   ]),
   weather: {
-    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'slab', ...roofs],
-    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'slab', ...roofs, ...leaves, ...needles],
+    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'manhole', 'drain', 'slab', ...roofs],
+    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'manhole', 'drain', 'slab', ...roofs, ...leaves, ...needles],
   },
   lighting: {
     fixtures: {},

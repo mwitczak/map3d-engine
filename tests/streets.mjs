@@ -382,7 +382,7 @@ test('bad data fails with the key of the street', () => {
   const city = (value, message) => assert.throws(() => new Streets(value, style), { name: 'TypeError', message });
   city({ streets: [{ line: [[0, 0], [1, 0]], width: 3 }] }, 'City streets[0]: key is missing');
   city({ paths: [{ key: 'p', line: [[0, 0], [1, 0]] }] }, 'Path "p": width is missing');
-  city({ paths: [{ key: 'p', line: [[0, 0], [1, 0]], width: 1, kind: 'road' }] }, 'Path "p": kind must be one of path, cycleway, sidewalk');
+  city({ paths: [{ key: 'p', line: [[0, 0], [1, 0]], width: 1, kind: 'road' }] }, 'Path "p": kind must be one of path, cycleway, sidewalk, steps');
   city({ crossings: [{}] }, 'City crossings[0]: give at or line');
   city({ crossings: [{ at: [0, 0], line: [[0, 0], [1, 0]] }] }, 'City crossings[0]: give at or line');
   city({ crossings: [{ at: [0, 0], width: 3 }] }, 'City crossings[0]: width and cycle need a line');
@@ -975,4 +975,89 @@ test('bad heights, folds and piers fail by name', () => {
   assert.throws(bridge({ height: () => NaN }), /height gives no finite number at/);
   assert.throws(bridge({ limit: 100 }), GeometryLimitError);
   assert.throws(() => new Streets({ streets: [street('long', [[-1e6, 0], [1e6, 0]])] }, style).bridge('b', { ground: field, ...raised }), { name: 'RangeError', message: 'Street "long": too many places for piers' });
+});
+
+test('stop bars and yield rows sit inside approaching lanes outside junctions', () => {
+  const s = { ...cross({ lanes: { forward: 1, backward: 1 } }), crossings: [{ at: [25, 0], stop: true }] };
+  const meshes = draw(s);
+  const stops = all(meshes, 'stop');
+  assert.ok(stops.length > 0, 'crossing stop bars drawn');
+  // At x=25 crossing (width 4 => 23..27), eastbound right-half stop bar sits around x=22.1, y<0
+  assert.equal(roleAt(meshes, 22.1, -2), 'stop');
+  assert.equal(roleAt(meshes, 22.1, 2), 'asphalt', 'opposite lane has no stop bar at entry side');
+
+  const minor = street('side', [[0, -30], [0, 0]], { lanes: { forward: 1, backward: 1 }, yield: { end: true } });
+  const major = east();
+  const yMeshes = draw({ streets: [major, minor] });
+  assert.ok(all(yMeshes, 'yield').length > 0, 'yield triangles drawn');
+  // Northbound approaching end [0,0] on [0,-30]->[0,0]: triangle base stays south of y=-4 (outside east junction)
+  assert.ok(extent(all(yMeshes, 'yield'), 1)[1] < -4, 'yield stays clear of major road');
+
+  const stopped = draw({ streets: [street('main', [[-30, 0], [30, 0]], { lanes: { forward: 1, backward: 1 }, stop: { start: true, end: true } })] });
+  assert.ok(all(stopped, 'stop').length > 0, 'explicit end stop bars drawn');
+});
+
+test('parking bays, traffic calming and manholes stay clear of crossings and junctions', () => {
+  const city = {
+    streets: [
+      street('east', [[-70, 0], [70, 0]], {
+        parking: { left: 'diagonal', right: 'parallel' },
+        lanes: { forward: 1, backward: 1 },
+      }),
+    ],
+    crossings: [{ at: [0, 0] }],
+    calming: [
+      { key: 'h', at: [-25, 0], kind: 'hump' },
+      { key: 't', at: [25, 0], kind: 'table' },
+    ],
+  };
+  const detailStyle = { ...style, manhole: 'iron', drain: 'grate', calming: 'cobble' };
+  const meshes = draw(city, {}, detailStyle);
+  const roles = new Set(meshes.map(role));
+  assert.ok(roles.has('parking'), 'parking ticks present');
+  assert.ok(roles.has('calming') && roles.has('calming-mark'), 'calming humps/tables and markings present');
+  assert.ok(roles.has('manhole') && roles.has('drain'), 'manholes and kerb drains present');
+  assert.equal(roleAt(meshes, 0, 0.5), 'crossing', 'crossing dominates center');
+  assert.equal(roleAt(meshes, -25, 2), 'calming', 'speed hump drawn cleanly');
+  const farMeshes = draw(city, { detail: 'far' }, detailStyle);
+  assert.ok(!farMeshes.some(m => role(m) === 'manhole' || role(m) === 'drain'), 'far detail omits manholes and drains');
+});
+
+test('roundabouts build raised kerbs, aprons and central islands', () => {
+  const ring = Array.from({ length: 12 }, (_, i) => {
+    const a = (i / 12) * Math.PI * 2;
+    return [Math.cos(a) * 10, Math.sin(a) * 10];
+  });
+  const detailStyle = { ...style, island: 'park', apron: 'cobble' };
+  const meshes = draw({ streets: [east()], roundabouts: [{ key: 'rb', island: ring, apron: 2 }] }, {}, detailStyle);
+  const apron = meshes.filter(m => role(m) === 'roundabout-apron');
+  const center = meshes.filter(m => role(m) === 'roundabout-island');
+  assert.ok(apron.length > 0 && center.length > 0);
+  near(zAt(center, 0.1, 0.1), 0.12 + style.kerbHeight);
+  near(zAt(apron, 8.9, 0.1), 0.12 + style.kerbHeight);
+  const hollow = draw({ streets: [east()], roundabouts: [{ key: 'rb', island: ring, fill: false }] }, {}, detailStyle);
+  assert.equal(hollow.filter(m => role(m) === 'roundabout-island').length, 0);
+});
+
+test('steps draw treads and handrails, and tunnel portals extrude headwalls and wings', () => {
+  const detailStyle = { ...style, handrail: 'steel', portal: 'concrete', tunnel: 'dark' };
+  const meshes = draw({
+    streets: [east()],
+    paths: [{ key: 'st', line: [[0, 10], [0, 22]], width: 2.4, kind: 'steps', handrail: 'both', tread: 0.4 }],
+    tunnels: [{ key: 'tun', at: [-20, 0], direction: [1, 0], width: 6, height: 4.5 }],
+  }, {}, detailStyle);
+  const roles = new Set(meshes.map(role));
+  assert.ok(roles.has('steps') && roles.has('tread') && roles.has('handrail'), 'steps treads and handrails drawn');
+  assert.ok(roles.has('tunnel-portal') && roles.has('tunnel-mouth'), 'tunnel portal meshes drawn');
+  assert.equal(roleAt(meshes, 0.1, 16.2), 'tread');
+  assert.equal(roleAt(meshes, 0.1, 16.0), 'steps');
+});
+
+test('bad street detail inputs fail validation cleanly', () => {
+  const bad = (city, msg) => assert.throws(() => new Streets(city, style), { name: 'TypeError', message: msg });
+  bad({ streets: [east({ parking: { left: 'angled' } })] }, 'Street "east": parking.left must be one of parallel, diagonal, perpendicular');
+  bad({ streets: [east({ yield: { end: 'yes' } })] }, 'Street "east": yield.end must be true or false');
+  bad({ roundabouts: [{ island: [[0, 0], [1, 0]] }] }, 'City roundabouts[0]: island must have three or more places');
+  bad({ calming: [{ at: [0, 0], kind: 'bump' }] }, 'City calming[0]: kind must be one of hump, table, cushion, rumble');
+  bad({ tunnels: [{ at: [0, 0], direction: [0, 0], width: 4 }] }, 'City tunnels[0]: direction must be a non-zero vector');
 });

@@ -400,7 +400,32 @@ const paths = [];
 const crossings = [];
 const trams = [];
 const rails = [];
+const roundabouts = [];
+const calming = [];
+const tunnels = [];
+const signNodes = [];
 const seenWaySegments = new Set();
+const ROAD_RANK = { primary: 4, secondary: 3, tertiary: 2, tertiary_link: 2, unclassified: 1, residential: 1, living_street: 0, service: 0 };
+
+function parkingSide(val) {
+  if (!val) return undefined;
+  const v = String(val).toLowerCase();
+  if (v === 'parallel' || v === 'diagonal' || v === 'perpendicular') return v;
+  return undefined;
+}
+
+function streetParking(t) {
+  const both = parkingSide(t['parking:both'] ?? t['parking:lane:both']);
+  const left = parkingSide(t['parking:left'] ?? t['parking:lane:left']) ?? both;
+  const right = parkingSide(t['parking:right'] ?? t['parking:lane:right']) ?? both;
+  return left || right ? { ...(left ? { left } : {}), ...(right ? { right } : {}) } : undefined;
+}
+
+function stepHandrail(val) {
+  if (val === 'no') return false;
+  if (val === 'left' || val === 'right') return val;
+  return 'both';
+}
 
 function deduplicateLine(pts) {
   const out = [pts[0]];
@@ -425,18 +450,44 @@ function simplifyLine(pts, minStep) {
 }
 
 for (const e of elements.values()) {
-  if (e.type === 'node' && e.tags?.highway === 'crossing') {
-    const pt = toLocal(e.lon, e.lat);
-    if (Math.abs(pt[0]) <= HALF + 10 && Math.abs(pt[1]) <= HALF + 10) crossings.push({ at: pt });
+  if (e.type === 'node') {
+    const hwNode = e.tags?.highway;
+    const tcNode = e.tags?.traffic_calming;
+    if (hwNode === 'crossing') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF + 10 && Math.abs(pt[1]) <= HALF + 10) crossings.push({ at: pt });
+    } else if (hwNode === 'stop' || hwNode === 'give_way') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF + 25 && Math.abs(pt[1]) <= HALF + 25) signNodes.push({ kind: hwNode, at: pt });
+    } else if (tcNode && ['hump', 'table', 'cushion', 'rumble_strip'].includes(tcNode)) {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF + 10 && Math.abs(pt[1]) <= HALF + 10) {
+        calming.push({ key: `tc${e.id}`, at: pt, kind: tcNode === 'rumble_strip' ? 'rumble' : tcNode });
+      }
+    }
     continue;
   }
   if (!e.geometry || !e.tags) continue;
   const t = e.tags;
-  if (t.tunnel && t.tunnel !== 'no') continue;
   const pts = deduplicateLine(cleanLine(e.geometry, t.highway === 'footway' || t.highway === 'path' ? 0.4 : 0.25));
   if (pts.length < 2) continue;
 
   const hw = t.highway;
+  if (t.tunnel && t.tunnel !== 'no') {
+    if (t.tunnel === 'yes' && hw && ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(hw) && intersectsBox(pts, HALF + 10)) {
+      const w = streetWidth(t);
+      const ends = [
+        { at: pts[0], dir: [pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]] },
+        { at: pts.at(-1), dir: [pts.at(-1)[0] - pts.at(-2)[0], pts.at(-1)[1] - pts.at(-2)[1]] },
+      ];
+      ends.forEach(({ at, dir }, idx) => {
+        if (Math.abs(at[0]) <= HALF && Math.abs(at[1]) <= HALF && Math.hypot(dir[0], dir[1]) > 0.1) {
+          tunnels.push({ key: `tun${e.id}_${idx}`, at, direction: dir, width: w });
+        }
+      });
+    }
+    continue;
+  }
   if (hw && ['primary', 'secondary', 'tertiary'].includes(hw) &&
       pts.some(([x, y]) => (Math.abs(x) > HALF - 10 || Math.abs(y) > HALF - 10) && Math.abs(x) <= SURROUND_HALF && Math.abs(y) <= SURROUND_HALF)) {
     const clipped = pts.filter(([x, y]) => Math.abs(x) <= SURROUND_HALF + 60 && Math.abs(y) <= SURROUND_HALF + 60);
@@ -452,6 +503,7 @@ for (const e of elements.values()) {
     const width = streetWidth(t);
     const lanes = streetLanes(t, width);
     const walks = streetWalks(t);
+    const parking = streetParking(t);
     const paved = !['gravel', 'dirt', 'ground', 'unpaved', 'compacted'].includes(t.surface ?? '');
     const segKey = `${pts[0].join(',')}|${pts.at(-1).join(',')}`;
     const revKey = `${pts.at(-1).join(',')}|${pts[0].join(',')}`;
@@ -463,14 +515,20 @@ for (const e of elements.values()) {
       width,
       ...(walks ? { walks } : {}),
       ...(lanes ? { lanes } : {}),
+      ...(parking ? { parking } : {}),
       ...(paved ? {} : { paved: false }),
+      _rank: ROAD_RANK[hw] ?? 1,
+      _name: t.name ?? '',
+      _oneway: t.oneway === 'yes' || t.oneway === '1',
     });
   } else if (t.footway === 'crossing' || t.cycleway === 'crossing') {
     crossings.push({ line: pts, ...(t.cycleway === 'crossing' ? { cycle: true } : {}) });
   } else if (hw === 'cycleway') {
     paths.push({ key: `c${e.id}`, line: pts, width: 2.2, kind: 'cycleway' });
-  } else if (hw === 'footway' || hw === 'path' || hw === 'steps') {
-    paths.push({ key: `p${e.id}`, line: pts, width: hw === 'steps' ? 2.4 : 2.0, kind: 'path' });
+  } else if (hw === 'steps') {
+    paths.push({ key: `p${e.id}`, line: pts, width: 2.4, kind: 'steps', handrail: stepHandrail(t.handrail) });
+  } else if (hw === 'footway' || hw === 'path') {
+    paths.push({ key: `p${e.id}`, line: pts, width: 2.0, kind: 'path' });
   }
 
   if (t.railway === 'tram') {
@@ -479,6 +537,39 @@ for (const e of elements.values()) {
     rails.push({ key: `r${e.id}`, line: pts, wire: true, gauge: 1.435 });
   }
 }
+
+// Infer stop/yield markings from explicit highway=stop/give_way nodes and minor-to-major street junctions.
+const pointKey = ([x, y]) => `${Math.round(x * 10)},${Math.round(y * 10)}`;
+const atPoint = new Map();
+for (const s of streets) {
+  for (const p of s.line) {
+    const k = pointKey(p);
+    let list = atPoint.get(k);
+    if (!list) atPoint.set(k, (list = []));
+    list.push(s);
+  }
+}
+for (const s of streets) {
+  const { _rank: rank, _name: name, _oneway: oneway, paved } = s;
+  if (paved === false || s.width < 4.5) continue;
+  const ends = [
+    ['start', s.line[0], !oneway],
+    ['end', s.line.at(-1), true],
+  ];
+  const yieldEnds = {}, stopEnds = {};
+  for (const [which, pt, approaches] of ends) {
+    if (!approaches) continue;
+    const stopHit = signNodes.some(n => n.kind === 'stop' && Math.hypot(n.at[0] - pt[0], n.at[1] - pt[1]) < 6);
+    if (stopHit) { stopEnds[which] = true; continue; }
+    const giveWayHit = signNodes.some(n => n.kind === 'give_way' && Math.hypot(n.at[0] - pt[0], n.at[1] - pt[1]) < 6);
+    const others = (atPoint.get(pointKey(pt)) ?? []).filter(o => o !== s && o.paved !== false);
+    const higher = others.some(o => (o._rank ?? 1) >= Math.max(2, rank + 1) && (!name || o._name !== name));
+    if (giveWayHit || higher) yieldEnds[which] = true;
+  }
+  if (Object.keys(stopEnds).length) s.stop = stopEnds;
+  if (Object.keys(yieldEnds).length) s.yield = yieldEnds;
+}
+for (const s of streets) { delete s._rank; delete s._name; delete s._oneway; }
 
 // 6. Build smoothed tram corridors for animated trams in film.js.
 function buildTramCorridor(filterFn) {
@@ -715,6 +806,9 @@ const out = {
   streets,
   paths,
   crossings,
+  roundabouts,
+  calming,
+  tunnels,
   trams,
   rails,
   bridges: [],
@@ -740,6 +834,9 @@ console.log({
   streets: streets.length,
   paths: paths.length,
   crossings: crossings.length,
+  roundabouts: roundabouts.length,
+  calming: calming.length,
+  tunnels: tunnels.length,
   trams: trams.length,
   rails: rails.length,
   tramRoutes: tramRoutes.map(r => r.length),
