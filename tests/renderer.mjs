@@ -377,6 +377,31 @@ try {
   check(weather({ rain: 0.6, snow: 0.6 }, 2.25) !== mixed, 'World seed controls the field');
   renderer.load(outside);
   check(weather({ rain: 0.6, snow: 0.6 }, 2.25) === mixed, 'Replay mixed precipitation');
+  const flat = { reflections: 1 };
+  const soaked = weather({ wetness: 1 }, 1, plain.camera, flat);
+  const puddles = (changes, seconds, effects) => weather({ wetness: 1, puddles: 1, ...changes }, seconds, plain.camera, { ...flat, ...effects });
+  check(weather({ puddles: 1 }, 1, plain.camera, flat) === control, 'Puddles need wet ground');
+  check(puddles() !== soaked && puddles() === puddles({}, 1.5), 'Puddles lie still without rain');
+  check(weather({ iceCover: 1 }, 1, plain.camera, flat) !== control, 'Ice without wet ground');
+  check(puddles({ iceCover: 1 }) !== puddles(), 'Puddles freeze');
+  check(puddles({}, 1, { wetMirror: 0 }) !== puddles(), 'Wet ground reflects the scene');
+  check(weather({}, 1, plain.camera, { ...flat, wetMirror: 0 }) === control, 'Dry ground reflects nothing');
+  // A slab over the whole scene, above the camera.
+  const roofed = structuredClone(outside);
+  const ceiling = 60;
+  roofed.tiles[0].meshes.push({
+    id: `${roofed.tiles[0].id}/roof`, material: 'path', indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[-200, -200, ceiling], [200, -200, ceiling], [200, 200, ceiling], [-200, 200, ceiling]],
+  });
+  const storm = { wetness: 1, rain: 1, snow: 1, puddles: 1, iceCover: 0.3, atmosphere: { ...air, snowCover: 0.5 } };
+  const under = (changes, weatherShelter) => weather(changes, 1, plain.camera, { ...flat, ...weatherShelter && { weatherShelter } });
+  check(under(storm, 80) !== weather(), 'Open ground stays in the weather');
+  renderer.load(roofed);
+  const calm = under({ atmosphere: air });
+  check(under(storm) !== calm, 'Without the option a roof lets the weather through');
+  check(under(storm, 80) === calm, 'A roof keeps rain, snow, puddles and ice off the ground');
+  renderer.load(outside);
+  check(under(storm, 80) === under(storm, 90), 'The shelter follows the loaded scene');
   check(weather({ wetness: 1 }) === wet && weather() === control, 'No weather carries over');
   async function finish(finish) {
     const ground = structuredClone(outside);
@@ -573,10 +598,10 @@ try {
   const lights = [{ at: [-6, 0, 1], radiance: [8, 8, 8], reach: 30, kind: 'spot', direction: [1, 0, 0], castShadow: true }];
   timedDevice.pushErrorScope('validation');
   for (let i = 0; i < 4; i++) {
-    timed.draw({ ...dynamic, dynamics: { ...dynamics, environment, lights, effects: { nearShadowRange: 6 } } });
+    timed.draw({ ...dynamic, dynamics: { ...dynamics, environment, lights, effects: { nearShadowRange: 6, weatherShelter: 40 + i, mirror: -1, wetMirror: 0, reflections: 1 } } });
     await new Promise(requestAnimationFrame);
   }
-  check(!await timedDevice.popErrorScope(), 'Timings work with every shadow map');
+  check(!await timedDevice.popErrorScope(), 'Timings work with every shadow map and both mirrors');
 } finally {
   timed.dispose();
 }

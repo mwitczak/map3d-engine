@@ -50,29 +50,31 @@ fn depth(device: &Device, size: u32) -> Result<TextureView> {
     Ok(attachment(device, extent(size, size)?, TextureFormat::Depth32Float, 1))
 }
 
-/// The far cascade of the sun, and two maps that exist from the first frame that needs them.
+/// The far cascade of the sun, and maps that exist from the first frame that needs them.
 pub(super) struct Shadows {
     pub sizes: ShadowSizes,
     pub far: TextureView,
     pub near: Option<DepthMap>,
     pub spot: Option<DepthMap>,
+    /// The highest surface over each place, without leaf cards and actors.
+    pub shelter: Option<DepthMap>,
     unused: TextureView,
 }
 
 impl Shadows {
     pub fn new(device: &Device, sizes: ShadowSizes) -> Result<Self> {
         for size in [sizes.near, sizes.spot] { extent(size, size)?; }
-        Ok(Self { sizes, far: depth(device, sizes.far)?, near: None, spot: None, unused: depth(device, 1)? })
+        Ok(Self { sizes, far: depth(device, sizes.far)?, near: None, spot: None, shelter: None, unused: depth(device, 1)? })
     }
 
-    /// The far, near and spot maps for the shaders that read them.
-    pub fn maps(&self) -> [&TextureView; 3] {
-        let [near, spot] = [&self.near, &self.spot].map(|m| m.as_ref().map_or(&self.unused, |m| &m.map));
-        [&self.far, near, spot]
+    /// The far, near, spot and shelter maps for the shaders that read them.
+    pub fn maps(&self) -> [&TextureView; 4] {
+        let [near, spot, shelter] = [&self.near, &self.spot, &self.shelter].map(|m| m.as_ref().map_or(&self.unused, |m| &m.map));
+        [&self.far, near, spot, shelter]
     }
 
     /// Create the maps that a frame needs. True when the shaders must be bound again.
-    pub fn provide(&mut self, device: &Device, near: bool, spot: bool, casters: &Pipelines, cards: &Buffer) -> Result<bool> {
+    pub fn provide(&mut self, device: &Device, [near, spot, shelter]: [bool; 3], casters: &Pipelines, cards: &Buffer) -> Result<bool> {
         let mut created = false;
         for (wanted, slot, label, size) in [
             (near, &mut self.near, "near shadow", self.sizes.near), (spot, &mut self.spot, "spot shadow", self.sizes.spot),
@@ -81,6 +83,11 @@ impl Shadows {
                 *slot = Some(DepthMap::new(device, label, size, casters, cards)?);
                 created = true;
             }
+        }
+        if shelter && self.shelter.is_none() {
+            let map = DepthMap::new(device, "shelter", SHELTER_SIZE, casters, cards)?;
+            self.shelter = Some(DepthMap { casters: map.casters.without_cutouts(), ..map });
+            created = true;
         }
         Ok(created)
     }
@@ -140,6 +147,33 @@ fn near_center(c: &Camera, radius: f32) -> Vec3 {
     let along = (start + 0.9 * radius).min(distance);
     if distance < 1e-3 { return target; }
     (eye.xy() + ahead * (along / distance)).extend(target.z)
+}
+
+/// Width of the shelter map in pixels.
+const SHELTER_SIZE: u32 = 2048;
+/// Rain and snow fall up to this far from the camera, in metres.
+const PRECIPITATION: f32 = 28.;
+/// Radius in metres in which something must cover most of the ground to keep it dry. Wires and poles do not.
+const COVER: f32 = 0.6;
+
+/// The ground around the camera from straight above. It moves in large steps, so one map lasts many frames.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Shelter {
+    pub view: Mat4,
+    /// Filter radius in the units of `uv`.
+    pub filter: f32,
+}
+
+impl Shelter {
+    pub fn new(c: &Camera, range: f32) -> Self {
+        let step = range / 8.;
+        let (eye, target) = (Vec3::from(c.eye), Vec3::from(c.target));
+        // As far ahead as the precipitation around the camera allows.
+        let ahead = (target - eye).xy().clamp_length_max((range - PRECIPITATION - step).max(0.));
+        let center = ((eye.xy() + ahead) / step).round() * step;
+        let height = (target.z / 16.).round() * 16.;
+        Self { view: sun_projection(center.extend(height), Vec3::Z, range, range.max(150.), SHELTER_SIZE), filter: 0.5 * COVER / range }
+    }
 }
 
 /// The view from a spot light over its whole cone, up to its reach.
@@ -249,6 +283,29 @@ mod tests {
         let near = NearCascade::new(&c, SUN, 500., 100., SIZES);
         assert_eq!(near.filter[0], 200. / 2048.);
         assert!((WIDEST_FAR..=WIDEST_NEAR).contains(&near.filter[3]));
+    }
+
+    #[test]
+    fn the_shelter_map_looks_straight_down_and_holds_the_precipitation_around_the_camera() {
+        let c = camera([10., -20., 6.], [40., 90., 2.]);
+        let shelter = Shelter::new(&c, 80.);
+        for (x, y) in [(-15., -20.), (35., -20.), (10., -45.), (10., 5.), (30., 60.)] {
+            for z in [-20., 2., 120.] { assert!(inside(shelter.view, Vec3::new(x, y, z)), "{x} {y} {z}"); }
+        }
+        let depth = |z| shelter.view.project_point3(Vec3::new(20., 10., z));
+        assert!(depth(9.).z < depth(2.).z && depth(9.).truncate() == depth(2.).truncate(), "a deck covers the road below it");
+        let width = 2. / shelter.view.row(0).truncate().length();
+        assert!((shelter.filter * width - COVER).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_shelter_map_stays_the_same_for_small_moves() {
+        let at = |x: f32| Shelter::new(&camera([x, 0., 6.], [x, 60., 2.]), 80.);
+        assert!(at(0.) == at(3.) && at(0.) == at(-4.9));
+        assert!(at(0.) != at(7.) && at(0.) != Shelter::new(&camera([0., 0., 6.], [0., 60., 2.]), 100.));
+        for range in [1., 20., 4000.] {
+            assert!(Shelter::new(&camera([5., 5., 50.], [5., 5., 0.]), range).view.is_finite(), "{range}");
+        }
     }
 
     fn spot(at: Vec3, forward: Vec3, reach: f32) -> Light {

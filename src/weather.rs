@@ -44,6 +44,11 @@ impl Weather {
         self.drift[1] = y;
     }
 
+    /// Standing water and ice. Puddles dry up with the ground around them.
+    pub fn ground(environment: Option<&Environment>) -> [f32; 2] {
+        environment.map_or([0.; 2], |e| [e.puddles * (5. * e.wetness).min(1.), e.ice_cover])
+    }
+
     fn instances(&self) -> Range<u32> {
         let rain = self.surface[2] > 0.;
         let snow = self.surface[3] > 0.;
@@ -67,8 +72,17 @@ struct Layer {
     group: BindGroup,
 }
 
+fn group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, shelter: Option<&TextureView>) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: None, layout: &pipeline.get_bind_group_layout(0),
+        entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }].into_iter()
+            .chain(shelter.map(|map| BindGroupEntry { binding: 11, resource: BindingResource::TextureView(map) }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 impl Air {
-    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, format: TextureFormat, samples: u32, split: bool) -> Self {
+    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, shelter: &TextureView, format: TextureFormat, samples: u32, split: bool) -> Self {
         let color = ColorTargetState {
             format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
         };
@@ -98,16 +112,18 @@ impl Air {
                 }),
                 multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
             });
-            let group = device.create_bind_group(&BindGroupDescriptor {
-                label: None, layout: &pipeline.get_bind_group_layout(0),
-                entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }],
-            });
+            let group = group(device, &pipeline, camera, (vertex == "fall").then_some(shelter));
             Layer { pipeline, group }
         };
         Self {
             sky: layer("horizon", if split { "skySplit" } else { "skyColor" }, CompareFunction::LessEqual),
             precipitation: layer("fall", if split { "dropSplit" } else { "dropColor" }, CompareFunction::Less),
         }
+    }
+
+    /// Point the precipitation at a new map of what covers the ground.
+    pub fn bind(&mut self, device: &Device, camera: &Buffer, shelter: &TextureView) {
+        self.precipitation.group = group(device, &self.precipitation.pipeline, camera, Some(shelter));
     }
 
     pub fn draw_sky(&self, pass: &mut RenderPass<'_>) {
@@ -129,6 +145,20 @@ impl Air {
 mod tests {
     use super::*;
     use crate::{Atmosphere, FrameInput};
+
+    #[test]
+    fn puddles_need_wet_ground_and_ice_does_not() {
+        let input: FrameInput = serde_json::from_str(include_str!("../fixtures/dynamic.json")).unwrap();
+        let mut e = input.dynamics.unwrap().environment.unwrap();
+        assert_eq!(Weather::ground(Some(&e)), [0.; 2], "both are off by default");
+        assert_eq!(Weather::ground(None), [0.; 2]);
+        (e.puddles, e.ice_cover, e.wetness) = (0.8, 0.5, 1.);
+        assert_eq!(Weather::ground(Some(&e)), [0.8, 0.5]);
+        e.wetness = 0.1;
+        assert_eq!(Weather::ground(Some(&e)), [0.4, 0.5]);
+        e.wetness = 0.;
+        assert_eq!(Weather::ground(Some(&e)), [0., 0.5]);
+    }
 
     #[test]
     fn dry_rain_snow_and_mixed_frames_use_independent_instance_ranges() {

@@ -3,7 +3,7 @@ use crate::weather::Air;
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::*;
 
-/// The scene seen from below a level water surface, at half the output size.
+/// The scene seen from below level water or wet ground, at half the output size.
 pub(super) struct Mirror {
     pub size: Extent3d,
     pub color: TextureView,
@@ -15,20 +15,24 @@ pub(super) struct Mirror {
 }
 
 const SKIN: f32 = 0.05;
-const STYLE: Style = Style { samples: 1, indirect: false, cutaway: false };
+/// How far below its level wet ground may lie and still reflect whole objects, in metres.
+const HOLLOW: f32 = 4.;
 
 impl Mirror {
-    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, cutouts: bool, wires: bool) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, shelter: &TextureView,
+               cutouts: bool, wires: bool, hollow: bool) -> Self {
         let half = Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size };
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("mirror"), size: size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
         let inputs = Inputs { camera: &camera, ..world };
-        let mut pipeline = Pipelines::new(device, shader, inputs, STYLE);
+        let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, indirect: false, cutaway: false, hollow });
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
         if wires { pipeline.support_wires(device, shader, inputs); }
-        let air = Air::new(device, shader, &camera, HDR, 1, false);
+        // A mirrored view draws the sky and leaves out rain and snow.
+        let air = Air::new(device, shader, &camera, shelter, HDR, 1, false);
         Self {
             color: attachment(device, half, HDR, 1), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
             size, half, camera, pipeline, air,
@@ -72,10 +76,18 @@ impl Mirror {
 
 /// Reflect a view in level water. The near plane lies just above the water, so
 /// that neither the surface nor anything below it shows up in the reflection.
-pub(super) fn view(vp: Mat4, level: f32) -> Mat4 {
+pub(super) fn view(vp: Mat4, level: f32) -> Mat4 { reflect(vp, level, level + SKIN) }
+
+/// Reflect a view in wet ground around a level. Real ground rises and falls, so the near
+/// plane lies deeper, between the mirrored camera and the ground. The pipelines must be hollow.
+pub(super) fn ground_view(vp: Mat4, level: f32, eye: f32) -> Mat4 {
+    reflect(vp, level, level - HOLLOW.min(0.6 * (eye - level)))
+}
+
+fn reflect(vp: Mat4, level: f32, floor: f32) -> Mat4 {
     let flip = Mat4::from_translation(Vec3::Z * (2. * level)) * Mat4::from_scale(Vec3::new(1., 1., -1.));
     let mirrored = vp * flip;
-    let water = Vec4::new(0., 0., 1., -level - SKIN);
+    let water = Vec4::new(0., 0., 1., -floor);
     let inverse = mirrored.inverse();
     let local = inverse.transpose() * water;
     let corner = inverse * Vec4::new(local.x.signum(), local.y.signum(), 1., 1.);
@@ -102,6 +114,18 @@ mod tests {
         let top = Vec3::new(4., 8., level + 6.);
         let below = Vec3::new(4., 8., level - 6.);
         assert!(vp.project_point3(below).truncate().distance(reflected.project_point3(top).truncate()) < 1e-4);
+        let ground = ground_view(vp, level, 14.);
+        for p in [top, Vec3::new(-9., 30., level), Vec3::new(4., 8., level - 3.)] {
+            let (a, b) = (reflected.project_point3(p), ground.project_point3(p));
+            assert!(a.truncate().distance(b.truncate()) < 1e-4, "both views agree on the picture");
+            assert!((0.0..=1.0).contains(&b.z), "ground below the level stays: {b}");
+        }
+        assert!(ground.project_point3(Vec3::new(4., 8., level - 6.)).z < 0.);
+        for eye in [level + 0.02, level + 1.2, level + 300.] {
+            let low = Mat4::perspective_rh(0.8, 1.6, 0.1, 900.)
+                * Mat4::look_at_rh(Vec3::new(20., -60., eye), Vec3::new(3., 5., eye - 0.5), Vec3::Z);
+            assert!(ground_view(low, level, eye).is_finite(), "{eye}");
+        }
         assert!((0.0..=1.0).contains(&reflected.project_point3(top).z));
         assert!(reflected.project_point3(below).z < 0.);
     }

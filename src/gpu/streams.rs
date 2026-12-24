@@ -114,9 +114,10 @@ type Pipeline = (RenderPipeline, BindGroup);
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
-    /// The far, near and spot shadow maps, or nothing for the passes that draw them.
-    pub shadows: Option<[&'a TextureView; 3]>,
-    pub mirror: &'a TextureView,
+    /// The far, near and spot shadow maps and the shelter map, or nothing for the passes that draw them.
+    pub shadows: Option<[&'a TextureView; 4]>,
+    /// The scene in level water and in wet ground.
+    pub mirrors: [&'a TextureView; 2],
     /// The card styles of the scene, for leaf cards only.
     pub cards: &'a Buffer,
     /// The window grids of the scene.
@@ -132,6 +133,8 @@ pub(super) struct Style {
     pub samples: u32,
     pub indirect: bool,
     pub cutaway: bool,
+    /// Leave out surfaces that a mirrored view sees from behind.
+    pub hollow: bool,
 }
 
 pub(super) struct Pipelines {
@@ -165,6 +168,9 @@ impl Pipelines {
             self.wire = Some(Self::create(device, shader, inputs, self.style, Kind::Wire));
         }
     }
+
+    /// Drop the leaf cards from what this set draws.
+    pub fn without_cutouts(self) -> Self { Self { cutout: None, ..self } }
 
     pub fn has_cutouts(&self) -> bool { self.cutout.is_some() }
 
@@ -203,7 +209,7 @@ impl Pipelines {
     fn group(device: &Device, pipeline: &RenderPipeline, inputs: Inputs, kind: Kind) -> BindGroup {
         match inputs.shadows {
             Some(maps) => super::world_group(
-                device, pipeline, inputs.camera, maps, inputs.mirror, inputs.grids,
+                device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
                 inputs.lights, inputs.light_cells, Self::cards(inputs.cards, kind),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
@@ -264,12 +270,13 @@ impl Pipelines {
         }
     }
 
+    /// Each model takes the detail for its distance from the eye, or full detail without one.
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
-                    visible: impl Fn(&Bounds) -> bool + Copy, eye: Vec3) {
+                    visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) {
         let mut active = None;
         let draws = items.into_iter().flat_map(|(streams, instances, range)|
-            instances.draws(range, visible, Some(eye)).map(move |d| (streams, d)));
+            instances.draws(range, visible, eye).map(move |d| (streams, d)));
         for (streams, draw) in draws {
             let kind = match draw {
                 Draw::Mesh(_) => Kind::Mesh, Draw::Model(..) => Kind::Model, Draw::Cutout(..) => Kind::Cutout,

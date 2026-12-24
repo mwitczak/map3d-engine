@@ -33,6 +33,10 @@ struct View {
     spotVP: mat4x4f,
     nearSun: vec4f,
     spotShadow: vec4f,
+    shelterVP: mat4x4f,
+    groundVP: mat4x4f,
+    ground: vec4f,
+    shelter: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -74,6 +78,9 @@ const GRID: u32 = 256u;
 @group(0) @binding(8) var<storage, read> lightCells: array<u32>;
 @group(0) @binding(9) var nearShadowMap: texture_depth_2d;
 @group(0) @binding(10) var spotShadowMap: texture_depth_2d;
+/// The highest surface over each place, seen from straight above.
+@group(0) @binding(11) var shelterMap: texture_depth_2d;
+@group(0) @binding(12) var wetMirror: texture_2d<f32>;
 
 struct Surface {
     @builtin(position) clip: vec4f,
@@ -265,7 +272,7 @@ fn visibility(nd: f32, k: f32) -> f32 {
     return nd / (nd * (1.0 - k) + k);
 }
 
-fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
+fn localLight(s: Surface, n: vec3f, wet: f32, slick: f32) -> vec3f {
     if (view.ambient.w == 0.0 || view.lightGrid.z <= 0.0) { return vec3f(0); }
     let side = i32(view.lightGrid.w);
     let cell = vec2i(floor((s.p.xy - view.lightGrid.xy) * view.lightGrid.z));
@@ -302,6 +309,8 @@ fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
                 let side = dot(error.xy, vec2f(-eye.y, eye.x));
                 let streak = exp(-84.0 * side * side - 7.0 * dot(error, error));
                 highlight += view.effects.w * wet * 1.65 * streak;
+                // Standing water and ice show the lamp itself.
+                if (slick > 0.0) { highlight += view.effects.w * slick * 4.0 * pow(alignment, 700.0); }
             }
         }
         sum += lamp.radiance.xyz * (power * cosine) * (s.color + vec3f(highlight));
@@ -742,6 +751,91 @@ fn mirrorLight(pixel: vec2f, p: vec3f, n: vec3f) -> vec3f {
     return sum * 0.2;
 }
 
+/// Place on the shelter map and depth of a point that lies a little higher.
+fn shelterPlace(p: vec3f, lift: f32) -> vec3f {
+    let clip = view.shelterVP * vec4f(p + vec3f(0, 0, lift), 1);
+    return vec3f(mapPlace(clip.xy), clip.z);
+}
+
+/// How much of the sky over a surface is hidden by a deck or a roof, from 0 to 1.
+/// Most of a small area must be covered, so wires, poles and kerbs do not count.
+fn covered(p: vec3f) -> f32 {
+    let at = shelterPlace(p, 1.2);
+    let edge = 2.0 * max(abs(at.x - 0.5), abs(at.y - 0.5));
+    if (edge >= 1.0) { return 0.0; }
+    let r = view.shelter.x;
+    var open = textureSampleCompareLevel(shelterMap, comparison, at.xy, at.z);
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2f(f32(i & 1), f32(i >> 1u)) * 2.0 - vec2f(1);
+        open += textureSampleCompareLevel(shelterMap, comparison, at.xy + r * corner, at.z);
+    }
+    return smoothstep(0.45, 0.95, 1.0 - 0.2 * open) * (1.0 - smoothstep(0.88, 1.0, edge));
+}
+
+/// Whether a drop or a flake has already met something above it.
+fn caught(p: vec3f) -> bool {
+    if (view.shelter.x == 0.0) { return false; }
+    let at = shelterPlace(p, 0.1);
+    if (any(at.xy < vec2f(0)) || any(at.xy >= vec2f(1))) { return false; }
+    return textureLoad(shelterMap, vec2i(at.xy * vec2f(textureDimensions(shelterMap))), 0) < at.z;
+}
+
+/// Hollows in level ground that hold water or ice. More of them fill up as the amount grows to one.
+fn pool(p: vec2f, amount: f32) -> f32 {
+    if (amount == 0.0) { return 0.0; }
+    let hollow = mottling(p * 0.23) + 0.5 * mottling(p * 0.71 + 5.0) + 0.16 * mottling(p * 2.9 - 3.0);
+    let edge = 0.46 - 0.72 * amount;
+    return smoothstep(edge, edge + 0.09, hollow);
+}
+
+/// Slope of the rings that raindrops leave on standing water.
+fn dropRings(p: vec2f, pixel: f32) -> vec2f {
+    let rain = view.weather.surface.z;
+    let near = 1.0 - smoothstep(0.05, 0.22, pixel);
+    if (rain == 0.0 || near == 0.0) { return vec2f(0); }
+    var slope = vec2f(0);
+    for (var i = 0u; i < 3u; i++) {
+        // One ring at a time grows within each cell. Three grids overlap.
+        let size = 0.38 + 0.11 * f32(i);
+        let q = p / size + vec2f(0.37, 0.61) * f32(i);
+        let cell = bitcast<vec2u>(vec2i(floor(q)));
+        let seed = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (i * 0x9e3779b9u);
+        let t = view.extra.z * (1.5 - 0.2 * f32(i)) + jitter(seed);
+        let own = seed ^ (bitcast<u32>(i32(floor(t))) * 0xcb1ab31fu);
+        if (jitter(own) > 0.15 + 0.85 * rain) { continue; }
+        let age = fract(t);
+        let reach = 0.3 * age;
+        let center = vec2f(0.32) + 0.36 * vec2f(jitter(own ^ 0xe6a04c23u), jitter(own ^ 0x98b361c1u));
+        let away = fract(q) - center;
+        let r = length(away);
+        let wave = (r - reach) * size / max(0.018, 0.6 * pixel);
+        slope += away / max(r, 0.001) * wave * exp(-wave * wave) * (1.0 - age) * (1.0 - age);
+    }
+    return 0.34 * near * slope;
+}
+
+/// The scene in wet ground. A mirrored picture holds for one level, so a ray that leaves
+/// ground a little higher, lower or tilted looks up a place some way along it.
+/// A holds how far the picture can be trusted.
+fn wetLight(pixel: vec2f, p: vec3f, ray: vec3f, rough: f32) -> vec4f {
+    if (view.ground.z == 0.0) { return vec4f(0); }
+    let clip = view.groundVP * vec4f(p + 12.0 * ray, 1);
+    if (clip.w <= 0.0) { return vec4f(0); }
+    let at = mapPlace(clip.xy / clip.w);
+    let edge = 2.0 * max(abs(at.x - 0.5), abs(at.y - 0.5));
+    let trust = (1.0 - smoothstep(0.9, 1.0, edge)) * (1.0 - smoothstep(1.5, 4.0, abs(p.z - view.ground.w)));
+    if (trust == 0.0) { return vec4f(0); }
+    // A rough film draws reflections out towards the eye.
+    let spread = view.eye.w * view.weather.drift.y * 0.5 * rough;
+    let start = fract(52.982919 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715)))) - 0.5;
+    var sum = vec3f(0);
+    for (var i = 0; i < 8; i++) {
+        let tap = at + vec2f(0, (f32(i) - 3.5 + start) * 0.25 * spread);
+        sum += textureSampleLevel(wetMirror, smoothly, clamp(tap, vec2f(0.002), vec2f(0.998)), 0.0).rgb;
+    }
+    return vec4f(sum * 0.125, trust);
+}
+
 struct Shaded {
     direct: vec3f,
     fill: vec3f,
@@ -862,11 +956,21 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
         normal = normalize(mix(normal, s.n, cover));
         windowGlow = cover * pane.glow;
     }
-    let n = select(-normal, normal, front);
+    var n = select(-normal, normal, front);
     var wet = 0.0;
+    // Standing water and ice, which reflect like a mirror.
+    var slick = 0.0;
+    var open = 1.0;
+    var ice = 0.0;
+    let level = select(0.0, smoothstep(0.985, 0.998, s.n.z), front && (flags & 2u) != 0u);
+    if ((flags & 6u) != 0u && (any(view.weather.surface.xy > vec2f(0)) || any(view.ground.xy > vec2f(0)))) {
+        if (view.shelter.x > 0.0) { open = 1.0 - covered(s.p); }
+        if (level > 0.0) { ice = level * open * pool(s.p.xy, view.ground.y); }
+    }
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
-        let exposure = smoothstep(0.25, 0.85, s.n.z);
-        let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u);
+        let exposure = smoothstep(0.25, 0.85, s.n.z) * open;
+        // Snow does not hold on smooth ice.
+        let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u) * (1.0 - 0.85 * ice);
         wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
         material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
@@ -875,15 +979,52 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
         let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
         material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }
+    if (any(view.ground.xy > vec2f(0)) && (flags & 6u) != 0u && front) {
+        let bare = 1.0 - view.weather.surface.y * f32((flags >> 2u) & 1u);
+        var puddle = 0.0;
+        if (level > 0.0) { puddle = level * open * bare * (1.0 - ice) * pool(s.p.xy, view.ground.x); }
+        let grown = clamp(0.6 + 1.1 * mottling(s.p.xy * 0.9) + 0.5 * mottling(s.p.xy * 6.0), 0.0, 1.0);
+        let frost = view.ground.y * open * bare * (1.0 - ice) * smoothstep(0.25, 0.85, s.n.z) * grown;
+        slick = max(puddle, ice);
+        material.color *= 1.0 - 0.45 * puddle;
+        material.color = mix(material.color, vec3f(0.74, 0.82, 0.9), 0.5 * frost);
+        // Clear ice is dark. Trapped air clouds it in places.
+        let cloudy = smoothstep(-0.15, 0.4, mottling(s.p.xy * 1.7) + 0.4 * mottling(s.p.xy * 7.0));
+        material.color = mix(material.color, vec3f(0.42, 0.52, 0.6), ice * mix(0.18, 0.55, cloudy));
+        material.params = mix(material.params, vec2f(0.45, 0), frost);
+        material.params = mix(material.params, vec2f(mix(0.16, 0.26, ice * cloudy), 0), slick);
+        var bend = vec3f(0);
+        if (puddle > 0.0) { bend = vec3f(dropRings(s.p.xy, pixel) * puddle, 0); }
+        if (ice > 0.0) { bend += ice * 0.02 * vec3f(mottling(s.p.xy * 3.1), mottling(s.p.yx * 3.1 + 7.0), 0); }
+        if (frost > 0.0) {
+            // Crystals lean in all directions, so single ones catch the light.
+            let crystal = floor(s.p.xy * 55.0);
+            let near = 1.0 - smoothstep(0.012, 0.05, pixel);
+            bend += frost * near * 0.35 * vec3f(cellNoise(crystal), cellNoise(crystal + vec2f(13, 61)), 0);
+        }
+        n = normalize(mix(n, s.n, slick) - bend);
+        wet = max(wet, slick);
+    }
     var reflected = vec3f(0);
     if (view.effects.w > 0.0 && (water || wet > 0.0)) {
         let eye = normalize(view.eye.xyz - s.p);
         let scene = water && view.volume.x > 0.0 && abs(s.p.z - view.volume.y) < 0.25;
         let facing = select(0.04, 0.02, scene);
         let fresnel = facing + (1.0 - facing) * pow(1.0 - clamp(dot(eye, n), 0.0, 1.0), 5.0);
-        let amount = view.effects.w * select(0.52 * wet, 1.0, water) * fresnel;
+        let amount = view.effects.w * select(max(0.52 * wet, slick), 1.0, water) * fresnel;
         if (scene) { reflected = amount * mirrorLight(s.clip.xy, s.p, n); }
-        else { reflected = amount * skyLight(reflect(-eye, n), s.p.z, 12); }
+        else {
+            // The film evens out the grain of the ground below it.
+            let film = normalize(mix(n, s.n, 0.75 * view.ground.z * (1.0 - slick)));
+            var ground = vec4f(0);
+            if (!water && s.n.z > 0.9) {
+                let rough = mix(0.05, 0.003, slick) + 0.006 * view.weather.surface.z;
+                ground = wetLight(s.clip.xy, s.p, reflect(-eye, film), rough);
+            }
+            var sky = vec3f(0);
+            if (ground.a < 1.0) { sky = skyLight(reflect(-eye, n), s.p.z, 12); }
+            reflected = amount * mix(sky, ground.rgb, ground.a);
+        }
         material.color *= 1.0 - amount;
         if (water) {
             wet = 1.0;
@@ -897,7 +1038,7 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
     if (s.effect.x >= GRID) { glow = windowGlow; }
     let fill = ambient * view.ambient.xyz * material.color;
     let transmission = visibilityThroughAir(s.p);
-    return Shaded(direct, fill, localLight(material, n, wet), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
+    return Shaded(direct, fill, localLight(material, n, wet, slick), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
 }
 
 fn litColor(light: Shaded) -> vec4f {
@@ -1272,7 +1413,7 @@ fn shadedLeaves(s: Surface, cover: vec3f, crown: vec2f) -> Shaded {
         direct = color / 3.141593 * view.direct.xyz * (open * front + shine * through * filtered);
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5);
-    return Shaded(direct, ambient * crown.y * view.ambient.xyz * color, localLight(s, n, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
+    return Shaded(direct, ambient * crown.y * view.ambient.xyz * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
 }
 
 /// The shape behind a card tag. Any answer will do for the other parts of a plant.
@@ -1391,7 +1532,7 @@ fn jitter(value: u32) -> f32 {
 
     let d = distance(origin, center);
     let clip = view.vp * vec4f(center, 1);
-    if (clip.w <= view.lens.x || d >= 25.0) { return hidden; }
+    if (clip.w <= view.lens.x || d >= 25.0 || caught(center)) { return hidden; }
     let depthFade = smoothstep(0.0, 2.0, clip.w - view.lens.x) * (1.0 - smoothstep(18.0, 25.0, d));
     let fade = density * depthFade * smoothstep(0.0, 0.1, min(fallProgress, 1.0 - fallProgress));
 

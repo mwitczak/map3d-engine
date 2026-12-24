@@ -184,17 +184,38 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
     }
     frame["dynamics"]["effects"]["sky"] = json!(2);
     assert!(checked(&frame.to_string()).is_err());
-    frame["dynamics"]["effects"] = json!({"clouds": 0.6, "mirror": -2.5, "shadowRange": 800, "nearShadowRange": 40,
+    frame["dynamics"]["effects"] = json!({"clouds": 0.6, "mirror": -2.5, "shadowRange": 800, "nearShadowRange": 40, "wetMirror": -0.5, "weatherShelter": 80,
         "softShadows": 1, "groundVariation": 0.5, "precipitation": 8, "waves": 0, "crownShading": 1, "fogGlow": 0.5, "cloudDepth": 1, "wireAa": false, "agx": true});
     checked(&frame.to_string()).unwrap();
     let parsed: FrameInput = serde_json::from_str(DYNAMIC).unwrap();
     assert!(parsed.dynamics.as_ref().and_then(|d| d.effects.as_ref()).is_none_or(|e| e.wire_aa));
     for effects in [json!({"clouds": 1.1}), json!({"mirror": null}), json!({"shadowRange": 0}),
         json!({"nearShadowRange": 0.5}), json!({"nearShadowRange": 10_001}), json!({"nearShadowRange": null}),
+        json!({"wetMirror": null}), json!({"wetMirror": "0"}), json!({"weatherShelter": 0}), json!({"weatherShelter": 10_001}), json!({"weatherShelter": null}),
         json!({"softShadows": 1.1}), json!({"groundVariation": -0.1}), json!({"precipitation": 0.5}),
         json!({"precipitation": 9}), json!({"waves": 1.5}), json!({"crownShading": 2}), json!({"fogGlow": -1}), json!({"cloudDepth": 1.1}), json!({"wireAa": 1}), json!({"agx": 1})] {
         frame["dynamics"]["effects"] = effects;
         assert!(checked(&frame.to_string()).is_err());
+    }
+}
+
+#[test]
+fn standing_water_and_ice_are_optional_fractions() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    let input: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+    let plain = input.dynamics.unwrap().environment.unwrap();
+    assert_eq!([plain.puddles, plain.ice_cover], [0.; 2]);
+    for field in ["puddles", "iceCover"] {
+        for good in [json!(0), json!(0.5), json!(1)] {
+            frame["dynamics"]["environment"][field] = good;
+            checked(&frame.to_string()).unwrap();
+        }
+        for bad in [json!(-0.1), json!(1.1), json!("1"), Value::Null] {
+            let mut candidate = frame.clone();
+            candidate["dynamics"]["environment"][field] = bad;
+            assert!(checked(&candidate.to_string()).is_err(), "{field}");
+        }
     }
 }
 

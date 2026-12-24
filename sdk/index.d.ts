@@ -333,6 +333,10 @@ export interface Environment {
   wetness: number;
   rain: number;
   snow: number;
+  /** Standing water in the hollows of level wet surfaces, 0..1. Needs `wetness`. Rain leaves rings on it. Default 0. */
+  puddles?: number;
+  /** Ice in the same hollows, and frost on open ground listed in `weather`, 0..1. Default 0. */
+  iceCover?: number;
   /** Same angles as the sun and a phase-adjusted light fraction. */
   moon?: { azimuth: number; elevation: number; strength: number };
   atmosphere?: Atmosphere;
@@ -382,6 +386,13 @@ export interface RenderEffects {
   cloudDepth?: number;
   /** Height in metres of level water that reflects the scene. Other water reflects the sky. Costs another scene pass. */
   mirror?: number;
+  /** Height in metres of the wet or icy ground around the camera target, which then reflects the scene.
+   * Needs `reflections`. Ground more than 4 m above or below it reflects only the sky.
+   * Costs another scene pass while the ground is wet or icy. */
+  wetMirror?: number;
+  /** Half the width in metres of the area in which decks and roofs keep rain, snow, puddles and ice
+   * off the ground below them, 1..10000. Omit it to let the weather through. */
+  weatherShelter?: number;
   /** Distance in metres around the camera target that casts shadows, 1..10000. */
   shadowRange?: number;
   /** Half the width in metres of a second, sharper shadow map on the ground ahead of the camera, 1..10000.

@@ -85,6 +85,9 @@ export function frameAt(city, time, aspect, choice = {}, free) {
     target = [ax, ay, city.ground(ax, ay) + mix(ah0, ah1, s)];
   }
   eye = [eye[0], eye[1], Math.max(city.ground(eye[0], eye[1]) + 2.5, eye[2])];
+  // Rain gathers in the hollows of the streets, and winter leaves ice there.
+  now.environment.puddles = 0.6 * now.environment.wetness;
+  now.environment.iceCover = chosen.season === 'winter' ? 0.35 : 0;
   const { actors, signals, tilts } = animate(city, time, now);
   const base = stageFrame({
     time,
@@ -98,7 +101,7 @@ export function frameAt(city, time, aspect, choice = {}, free) {
     actors,
     signals,
     tilts,
-    effects: { shadowRange: 180, nearShadowRange: 40 },
+    effects: { shadowRange: 180, nearShadowRange: 40, wetMirror: city.ground(target[0], target[1]), weatherShelter: 80 },
   });
   return { chosen, fade, frame: base };
 }

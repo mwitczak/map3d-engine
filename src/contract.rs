@@ -305,6 +305,10 @@ named_record!(SeasonWeights { spring: f32, summer: f32, autumn: f32, winter: f32
 named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
+    /// Standing water on level wet surfaces, from none to most of the ground.
+    #[serde(default)] puddles: f32,
+    /// Ice in the same hollows, and frost on all open ground that takes snow or water.
+    #[serde(default)] ice_cover: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     moon: Option<Moon>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -344,6 +348,10 @@ named_record!(RenderEffects {
     shadow_range: Option<f32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     near_shadow_range: Option<f32>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    wet_mirror: Option<f32>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    weather_shelter: Option<f32>,
     #[serde(default)] soft_shadows: f32,
     #[serde(default)] ground_variation: f32,
     #[serde(default)] crown_shading: f32,
@@ -360,7 +368,7 @@ impl Default for RenderEffects {
             tilt: lens_tilt(), focus_band: focus_band(), srgb_input: false,
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
-            clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None,
+            clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
         }
     }
@@ -371,8 +379,8 @@ impl RenderEffects {
         (-1.0..=1.0).contains(&self.tilt) && (0.0..=0.65).contains(&self.focus_band)
             && (-5.0..=5.0).contains(&self.exposure) && (0.0..=2.0).contains(&self.saturation)
             && (-1.0..=1.0).contains(&self.warmth)
-            && self.mirror.is_none_or(f32::is_finite)
-            && [self.shadow_range, self.near_shadow_range].into_iter().flatten().all(|r| (1.0..=10_000.0).contains(&r))
+            && [self.mirror, self.wet_mirror].into_iter().flatten().all(f32::is_finite)
+            && [self.shadow_range, self.near_shadow_range, self.weather_shelter].into_iter().flatten().all(|r| (1.0..=10_000.0).contains(&r))
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
@@ -464,7 +472,7 @@ impl Frame {
                     || e.seasons.as_ref().is_some_and(|s|
                         ![s.spring, s.summer, s.autumn, s.winter].iter()
                             .all(|v| (0.0..=1.0).contains(v)))
-                    || ![e.daylight, e.night, e.wetness, e.rain, e.snow].iter()
+                    || ![e.daylight, e.night, e.wetness, e.rain, e.snow, e.puddles, e.ice_cover].iter()
                         .all(|v| (0.0..=1.0).contains(v)) {
                     return Err("invalid frame environment".into());
                 }

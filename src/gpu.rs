@@ -13,7 +13,7 @@ use streams::{Inputs, Pipelines, Streams, Style};
 mod mirror;
 mod shadows;
 pub(crate) use shadows::ShadowSizes;
-use shadows::{spot_projection, spot_texel, sun_projection, NearCascade, Shadows};
+use shadows::{spot_projection, spot_texel, sun_projection, NearCascade, Shadows, Shelter};
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod timer;
 pub(crate) use timer::PARTS;
@@ -34,6 +34,9 @@ pub(crate) struct Engine {
     cards: Buffer,
     grids: Buffer,
     mirror: Option<Mirror>,
+    wet_mirror: Option<Mirror>,
+    /// What the shelter map holds, until the tiles change.
+    sheltered: Option<Shelter>,
     lens: Lens,
     indirect: Option<Indirect>,
     bloom: Option<Bloom>,
@@ -94,6 +97,17 @@ struct View {
     near_sun: [f32; 4],
     /// Width of a texel of the spot map per metre of distance. The rest is free.
     spot_shadow: [f32; 4],
+    shelter_vp: [f32; 16],
+    ground_vp: [f32; 16],
+    /// Puddles, ice, a switch for the scene in wet ground and the level it is mirrored at.
+    ground: [f32; 4],
+    /// Filter radius of the shelter map, zero without one. The rest is free.
+    shelter: [f32; 4],
+}
+
+/// The pictures in level water and in wet ground, or a blank for each that is missing.
+fn mirrored<'a>(water: &'a Option<Mirror>, ground: &'a Option<Mirror>, blank: &'a TextureView) -> [&'a TextureView; 2] {
+    [water, ground].map(|m| m.as_ref().map_or(blank, |m| &m.color))
 }
 
 struct Targets {
@@ -292,7 +306,7 @@ fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect:
 fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
                   vertex: &str, fragment: Option<&str>, cutout: bool, wire: bool,
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
-    let Style { samples, indirect, .. } = style;
+    let Style { samples, indirect, hollow, .. } = style;
     let hdr = ColorTargetState {
         format: HDR,
         blend: wire.then_some(BlendState::ALPHA_BLENDING),
@@ -317,7 +331,8 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
             module: shader, entry_point: Some(entry), targets,
             compilation_options: Default::default(),
         }),
-        primitive: PrimitiveState::default(),
+        // A mirrored view turns every triangle over, so its front is the inside of an object.
+        primitive: PrimitiveState { cull_mode: (hollow && !cutout && !wire).then_some(Face::Front), ..Default::default() },
         depth_stencil: Some(DepthStencilState {
             format: TextureFormat::Depth32Float, depth_write_enabled: !wire,
             depth_compare: CompareFunction::Less, stencil: Default::default(),
@@ -331,7 +346,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 }
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
-               [shadow_map, near_map, spot_map]: [&TextureView; 3], mirror: &TextureView,
+               [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], [mirror, ground]: [&TextureView; 2],
                grids: &Buffer, lights: &Buffer, light_cells: &Buffer, cards: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
@@ -353,6 +368,8 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 8, resource: light_cells.as_entire_binding() },
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near_map) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
+            BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
+            BindGroupEntry { binding: 12, resource: BindingResource::TextureView(ground) },
         ].into_iter().chain(cards).collect::<Vec<_>>(),
     })
 }
@@ -400,20 +417,21 @@ impl Engine {
         let shadows = Shadows::new(&device, shadow_sizes)?;
         let blank = attachment(&device, extent(1, 1)?, HDR, 1);
         let inputs = Inputs {
-            camera: &camera, shadows: Some(shadows.maps()), mirror: &blank,
+            camera: &camera, shadows: Some(shadows.maps()), mirrors: [&blank; 2],
             cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells,
         };
-        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway });
+        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
         let shadow = Pipelines::new(&device, &shader, Inputs { shadows: None, ..inputs },
-            Style { samples: 1, indirect: false, cutaway: false });
+            Style { samples: 1, indirect: false, cutaway: false, hollow: false });
         let split = indirect;
         let indirect = split.then(|| Indirect::new(&device, samples));
+        let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split);
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadows, blank, cards, grids, mirror: None, lens, bloom: None, display_peak: 1.,
-            air: Air::new(&device, &shader, &camera, HDR, samples, split),
+            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, bloom: None, display_peak: 1.,
+            air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells,
@@ -431,22 +449,22 @@ impl Engine {
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
-            let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
+            let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
-                camera: &self.camera, shadows: Some(self.shadows.maps()), mirror,
+                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
             let pipelines = |cutaway| {
-                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway });
+                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway, hollow: false });
                 if leaves { set.support_cutouts(&self.device, &shader, inputs); }
                 if wires { set.support_wires(&self.device, &shader, inputs); }
                 set
             };
             self.pipeline = pipelines(false);
             self.cutaway = pipelines(true);
-            self.air = Air::new(&self.device, &shader, &self.camera, HDR, samples, split);
+            self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split);
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
             self.samples = samples;
         }
@@ -512,9 +530,9 @@ impl Engine {
         let need_wires = store.library.has_wires() && !self.pipeline.has_wires();
         if need_cutouts || need_wires {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
-            let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
+            let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
-                camera: &self.camera, shadows: Some(self.shadows.maps()), mirror,
+                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
             if need_cutouts {
@@ -526,9 +544,9 @@ impl Engine {
                 self.pipeline.support_wires(&self.device, &shader, inputs);
                 self.cutaway.support_wires(&self.device, &shader, inputs);
             }
-            if let Some(m) = &mut self.mirror {
+            for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
                 let mirror_inputs = Inputs {
-                    camera: &self.camera, shadows: Some(self.shadows.maps()), mirror: &self.blank,
+                    camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
                     cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
                 };
                 if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
@@ -541,6 +559,7 @@ impl Engine {
         let styles = store.library.grid_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.grids, 0, bytemuck::cast_slice(&styles)); }
         self.models = models;
+        self.sheltered = None;
         self.shared = shared;
         self.scene = Some(store);
         Ok(())
@@ -572,11 +591,13 @@ impl Engine {
 
     #[cfg(target_arch = "wasm32")]
     pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
+        self.sheltered = None;
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
+        self.sheltered = None;
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
 
@@ -590,25 +611,26 @@ impl Engine {
     /// Point the shaders of the scene at new textures and buffers.
     fn bind_world(&mut self) {
         let world = Inputs {
-            camera: &self.camera, shadows: Some(self.shadows.maps()), mirror: &self.blank,
+            camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         };
-        if let Some(m) = &mut self.mirror { m.bind(&self.device, world); }
-        let world = Inputs { mirror: self.mirror.as_ref().map_or(&self.blank, |m| &m.color), ..world };
+        for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() { m.bind(&self.device, world); }
+        let world = Inputs { mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank), ..world };
         self.pipeline.bind(&self.device, world);
         self.cutaway.bind(&self.device, world);
+        self.air.bind(&self.device, &self.camera, self.shadows.maps()[3]);
     }
 
     fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, vp: Mat4, background: Vec3, eye: Vec3,
-                   timer: Option<&Timer>) {
+                   times: Option<RenderPassTimestampWrites>) {
         let Some(scene) = &self.scene else { return };
         let (clip, everything) = (Frustum::new(vp), Casters::default());
         let visible = |b: &crate::geometry::Bounds| clip.meets(b);
-        let mut pass = mirror.pass(encoder, background, timer.map(|t| t.pass(Part::Mirror, true, true)));
+        let mut pass = mirror.pass(encoder, background, times);
         mirror.pipeline.draw(&mut pass, &self.shared, scene.visible(&clip, &everything)
-            .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, eye);
+            .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, Some(eye));
         let count = (self.actors.len() + self.poses.corners) as u32;
-        mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
+        mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, Some(eye));
         mirror.air.draw_sky(&mut pass);
         mirror.pipeline.draw_wires(&mut pass, scene.visible_tiles(&clip)
             .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
@@ -643,15 +665,20 @@ impl Engine {
         }
         let mut rebind = false;
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
-        if level.is_some() && self.mirror.as_ref().is_none_or(|m| m.size != self.size) {
+        let [puddles, ice] = Weather::ground(environment);
+        // Dry ground reflects nothing, so it needs no picture.
+        let slick = ice > 0. || environment.is_some_and(|e| e.wetness > 0.);
+        let wet_level = fx.wet_mirror.filter(|level| slick && fx.reflections > 0. && c.eye[2] > level + 0.01);
+        for (level, slot, hollow) in [(level, &mut self.mirror, false), (wet_level, &mut self.wet_mirror, true)] {
+            if level.is_none() || slot.as_ref().is_some_and(|m| m.size == self.size) { continue; }
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let maps = self.shadows.maps();
             let inputs = Inputs {
-                camera: &self.camera, shadows: Some(self.shadows.maps()), mirror: &self.blank,
+                camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
-            let mirror = Mirror::new(&self.device, &shader, self.size, inputs,
-                self.pipeline.has_cutouts(), self.pipeline.has_wires());
-            self.mirror = Some(mirror);
+            *slot = Some(Mirror::new(&self.device, &shader, self.size, inputs, maps[3],
+                self.pipeline.has_cutouts(), self.pipeline.has_wires(), hollow));
             rebind = true;
         }
         let sky = lighting::sky(environment);
@@ -682,12 +709,15 @@ impl Engine {
         };
         let sunny = sky.direct != Vec3::ZERO;
         let near = fx.near_shadow_range.filter(|_| sunny).map(|range| NearCascade::new(c, sun, range, radius, sizes));
-        rebind |= self.shadows.provide(&self.device, near.is_some(), beam.is_some(), &self.shadow, &self.cards)?;
+        let shelter = fx.weather_shelter.map(|range| Shelter::new(c, range));
+        rebind |= self.shadows.provide(&self.device, [near.is_some(), beam.is_some(), shelter.is_some()], &self.shadow, &self.cards)?;
         if rebind { self.bind_world(); }
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let light = sun_projection(center, sun, radius, radius, sizes.far);
         let beam = beam.map(|source| spot_projection(&source, sizes.spot));
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
+        let reflected = level.map(|level| mirror::view(vp, level));
+        let wet_view = wet_level.map(|level| mirror::ground_view(vp, level, c.eye[2]));
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
@@ -704,6 +734,10 @@ impl Engine {
             spot_vp: beam.unwrap_or(Mat4::ZERO).to_cols_array(),
             near_sun: near.as_ref().map_or([0.; 4], |n| n.filter),
             spot_shadow: [spot_texel(sizes.spot), 0., 0., 0.],
+            shelter_vp: shelter.map_or(Mat4::ZERO, |s| s.view).to_cols_array(),
+            ground_vp: wet_view.unwrap_or(Mat4::ZERO).to_cols_array(),
+            ground: [puddles, ice, f32::from(u8::from(wet_level.is_some())), wet_level.unwrap_or(0.)],
+            shelter: [shelter.map_or(0., |s| s.filter), 0., 0., 0.],
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
@@ -712,16 +746,15 @@ impl Engine {
                 scene.library.weather_seeds(), self.size, fx.precipitation),
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
-        let reflected = level.map(|level| mirror::view(vp, level));
-        if let (Some(vp), Some(level), Some(mirror)) = (reflected, level, &self.mirror) {
+        for (vp, level, mirror) in [(reflected, level, &self.mirror), (wet_view, wet_level, &self.wet_mirror)] {
+            let (Some(vp), Some(level), Some(mirror)) = (vp, level, mirror) else { continue };
             let [x, y, z, focal] = uniforms.eye;
-            let half = 0.5 * focal;
             let mut weather = uniforms.weather;
             weather.scale_pixels(mirror.pixels());
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
-                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, half], cutaway: [0.; 4], weather,
+                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, 0.5 * focal], cutaway: [0.; 4], weather,
                 extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
-                volume: [0., level, fx.crown_shading, fx.fog_glow], ..uniforms
+                volume: [0., level, fx.crown_shading, fx.fog_glow], ground: [puddles, ice, 0., 0.], ..uniforms
             }));
         }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
@@ -749,7 +782,7 @@ impl Engine {
         let eye = Vec3::from(c.eye);
         let everything = Casters::default();
         let view_clip = Frustum::new(vp);
-        let mut shadows = Vec::with_capacity(3);
+        let mut shadows = Vec::with_capacity(4);
         if sunny {
             let (low, high) = self.actors.iter().map(|v| v.position[2])
                 .fold(scene.heights(&view_clip), |(low, high), z| (low.min(z), high.max(z)));
@@ -757,41 +790,50 @@ impl Engine {
             let high = high.max(self.poses.bounds.max.z);
             let slack = 0.02 * radius;
             let casters = |light: &Mat4, margin| Casters::new(pyramid(c, aspect), low - slack, high + slack, light, margin);
-            shadows.push((&self.shadow, &self.shadows.far, Frustum::new(light), casters(&light, 8. / resolution)));
+            shadows.push((&self.shadow, &self.shadows.far, Frustum::new(light), casters(&light, 8. / resolution), Some(eye)));
             if let (Some(near), Some(target)) = (&near, &self.shadows.near) {
                 target.write(&self.queue, &uniforms, near.light);
-                shadows.push((&target.casters, &target.map, Frustum::new(near.light), casters(&near.light, near.margin)));
+                shadows.push((&target.casters, &target.map, Frustum::new(near.light), casters(&near.light, near.margin), Some(eye)));
             }
         }
         if let (Some(light), Some(target)) = (beam, &self.shadows.spot) {
             target.write(&self.queue, &uniforms, light);
-            shadows.push((&target.casters, &target.map, Frustum::new(light), Casters::default()));
+            shadows.push((&target.casters, &target.map, Frustum::new(light), Casters::default(), Some(eye)));
+        }
+        if let (Some(wanted), Some(target)) = (shelter.filter(|s| self.sheltered != Some(*s)), &self.shadows.shelter) {
+            target.write(&self.queue, &uniforms, wanted.view);
+            // No eye: the map outlives this frame, so it holds full detail and no actors.
+            shadows.push((&target.casters, &target.map, Frustum::new(wanted.view), Casters::default(), None));
         }
         let world = if c.cutaway.is_some() { &self.cutaway } else { &self.pipeline };
         let count = (self.actors.len() + self.poses.corners) as u32;
-        let geometry = |pass: &mut RenderPass, world: &Pipelines, actors: &Pipelines, clip: &Frustum, casters: &Casters| {
+        let geometry = |pass: &mut RenderPass, world: &Pipelines, actors: &Pipelines, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
             world.draw(pass, &self.shared, scene.visible(clip, casters)
                 .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, eye);
+            if eye.is_none() { return; }
             actors.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
         };
         let last = shadows.len();
-        for (i, (casters, map, clip, included)) in shadows.iter().enumerate() {
+        for (i, (casters, map, clip, included, eye)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
             // WebGPU rejects a pass that asks for timestamps and writes neither of them.
             let (starts, ends) = (i == 0, i + 1 == last);
             let times = timer.filter(|_| starts || ends).map(|t| t.pass(Part::Shadow, starts, ends));
-            geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, casters, clip, included);
+            geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, casters, clip, included, *eye);
         }
-        if let (Some(vp), Some(mirror)) = (reflected, &self.mirror) {
-            self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, timer);
+        let views = [(reflected, &self.mirror), (wet_view, &self.wet_mirror)].into_iter()
+            .filter_map(|(vp, mirror)| Some((vp?, mirror.as_ref()?))).collect::<Vec<_>>();
+        for (i, &(vp, mirror)) in views.iter().enumerate() {
+            let times = timer.map(|t| t.pass(Part::Mirror, i == 0, i + 1 == views.len()));
+            self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, times);
             drawn[Part::Mirror as usize] = true;
         }
         {
             drawn[Part::Scene as usize] = true;
             let times = timer.map(|t| t.pass(Part::Scene, true, true));
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
-            geometry(&mut pass, world, &self.pipeline, &view_clip, &everything);
+            geometry(&mut pass, world, &self.pipeline, &view_clip, &everything, Some(eye));
             if fx.sky > 0. { self.air.draw_sky(&mut pass); }
             world.draw_wires(&mut pass, scene.visible_tiles(&view_clip)
                 .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
@@ -838,6 +880,7 @@ impl Engine {
         if let Some(timer) = timer { timer.resolve(&mut encoder, drawn); }
         self.queue.submit(Some(encoder.finish()));
         if let Some(timer) = timer { timer.read(drawn); }
+        if shelter.is_some() { self.sheltered = shelter; }
         Ok(())
     }
 }

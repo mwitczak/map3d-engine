@@ -404,6 +404,7 @@ object carries `version: 1`, a required `signals` map and optional
 | `environment.heightFog` | Optional `base` elevation and exponential `scale` height in metres. Scale accepts 0.1 to 100000. Optional `haze` in [0,1], default 0.25. |
 | `environment.seasons` | Four independent weights `spring`, `summer`, `autumn` and `winter` in [0,1] |
 | `environment.wetness`, `rain`, `snow` | Surface wetness and precipitation intensities in [0,1] |
+| `environment.puddles`, `iceCover` | Optional standing water and ice in [0,1], default 0 |
 | `signals[actorId]` | Any subset of current actors. Each entry supplies boolean `headlights`, `taillights`, `braking`, `reversing` and integer `indicator` (−1 left, 0 off, 1 right, 2 hazards) |
 | `tilts[actorId]` | Two finite angles in radians for an actor on an incline. Scale the model, rotate about X, then Y, then apply yaw and translation. Omitted actors stay upright. |
 
@@ -416,7 +417,8 @@ upright scene. Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
 also checks the actual view, model registry and GPU limits. Rust
 `Environment` literals can omit optional data with `moon: None`,
-`atmosphere: None`, `height_fog: None` and `seasons: None`.
+`atmosphere: None`, `height_fog: None` and `seasons: None`. Set `puddles` and
+`ice_cover` to zero for ground without standing water and ice.
 
 Set the angles and strengths on every frame from the host clock or a
 recording. Daylight controls sky and ambient light. The sun casts shadows
@@ -554,6 +556,41 @@ after precipitation stops. Falling rain spreads the reflected sun over a
 wider area, so a wet slope does not flash white under cloud.
 The winning material supplies both responses.
 The effects do not rebuild geometry or change the CPU bake.
+
+#### Puddles, ice and shelter
+
+`environment.puddles` from 0 to 1 fills the hollows of level surfaces in the
+`wet` list with standing water. The pattern stays in place in the world. The
+water needs a wet ground, so it dries up as `wetness` falls below 0.2. While
+`rain` is above zero, drops leave rings that spread over the puddles near the
+camera. `environment.iceCover` freezes the same hollows. Ice shows through
+`snowCover`, and frost whitens the open ground around it in both lists. Ice does
+not need `wetness`.
+
+Puddles, ice and wet ground reflect the sky with `reflections`. Set `wetMirror`
+to the height of the ground around the camera target to reflect buildings, trees,
+actors and lamps as well. A puddle shows a sharp picture and a wet film draws it
+out towards the camera. One height serves streets that rise and fall by a metre
+or two. Ground more than 4 m above or below it reflects the sky.
+
+```js
+frame.dynamics.environment = { ...environment, wetness: 1, rain: 0.8, puddles: 0.6 };
+frame.dynamics.effects = { reflections: 1, wetMirror: groundHeight, weatherShelter: 80 };
+```
+
+`weatherShelter` keeps the weather out from under bridges, viaducts and roofs. The
+renderer draws the loaded tiles from straight above and compares heights, so the
+host marks nothing. Rain and snow end at the first surface they meet. The ground
+below stays dry, without snow, puddles, rings or ice. The value is half the width
+of the covered area in metres. Use 60 to 150. Leaf cards and actors do not give shelter.
+Precipitation reaches 25 m from the camera, so a range below 40 leaves some of
+it uncovered.
+
+`wetMirror` draws the scene once more at half the width and height, and counts
+towards `mirror` in `renderer.timings()`. Dry frames skip it. The shelter map
+has 2048 × 2048 pixels (16 MiB) and is drawn again only after the camera moves on
+by an eighth of the range or a tile changes. Frames without these options look
+and cost the same as before.
 
 ## Renderer lifetime
 

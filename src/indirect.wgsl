@@ -28,6 +28,10 @@ struct View {
     spotVP: mat4x4f,
     nearSun: vec4f,
     spotShadow: vec4f,
+    shelterVP: mat4x4f,
+    groundVP: mat4x4f,
+    ground: vec4f,
+    shelter: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
