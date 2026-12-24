@@ -1,8 +1,12 @@
 use crate::gpu::{attachment, depth_shader, HDR};
+use std::ops::Range;
 use wgpu::*;
 
 pub(crate) const SURFACE: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 const GEOMETRY: TextureFormat = TextureFormat::Rgba32Float;
+
+pub(crate) const GATHER: Range<usize> = 0..2;
+pub(crate) const COMPOSE: Range<usize> = 2..3;
 
 pub(crate) struct Indirect {
     prepare: RenderPipeline,
@@ -85,20 +89,23 @@ impl Indirect {
         }
     }
 
-    pub fn draw<'a>(&self, encoder: &mut CommandEncoder, t: &Targets,
+    /// Draw some of the steps: `GATHER` reads the light of the scene and `COMPOSE` adds the result to it.
+    pub fn draw<'a>(&self, encoder: &mut CommandEncoder, t: &Targets, steps: Range<usize>,
                     timing: impl Fn(bool, bool) -> Option<RenderPassTimestampWrites<'a>>) {
         for (i, (label, pipeline, group, outputs)) in [
             ("prepare", &self.prepare, &t.prepare, &[&t.geometry, &t.radiance][..]),
             ("gather", &self.gather, &t.gather, &[&t.gathered]),
             ("compose", &self.compose, &t.compose, &[&t.composed]),
-        ].into_iter().enumerate() {
+        ].into_iter().enumerate().take(steps.end).skip(steps.start) {
             let attachments: Vec<_> = outputs.iter().map(|view| Some(RenderPassColorAttachment {
                 view, resolve_target: None,
                 ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
             })).collect();
+            // A pass in the middle has no timestamp, and WebGPU rejects an empty set of them.
+            let timestamp_writes = if i == 1 { None } else { timing(i == 0, i == 2) };
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(label), color_attachments: &attachments,
-                depth_stencil_attachment: None, timestamp_writes: timing(i == 0, i == 2), occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes, occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);

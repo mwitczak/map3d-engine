@@ -393,6 +393,7 @@ Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
 self-contained. Omission clears prior metadata. An optional `dynamics`
 object carries `version: 1`, a required `signals` map and optional
 `environment`, `effects` and `tilts`. Omit absent objects. Explicit null and unknown fields fail.
+The optional lists `decals` and `particles` are described [below](#decals-and-particles).
 
 | Input | Meaning |
 |---|---|
@@ -413,7 +414,7 @@ decode `FrameInput`, call `into_parts()` and pass `&frame, dynamics.as_ref()`
 to `validate_frame` or the corresponding arguments of `save_png_with_dynamics`.
 Existing `Frame` literals and `save_png` remain valid. When constructing
 `FrameDynamics` directly in Rust, use `effects: None` and `tilts: Default::default()` for an
-upright scene. Existing JSON needs no change. Checks cover time,
+upright scene, and empty `decals` and `particles`. Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
 also checks the actual view, model registry and GPU limits. Rust
 `Environment` literals can omit optional data with `moon: None`,
@@ -790,6 +791,64 @@ create a new renderer and load the scene again. Disposal is idempotent and
 suppresses notifications for intentional destruction. Native PNG dimensions
 must remain positive. Reported native errors stop the PNG operation. Fatal
 driver failures and builds with panic abort can still terminate the process.
+
+### Decals and particles
+
+`dynamics.decals` puts flat marks on surfaces and `dynamics.particles` puts round
+billboards into the air. Both are part of one frame, like the actors. The host
+moves, ages and removes them.
+
+```ts
+renderer.draw({ ...frame, dynamics: { version: 1, signals: {},
+  decals: [
+    { at: [4, 2, 0], width: 2.2, length: 4.8, yaw, shape: 'ellipse', softness: 1, alpha: 0.6 },
+    { at: [4, -3, 0], width: 0.22, length: 2.2, yaw, shape: 'track', color: [0.3, 0.32, 0.36], alpha: 0.7 },
+  ],
+  particles: [
+    { at: [0, 0, 6], size: 1.8, color: [0.7, 0.7, 0.72], alpha: 0.4 },
+    { at: [4, 0, 0.2], size: 0.08, color: [8, 3.5, 0.8], blend: 'additive' },
+  ],
+} });
+```
+
+| Decal | Range and default | Meaning |
+|---|---|---|
+| `at` | Metres | Centre on the surface |
+| `width`, `length` | Above 0, up to 10000 m | Size along local X and local Y. An actor with the same `yaw` faces along the length. |
+| `yaw` | Radians, 0 | Turn about the up axis |
+| `normal` | Any length, `[0, 0, 1]` | Direction away from the surface. The decal leans onto it after `yaw`. |
+| `color` | 0 to 1, black | Surface colour, decoded like a material colour |
+| `alpha` | 0 to 1, 1 | Opacity |
+| `shape` | `rectangle` | `rectangle`, `ellipse` or `track` |
+| `softness` | 0 to 1, 0 | Share of the half size over which the edge fades. On a rectangle the smaller side counts. |
+| `bias` | 0 to 1 m, 0.02 | Lift towards the camera. The renderer adds what the depth buffer needs at a distance. |
+
+A decal receives the same sunlight, shadows, local lights and fog as a rough
+surface in its place. Black gives a contact shadow. A `track` has bars 0.4 widths
+apart that count from its start, and only its sides fade. Strips join without a
+gap if each length is a multiple of 0.4 widths. Decals are flat and do not follow
+bumps, so use short ones on uneven ground, or a larger `bias`. Later decals lie on
+top of earlier ones.
+
+| Particle | Range and default | Meaning |
+|---|---|---|
+| `at` | Metres | Centre |
+| `size` | Above 0, up to 10000 m | Diameter |
+| `color` | 0 to 1, or 0 to 8 | Surface colour for `alpha`, linear light for `additive` |
+| `alpha` | 0 to 1, 1 | Opacity or strength at the centre |
+| `softness` | 0 to 1000 m, half the size | Distance over which the particle fades in front of a surface. Zero gives a sharp cut. |
+| `blend` | `alpha` | `alpha` for smoke, steam and spray, `additive` for sparks and flashes |
+
+An `alpha` particle is lit by the sun, the sky and local lights. An `additive` one
+gives off light, looks the same by day and night, and can feed `bloom`. It does not
+light its surroundings. Add a local light for that. The renderer sorts all particles
+by distance, so smoke hides the sparks behind it.
+
+One frame holds up to 16,384 decals and 65,536 particles, which `OVERLAY_LIMITS`
+exports. More entries are an error. Decals and particles do not cast shadows and do
+not appear in the `mirror` reflection. Blur and contact shading use the depth of the
+surface behind a particle. The first frame that has any of them compiles their
+shaders. With both lists empty or omitted there is no extra pass and no cost.
 
 ## Editing tiles
 

@@ -490,6 +490,46 @@ export interface LocalLight {
    * the closest to the camera target. Default false. */
   castShadow?: boolean;
 }
+/** A flat mark on a surface, such as a wheel track, a contact shadow or a painted sign. */
+export interface Decal {
+  /** Centre on the surface, in metres. */
+  at: Point;
+  /** Metres across, along local X. Up to 10000. */
+  width: number;
+  /** Metres along local Y, the way an actor faces. Up to 10000. */
+  length: number;
+  /** Radians about the up axis, as for an actor. Default 0. */
+  yaw?: number;
+  /** Direction away from the surface, of any length. Default `[0, 0, 1]`. */
+  normal?: Point;
+  /** Surface colour in [0,1], as in a `Material`. Default black, for a shadow. */
+  color?: Point;
+  /** Opacity, 0..1. Default 1. */
+  alpha?: number;
+  /** `track` has the bars of a tyre and sharp ends, so that strips can join. Default `'rectangle'`. */
+  shape?: 'rectangle' | 'ellipse' | 'track';
+  /** Share of the half size over which the edge fades, 0..1. Default 0. */
+  softness?: number;
+  /** Metres that the decal is lifted towards the camera, 0..1, against flicker. Default 0.02. */
+  bias?: number;
+}
+/** A round billboard for smoke, steam, spray or sparks. */
+export interface Particle {
+  /** Centre in metres. */
+  at: Point;
+  /** Diameter in metres. Up to 10000. */
+  size: number;
+  /** Surface colour in [0,1] for `alpha`. Linear light in [0,8] for `additive`. */
+  color: Point;
+  /** Opacity or strength at the centre, 0..1. Default 1. */
+  alpha?: number;
+  /** Metres over which the particle fades in front of a surface, 0..1000. Default half its size. */
+  softness?: number;
+  /** `alpha` covers and receives light. `additive` gives off light. Default `'alpha'`. */
+  blend?: 'alpha' | 'additive';
+}
+/** Most entries that one frame can hold. */
+export const OVERLAY_LIMITS: Readonly<{ decals: number; particles: number }>;
 export interface FrameDynamics {
   version: 1;
   environment?: Environment;
@@ -500,6 +540,10 @@ export interface FrameDynamics {
   tilts?: Record<string, [number, number]>;
   /** Dynamic frame-local point, downlight and spot lights. */
   lights?: LocalLight[];
+  /** Marks on surfaces. A later one lies on top. */
+  decals?: Decal[];
+  /** Billboards in any order. The renderer sorts them by distance. */
+  particles?: Particle[];
 }
 export interface Frame {
   tick: number;
@@ -530,7 +574,7 @@ export interface Renderer {
 export interface Timings {
   shadow: number;
   mirror: number;
-  /** Everything visible, with the sky, rain and snow. */
+  /** Everything visible, with the sky, decals, particles, rain and snow. */
   scene: number;
   /** Indirect light. */
   light: number;

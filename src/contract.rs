@@ -523,6 +523,88 @@ named_record!(LocalLight {
     cast_shadow: bool,
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum DecalShape {
+    #[default]
+    Rectangle,
+    Ellipse,
+    Track,
+}
+
+fn decal_bias() -> f32 { 0.02 }
+
+// A flat mark on a surface. Its length runs along local Y, which is where an actor faces.
+named_record!(Decal {
+    at: Point,
+    width: f32,
+    length: f32,
+    #[serde(default)]
+    yaw: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    normal: Option<Point>,
+    #[serde(default)]
+    color: Point,
+    #[serde(default = "neutral")]
+    alpha: f32,
+    #[serde(default)]
+    shape: DecalShape,
+    #[serde(default)]
+    softness: f32,
+    #[serde(default = "decal_bias")]
+    bias: f32,
+});
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Blend {
+    #[default]
+    Alpha,
+    Additive,
+}
+
+// A round billboard. An additive one gives off light instead of receiving it.
+named_record!(Particle {
+    at: Point,
+    size: f32,
+    color: Point,
+    #[serde(default = "neutral")]
+    alpha: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    softness: Option<f32>,
+    #[serde(default)]
+    blend: Blend,
+});
+
+/// Most decals and particles that one frame can hold.
+pub const MAX_DECALS: usize = 16_384;
+pub const MAX_PARTICLES: usize = 65_536;
+
+fn metres(v: f32) -> bool { v > 0. && v <= 10_000. }
+
+impl Decal {
+    fn valid(&self) -> bool {
+        self.at.iter().all(|v| v.is_finite()) && self.yaw.is_finite()
+            && metres(self.width) && metres(self.length)
+            && self.normal.is_none_or(|n| {
+                let n = glam::Vec3::from(n);
+                n.is_finite() && n.length_squared().is_finite() && n.length_squared() > 1e-12
+            })
+            && self.color.iter().chain([&self.alpha, &self.softness, &self.bias]).all(|v| (0.0..=1.0).contains(v))
+    }
+}
+
+impl Particle {
+    fn valid(&self) -> bool {
+        let brightest = if self.blend == Blend::Additive { 8. } else { 1. };
+        self.at.iter().all(|v| v.is_finite()) && metres(self.size)
+            && self.color.iter().all(|v| (0.0..=brightest).contains(v))
+            && (0.0..=1.0).contains(&self.alpha)
+            && self.softness.is_none_or(|v| (0.0..=1_000.).contains(&v))
+    }
+}
+
 named_record!(FrameDynamics {
     version: u32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -535,6 +617,10 @@ named_record!(FrameDynamics {
     tilts: BTreeMap<String, [f32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lights: Vec<LocalLight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decals: Vec<Decal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    particles: Vec<Particle>,
 });
 
 named_record!(FrameInput {
@@ -612,6 +698,10 @@ impl Frame {
                     return Err("invalid local light".into());
                 }
             }
+            if data.decals.len() > MAX_DECALS { return Err("too many decals".into()); }
+            if !data.decals.iter().all(Decal::valid) { return Err("invalid decal".into()); }
+            if data.particles.len() > MAX_PARTICLES { return Err("too many particles".into()); }
+            if !data.particles.iter().all(Particle::valid) { return Err("invalid particle".into()); }
         }
         Ok(actors)
     }

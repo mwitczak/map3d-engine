@@ -121,6 +121,7 @@ try {
   check(beam({ castShadow: false }) === through, 'A spot light casts no shadow by default');
   check(beam({ castShadow: true }) !== through, 'A tower stops the light of a spot that casts shadows');
   check(beam() === through && renderer.draw(dynamic) && canvas.toDataURL() === lit, 'The spot shadow leaves no state');
+  checkOverlays(renderer, lit);
   const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
   check(renderer.draw(sloped) && canvas.toDataURL() !== lit, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
@@ -661,6 +662,23 @@ try {
 }
 await slicedDevice.lost;
 
+/** Decals and particles change the image one by one, and empty lists change nothing. */
+function checkOverlays(target, plain) {
+  const show = overlays => {
+    check(target.draw({ ...dynamic, dynamics: { ...dynamic.dynamics, ...overlays } }), 'Draw overlays');
+    return canvas.toDataURL();
+  };
+  const decal = { at: [-2, -3, 0], width: 2, length: 3, color: [0.9, 0.9, 0.9] };
+  const particle = { at: [0, -3, 1], size: 2, color: [0.6, 0.6, 0.6] };
+  check(show({ decals: [], particles: [] }) === plain, 'Empty lists preserve the image');
+  const images = [plain, ...['rectangle', 'ellipse', 'track'].map(shape => show({ decals: [{ ...decal, shape }] })),
+    ...['alpha', 'additive'].map(blend => show({ particles: [{ ...particle, blend }] })),
+    show({ decals: [decal], particles: [particle] })];
+  check(new Set(images).size === images.length, 'Each overlay changes the image');
+  check(show({ decals: Array(200).fill(decal), particles: [particle] }) !== plain, 'More decals than the first buffer holds');
+  check(show({}) === plain, 'Overlays leave no state');
+}
+
 function checkSilhouette(lit) {
   const floor = {
     id: 'floor', material: 'white', indices: [0, 1, 2, 0, 2, 3],
@@ -694,7 +712,7 @@ function checkSilhouette(lit) {
 }
 
 for (const samples of [1, 4]) {
-  const lit = await createRenderer(canvas, { ...options, samples, indirectLight: true });
+  const lit = await createRenderer(canvas, { ...options, samples, indirectLight: true, timings: true });
   const { device } = context.getConfiguration();
   device.pushErrorScope('validation');
   try {
@@ -721,6 +739,8 @@ for (const samples of [1, 4]) {
     await rejects(() => lit.setDisplayPeak(0), /displayPeak/);
     canvas.width = 640;
     check(lit.draw(frame) && canvas.toDataURL() === image, 'Indirect light keeps no history');
+    check(lit.draw(dynamic), 'Dynamic frame with indirect light');
+    checkOverlays(lit, canvas.toDataURL());
     check(lit.displayPeak === 1, 'Return to SDR');
     if (samples === 4) checkSilhouette(lit);
     check(!await device.popErrorScope(), 'Indirect light passes validation');

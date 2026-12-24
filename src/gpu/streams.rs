@@ -255,7 +255,7 @@ impl Pipelines {
         (pipeline, group)
     }
 
-    pub fn draw_wires<'a>(&self, pass: &mut RenderPass<'a>, items: impl IntoIterator<Item = (&'a Streams, u32)>) {
+    pub fn draw_wires<'a>(&self, pass: &mut RenderPass, items: impl IntoIterator<Item = (&'a Streams, u32)>) {
         let Some((pipeline, group)) = &self.wire else { return };
         let mut active = false;
         for (streams, count) in items {

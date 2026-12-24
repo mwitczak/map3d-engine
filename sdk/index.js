@@ -12,6 +12,8 @@ export {
   tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame,
 } from './tiers.js';
 
+export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
+
 let ready;
 const canvases = new WeakSet();
 const TILE = new Set(['id', 'meshes', 'instances']);
