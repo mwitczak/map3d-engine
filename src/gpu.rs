@@ -8,6 +8,14 @@ use std::{cell::Cell, rc::Rc};
 use wgpu::*;
 use crate::geometry::instances::{Instances, Models};
 
+mod exposure;
+use exposure::Meter;
+mod focus;
+use focus::Focus;
+pub(crate) use focus::WIDEST as WIDEST_BLUR;
+mod grade;
+pub(crate) use grade::Table;
+use grade::Lut;
 mod streams;
 use streams::{Inputs, Pipelines, Streams, Style};
 mod mirror;
@@ -38,8 +46,12 @@ pub(crate) struct Engine {
     /// What the shelter map holds, until the tiles change.
     sheltered: Option<Shelter>,
     lens: Lens,
+    format: TextureFormat,
     indirect: Option<Indirect>,
     bloom: Option<Bloom>,
+    focus: Option<Focus>,
+    meter: Option<Meter>,
+    lut: Option<Lut>,
     pub display_peak: f32,
     targets: Targets,
     samples: u32,
@@ -103,6 +115,10 @@ struct View {
     ground: [f32; 4],
     /// Filter radius of the shelter map, zero without one. The rest is free.
     shelter: [f32; 4],
+    /// Focus distance, largest blur radius and the falloff in front of the focus and behind it.
+    bokeh: [f32; 4],
+    /// Strength and size of the colour table and a switch for the measured exposure.
+    grade: [f32; 4],
 }
 
 /// The pictures in level water and in wet ground, or a blank for each that is missing.
@@ -118,6 +134,10 @@ struct Targets {
     bloom: Option<bloom::Targets>,
     contact: Option<(TextureView, BindGroup)>,
     group: BindGroup,
+    /// Only for frames that ask for these.
+    focus: Option<focus::Targets>,
+    meter: Option<BindGroup>,
+    finish: Option<(Finish, BindGroup)>,
 }
 
 impl Targets {
@@ -136,15 +156,19 @@ impl Targets {
             (map, contact_group(device, pipeline, camera, &depth))
         });
         let visibility = contact.as_ref().map_or(color, |(map, _)| map);
-        let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility);
-        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group }
+        let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility, None);
+        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None }
     }
+
+    /// The picture after the light passes.
+    fn color(&self) -> &TextureView { self.indirect.as_ref().map_or(&self.hdr, |i| &i.composed) }
 
     fn bind_lens(&mut self, device: &Device, lens: &Lens, camera: &Buffer) {
         let color = self.indirect.as_ref().map_or(&self.hdr, |i| &i.composed);
         let glow = self.bloom.as_ref().map_or(color, |b| &b.glow);
         let visibility = self.contact.as_ref().map_or(color, |(map, _)| map);
-        self.group = lens_group(device, &lens.photo, camera, color, &self.depth, glow, visibility);
+        self.group = lens_group(device, &lens.photo, camera, color, &self.depth, glow, visibility, None);
+        self.finish = None;
     }
 }
 
@@ -158,8 +182,10 @@ fn contact_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, de
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lens_group(device: &Device, lens: &RenderPipeline, camera: &Buffer, color: &TextureView,
-              depth: &TextureView, glow: &TextureView, contact: &TextureView) -> BindGroup {
+              depth: &TextureView, glow: &TextureView, contact: &TextureView,
+              grade: Option<(&TextureView, &Buffer)>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
     });
@@ -172,7 +198,10 @@ fn lens_group(device: &Device, lens: &RenderPipeline, camera: &Buffer, color: &T
             BindGroupEntry { binding: 3, resource: BindingResource::TextureView(glow) },
             BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&sampler) },
             BindGroupEntry { binding: 5, resource: BindingResource::TextureView(contact) },
-        ],
+        ].into_iter().chain(grade.into_iter().flat_map(|(table, correction)| [
+            BindGroupEntry { binding: 6, resource: BindingResource::TextureView(table) },
+            BindGroupEntry { binding: 7, resource: correction.as_entire_binding() },
+        ])).collect::<Vec<_>>(),
     })
 }
 
@@ -269,17 +298,47 @@ pub(crate) fn depth_shader(source: &'static str, samples: u32) -> std::borrow::C
     else { source.replace("texture_depth_2d", "texture_depth_multisampled_2d").into() }
 }
 
+/// What the last pass does beyond the plain picture. The plain pipeline knows nothing of this.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Finish {
+    /// Apply a measured exposure or a colour table.
+    graded: bool,
+    /// Read the picture after the focus passes, which include the contact shading.
+    focused: bool,
+}
+
 struct Lens {
     photo: RenderPipeline,
     contact: Option<RenderPipeline>,
+    finish: Option<(Finish, RenderPipeline)>,
 }
 
 fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool) -> Lens {
+    let half = !indirect && samples == 1;
+    Lens {
+        photo: photo_pipeline(device, format, samples, indirect, Finish::default()),
+        contact: half.then(|| lens_pass(device, samples, "contactPass", TextureFormat::R8Unorm, Default::default())),
+        finish: None,
+    }
+}
+
+fn photo_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool, finish: Finish) -> RenderPipeline {
+    let entry = match (format.is_srgb(), finish.graded) {
+        (true, false) => "linearOutput", (false, false) => "encodedOutput",
+        (true, true) => "linearGraded", (false, true) => "encodedGraded",
+    };
+    let contact = !indirect && !finish.focused;
+    lens_pass(device, samples, entry, format, PipelineCompilationOptions {
+        constants: &[("contact".into(), f64::from(contact)), ("halfContact".into(), f64::from(contact && samples == 1))].into(),
+        ..Default::default()
+    })
+}
+
+fn lens_pass(device: &Device, samples: u32, entry: &str, format: TextureFormat, options: PipelineCompilationOptions) -> RenderPipeline {
     let post = device.create_shader_module(ShaderModuleDescriptor {
         label: Some("lens"), source: ShaderSource::Wgsl(depth_shader(include_str!("lens.wgsl"), samples)),
     });
-    let half = !indirect && samples == 1;
-    let pipeline = |entry, format: TextureFormat, options: PipelineCompilationOptions| device.create_render_pipeline(&RenderPipelineDescriptor {
+    device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(entry), layout: None,
         vertex: VertexState {
             module: &post, entry_point: Some("fullscreen"), buffers: &[],
@@ -291,15 +350,7 @@ fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect:
         }),
         primitive: PrimitiveState::default(), depth_stencil: None,
         multisample: Default::default(), multiview: None, cache: None,
-    });
-    let output = if format.is_srgb() { "linearOutput" } else { "encodedOutput" };
-    Lens {
-        photo: pipeline(output, format, PipelineCompilationOptions {
-            constants: &[("contact".into(), f64::from(!indirect)), ("halfContact".into(), f64::from(half))].into(),
-            ..Default::default()
-        }),
-        contact: half.then(|| pipeline("contactPass", TextureFormat::R8Unorm, Default::default())),
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -430,7 +481,7 @@ impl Engine {
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, bloom: None, display_peak: 1.,
+            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, display_peak: 1.,
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
@@ -467,9 +518,11 @@ impl Engine {
             self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split);
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
             self.samples = samples;
+            self.focus = None;
         }
         if samples_changed || output_changed {
             self.lens = lens_pipeline(&self.device, format, samples, split);
+            self.format = format;
         }
         if samples_changed || size != self.size {
             self.size = size;
@@ -560,6 +613,7 @@ impl Engine {
         if !styles.is_empty() { self.queue.write_buffer(&self.grids, 0, bytemuck::cast_slice(&styles)); }
         self.models = models;
         self.sheltered = None;
+        if let Some(meter) = &mut self.meter { meter.restart(); }
         self.shared = shared;
         self.scene = Some(store);
         Ok(())
@@ -599,6 +653,53 @@ impl Engine {
     pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
         self.sheltered = None;
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
+    }
+
+    /// Set the colour table for `lut`, or remove it.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn set_table(&mut self, table: Option<(u32, Table)>) -> Result<()> {
+        self.lut = table.map(|(size, table)| Lut::new(&self.device, &self.queue, size, table)).transpose()?;
+        self.targets.finish = None;
+        Ok(())
+    }
+
+    /// Create what the finish of a frame needs, on the first frame that asks for it.
+    fn prepare_finish(&mut self, finish: Finish, metered: bool) {
+        if finish == Finish::default() { return; }
+        let indirect = self.indirect.is_some();
+        if self.lens.finish.as_ref().is_none_or(|(f, _)| *f != finish) {
+            self.lens.finish = Some((finish, photo_pipeline(&self.device, self.format, self.samples, indirect, finish)));
+            self.targets.finish = None;
+        }
+        if finish.focused && self.targets.focus.is_none() {
+            let focus = self.focus.get_or_insert_with(|| Focus::new(&self.device, self.samples, indirect));
+            let (color, t) = (self.targets.color(), &self.targets);
+            let visibility = t.contact.as_ref().map_or(color, |(map, _)| map);
+            self.targets.focus = Some(focus.targets(&self.device, self.size, &self.camera, color, &t.depth, visibility));
+        }
+        if metered && self.targets.meter.is_none() {
+            let meter = self.meter.get_or_insert_with(|| {
+                // The pass that shows the picture must read the buffer of this meter.
+                self.targets.finish = None;
+                Meter::new(&self.device, exposure::correction(&self.device))
+            });
+            self.targets.meter = Some(meter.source(&self.device, self.targets.color()));
+        }
+        if self.targets.finish.is_some() { return; }
+        let Some((_, pipeline)) = &self.lens.finish else { return };
+        let t = &self.targets;
+        let color = t.focus.as_ref().filter(|_| finish.focused).map_or(t.color(), |f| &f.color);
+        let glow = t.bloom.as_ref().map_or(color, |b| &b.glow);
+        let visibility = t.contact.as_ref().map_or(color, |(map, _)| map);
+        let (table, idle);
+        let grade = if finish.graded {
+            table = self.lut.is_none().then(|| Lut::none(&self.device));
+            idle = self.meter.is_none().then(|| exposure::correction(&self.device));
+            self.lut.as_ref().or(table.as_ref()).map(|l| &l.view)
+                .zip(self.meter.as_ref().map(|m| &m.correction).or(idle.as_ref()))
+        } else { None };
+        let group = lens_group(&self.device, pipeline, &self.camera, color, &t.depth, glow, visibility, grade);
+        self.targets.finish = Some((finish, group));
     }
 
     /// Measure the GPU time of later frames, where the device supports it.
@@ -663,6 +764,17 @@ impl Engine {
             self.targets.bloom = Some(targets);
             self.targets.bind_lens(&self.device, &self.lens, &self.camera);
         }
+        let bokeh = focus::uniform(fx.depth_of_field.as_ref(), c);
+        let table = self.lut.as_ref().filter(|_| fx.lut > 0.).map_or(0, |l| l.size);
+        let finish = Finish { graded: table > 0 || fx.auto_exposure.is_some(), focused: bokeh.is_some() };
+        self.prepare_finish(finish, fx.auto_exposure.is_some());
+        let scene = self.scene.as_ref().ok_or("load a scene first")?;
+        if let Some(meter) = &mut self.meter {
+            match &fx.auto_exposure {
+                Some(options) => meter.follow(&self.queue, options, frame.seconds),
+                None => meter.restart(),
+            }
+        }
         let mut rebind = false;
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         let [puddles, ice] = Weather::ground(environment);
@@ -722,7 +834,8 @@ impl Engine {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
             sun: sun.extend(radius / resolution).to_array(),
-            lens: [c.near, c.far, c.focus, c.blur],
+            // The focus passes replace the simple blur.
+            lens: [c.near, c.far, c.focus, if fx.depth_of_field.is_some() { 0. } else { c.blur }],
             photo: [fx.tilt, fx.focus_band, fx.exposure.exp2(), fx.saturation],
             effects: [fx.vignette, fx.bloom, fx.relief, fx.reflections],
             display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
@@ -738,6 +851,8 @@ impl Engine {
             ground_vp: wet_view.unwrap_or(Mat4::ZERO).to_cols_array(),
             ground: [puddles, ice, f32::from(u8::from(wet_level.is_some())), wet_level.unwrap_or(0.)],
             shelter: [shelter.map_or(0., |s| s.filter), 0., 0., 0.],
+            bokeh: bokeh.unwrap_or_default(),
+            grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), 0.],
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
@@ -817,21 +932,19 @@ impl Engine {
         let last = shadows.len();
         for (i, (casters, map, clip, included, eye)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
-            // WebGPU rejects a pass that asks for timestamps and writes neither of them.
-            let (starts, ends) = (i == 0, i + 1 == last);
-            let times = timer.filter(|_| starts || ends).map(|t| t.pass(Part::Shadow, starts, ends));
+            let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
             geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, casters, clip, included, *eye);
         }
         let views = [(reflected, &self.mirror), (wet_view, &self.wet_mirror)].into_iter()
             .filter_map(|(vp, mirror)| Some((vp?, mirror.as_ref()?))).collect::<Vec<_>>();
         for (i, &(vp, mirror)) in views.iter().enumerate() {
-            let times = timer.map(|t| t.pass(Part::Mirror, i == 0, i + 1 == views.len()));
+            let times = timer.and_then(|t| t.pass(Part::Mirror, i == 0, i + 1 == views.len()));
             self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, times);
             drawn[Part::Mirror as usize] = true;
         }
         {
             drawn[Part::Scene as usize] = true;
-            let times = timer.map(|t| t.pass(Part::Scene, true, true));
+            let times = timer.and_then(|t| t.pass(Part::Scene, true, true));
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
             geometry(&mut pass, world, &self.pipeline, &view_clip, &everything, Some(eye));
             if fx.sky > 0. { self.air.draw_sky(&mut pass); }
@@ -840,12 +953,12 @@ impl Engine {
             self.air.draw_precipitation(&mut pass, &uniforms.weather);
         }
         if let (Some(indirect), Some(targets)) = (&self.indirect, &self.targets.indirect) {
-            indirect.draw(&mut encoder, targets, |first, last| timer.map(|t| t.pass(Part::Light, first, last)));
+            indirect.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Light, first, last)));
             drawn[Part::Light as usize] = true;
         }
         if fx.bloom > 0. {
             if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {
-                bloom.draw(&mut encoder, targets, |first, last| timer.map(|t| t.pass(Part::Bloom, first, last)));
+                bloom.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Bloom, first, last)));
                 drawn[Part::Bloom as usize] = true;
             }
         }
@@ -857,11 +970,19 @@ impl Engine {
                         load: LoadOp::Clear(Color::WHITE), store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: timer.map(|t| t.pass(Part::Contact, true, true)), occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Contact, true, true)), occlusion_query_set: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let (Some(_), Some(focus), Some(targets)) = (bokeh, &self.focus, &self.targets.focus) {
+            focus.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Focus, first, last)));
+            drawn[Part::Focus as usize] = true;
+        }
+        if let (Some(_), Some(meter), Some(source)) = (&fx.auto_exposure, &self.meter, &self.targets.meter) {
+            meter.draw(&mut encoder, source, self.size, timer.map(|t| t.compute(Part::Exposure)));
+            drawn[Part::Exposure as usize] = true;
         }
         {
             drawn[Part::Photo as usize] = true;
@@ -871,10 +992,14 @@ impl Engine {
                         load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None, timestamp_writes: timer.map(|t| t.pass(Part::Photo, true, true)), occlusion_query_set: None,
+                depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Photo, true, true)), occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.lens.photo);
-            pass.set_bind_group(0, &self.targets.group, &[]);
+            let (pipeline, group) = match (&self.lens.finish, &self.targets.finish) {
+                (Some((_, pipeline)), Some((_, group))) if finish != Finish::default() => (pipeline, group),
+                _ => (&self.lens.photo, &self.targets.group),
+            };
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
         if let Some(timer) = timer { timer.resolve(&mut encoder, drawn); }
@@ -892,12 +1017,20 @@ mod tests {
     #[test]
     fn multisampled_depth_is_readable_in_the_lens_pass() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for source in [include_str!("lens.wgsl"), include_str!("indirect.wgsl")] {
-            let source = depth_shader(source, 4);
-            assert!(source.contains("texture_depth_multisampled_2d"));
+        for (source, samples) in [include_str!("lens.wgsl"), include_str!("indirect.wgsl"),
+            concat!(include_str!("lens.wgsl"), include_str!("focus.wgsl"))].into_iter().flat_map(|s| [(s, 1), (s, 4)]) {
+            let source = depth_shader(source, samples);
+            assert_eq!(source.contains("texture_depth_multisampled_2d"), samples == 4);
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
+    }
+
+    #[test]
+    fn the_exposure_shader_is_valid() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = naga::front::wgsl::parse_str(include_str!("exposure.wgsl")).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
     }
 
     #[test]

@@ -631,10 +631,73 @@ the whole image sharp.
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
 | `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
 | `wireAa` | Boolean, true | Keep thin overhead wires steady instead of flickering in the distance |
+| `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
+| `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
+| `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |
 
 Bloom allocates two quarter-width, quarter-height floating point images on the
 first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
 strength and keeps the allocation until a resize or disposal.
+
+#### Depth of field
+
+`camera.blur` is a single pass, which suits a small radius. Around objects in
+front of the focus it leaves a sharp outline. `depthOfField` replaces it with two layers. The
+front layer spreads over what lies behind it, and the background continues
+behind the front layer. A sharp branch keeps its colour out of a blurred sky.
+
+```js
+frame.dynamics.effects = { focusBand: 0.05, tilt: 0,
+  depthOfField: { focus: 40, radius: 14, nearFalloff: 0.6, farFalloff: 0.9 } };
+```
+
+`focus` is the distance in metres. `radius` is the largest blur in output
+pixels, so scale it with the canvas height. The blur grows with the relative depth error
+`|1 − focus / distance|`. It starts at `focusBand` and is complete one falloff
+later. That error stays below 1 behind the focus, so a `farFalloff` above 1 limits the
+blur of the horizon. `tilt` turns the focal plane. Water and wet ground get the blur of their surface and not of
+the reflected object. Rain and snow get the blur of what lies behind them. The layers
+have half the width and height and take about 15 MiB at 1280 × 720.
+
+#### Automatic exposure
+
+`autoExposure: {}` measures the brightness of each frame in a histogram on the
+GPU and corrects the picture towards middle grey. `minEv` and `maxEv` limit the correction in stops. The
+fixed `exposure` still applies on top. `compensation` moves the wanted
+brightness itself, for example −1 for a night that should stay dark.
+
+The mean covers the pixels between the shares `low` and `high`, sorted by
+brightness. With the default 0.1 to 0.9, lamps, lit windows and their
+reflections on wet ground count for nothing until they fill a tenth of the
+picture. The correction speeds up gently and a sudden change pulls with at most 1.5
+stops, so a flash of lightning is over before the picture reacts.
+
+`speed` is one over the lag in seconds of `frame.seconds`. Drawing the same time again
+keeps the correction. The first frame, a new scene, a step back in time and a gap above two seconds
+start at the measured value. Between these, a frame depends on
+the ones before it. Native images hold a single frame and start at the measured value.
+
+#### Colour table
+
+`renderer.setLut({ size, data })` uploads a cube of RGBA values, for example
+16 or 32 entries per side. Red runs fastest, then green, then blue, as in `.cube` files. Bytes
+become an 8-bit texture and floats a half precision one. The table maps sRGB
+values after the tone curve. `createLut(size, map)` builds one from a function.
+
+```js
+import { createLut } from '@map3d/engine';
+
+renderer.setLut(createLut(32, ([r, g, b]) => [r ** 0.95, g, 0.04 + 0.96 * b]));
+frame.dynamics.effects = { lut: 0.8 };
+```
+
+The table stays through `load`, resizes and changes of the sample count. After a device loss, set
+it on the new renderer. `setLut(null)` removes it. The strength `lut` can change with every frame. On an extended display
+the table applies to the range up to SDR white, and highlights keep their
+extra brightness. Native images have no table.
+
+Frames without these three options create no passes, textures or buffers for
+them and keep their pixels.
 
 The scene is shaded in linear light. PNG files are tagged sRGB. Browser output
 defaults to SDR. Set `displayPeak` in `createRenderer` or call
@@ -738,7 +801,7 @@ the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
 returns milliseconds for `shadow` (all shadow maps together), `mirror`, `scene`, `light`, `bloom`,
-`contact` and `photo` of a recent frame, or null where the browser has no
+`contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum.
 

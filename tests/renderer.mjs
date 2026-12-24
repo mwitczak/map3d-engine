@@ -1,4 +1,4 @@
-import { createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
+import { createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -726,6 +726,132 @@ for (const samples of [1, 4]) {
     check(!await device.popErrorScope(), 'Indirect light passes validation');
   } finally {
     lit.dispose();
+  }
+  await device.lost;
+}
+/** A red or black board in front of a chequered wall. Only the board differs between the two. */
+function boards(color) {
+  const wall = [];
+  for (let i = 0; i < 12; i++) for (let j = 0; j < 8; j++) {
+    const x = -30 + 5 * i, z = -10 + 5 * j;
+    wall.push({ id: `wall/${i}/${j}`, material: (i + j) % 2 ? 'light' : 'dark', indices: [0, 1, 2, 0, 2, 3],
+      vertices: [[x, 40, z], [x + 5, 40, z], [x + 5, 40, z + 5], [x, 40, z + 5]] });
+  }
+  const plain = value => ({ color: value, roughness: 1, metallic: 0 });
+  return {
+    format: 1, generator: 1, seed: 1, packs: [], models: {},
+    materials: { light: plain([0.8, 0.8, 0.8]), dark: plain([0.1, 0.12, 0.2]), board: plain(color) },
+    tiles: [{ id: 'boards', instances: [], meshes: [...wall, { id: 'board', material: 'board', indices: [0, 1, 2, 0, 2, 3],
+      vertices: [[-1, 0, 0], [1, 0, 0], [1, 0, 3], [-1, 0, 3]] }] }],
+  };
+}
+
+for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
+  const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
+  const finished = await createRenderer(canvas, { ...options, samples, indirectLight, timings: true });
+  const { device } = context.getConfiguration();
+  device.pushErrorScope('validation');
+  const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.1, far: 100, focus: 10, blur: 0 };
+  let seconds = 0;
+  const pixels = effects => {
+    const effect = { tilt: 0, ...effects };
+    check(finished.draw({ tick: 0, seconds, camera, actors: [], dynamics: { version: 1, signals: {}, effects: effect } }), 'Draw a finish');
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
+    copy.drawImage(canvas, 0, 0);
+    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const furthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
+  const changed = (a, b, by = 3) => {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(k => Math.abs(a[i + k] - b[i + k]) > by)) count++;
+    return count;
+  };
+  const mean = data => data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (0.75 * data.length);
+  try {
+    finished.load(boards([0.9, 0.05, 0.05]));
+    const plain = pixels();
+
+    // Colour table.
+    check(furthest(pixels({ lut: 1 }), plain) === 0, 'Without a table its strength changes nothing at ' + name);
+    finished.setLut(createLut(16));
+    check(furthest(pixels({ lut: 1 }), plain) <= 2, 'A neutral table keeps the picture at ' + name);
+    check(furthest(pixels(), plain) === 0, 'A table without strength changes nothing at ' + name);
+    finished.setLut(createLut(33, ([r, g, b]) => [1 - r, 1 - g, 1 - b]));
+    const negative = pixels({ lut: 1 });
+    check(furthest(negative.map((v, i) => i % 4 < 3 ? 255 - v : v), plain) <= 2, 'A table maps every colour at ' + name);
+    const half = pixels({ lut: 0.5 });
+    check(half.every((v, i) => i % 4 === 3 || Math.abs(v - 127.5) <= 2.5), 'Half the strength lies half way at ' + name);
+    const swapped = new Uint8Array(4 * 2 ** 3);
+    for (let i = 0; i < 8; i++) swapped.set([i & 4 ? 255 : 0, i & 2 ? 255 : 0, i & 1 ? 255 : 0, 255], 4 * i);
+    finished.setLut({ size: 2, data: swapped });
+    const traded = pixels({ lut: 1 });
+    check(traded.every((v, i) => i % 4 === 3 || Math.abs(v - plain[i % 4 === 1 ? i : i + 2 - 2 * (i % 4)]) <= 2),
+      'Bytes run from red to blue at ' + name);
+    for (const [bad, expected] of [[{ size: 2, data: new Uint8Array(31) }, /32 colour table values/], [{ size: 1, data: new Uint8Array(4) }, /2..64/],
+      [{ size: 2, data: Array(32).fill(0) }, /Uint8Array or Float32Array/], [{ size: 2, data: new Float32Array(32).fill(2) }, /from 0 to 1/], [undefined, /table or null/]])
+      await rejects(() => finished.setLut(bad), expected);
+    check(furthest(pixels({ lut: 1 }), traded) === 0, 'A rejected table leaves the last one at ' + name);
+    finished.setLut(null);
+    check(furthest(pixels({ lut: 1 }), plain) === 0, 'Remove a table at ' + name);
+
+    // Exposure.
+    check(furthest(pixels({ autoExposure: { minEv: 0, maxEv: 0 } }), plain) === 0, 'A correction of zero stops keeps the picture at ' + name);
+    pixels();
+    const dim = { exposure: 0, autoExposure: { minEv: -8, maxEv: 8, compensation: -3 } };
+    const dark = pixels(dim);
+    check(mean(dark) < 0.6 * mean(plain), 'Compensation darkens the first picture at once at ' + name);
+    const brighter = { autoExposure: { ...dim.autoExposure, compensation: 0 } };
+    check(furthest(pixels(brighter), dark) === 0, 'The same time keeps the correction at ' + name);
+    seconds = 0.2;
+    const early = pixels(brighter);
+    for (let i = 0; i < 60; i++) { seconds += 0.1; pixels(brighter); }
+    const late = pixels(brighter);
+    check(mean(dark) < mean(early) && mean(early) < 0.8 * mean(late), `The picture follows over time at ${name}: ${mean(dark)} ${mean(early)} ${mean(late)}`);
+    seconds = 0;
+    check(furthest(pixels(brighter), late) <= 2, 'A step back in time starts afresh at ' + name);
+
+    // Focus.
+    check(furthest(pixels({ depthOfField: { radius: 0 } }), plain) === 0, 'No radius keeps the picture sharp at ' + name);
+    const board = { depthOfField: { focus: 10, radius: 16, farFalloff: 0.3 } };
+    const wall = { depthOfField: { focus: 50, radius: 16, nearFalloff: 0.3 } };
+    const red = [pixels(), pixels(board), pixels(wall)];
+    finished.load(boards([0, 0, 0]));
+    const [size, onBoard, onWall] = [pixels(), pixels(board), pixels(wall)].map((data, i) => changed(data, red[i]));
+    check(changed(red[0], red[1]) > 20_000, 'The wall gets blurred at ' + name);
+    check(size > 10_000 && Math.abs(onBoard - size) < 0.03 * size, `A sharp board does not colour the blurred wall at ${name}: ${size} to ${onBoard}`);
+    check(onWall > 1.15 * size, `A blurred board spreads over the sharp wall at ${name}: ${size} to ${onWall}`);
+    // Far from the board, the wall in focus stays as it was.
+    let moved = 0;
+    for (let y = 0; y < canvas.height; y++) for (let x = 0; x < 100; x++) {
+      const i = 4 * (y * canvas.width + x);
+      moved = Math.max(moved, Math.abs(red[2][i] - red[0][i]));
+    }
+    check(moved <= 1, `The wall in focus stays sharp at ${name}: ${moved}`);
+
+    // Everything together, through a resize and a change of samples.
+    const all = { bloom: 0.4, lut: 0.7, autoExposure: {}, ...board };
+    finished.setLut(createLut(16, ([r, g, b]) => [r, g ** 1.2, b]));
+    pixels(all);
+    finished.setSamples(samples === 1 ? 4 : 1);
+    canvas.width = 517;
+    pixels(all);
+    finished.setSamples(samples);
+    canvas.width = 640;
+    for (let i = 0; i < 40 && !finished.timings()?.focus; i++) {
+      seconds += 0.02;
+      pixels(all);
+      await new Promise(requestAnimationFrame);
+    }
+    const times = finished.timings();
+    check(!device.features.has('timestamp-query') || (times.focus > 0 && times.exposure >= 0 && times.light > 0 === indirectLight),
+      `Timings of every part at ${name}: ${JSON.stringify(times)}`);
+    seconds = 0;
+    finished.load(boards([0.9, 0.05, 0.05]));
+    check(furthest(pixels(), plain) === 0, 'The plain picture returns at ' + name);
+    const error = await device.popErrorScope();
+    check(!error, `The finish passes validation at ${name}: ${error?.message}`);
+  } finally {
+    finished.dispose();
   }
   await device.lost;
 }

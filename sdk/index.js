@@ -197,7 +197,38 @@ function enableHeadroom(context) {
   }
 }
 
-const PARTS = ['shadow', 'mirror', 'scene', 'light', 'bloom', 'contact', 'photo'];
+const PARTS = ['shadow', 'mirror', 'scene', 'light', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
+
+function checkLutSize(size) {
+  if (!Number.isInteger(size) || size < 2 || size > 64) throw new RangeError('Expected a colour table size in 2..64');
+}
+
+/** Build a colour table for `setLut`. `map` receives and returns sRGB values from 0 to 1. */
+export function createLut(size = 16, map = color => color) {
+  checkLutSize(size);
+  if (typeof map !== 'function') throw new TypeError('Expected a colour function');
+  const data = new Float32Array(4 * size ** 3);
+  let at = 0;
+  for (let b = 0; b < size; b++) for (let g = 0; g < size; g++) for (let r = 0; r < size; r++) {
+    const color = map([r, g, b].map(v => v / (size - 1)));
+    if (!array(color) || color.length !== 3 || !color.every(Number.isFinite)) throw new TypeError('Expected three colour values');
+    for (const value of color) data[at++] = Math.min(1, Math.max(0, value));
+    data[at++] = 1;
+  }
+  return { size, data };
+}
+
+function writeLut(renderer, lut) {
+  if (lut === null) return renderer.clear_table();
+  if (!lut || typeof lut !== 'object') throw new TypeError('Expected a colour table or null');
+  const { size, data } = lut;
+  checkLutSize(size);
+  const bytes = data instanceof Uint8Array || data instanceof Uint8ClampedArray;
+  if (!bytes && !(data instanceof Float32Array)) throw new TypeError('Expected colour table data as Uint8Array or Float32Array');
+  if (data.length !== 4 * size ** 3) throw new RangeError(`Expected ${4 * size ** 3} colour table values`);
+  if (bytes) renderer.set_byte_table(size, data);
+  else renderer.set_float_table(size, data);
+}
 
 export async function createRenderer(canvas, {
   onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
@@ -353,6 +384,7 @@ export async function createRenderer(canvas, {
       checkPeak(peak);
       displayPeak = peak;
     },
+    setLut(lut) { writeLut(live(), lut); },
     timings() {
       const times = live().timings();
       return times ? Object.fromEntries(PARTS.map((part, i) => [part, times[i]])) : null;

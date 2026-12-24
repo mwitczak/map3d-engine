@@ -328,6 +328,54 @@ fn enabled() -> bool { true }
 /// The share of fog that stays above its layer.
 fn haze() -> f32 { 0.25 }
 
+named_record!(DepthOfField {
+    /// Metres from the camera. The focus of the camera without a value.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    focus: Option<f32>,
+    /// Largest blur radius in output pixels.
+    #[serde(default = "blur_radius")] radius: f32,
+    /// Relative depth error beyond the focus band at which the blur in front of the focus is complete.
+    #[serde(default = "falloff")] near_falloff: f32,
+    #[serde(default = "falloff")] far_falloff: f32,
+});
+
+fn blur_radius() -> f32 { 8. }
+fn falloff() -> f32 { 0.85 }
+
+impl DepthOfField {
+    fn valid(&self) -> bool {
+        self.focus.is_none_or(|f| f > 0. && f.is_finite()) && (0.0..=crate::gpu::WIDEST_BLUR).contains(&self.radius)
+            && [self.near_falloff, self.far_falloff].into_iter().all(|v| (0.05..=20.0).contains(&v))
+    }
+}
+
+named_record!(AutoExposure {
+    /// How fast the picture adapts. One over the lag in seconds.
+    #[serde(default = "adaptation_speed")] speed: f32,
+    /// Limits of the correction in stops.
+    #[serde(default = "lowest_ev")] min_ev: f32,
+    #[serde(default = "highest_ev")] max_ev: f32,
+    /// Stops added to the wanted brightness, within the limits.
+    #[serde(default)] compensation: f32,
+    /// The measured share of the pixels, sorted by brightness.
+    #[serde(default = "darkest")] low: f32,
+    #[serde(default = "brightest")] high: f32,
+});
+
+fn adaptation_speed() -> f32 { 1.5 }
+fn lowest_ev() -> f32 { -2. }
+fn highest_ev() -> f32 { 2. }
+fn darkest() -> f32 { 0.1 }
+fn brightest() -> f32 { 0.9 }
+
+impl AutoExposure {
+    fn valid(&self) -> bool {
+        (0.0..=20.0).contains(&self.speed) && (-5.0..=5.0).contains(&self.compensation)
+            && [self.min_ev, self.max_ev].into_iter().all(|v| (-8.0..=8.0).contains(&v)) && self.min_ev <= self.max_ev
+            && self.low >= 0. && self.high <= 1. && self.low < self.high
+    }
+}
+
 named_record!(RenderEffects {
     #[serde(default = "lens_tilt")] tilt: f32,
     #[serde(default = "focus_band")] focus_band: f32,
@@ -360,6 +408,12 @@ named_record!(RenderEffects {
     #[serde(default = "neutral")] waves: f32,
     #[serde(default = "enabled")] wire_aa: bool,
     #[serde(default)] agx: bool,
+    /// Strength of the colour table of the renderer.
+    #[serde(default)] lut: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    depth_of_field: Option<DepthOfField>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    auto_exposure: Option<AutoExposure>,
 });
 
 impl Default for RenderEffects {
@@ -370,6 +424,7 @@ impl Default for RenderEffects {
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
+            lut: 0., depth_of_field: None, auto_exposure: None,
         }
     }
 }
@@ -384,8 +439,10 @@ impl RenderEffects {
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
-                self.crown_shading, self.fog_glow].into_iter()
+                self.crown_shading, self.fog_glow, self.lut].into_iter()
                 .all(|v| (0.0..=1.0).contains(&v))
+            && self.depth_of_field.as_ref().is_none_or(DepthOfField::valid)
+            && self.auto_exposure.as_ref().is_none_or(AutoExposure::valid)
     }
 }
 

@@ -3,9 +3,9 @@ use wgpu::*;
 
 /// The timed parts of a frame, in drawing order.
 #[derive(Clone, Copy)]
-pub(super) enum Part { Shadow, Mirror, Scene, Light, Bloom, Contact, Photo }
+pub(super) enum Part { Shadow, Mirror, Scene, Light, Bloom, Contact, Focus, Exposure, Photo }
 
-pub(crate) const PARTS: usize = 7;
+pub(crate) const PARTS: usize = 9;
 const BYTES: u64 = 2 * 8 * PARTS as u64;
 
 #[derive(Default)]
@@ -47,12 +47,19 @@ impl Timer {
     pub fn start(&self) -> bool { self.state.lock().is_ok_and(|s| !s.busy) }
 
     /// Timestamps for a pass. A part of several passes starts with its first and ends with its last.
-    pub fn pass(&self, part: Part, first: bool, last: bool) -> RenderPassTimestampWrites<'_> {
-        let at = 2 * part as u32;
-        RenderPassTimestampWrites {
-            query_set: &self.set,
-            beginning_of_pass_write_index: first.then_some(at),
-            end_of_pass_write_index: last.then_some(at + 1),
+    /// Those in between get nothing, because WebGPU rejects a pass that asks for timestamps and writes none.
+    pub fn pass(&self, part: Part, first: bool, last: bool) -> Option<RenderPassTimestampWrites<'_>> {
+        let [start, end] = indices(part, first, last);
+        start.or(end).map(|_| RenderPassTimestampWrites {
+            query_set: &self.set, beginning_of_pass_write_index: start, end_of_pass_write_index: end,
+        })
+    }
+
+    /// Timestamps for a part that is one compute pass.
+    pub fn compute(&self, part: Part) -> ComputePassTimestampWrites<'_> {
+        let [start, end] = indices(part, true, true);
+        ComputePassTimestampWrites {
+            query_set: &self.set, beginning_of_pass_write_index: start, end_of_pass_write_index: end,
         }
     }
 
@@ -83,6 +90,11 @@ impl Timer {
     }
 }
 
+fn indices(part: Part, first: bool, last: bool) -> [Option<u32>; 2] {
+    let at = 2 * part as u32;
+    [first.then_some(at), last.then_some(at + 1)]
+}
+
 /// Milliseconds per part. A part that was not drawn took no time.
 fn elapsed(stamps: &[u64], drawn: [bool; PARTS], period: f64) -> [f64; PARTS] {
     std::array::from_fn(|i| if drawn[i] {
@@ -100,6 +112,15 @@ mod tests {
         stamps[..6].copy_from_slice(&[1_000_000, 3_500_000, 7, 9_000_000, 50, 20]);
         let mut drawn = [false; PARTS];
         (drawn[0], drawn[2]) = (true, true);
-        assert_eq!(elapsed(&stamps, drawn, 2.), [5., 0., 0., 0., 0., 0., 0.]);
+        let mut expected = [0.; PARTS];
+        expected[0] = 5.;
+        assert_eq!(elapsed(&stamps, drawn, 2.), expected);
+    }
+
+    #[test]
+    fn a_part_of_several_passes_is_stamped_once_at_each_end() {
+        let stamps: Vec<_> = (0..3).map(|i| indices(Part::Light, i == 0, i == 2)).collect();
+        assert_eq!(stamps, [[Some(6), None], [None, None], [None, Some(7)]]);
+        assert_eq!(indices(Part::Photo, true, true), [Some(2 * PARTS as u32 - 2), Some(2 * PARTS as u32 - 1)]);
     }
 }

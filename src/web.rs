@@ -116,6 +116,16 @@ impl CanvasRenderer {
 
     pub fn timings(&self) -> Option<Vec<f64>> { self.engine.timings().map(|t| t.to_vec()) }
 
+    pub fn set_byte_table(&mut self, size: u32, data: &[u8]) -> Result<(), JsValue> {
+        Ok(self.engine.set_table(Some((size, gpu::Table::Bytes(data))))?)
+    }
+
+    pub fn set_float_table(&mut self, size: u32, data: &[f32]) -> Result<(), JsValue> {
+        Ok(self.engine.set_table(Some((size, gpu::Table::Floats(data))))?)
+    }
+
+    pub fn clear_table(&mut self) -> Result<(), JsValue> { Ok(self.engine.set_table(None)?) }
+
     pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
 
     pub fn begin_tiles(&self, json: &str, replace: bool) -> Result<TileUpload, JsValue> {

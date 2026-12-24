@@ -32,6 +32,8 @@ struct View {
     groundVP: mat4x4f,
     ground: vec4f,
     shelter: vec4f,
+    bokeh: vec4f,
+    grade: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -39,6 +41,8 @@ struct View {
 @group(0) @binding(3) var glow: texture_2d<f32>;
 @group(0) @binding(4) var linearClamp: sampler;
 @group(0) @binding(5) var contactMap: texture_2d<f32>;
+@group(0) @binding(6) var colorTable: texture_3d<f32>;
+@group(0) @binding(7) var<storage, read> correction: vec4f;
 override contact: bool = true;
 override halfContact: bool = false;
 
@@ -78,6 +82,16 @@ fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
     let d = textureLoad(depth, at, 0);
     if (d >= 1.0) { return 1.0; }
     return ambientOcclusion(at, distanceFromDepth(d));
+}
+
+/// The share of ambient light that reaches a pixel.
+fn contactAt(p: vec2i, d: f32) -> f32 {
+    if (!contact || d >= 1.0) { return 1.0; }
+    if (halfContact) {
+        let coord = (vec2f(p) + vec2f(1)) / (2.0 * vec2f(textureDimensions(contactMap)));
+        return textureSampleLevel(contactMap, linearClamp, coord, 0.0).r;
+    }
+    return ambientOcclusion(p, distanceFromDepth(d));
 }
 
 fn aperture(p: vec2i, z: f32) -> vec3f {
@@ -156,25 +170,25 @@ fn agx(color: vec3f) -> vec3f {
     return pow(clamp(outset * curve, vec3f(0), vec3f(1)), vec3f(2.2));
 }
 
-fn photo(p: vec2i) -> vec3f {
+/// Light of the scene through the lens, before exposure.
+fn gathered(p: vec2i) -> vec3f {
     let d = textureLoad(depth, p, 0);
     let z = distanceFromDepth(d);
     var x: vec3f;
     if (view.lens.w > 0.0) { x = aperture(p, z); }
     else { x = textureLoad(hdr, p, 0).rgb; }
-    if (contact && d < 1.0) {
-        if (halfContact) {
-            let coord = (vec2f(p) + vec2f(1)) / (2.0 * vec2f(textureDimensions(contactMap)));
-            x *= textureSampleLevel(contactMap, linearClamp, coord, 0.0).r;
-        } else {
-            x *= ambientOcclusion(p, z);
-        }
-    }
-    let uv = (vec2f(p) + vec2f(0.5)) / vec2f(textureDimensions(hdr));
+    x *= contactAt(p, d);
     if (view.effects.y > 0.0) {
         let coords = (vec2f(p) + vec2f(0.5)) / (4.0 * vec2f(textureDimensions(glow)));
         x += view.effects.y * textureSampleLevel(glow, linearClamp, coords, 0.0).rgb;
     }
+    return x;
+}
+
+/// Colour within the range of the display, and in A how far a highlight goes beyond it.
+fn developed(p: vec2i, light: vec3f) -> vec4f {
+    var x = light;
+    let uv = (vec2f(p) + vec2f(0.5)) / vec2f(textureDimensions(hdr));
     let corners = smoothstep(0.06, 0.5, dot(uv - vec2f(0.5), uv - vec2f(0.5)));
     x *= (1.0 - corners * view.effects.x) * view.photo.z;
     x *= vec3f(1) + view.display.y * vec3f(0.18, 0.02, -0.17);
@@ -182,17 +196,50 @@ fn photo(p: vec2i) -> vec3f {
     x = clamp(mix(vec3f(luma), x, view.photo.w), vec3f(0), vec3f(65504));
     var mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
     if (view.look.z > 0.0) { mapped = agx(x); }
-    if (view.display.x <= 1.0) { return mapped; }
+    if (view.display.x <= 1.0) { return vec4f(mapped, 1); }
     let energy = max(luma, 0.5 * max(x.r, max(x.g, x.b)));
     let excess = max(0.0, energy - mix(0.55, 0.78, view.direct.w));
     let shoulder = excess / (excess + mix(0.55, 1.35, view.direct.w));
-    return mapped * (1.0 + (view.display.x - 1.0) * shoulder * shoulder);
+    return vec4f(mapped, 1.0 + (view.display.x - 1.0) * shoulder * shoulder);
+}
+
+fn encoded(c: vec3f) -> vec3f {
+    return select(1.055*pow(c,vec3f(1.0/2.4))-vec3f(0.055),12.92*c,c<=vec3f(0.0031308));
+}
+
+fn decoded(c: vec3f) -> vec3f {
+    return select(pow((c + vec3f(0.055)) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+fn photo(p: vec2i) -> vec3f {
+    let film = developed(p, gathered(p));
+    return film.rgb * film.a;
+}
+
+/// The same picture with the measured exposure and the colour table, which works on sRGB values.
+fn graded(p: vec2i) -> vec3f {
+    var light = gathered(p);
+    if (view.grade.z > 0.0) { light *= exp2(correction.y); }
+    let film = developed(p, light);
+    var color = film.rgb;
+    if (view.grade.x > 0.0) {
+        let plain = encoded(color);
+        let place = (plain * (view.grade.y - 1.0) + vec3f(0.5)) / view.grade.y;
+        let changed = textureSampleLevel(colorTable, linearClamp, place, 0.0).rgb;
+        color = decoded(mix(plain, changed, view.grade.x));
+    }
+    return color * film.a;
 }
 
 @fragment fn linearOutput(@builtin(position) p: vec4f) -> @location(0) vec4f {
     return vec4f(photo(vec2i(p.xy)),1);
 }
 @fragment fn encodedOutput(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    let c = photo(vec2i(p.xy));
-    return vec4f(select(1.055*pow(c,vec3f(1.0/2.4))-vec3f(0.055),12.92*c,c<=vec3f(0.0031308)),1);
+    return vec4f(encoded(photo(vec2i(p.xy))),1);
+}
+@fragment fn linearGraded(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return vec4f(graded(vec2i(p.xy)),1);
+}
+@fragment fn encodedGraded(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    return vec4f(encoded(graded(vec2i(p.xy))),1);
 }

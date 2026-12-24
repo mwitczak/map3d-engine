@@ -37,6 +37,8 @@ struct View {
     groundVP: mat4x4f,
     ground: vec4f,
     shelter: vec4f,
+    bokeh: vec4f,
+    grade: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;

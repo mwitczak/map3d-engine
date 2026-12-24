@@ -200,6 +200,45 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
 }
 
 #[test]
+fn focus_exposure_and_colour_table_are_checked_options() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["effects"] = json!({});
+    let input: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+    let plain = input.dynamics.unwrap().effects.unwrap();
+    assert!(plain.lut == 0. && plain.depth_of_field.is_none() && plain.auto_exposure.is_none());
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("depthOfField") && !text.contains("autoExposure"));
+
+    frame["dynamics"]["effects"] = json!({"depthOfField": {}, "autoExposure": {}, "lut": 1});
+    let input: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+    let effects = input.dynamics.unwrap().effects.unwrap();
+    let (focus, exposure) = (effects.depth_of_field.unwrap(), effects.auto_exposure.unwrap());
+    assert_eq!((focus.focus, focus.radius, focus.near_falloff, focus.far_falloff), (None, 8., 0.85, 0.85));
+    assert_eq!([exposure.speed, exposure.min_ev, exposure.max_ev, exposure.compensation, exposure.low, exposure.high],
+        [1.5, -2., 2., 0., 0.1, 0.9]);
+
+    let mut try_effects = |effects: Value| {
+        frame["dynamics"]["effects"] = effects;
+        checked(&frame.to_string()).is_ok()
+    };
+    for good in [json!({"depthOfField": {"focus": 0.1, "radius": 32, "nearFalloff": 0.05, "farFalloff": 20}}),
+        json!({"depthOfField": {"radius": 0}}), json!({"lut": 0.5}),
+        json!({"autoExposure": {"speed": 0, "minEv": 1, "maxEv": 1, "compensation": -5, "low": 0, "high": 1}})] {
+        assert!(try_effects(good.clone()), "{good}");
+    }
+    for bad in [json!({"depthOfField": null}), json!({"depthOfField": 8}), json!({"depthOfField": {"focus": 0}}), json!({"depthOfField": {"focus": null}}),
+        json!({"depthOfField": {"radius": 33}}), json!({"depthOfField": {"radius": -1}}), json!({"depthOfField": {"nearFalloff": 0}}),
+        json!({"depthOfField": {"farFalloff": 21}}), json!({"depthOfField": {"blur": 3}}),
+        json!({"autoExposure": null}), json!({"autoExposure": true}), json!({"autoExposure": {"speed": -1}}), json!({"autoExposure": {"speed": 21}}),
+        json!({"autoExposure": {"minEv": -9}}), json!({"autoExposure": {"minEv": 1, "maxEv": 0}}), json!({"autoExposure": {"compensation": 6}}),
+        json!({"autoExposure": {"low": 0.5, "high": 0.5}}), json!({"autoExposure": {"low": -0.1}}), json!({"autoExposure": {"high": 1.1}}),
+        json!({"lut": -0.1}), json!({"lut": 1.1}), json!({"lut": null}), json!({"lut": "warm"})] {
+        assert!(!try_effects(bad.clone()), "{bad}");
+    }
+}
+
+#[test]
 fn standing_water_and_ice_are_optional_fractions() {
     use serde_json::{json, Value};
     let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();

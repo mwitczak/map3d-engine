@@ -410,6 +410,42 @@ export interface RenderEffects {
   wireAa?: boolean;
   /** Use the AgX film curve instead of the default one. */
   agx?: boolean;
+  /** Strength of the colour table from `renderer.setLut`, 0..1. Without a table it changes nothing. Default 0. */
+  lut?: number;
+  /** Blur with separate layers in front of the focus and behind it. Replaces `camera.blur`. Omit it for the simple blur. */
+  depthOfField?: DepthOfField;
+  /** Measure the picture on the GPU and correct its exposure over time. Omit it for a fixed exposure. */
+  autoExposure?: AutoExposure;
+}
+/** `focusBand` sets the sharp region and `tilt` turns the focal plane, as for `camera.blur`. */
+export interface DepthOfField {
+  /** Focus distance in metres (> 0). Default `camera.focus`. */
+  focus?: number;
+  /** Largest blur radius in output pixels, 0..32. Zero keeps the whole picture sharp. Default 8. */
+  radius?: number;
+  /** Relative depth error past the focus band at which the blur is complete, 0.05..20. Smaller blurs sooner. Default 0.85. */
+  nearFalloff?: number;
+  farFalloff?: number;
+}
+/** An empty object uses the defaults. `exposure` still applies on top. */
+export interface AutoExposure {
+  /** One over the lag in seconds, 0..20. Zero keeps the first measurement. Default 1.5. */
+  speed?: number;
+  /** Limits of the correction in stops, -8..8. Default -2 and 2. */
+  minEv?: number;
+  maxEv?: number;
+  /** Stops added to the wanted brightness, within the limits, -5..5. Default 0. */
+  compensation?: number;
+  /** Measured share of the pixels sorted by brightness, 0..1. Default 0.1 to 0.9, which leaves out lamps and deep shadows. */
+  low?: number;
+  high?: number;
+}
+/** A cube of RGBA values for sRGB colours. Red runs fastest, then green, then blue. Alpha is not used. */
+export interface ColorLut {
+  /** Entries along one side, 2..64. */
+  size: number;
+  /** `4 * size ** 3` values. Bytes from 0 to 255 or floats from 0 to 1. */
+  data: Uint8Array | Uint8ClampedArray | Float32Array;
 }
 export interface LocalLight {
   at: Point;
@@ -472,7 +508,11 @@ export interface Timings {
   bloom: number;
   /** Contact shading at half resolution. */
   contact: number;
-  /** Focus, colour and tone curve. */
+  /** `depthOfField`. */
+  focus: number;
+  /** `autoExposure`. */
+  exposure: number;
+  /** Simple blur, colour, tone curve and `lut`. */
   photo: number;
 }
 export interface StreamingRenderer extends Renderer {
@@ -484,6 +524,8 @@ export interface StreamingRenderer extends Renderer {
   readonly displayPeak: number;
   /** Request a new limit, 1..8, applied on the next presentation. */
   setDisplayPeak(peak: number): void;
+  /** Upload a colour table for `effects.lut`, or remove it with null. It stays until the renderer is disposed. */
+  setLut(lut: ColorLut | null): void;
   /** GPU milliseconds of a recent frame. Null before the first result, without the `timings`
    * option, or where the browser has no timestamp queries. */
   timings(): Timings | null;
@@ -529,6 +571,8 @@ export function createRenderer(
     onUploadEnd?: (spentMs: number) => void;
   }
 ): Promise<StreamingRenderer>;
+/** Build a colour table from a function on sRGB values. The default is a neutral table with 16 entries per side. */
+export function createLut(size?: number, map?: (color: Point) => Point): ColorLut;
 export function packSource(text: string, priority?: number): Promise<Source>;
 /** Decode one hash-checked pack before building meshes. */
 export function readPack(source: Source): Promise<Pack>;

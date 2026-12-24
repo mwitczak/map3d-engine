@@ -4,10 +4,11 @@ import {
   model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
   type Orbit,
 } from '@map3d/kit';
-import { bake, createFrameTimer, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
+import { bake, createFrameTimer, createLut, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
+  renderer.setLut(createLut(16, ([r, g, b]) => [r, g, b]));
   const scene: Scene = {
     format: 1, generator: 1, seed: 1, packs: [await packSource(pack)],
     materials: {}, models: {}, tiles: [{
