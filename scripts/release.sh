@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 set -eu
-df -h ~
-if [ "${GITHUB_ACTIONS:-}" != true ] && [ "$(df -Pk ~ | awk 'NR == 2 {print $4}')" -lt 20971520 ]; then
-  echo 'Less than 20 GiB available' >&2
-  exit 1
-fi
 root=$PWD
 trial=$(mktemp -d)
 echo "Trial directory $trial"
