@@ -3,11 +3,14 @@ use naga::valid::{Capabilities, ValidationFlags, Validator};
 #[test]
 fn validate_all_shader_entry_points() {
     for (source, entries) in [
-        (include_str!("../src/world.wgsl"), &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
+        (concat!(include_str!("../src/world.wgsl"), include_str!("../src/gi_probes.wgsl")), &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
             "shadeSplit", "shadeSplitCut", "horizon", "skyColor", "skySplit", "fall", "dropColor", "dropSplit"][..]),
+        (concat!(include_str!("../src/world.wgsl"), include_str!("../src/gi_probes.wgsl"), include_str!("../src/gi_trace.wgsl")),
+            &["voxelize", "settle", "light", "forget", "trace"][..]),
         (include_str!("../src/lens.wgsl"), &["fullscreen", "contactPass", "linearOutput", "encodedOutput"][..]),
         (include_str!("../src/bloom.wgsl"), &["fullscreen", "extract", "spread"][..]),
-        (include_str!("../src/indirect.wgsl"), &["fullscreen", "prepare", "gather", "compose"][..]),
+        (concat!(include_str!("../src/indirect.wgsl"), include_str!("../src/gi_probes.wgsl"), include_str!("../src/indirect_probes.wgsl")),
+            &["fullscreen", "prepare", "gather", "compose"][..]),
     ] {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));

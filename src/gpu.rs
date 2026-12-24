@@ -30,6 +30,8 @@ use mirror::Mirror;
 mod volumetrics;
 use volumetrics::Volumetrics;
 mod decals;
+mod gi_probes;
+use gi_probes::{GiProbes, Probes};
 mod overlay;
 mod particles;
 use overlay::Overlay;
@@ -80,9 +82,16 @@ pub(crate) struct Engine {
     light_data: Buffer,
     light_cells: Buffer,
     overlay: Overlay,
+    gi: GiProbes,
 }
 
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
+/// The world shader with the light of the probes. Everything that lights a surface builds on it.
+const WORLD: &str = concat!(include_str!("world.wgsl"), include_str!("gi_probes.wgsl"));
+
+fn world_shader(device: &Device) -> ShaderModule {
+    device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(WORLD.into()) })
+}
 
 /// Cloud pattern widths per second. A wind change must not move clouds that already drifted.
 const CLOUD_SPEED: f32 = 0.006;
@@ -132,6 +141,27 @@ struct View {
 /// The pictures in level water and in wet ground, or a blank for each that is missing.
 fn mirrored<'a>(water: &'a Option<Mirror>, ground: &'a Option<Mirror>, blank: &'a TextureView) -> [&'a TextureView; 2] {
     [water, ground].map(|m| m.as_ref().map_or(blank, |m| &m.color))
+}
+
+impl View {
+    /// The same surfaces from another side, without any light on them. Only their colour and glow remain.
+    fn unlit(&self, vp: Mat4) -> Self {
+        Self {
+            vp: vp.to_cols_array(), direct: [0., 0., 0., 1.], ambient: [0.; 4], light_grid: [0.; 4],
+            effects: [0.; 4], cutaway: [0.; 4], air: [0.; 4],
+            near_vp: [0.; 16], near_sun: [0.; 4], spot_vp: [0.; 16], spot_shadow: [0.; 4],
+            shelter_vp: [0.; 16], shelter: [0.; 4], ground_vp: [0.; 16], ground: [0.; 4],
+            bokeh: [0.; 4], grade: [0.; 4], ..*self
+        }
+    }
+
+    /// What changes the colour of surfaces, in coarse steps.
+    fn surfaces(&self) -> [i32; 7] {
+        let [wet, snow, seasons @ ..] = self.weather.cover();
+        let coarse = |v: f32| (v * 16.).round() as i32;
+        let [a, b, c, d] = seasons.map(coarse);
+        [coarse(wet), coarse(snow), a, b, c, d, self.display[2] as i32]
+    }
 }
 
 struct Targets {
@@ -407,7 +437,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], [mirror, ground]: [&TextureView; 2],
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, cards: Option<BindGroupEntry>) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, extra: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -430,7 +460,7 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
             BindGroupEntry { binding: 12, resource: BindingResource::TextureView(ground) },
-        ].into_iter().chain(cards).collect::<Vec<_>>(),
+        ].into_iter().chain(probes.entries()).chain(extra).collect::<Vec<_>>(),
     })
 }
 
@@ -458,7 +488,7 @@ impl Engine {
     pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool,
                shadow_sizes: ShadowSizes) -> Result<Self> {
         if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-        let shader = device.create_shader_module(include_wgsl!("world.wgsl"));
+        let shader = world_shader(&device);
         let lens = lens_pipeline(&device, format, samples, indirect);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
@@ -475,10 +505,11 @@ impl Engine {
         let light_data = storage_buffer(&device, "lights", (256 * size_of::<Light>()) as u64);
         let light_cells = storage_buffer(&device, "light cells", ((GRID_CELLS * 2 + 16_384) * size_of::<u32>()) as u64);
         let shadows = Shadows::new(&device, shadow_sizes)?;
+        let gi = GiProbes::new(&device);
         let blank = attachment(&device, extent(1, 1)?, HDR, 1);
         let inputs = Inputs {
             camera: &camera, shadows: Some(shadows.maps()), mirrors: [&blank; 2],
-            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells,
+            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes,
         };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
@@ -494,7 +525,7 @@ impl Engine {
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
-            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(),
+            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
             vertex_limit: crate::geometry::MAX_VERTICES, timer: None,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
@@ -508,11 +539,11 @@ impl Engine {
         let split = self.indirect.is_some();
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let shader = world_shader(&self.device);
             let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
             };
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
@@ -592,11 +623,11 @@ impl Engine {
         let need_cutouts = models.any_cutout() && !self.pipeline.has_cutouts();
         let need_wires = store.library.has_wires() && !self.pipeline.has_wires();
         if need_cutouts || need_wires {
-            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let shader = world_shader(&self.device);
             let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
             };
             if need_cutouts {
                 self.pipeline.support_cutouts(&self.device, &shader, inputs);
@@ -610,7 +641,7 @@ impl Engine {
             for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
                 let mirror_inputs = Inputs {
                     camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
-                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
                 };
                 if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
                 if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
@@ -626,6 +657,7 @@ impl Engine {
         if let Some(meter) = &mut self.meter { meter.restart(); }
         self.shared = shared;
         self.scene = Some(store);
+        self.gi.restart();
         Ok(())
     }
 
@@ -656,12 +688,14 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
         self.sheltered = None;
+        self.gi.touch();
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
         self.sheltered = None;
+        self.gi.touch();
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
 
@@ -723,7 +757,7 @@ impl Engine {
     fn bind_world(&mut self) {
         let world = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
         };
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() { m.bind(&self.device, world); }
         let world = Inputs { mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank), ..world };
@@ -741,7 +775,7 @@ impl Engine {
         let maps = self.shadows.maps();
         let world = Inputs {
             camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
         };
         self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
     }
@@ -807,11 +841,11 @@ impl Engine {
         let wet_level = fx.wet_mirror.filter(|level| slick && fx.reflections > 0. && c.eye[2] > level + 0.01);
         for (level, slot, hollow) in [(level, &mut self.mirror, false), (wet_level, &mut self.wet_mirror, true)] {
             if level.is_none() || slot.as_ref().is_some_and(|m| m.size == self.size) { continue; }
-            let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
+            let shader = world_shader(&self.device);
             let maps = self.shadows.maps();
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
             };
             *slot = Some(Mirror::new(&self.device, &shader, self.size, inputs, maps[3],
                 self.pipeline.has_cutouts(), self.pipeline.has_wires(), hollow));
@@ -915,10 +949,15 @@ impl Engine {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
                 mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank),
                 grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                probes: &self.gi.probes,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let timer = self.timer.as_ref().filter(|t| t.start());
         let mut drawn = [false; PARTS];
+        self.gi.plan(&self.queue, fx.gi_probes.as_ref(), c, &uniforms, if count > 0 { &self.light_grid.lights } else { &[] });
+        if let (Some(indirect), Some(targets), true) = (&mut self.indirect, &mut self.targets.indirect, self.gi.active()) {
+            indirect.provide_probes(&self.device, &self.camera, &self.targets.hdr, &self.targets.depth, targets, &self.gi.probes.entries());
+        }
         let msaa = self.targets.multisampled.as_ref();
         let store = if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store };
         let mut colors = [Some(RenderPassColorAttachment {
@@ -986,6 +1025,16 @@ impl Engine {
             let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
             geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, casters, clip, included, *eye);
         }
+        // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
+        drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
+            camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank,
+            grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+        }, timer, |pass, pipeline, vp| {
+            let clip = Frustum::new(vp);
+            // The result outlives this frame, so it holds full detail and no actors.
+            pipeline.draw(pass, &self.shared, scene.visible(&clip, &everything)
+                .map(|(tile, range)| (&tile.streams, &tile.instances, range)), |b| clip.meets(b), None);
+        });
         let views = [(reflected, &self.mirror), (wet_view, &self.wet_mirror)].into_iter()
             .filter_map(|(vp, mirror)| Some((vp?, mirror.as_ref()?))).collect::<Vec<_>>();
         for (i, &(vp, mirror)) in views.iter().enumerate() {
@@ -1025,13 +1074,13 @@ impl Engine {
                 self.overlay.draw_decals(&mut pass);
                 wires(&mut pass);
             }
-            indirect.draw(&mut encoder, targets, indirect::GATHER, light_timing);
+            indirect.draw(&mut encoder, targets, indirect::GATHER, self.gi.active(), light_timing);
             if overlay {
                 let mut pass = encoder.begin_render_pass(&over(continued, None));
                 self.overlay.draw_particles(&mut pass);
                 self.air.draw_precipitation(&mut pass, &uniforms.weather);
             }
-            indirect.draw(&mut encoder, targets, indirect::COMPOSE, light_timing);
+            indirect.draw(&mut encoder, targets, indirect::COMPOSE, self.gi.active(), light_timing);
             drawn[Part::Light as usize] = true;
         } else if overlay {
             let mut pass = encoder.begin_render_pass(&over(continued, scene_timing));
@@ -1074,7 +1123,7 @@ impl Engine {
             drawn[Part::Focus as usize] = true;
         }
         if let (Some(_), Some(meter), Some(source)) = (&fx.auto_exposure, &self.meter, &self.targets.meter) {
-            meter.draw(&mut encoder, source, self.size, timer.map(|t| t.compute(Part::Exposure)));
+            meter.draw(&mut encoder, source, self.size, timer.and_then(|t| t.compute(Part::Exposure, true, true)));
             drawn[Part::Exposure as usize] = true;
         }
         {
@@ -1110,13 +1159,36 @@ mod tests {
     #[test]
     fn multisampled_depth_is_readable_in_the_lens_pass() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for (source, samples) in [include_str!("lens.wgsl"), include_str!("indirect.wgsl"),
+        for (source, samples) in [include_str!("lens.wgsl"), indirect::PLAIN, indirect::PROBED,
             concat!(include_str!("lens.wgsl"), include_str!("focus.wgsl"))].into_iter().flat_map(|s| [(s, 1), (s, 4)]) {
             let source = depth_shader(source, samples);
             assert_eq!(source.contains("texture_depth_multisampled_2d"), samples == 4);
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
+    }
+
+    #[test]
+    fn shaders_that_extend_the_world_never_share_a_binding() {
+        let sources = [WORLD, include_str!("gi_trace.wgsl"), include_str!("volumetrics.wgsl"), include_str!("clouds.wgsl"),
+            include_str!("decals.wgsl"), include_str!("particles.wgsl")];
+        let mut used = std::collections::BTreeSet::new();
+        for line in sources.iter().flat_map(|s| s.lines()) {
+            let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
+            assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
+        }
+        assert!(used.into_iter().eq(0..32));
+    }
+
+    #[test]
+    fn a_view_without_light_keeps_only_the_surfaces() {
+        let mut view: View = bytemuck::Zeroable::zeroed();
+        bytemuck::cast_slice_mut::<View, f32>(std::slice::from_mut(&mut view)).fill(1.);
+        let bare = view.unlit(Mat4::IDENTITY);
+        assert!(bare.near_vp.iter().chain(&bare.spot_vp).chain(&bare.shelter_vp).chain(&bare.ground_vp).all(|v| *v == 0.));
+        for field in [bare.ambient, bare.light_grid, bare.effects, bare.cutaway, bare.air, bare.near_sun, bare.spot_shadow,
+            bare.shelter, bare.ground, bare.bokeh, bare.grade] { assert_eq!(field, [0.; 4]); }
+        assert_eq!((bare.direct, bare.display, bare.look), ([0., 0., 0., 1.], view.display, view.look));
     }
 
     #[test]
@@ -1128,7 +1200,7 @@ mod tests {
 
     #[test]
     fn shader_uniform_sizes_match_the_uploaded_view() {
-        for source in [include_str!("world.wgsl"), include_str!("lens.wgsl"), include_str!("indirect.wgsl")] {
+        for source in [WORLD, include_str!("lens.wgsl"), indirect::PLAIN, indirect::PROBED] {
             let module = naga::front::wgsl::parse_str(source).unwrap();
             let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
                 naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("View") => Some(*span),

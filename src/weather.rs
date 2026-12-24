@@ -39,6 +39,12 @@ impl Weather {
         }
     }
 
+    /// Wetness, snow cover and the weight of each season.
+    pub fn cover(&self) -> [f32; 6] {
+        let ([wet, snow, ..], [a, b, c, d]) = (self.surface, self.seasons);
+        [wet, snow, a, b, c, d]
+    }
+
     pub fn scale_pixels(&mut self, [x, y]: [f32; 2]) {
         self.drift[0] = x;
         self.drift[1] = y;

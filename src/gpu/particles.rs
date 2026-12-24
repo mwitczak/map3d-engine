@@ -66,7 +66,7 @@ pub(super) fn bind(device: &Device, pipeline: &RenderPipeline, inputs: Inputs) -
             BindGroupEntry { binding: 8, resource: inputs.light_cells.as_entire_binding() },
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot) },
-        ]),
+        ].into_iter().chain(inputs.probes.entries()).collect::<Vec<_>>()),
         group(1, &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(inputs.depth) }]),
     ]
 }

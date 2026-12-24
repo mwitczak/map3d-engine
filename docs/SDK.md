@@ -792,6 +792,44 @@ suppresses notifications for intentional destruction. Native PNG dimensions
 must remain positive. Reported native errors stop the PNG operation. Fatal
 driver failures and builds with panic abort can still terminate the process.
 
+### Light probes
+
+Set `giProbes: true` in the `effects` of a frame, or pass
+`{ intensity, nightBoost, radius }`, to let the scene around the camera light
+itself. It is off by default. While it is off, or `intensity` is 0, no
+pass runs and the image does not change.
+
+| Field | Range | Default | Meaning |
+| --- | --- | --- | --- |
+| `intensity` | 0..1 | 1 | Share of the probe light in the even light on surfaces |
+| `nightBoost` | 0..4 | 1 | Strength of the light from lamps and lit windows |
+| `radius` | 16..256 | 48 | Metres from the middle of the lit area to its end |
+
+By day, narrow streets and courtyards get less sky and take the colour of sunlit
+walls. At night, `lights` and glowing materials spread a soft light beyond their
+own `reach`. The light also comes from surfaces outside the image, which
+`indirectLight` cannot see. Both can be combined.
+
+The static tiles within the volume become voxels of `radius / 24` metres. Probes
+two voxels apart gather light from 48 directions, over several bounces. Walls
+thinner than a voxel can let some light through, so choose a small `radius` for
+close views. Actors and leaf cards receive the light and do not block or colour
+it. Lights that belong to actors take part.
+
+The middle of the area is the camera target. For a target further away than
+three quarters of the radius, it lies that far ahead of the camera, at the
+height of the target. The effect fades out beyond three quarters of the radius,
+and from 13 voxels above the middle or 2 below it.
+
+The probes keep their places in the world while the camera moves. Changes of
+light arrive over about a second at 60 frames per second, and later frames thus
+depend on earlier ones. The first frame after `load()`, or after switching the
+effect on, is complete, and equal first frames give equal images. The voxels
+follow edits of tiles, wetness, snow and seasons within a few frames. After about
+160 frames without a change the passes stop until something changes.
+The buffers take about 9.5 MiB and exist from the first frame that uses them. The
+lookup textures of about 0.5 MiB always exist.
+
 ### Decals and particles
 
 `dynamics.decals` puts flat marks on surfaces and `dynamics.particles` puts round
@@ -912,7 +950,7 @@ bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
-returns milliseconds for `shadow` (all shadow maps together), `mirror`, `scene`, `light`, `clouds`,
+returns milliseconds for `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`, `clouds`,
 `volumetrics`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum.

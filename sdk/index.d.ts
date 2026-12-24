@@ -432,6 +432,9 @@ export interface RenderEffects {
   autoExposure?: AutoExposure;
   /** Sunlight, moonlight and lamps that the air scatters towards the camera, with shadows. Omit it to skip the passes. */
   volumetrics?: Volumetrics;
+  /** Even light that the scene around the camera sends from surface to surface, also from outside the image.
+   * `true` takes the defaults of `GiProbes`. Default off, without any cost. */
+  giProbes?: boolean | GiProbes;
 }
 /** An empty object uses the defaults. */
 export interface Volumetrics {
@@ -475,6 +478,15 @@ export interface ColorLut {
   size: number;
   /** `4 * size ** 3` values. Bytes from 0 to 255 or floats from 0 to 1. */
   data: Uint8Array | Uint8ClampedArray | Float32Array;
+}
+export interface GiProbes {
+  /** Share of the probe light in the even light, 0..1. Zero turns the probes off. Default 1. */
+  intensity?: number;
+  /** Strength of the light that lamps and lit windows add to the probes, 0..4. Default 1. */
+  nightBoost?: number;
+  /** Half the width in metres of the area around the camera and ahead of it, 16..256.
+   * A larger area has coarser light at the same cost. Default 48. */
+  radius?: number;
 }
 export interface LocalLight {
   at: Point;
@@ -572,6 +584,8 @@ export interface Renderer {
   dispose(): void;
 }
 export interface Timings {
+  /** Light probes. Zero while their light is settled. */
+  probes: number;
   shadow: number;
   mirror: number;
   /** Everything visible, with the sky, decals, particles, rain and snow. */

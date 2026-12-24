@@ -15,7 +15,7 @@ struct Puff {
 fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
     let s = Surface(vec4f(0), p, n, color, vec2f(1, 0), vec4u(0), vec2f(0));
     var light = localLight(s, n, 0.0, 0.0) + localLight(s, -n, 0.0, 0.0);
-    light += mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5) * view.ambient.xyz * color;
+    light += probeFill(p, n, mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5) * view.ambient.xyz) * color;
     if (any(view.direct.xyz > vec3f(0))) {
         let facing = 0.5 + 0.5 * dot(n, view.sun.xyz);
         light += view.direct.xyz * color * (facing / 3.141593 * sunlight(p, vec3f(0), vec3f(0), false) * cloudShade(p));

@@ -12,6 +12,8 @@ pub(super) struct Inputs<'a> {
     pub lights: &'a Buffer,
     pub light_cells: &'a Buffer,
     pub depth: &'a TextureView,
+    /// These never change, so they are not part of what makes a bind group stale.
+    pub probes: &'a super::Probes,
 }
 
 impl Inputs<'_> {
@@ -37,7 +39,7 @@ pub(super) struct Style {
 }
 
 /// Overlay shaders share the lighting and the air of the world. Joining them here keeps one copy in the binary.
-pub(super) fn after_world(source: &str) -> String { [include_str!("../world.wgsl"), source].concat() }
+pub(super) fn after_world(source: &str) -> String { [super::WORLD, source].concat() }
 
 /// How one kind of overlay is drawn. The entry points are for the plain and the split target.
 pub(super) struct Recipe<'a> {

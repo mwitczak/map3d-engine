@@ -115,16 +115,17 @@ struct Prepared {
     let p = vec2i(at.xy) * 2;
     let z = surfaceDepth(p).x;
     if (z == 0.0) { return Prepared(vec4f(0), vec4f(0)); }
+    let n = normalAt(p, z);
     var light = vec3f(0);
     var count = 0.0;
     for (var i = 0; i < 4; i++) {
         let q = min(p + vec2i(i & 1, i >> 1u), full() - vec2i(1));
         if (i != 0 && abs(surfaceDepth(q).x - z) > 0.05 + 3.0 * z / view.eye.w) { continue; }
         let s = textureLoad(surface, q, 0);
-        light += textureLoad(hdr, q, 0).rgb + s.rgb * fill(s.a);
+        light += textureLoad(hdr, q, 0).rgb + s.rgb * fillAt(q, z, n, s.a);
         count += 1.0;
     }
-    return Prepared(vec4f(normalAt(p, z), z), vec4f(light / count, 1));
+    return Prepared(vec4f(n, z), vec4f(light / count, 1));
 }
 
 fn order(p: vec2i) -> u32 {
@@ -205,7 +206,7 @@ fn below(count: u32) -> u32 {
     let z = info.x;
     if (info.y == 0.0) { return vec4f(color, 1); }
     let s = textureLoad(surface, p, 0);
-    if (z == 0.0) { return vec4f(color + s.rgb * fill(s.a / info.y), 1); }
+    if (z == 0.0) { return vec4f(color + s.rgb * fillAcross(p, s.a / info.y), 1); }
     let n = normalAt(p, z);
     let here = place(p, z);
     let last = vec2i(textureDimensions(gathered)) - vec2i(1);
@@ -225,5 +226,5 @@ fn below(count: u32) -> u32 {
         weight += w;
     }
     let result = sum / weight;
-    return vec4f(color + s.rgb * (fill(s.a) * result.w + result.rgb), 1);
+    return vec4f(color + s.rgb * (fillAt(p, z, n, s.a) * result.w + result.rgb), 1);
 }

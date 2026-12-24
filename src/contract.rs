@@ -427,6 +427,41 @@ impl Volumetrics {
     }
 }
 
+fn probe_radius() -> f32 { 48. }
+
+named_record!(GiProbes {
+    #[serde(default = "neutral")] intensity: f32,
+    #[serde(default = "neutral")] night_boost: f32,
+    #[serde(default = "probe_radius")] radius: f32,
+});
+
+impl Default for GiProbes {
+    fn default() -> Self { Self { intensity: neutral(), night_boost: neutral(), radius: probe_radius() } }
+}
+
+impl GiProbes {
+    fn valid(&self) -> bool {
+        (0.0..=1.0).contains(&self.intensity) && (0.0..=4.0).contains(&self.night_boost)
+            && (16.0..=256.0).contains(&self.radius)
+    }
+}
+
+/// `true` stands for the defaults and `false` for none.
+fn probes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GiProbes>, D::Error> {
+    struct Switch;
+    impl<'a> serde::de::Visitor<'a> for Switch {
+        type Value = Option<GiProbes>;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a boolean or GiProbes object")
+        }
+        fn visit_bool<E>(self, on: bool) -> Result<Self::Value, E> { Ok(on.then(GiProbes::default)) }
+        fn visit_map<A: serde::de::MapAccess<'a>>(self, map: A) -> Result<Self::Value, A::Error> {
+            GiProbes::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+    d.deserialize_any(Switch)
+}
+
 named_record!(RenderEffects {
     #[serde(default = "lens_tilt")] tilt: f32,
     #[serde(default = "focus_band")] focus_band: f32,
@@ -468,6 +503,8 @@ named_record!(RenderEffects {
     /// Light that the air in front of the scene scatters.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     volumetrics: Option<Volumetrics>,
+    #[serde(default, deserialize_with = "probes", skip_serializing_if = "Option::is_none")]
+    gi_probes: Option<GiProbes>,
 });
 
 impl Default for RenderEffects {
@@ -478,7 +515,7 @@ impl Default for RenderEffects {
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
-            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None,
+            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None,
         }
     }
 }
@@ -490,6 +527,7 @@ impl RenderEffects {
             && (-1.0..=1.0).contains(&self.warmth)
             && [self.mirror, self.wet_mirror].into_iter().flatten().all(f32::is_finite)
             && [self.shadow_range, self.near_shadow_range, self.weather_shelter].into_iter().flatten().all(|r| (1.0..=10_000.0).contains(&r))
+            && self.gi_probes.as_ref().is_none_or(GiProbes::valid)
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,

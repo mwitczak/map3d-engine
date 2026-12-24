@@ -91,7 +91,7 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     ...frame,
     actors: [{ id: 'guest', model: 'palm', at: [0,0,0], yaw: 0, scale: [1,1,1], tint: [1,1,1] }],
     dynamics: {
-      effects: { bloom: 0.25, sky: 1, reflections: 1, srgbInput: true, relief: 0.8, volumetrics: { density: 0.004 } },
+      effects: { bloom: 0.25, sky: 1, reflections: 1, srgbInput: true, relief: 0.8, volumetrics: { density: 0.004 }, giProbes: { nightBoost: 2 } },
       version: 1, signals: {}, tilts: { guest: [0.2, -0.1] },
       environment: {
         sunAzimuth: 1, sunElevation: -0.2, night: 1, daylight: 0,

@@ -122,6 +122,7 @@ try {
   check(beam({ castShadow: true }) !== through, 'A tower stops the light of a spot that casts shadows');
   check(beam() === through && renderer.draw(dynamic) && canvas.toDataURL() === lit, 'The spot shadow leaves no state');
   checkOverlays(renderer, lit);
+  checkProbes(renderer, lit);
   const sloped = { ...dynamic, dynamics: { ...dynamics, tilts: { 'mobile/7': [0.25, -0.15] } } };
   check(renderer.draw(sloped) && canvas.toDataURL() !== lit, 'Actor should follow the incline');
   check(renderer.draw(plain) && canvas.toDataURL() === withActor, 'No state carries over');
@@ -603,6 +604,13 @@ try {
     await new Promise(requestAnimationFrame);
   }
   check(!await timedDevice.popErrorScope(), 'Timings work with every shadow map and both mirrors');
+  check(times.probes === 0, 'Light probes take no time by default');
+  const probed = { ...dynamic, dynamics: { ...dynamic.dynamics, effects: { giProbes: true } } };
+  for (let i = 0; i < 60 && !timed.timings().probes; i++) {
+    timed.draw(probed);
+    await new Promise(requestAnimationFrame);
+  }
+  check(!timedDevice.features.has('timestamp-query') || timed.timings().probes > 0, 'Light probes are timed');
 } finally {
   timed.dispose();
 }
@@ -663,6 +671,21 @@ try {
 await slicedDevice.lost;
 
 /** Decals and particles change the image one by one, and empty lists change nothing. */
+/** Light probes change the image, repeat from a fresh start and leave nothing behind. */
+function checkProbes(target, plain) {
+  const show = giProbes => {
+    check(target.draw({ ...dynamic, dynamics: { ...dynamic.dynamics, effects: { ...dynamic.dynamics.effects, giProbes } } }), 'Draw light probes');
+    return canvas.toDataURL();
+  };
+  check(show(false) === plain && show({ intensity: 0 }) === plain, 'Without intensity the probes change nothing');
+  const first = show(true);
+  check(first !== plain, 'Light probes change the image');
+  for (let i = 0; i < 8; i++) show({ radius: 16 + 8 * i, nightBoost: 2 });
+  check(target.draw(dynamic) && canvas.toDataURL() === plain, 'Light probes switch off without a trace');
+  check(show(true) === first, 'Light probes start afresh');
+  check(target.draw(dynamic) && canvas.toDataURL() === plain, 'The plain image returns');
+}
+
 function checkOverlays(target, plain) {
   const show = overlays => {
     check(target.draw({ ...dynamic, dynamics: { ...dynamic.dynamics, ...overlays } }), 'Draw overlays');
@@ -741,6 +764,8 @@ for (const samples of [1, 4]) {
     check(lit.draw(frame) && canvas.toDataURL() === image, 'Indirect light keeps no history');
     check(lit.draw(dynamic), 'Dynamic frame with indirect light');
     checkOverlays(lit, canvas.toDataURL());
+    check(lit.draw(dynamic), 'Return to the dynamic frame');
+    checkProbes(lit, canvas.toDataURL());
     check(lit.displayPeak === 1, 'Return to SDR');
     if (samples === 4) checkSilhouette(lit);
     check(!await device.popErrorScope(), 'Indirect light passes validation');

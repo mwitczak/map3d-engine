@@ -1038,7 +1038,7 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
     if (s.effect.x >= GRID) { glow = windowGlow; }
-    let fill = ambient * view.ambient.xyz * material.color;
+    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color;
     let transmission = visibilityThroughAir(s.p);
     return Shaded(direct, fill, localLight(material, n, wet, slick), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
 }
@@ -1415,7 +1415,9 @@ fn shadedLeaves(s: Surface, cover: vec3f, crown: vec2f) -> Shaded {
         direct = color / 3.141593 * view.direct.xyz * (open * front + shine * through * filtered);
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5);
-    return Shaded(direct, ambient * crown.y * view.ambient.xyz * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
+    var fill = ambient * crown.y * view.ambient.xyz;
+    if (probeGrid.center.w > 0.0) { fill = probeFill(s.p, n, ambient * view.ambient.xyz) * crown.y; }
+    return Shaded(direct, fill * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
 }
 
 /// The shape behind a card tag. Any answer will do for the other parts of a plant.

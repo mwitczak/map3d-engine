@@ -126,6 +126,7 @@ pub(super) struct Inputs<'a> {
     pub lights: &'a Buffer,
     /// 2D spatial light cell CSR storage buffer.
     pub light_cells: &'a Buffer,
+    pub probes: &'a super::Probes,
 }
 
 #[derive(Clone, Copy)]
@@ -149,10 +150,44 @@ pub(super) struct Pipelines {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Mesh, Model, Cutout, Wire }
 
+fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
+    let pos = VertexBufferLayout {
+        array_stride: POSITION as u64, step_mode: VertexStepMode::Vertex,
+        attributes: &const { vertex_attr_array![0 => Float32x3] },
+    };
+    let attr = VertexBufferLayout {
+        array_stride: STYLE as u64, step_mode: VertexStepMode::Vertex,
+        attributes: &const { vertex_attr_array![1 => Snorm16x2, 2 => Unorm8x4, 3 => Unorm16x2, 4 => Uint8x4] },
+    };
+    let pose = VertexBufferLayout {
+        array_stride: size_of::<Pose>() as u64, step_mode: VertexStepMode::Instance,
+        attributes: &const { vertex_attr_array![5 => Float32x3, 6 => Float32x3, 7 => Float32x4, 8 => Uint16x4] },
+    };
+    let mut layouts = vec![pos];
+    if !shadow || kind == Kind::Cutout { layouts.push(attr); }
+    if matches!(kind, Kind::Model | Kind::Cutout) { layouts.push(pose); }
+    layouts
+}
+
 impl Pipelines {
     pub fn new(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style) -> Self {
         let create = |kind| Self::create(device, shader, inputs, style, kind);
         Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, wire: None, shadow: inputs.shadows.is_none(), style }
+    }
+
+    /// A set for a pass of its own, without leaf cards. It gets the vertex shader and layout of each kind.
+    pub fn custom(create: impl Fn(&'static str, &[VertexBufferLayout]) -> Pipeline) -> Self {
+        Self {
+            mesh: create("vs", &layouts(false, Kind::Mesh)), model: create("vsModel", &layouts(false, Kind::Model)),
+            cutout: None, wire: None, shadow: false,
+            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false },
+        }
+    }
+
+    /// The same pipelines with other resources.
+    pub fn with_groups(&self, group: impl Fn(&RenderPipeline) -> BindGroup) -> Self {
+        let copy = |(pipeline, _): &Pipeline| (pipeline.clone(), group(pipeline));
+        Self { mesh: copy(&self.mesh), model: copy(&self.model), cutout: None, wire: None, shadow: self.shadow, style: self.style }
     }
 
     /// Leaf cards need their own shaders. Build them once a scene has any.
@@ -210,7 +245,7 @@ impl Pipelines {
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, Self::cards(inputs.cards, kind),
+                inputs.lights, inputs.light_cells, inputs.probes, Self::cards(inputs.cards, kind),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }
@@ -218,21 +253,6 @@ impl Pipelines {
 
     fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
         let shadow = inputs.shadows.is_none();
-        let pos = VertexBufferLayout {
-            array_stride: POSITION as u64, step_mode: VertexStepMode::Vertex,
-            attributes: &vertex_attr_array![0 => Float32x3],
-        };
-        let attr = VertexBufferLayout {
-            array_stride: STYLE as u64, step_mode: VertexStepMode::Vertex,
-            attributes: &vertex_attr_array![1 => Snorm16x2, 2 => Unorm8x4, 3 => Unorm16x2, 4 => Uint8x4],
-        };
-        let pose = VertexBufferLayout {
-            array_stride: size_of::<Pose>() as u64, step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![5 => Float32x3, 6 => Float32x3, 7 => Float32x4, 8 => Uint16x4],
-        };
-        let mut layouts = vec![pos];
-        if !shadow || kind == Kind::Cutout { layouts.push(attr); }
-        if matches!(kind, Kind::Model | Kind::Cutout) { layouts.push(pose); }
         let entry = match (shadow, kind) {
             (true, Kind::Mesh | Kind::Wire) => "shadow", (true, Kind::Model) => "shadowModel",
             (true, Kind::Cutout) => "shadowLeaves", (false, Kind::Mesh) => "vs",
@@ -250,7 +270,7 @@ impl Pipelines {
             (_, true, false) => Some("shadeSplit"), (_, true, true) => Some("shadeSplitCut"),
         };
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
-            kind == Kind::Cutout, kind == Kind::Wire, &layouts);
+            kind == Kind::Cutout, kind == Kind::Wire, &layouts(shadow, kind));
         let group = Self::group(device, &pipeline, inputs, kind);
         (pipeline, group)
     }
