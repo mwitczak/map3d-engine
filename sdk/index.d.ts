@@ -722,3 +722,194 @@ export function createFrameTimer(options?: {
   /** Clock in milliseconds. Default `performance.now`. */
   now?: () => number;
 }): FrameTimer;
+
+export type TierName = 'low' | 'medium' | 'high' | 'ultra';
+/** Cost limits for one class of hardware. Profiles are frozen. */
+export interface QualityTier {
+  readonly name: TierName;
+  readonly renderer: {
+    /** Multiplies the pixel ratio, 0.25..2. */
+    readonly resolutionScale: number;
+    /** Highest device pixel ratio to draw, 0.5..4. */
+    readonly dprCap: number;
+    /** Most pixels in the drawing buffer. */
+    readonly maxPixels: number;
+    readonly samples: 1 | 4;
+    /** Width of the shadow map in pixels, 512..8192. */
+    readonly shadowSize: number;
+    /** Width of a second map for close shadows, 512..8192. This renderer has a single sun map and ignores it. */
+    readonly nearShadowSize: number;
+    /** Width of a shadow map for a spot light, 256..4096. Spot lights of this renderer cast no shadows. */
+    readonly spotShadowSize: number;
+  };
+  /** What a frame may use. The strength of an effect stays with the application. */
+  readonly effects: {
+    /** Upper limit in metres for `shadowRange` of a frame. */
+    readonly shadowRange: number;
+    /** Upper limit in metres for close shadows, or 0 for none. See `nearShadowSize`. */
+    readonly nearShadowRange: number;
+    readonly softShadows: boolean;
+    readonly indirectLight: boolean;
+    readonly reflections: boolean;
+    /** Water that reflects the scene, which costs another scene pass. */
+    readonly mirror: boolean;
+    /** Blur outside the focus. False sets `camera.blur` to zero. */
+    readonly bokeh: boolean;
+    readonly bloom: boolean;
+    /** Clouds with depth, sampled in steps along each ray. */
+    readonly volumetrics: boolean;
+    /** A hint for applications that smooth thin wires themselves. No renderer option uses it. */
+    readonly wireAA: boolean;
+    /** Most entries in `dynamics.lights`, 0..2048. Lights of tiles and actors do not count. */
+    readonly maxLights: number;
+  };
+  readonly streaming: {
+    /** Tiles on each side of the middle one: 1 is a grid of 3 by 3. */
+    readonly radius: number;
+    readonly levels: readonly Readonly<DetailLevel>[];
+    /** Metres past a level before a tile changes. */
+    readonly hysteresis: number;
+    /** Limit for the tile sizes that the streamer counts. Zero for none. */
+    readonly memoryBudgetBytes: number;
+    readonly vertexLimit: number;
+    readonly maxConcurrent: number;
+    readonly uploadBudgetMs: number;
+  };
+  readonly frameBudget: {
+    readonly targetFps: number;
+    /** Milliseconds for the CPU, and as many for the GPU. */
+    readonly budgetMs: number;
+    /** The class of hardware that the tier is meant for. */
+    readonly hardware: string;
+  };
+}
+type TierSection = 'renderer' | 'effects' | 'streaming' | 'frameBudget';
+export type TierOverrides = {
+  [S in TierSection]?: Partial<QualityTier[S]>;
+};
+export const QUALITY_TIERS: Readonly<Record<TierName, QualityTier>>;
+/** All profiles from `low` to `ultra`. */
+export function listTiers(): readonly QualityTier[];
+/** Throws a RangeError for an unknown name. */
+export function getTier(name: string): QualityTier;
+/**
+ * Change single fields of a tier. Unknown fields and values out of range throw.
+ * `budgetMs` follows `targetFps` unless you give both.
+ */
+export function resolveTier(
+  name: string,
+  overrides?: TierOverrides
+): QualityTier;
+/** What the host knows about the device. Leave out what it does not know. */
+export interface DeviceCapabilities {
+  /** False without WebGPU. `createRenderer` needs WebGPU, so `low` is then for a fallback of your own. */
+  webgpu?: boolean;
+  /** A software adapter. */
+  software?: boolean;
+  /** A phone. When missing, a pixel ratio of 2.5 or more counts as one. */
+  mobile?: boolean;
+  tablet?: boolean;
+  /** Whether the GPU shares its memory with the CPU. */
+  integrated?: boolean;
+  /** `GPUAdapterInfo.vendor`. */
+  vendor?: string;
+  /** From the limits of the adapter. */
+  maxTextureDimension2D?: number;
+  devicePixelRatio?: number;
+  /** Gigabytes, from `navigator.deviceMemory`. */
+  deviceMemory?: number;
+  hardwareConcurrency?: number;
+}
+/** Choose the first tier for a device. The same input always gives the same tier. */
+export function pickTier(capabilities?: DeviceCapabilities): TierName;
+/** Times over the same recent frames, in milliseconds. */
+export interface TierFrameStats {
+  /** Number of measured frames. */
+  samples: number;
+  /** Work per frame on the main thread. */
+  cpu?: { mean: number; p95?: number };
+  /** Time from one frame to the next, including waiting. */
+  interval?: { mean: number };
+  /** Total, or the parts from `renderer.timings()`. Null when unknown. */
+  gpu?: number | Timings | null;
+}
+export interface TierShiftOptions {
+  /** Range of tiers to choose from. Default `low` to `ultra`. */
+  minTier?: TierName;
+  maxTier?: TierName;
+  /** Fewest frames for an opinion. Default 120. */
+  minSamples?: number;
+  /** Time since the last change of tier. Default Infinity. */
+  sinceChangeMs?: number;
+  /** Default 5000. */
+  downgradeCooldownMs?: number;
+  /** Default 30000. */
+  upgradeCooldownMs?: number;
+  /** A frame time above this multiple of its target is late, 1 or more. Default 1.1. */
+  downgradeRatio?: number;
+  /** Share of the budget that CPU and GPU may use before an upgrade, below 1. Default 0.3. */
+  upgradeRatio?: number;
+}
+export interface TierAdvice {
+  readonly action: 'hold' | 'downgrade' | 'upgrade';
+  /** The current tier for `hold`. */
+  readonly targetTier: TierName;
+  /**
+   * `gpu`, `cpu` and `interval` name what is over its limit, `headroom` allows an upgrade.
+   * `steady`, `samples`, `cooldown` and `unmeasured` explain a hold, and `elsewhere` is
+   * a low frame rate that the measured work does not explain. `range` comes from
+   * `minTier` and `maxTier`.
+   */
+  readonly reason:
+    | 'gpu'
+    | 'cpu'
+    | 'interval'
+    | 'headroom'
+    | 'steady'
+    | 'samples'
+    | 'cooldown'
+    | 'unmeasured'
+    | 'elsewhere'
+    | 'range';
+  /** The larger of CPU and GPU time divided by `budgetMs`. Null when neither is known. */
+  readonly load: number | null;
+  /** Remaining cooldown in milliseconds, otherwise 0. */
+  readonly waitMs: number;
+}
+/** Advise on a change of tier. Keeps no state and changes nothing. */
+export function recommendTierShift(
+  currentTier: TierName | QualityTier,
+  frameStats: TierFrameStats,
+  options?: TierShiftOptions
+): TierAdvice;
+export interface TierRendererOptions {
+  samples: 1 | 4;
+  indirectLight: boolean;
+  shadowSize: number;
+  nearShadowSize: number;
+  spotShadowSize: number;
+  vertexLimit: number;
+  uploadBudgetMs: number;
+}
+/** Options for `createRenderer`. */
+export function tierRendererOptions(
+  tier: TierName | QualityTier
+): TierRendererOptions;
+/** Options for `createTileStreamer`. */
+export function tierStreamerOptions(
+  tier: TierName | QualityTier
+): Required<
+  Pick<
+    TileStreamerOptions,
+    'radius' | 'levels' | 'hysteresis' | 'memoryBudgetBytes' | 'maxConcurrent'
+  >
+>;
+/** Drawing buffer for a canvas in CSS pixels. `ratio` is buffer pixels per CSS pixel. */
+export function tierCanvasSize(
+  tier: TierName | QualityTier,
+  width: number,
+  height: number,
+  devicePixelRatio?: number
+): { width: number; height: number; ratio: number };
+/** Copy a frame without the effects and lights that a tier does not allow. Adds nothing. */
+export function limitFrame(tier: TierName | QualityTier, frame: Frame): Frame;

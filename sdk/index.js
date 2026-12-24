@@ -7,6 +7,10 @@ import {
 
 export { tileRing, nearReach, selectDetail, estimateTileBytes };
 export { createFrameTimer } from './timing.js';
+export {
+  QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
+  tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame,
+} from './tiers.js';
 
 let ready;
 const canvases = new WeakSet();

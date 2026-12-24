@@ -769,6 +769,133 @@ Interleaved IDs can still produce a draw per feature. Adapters can group immutab
 stable spatial namespace independent of buffer labels and loading order.
 Keep that namespace fixed across detail levels and reloads.
 
+## Quality tiers
+
+A quality tier is one frozen profile with the cost limits for a class of
+hardware: `low`, `medium`, `high` and `ultra`. The application keeps its look
+and decides when to change tier. The engine never does so on its own.
+
+```js
+import {
+  createRenderer, createTileStreamer, getTier, limitFrame, pickTier,
+  tierCanvasSize, tierRendererOptions, tierStreamerOptions,
+} from '@map3d/engine';
+
+const adapter = await navigator.gpu?.requestAdapter();
+const tier = getTier(pickTier({
+  webgpu: !!adapter,
+  vendor: adapter?.info?.vendor,
+  maxTextureDimension2D: adapter?.limits.maxTextureDimension2D,
+  mobile: navigator.userAgentData?.mobile,
+  tablet: navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) >= 600,
+  deviceMemory: navigator.deviceMemory,
+  hardwareConcurrency: navigator.hardwareConcurrency,
+  devicePixelRatio,
+}));
+
+const { width, height, ratio } = tierCanvasSize(tier, canvas.clientWidth, canvas.clientHeight, devicePixelRatio);
+Object.assign(canvas, { width, height });
+const streamer = createTileStreamer({
+  ...tierStreamerOptions(tier), buildTile, scene,
+  createRenderer: onDeviceLost => createRenderer(canvas, { ...tierRendererOptions(tier), timings: true, onDeviceLost }),
+});
+await streamer.open();
+streamer.draw(limitFrame(tier, frame));
+```
+
+A laptop with a touch screen also looks like a tablet in this example. Use
+what your application knows about the device.
+
+| | `low` | `medium` | `high` | `ultra` |
+|---|---|---|---|---|
+| Meant for | Phones, weak or software GPUs | Tablets, integrated GPUs | Apple silicon, desktop GPUs | Fast desktop GPUs, film |
+| Frames per second, budget | 30, 28 ms | 60, 14 ms | 60, 14 ms | 60, 14 ms |
+| Most pixels | 1280 × 720 | 1920 × 1080 | 2560 × 1440 | 3840 × 2160 |
+| `dprCap` × `resolutionScale` | 1.5 × 0.85 | 1.5 × 1 | 2 × 1 | 2 × 1 |
+| `samples` | 1 | 1 | 4 | 4 |
+| `shadowSize`, most `shadowRange` | 1024, 120 m | 1536, 180 m | 2048, 250 m | 4096, 500 m |
+| `softShadows`, `reflections`, `bloom`, `bokeh` | No | Yes | Yes | Yes |
+| `indirectLight`, `mirror`, `volumetrics` | No | No | Yes | Yes |
+| `maxLights` | 32 | 128 | 512 | 2048 |
+| Tiles, `radius` | 3 × 3, 1 | 3 × 3, 1 | 5 × 5, 2 | 7 × 7, 3 |
+| `near` and `middle` up to | 48, 160 m | 96, 320 m | 160, 480 m | 320, 800 m |
+| `memoryBudgetBytes` | 96 MiB | 192 MiB | 384 MiB | 768 MiB |
+| `vertexLimit` | 3 million | 6 million | 12 million | 24 million |
+
+These are starting values, not measurements of your scene. Measure it on the
+hardware that you support and change single fields:
+
+```js
+const tier = resolveTier('medium', {
+  effects: { bokeh: false },
+  streaming: { levels: [{ name: 'near', maxDistance: 160 }, { name: 'far', maxDistance: Infinity }] },
+  frameBudget: { targetFps: 30 },
+});
+```
+
+`resolveTier` rejects unknown fields and values out of range. It returns a new
+profile and leaves the original as it is. `levels` replaces the whole list, and
+`budgetMs` follows `targetFps` unless you give both. Every function that takes
+a tier accepts a name or a profile from `getTier`, `listTiers` or
+`resolveTier`.
+
+- `pickTier` ignores missing values. An unknown desktop GPU gets `medium`. Set
+  `integrated: false` for a separate GPU, since a vendor name does not always
+  tell. `ultra` also needs 12 threads, 8 GB of memory and textures of 16,384
+  pixels. Without WebGPU the answer is `low`, but `createRenderer` still needs
+  WebGPU, so that case is for a fallback of your own.
+- `limitFrame` returns a copy of the frame without what the tier does not
+  allow. It lowers `shadowRange`, removes effects, sets `camera.blur` to zero
+  without `bokeh` and keeps the `maxLights` lights closest to the camera
+  target. It never adds an effect. `volumetrics` stands for `cloudDepth`.
+  Lights of tiles and actors stay.
+- `tierCanvasSize` keeps the shape of the canvas. `camera.blur` counts buffer
+  pixels, so multiply it by `ratio` for the same look at every size.
+- `levels` uses the detail names of `@map3d/city`. `buildTile` receives them in
+  `detail`, so it has to know `middle`, or you give your own list.
+- `memoryBudgetBytes` counts tile sizes as the streamer estimates them. The GPU
+  holds at most 28 bytes for each vertex of `vertexLimit`, and old and new
+  tiles together during a replacement. Return `{ tile, bytes }` from
+  `buildTile` to count real sizes.
+- `nearShadowSize`, `nearShadowRange` and `spotShadowSize` size extra shadow
+  maps. This renderer has one map for the sun and ignores them. `wireAA` is a
+  hint for applications that smooth thin wires themselves.
+
+### Changing the tier
+
+`recommendTierShift` reads measured times and gives advice. It has no state,
+timer or side effect.
+
+```js
+const advice = recommendTierShift(tier, {
+  samples: 240,
+  cpu: { mean: 5.1, p95: 7.9 },
+  interval: { mean: 21.4 },
+  gpu: renderer.timings(),
+}, { sinceChangeMs: performance.now() - changedAt, maxTier: 'high' });
+if (advice.action !== 'hold') askOrApply(advice.targetTier, advice.reason);
+```
+
+- `downgrade` needs late frames: a mean `interval` 10% over the time of a frame
+  at `targetFps`. Without an `interval` it compares CPU and GPU time with
+  `budgetMs`. When both times are within the budget, a low frame rate comes from
+  elsewhere, such as a hidden page or a frame limit, and the advice is `hold`.
+- `upgrade` needs CPU and GPU times of at most 30% of the budget, because the
+  next tier can cost three times as much. Browsers without timestamp queries
+  give no GPU time, and there it never advises an upgrade.
+- Between these limits the advice is `hold`. After a change it waits 5 seconds
+  before a downgrade and 30 seconds before an upgrade. Pass `sinceChangeMs`,
+  and start new measurements after every change.
+- It moves one tier at a time. Lower `maxTier` after a downgrade to keep a
+  scene from returning to a tier that was too slow.
+- Average `renderer.timings()` over many frames, as it describes only one.
+- The advice names a tier. Apply your own `resolveTier` overrides to it again.
+
+The canvas size, `limitFrame`, `renderer.setSamples` and the `levels` of
+`streamer.update` can change on a live renderer. Shadow maps, indirect light,
+`vertexLimit` and the other streaming limits need a new renderer and streamer,
+so change them behind a loading screen or at the next start.
+
 ## Kit
 
 `@map3d/kit` is a separate optional package that builds packs and tiles. It
