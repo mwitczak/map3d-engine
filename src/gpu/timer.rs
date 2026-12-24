@@ -3,9 +3,9 @@ use wgpu::*;
 
 /// The timed parts of a frame, in drawing order.
 #[derive(Clone, Copy)]
-pub(super) enum Part { Shadow, Mirror, Scene, Light, Bloom, Contact, Focus, Exposure, Photo }
+pub(super) enum Part { Shadow, Mirror, Scene, Light, Clouds, Volumetrics, Bloom, Contact, Focus, Exposure, Photo }
 
-pub(crate) const PARTS: usize = 9;
+pub(crate) const PARTS: usize = 11;
 const BYTES: u64 = 2 * 8 * PARTS as u64;
 
 #[derive(Default)]
@@ -121,6 +121,7 @@ mod tests {
     fn a_part_of_several_passes_is_stamped_once_at_each_end() {
         let stamps: Vec<_> = (0..3).map(|i| indices(Part::Light, i == 0, i == 2)).collect();
         assert_eq!(stamps, [[Some(6), None], [None, None], [None, Some(7)]]);
+        assert_eq!([Part::Clouds, Part::Volumetrics, Part::Bloom].map(|p| p as usize), [4, 5, 6], "the order of the names in the SDK");
         assert_eq!(indices(Part::Photo, true, true), [Some(2 * PARTS as u32 - 2), Some(2 * PARTS as u32 - 1)]);
     }
 }

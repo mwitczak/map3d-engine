@@ -27,6 +27,8 @@ mod timer;
 pub(crate) use timer::PARTS;
 use timer::{Part, Timer};
 use mirror::Mirror;
+mod volumetrics;
+use volumetrics::Volumetrics;
 pub(crate) use streams::VertexUpload;
 
 pub(crate) struct Engine {
@@ -52,6 +54,7 @@ pub(crate) struct Engine {
     focus: Option<Focus>,
     meter: Option<Meter>,
     lut: Option<Lut>,
+    volumetrics: Option<Volumetrics>,
     pub display_peak: f32,
     targets: Targets,
     samples: u32,
@@ -101,7 +104,7 @@ struct View {
     look: [f32; 4],
     /// Water mirror switch and its height, crown shading and sun glow in the fog.
     volume: [f32; 4],
-    /// How much body the clouds have. The rest is free.
+    /// How much body the clouds have, and a switch for clouds that a later pass draws. The rest is free.
     air: [f32; 4],
     near_vp: [f32; 16],
     spot_vp: [f32; 16],
@@ -138,6 +141,7 @@ struct Targets {
     focus: Option<focus::Targets>,
     meter: Option<BindGroup>,
     finish: Option<(Finish, BindGroup)>,
+    volumetrics: Option<volumetrics::Targets>,
 }
 
 impl Targets {
@@ -157,7 +161,7 @@ impl Targets {
         });
         let visibility = contact.as_ref().map_or(color, |(map, _)| map);
         let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility, None);
-        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None }
+        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None, volumetrics: None }
     }
 
     /// The picture after the light passes.
@@ -481,7 +485,7 @@ impl Engine {
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, display_peak: 1.,
+            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
@@ -519,6 +523,7 @@ impl Engine {
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
             self.samples = samples;
             self.focus = None;
+            self.volumetrics = None;
         }
         if samples_changed || output_changed {
             self.lens = lens_pipeline(&self.device, format, samples, split);
@@ -720,6 +725,20 @@ impl Engine {
         self.pipeline.bind(&self.device, world);
         self.cutaway.bind(&self.device, world);
         self.air.bind(&self.device, &self.camera, self.shadows.maps()[3]);
+        self.targets.volumetrics = None;
+    }
+
+    /// Create what light in the air and clouds need, on the first frame that asks for them.
+    fn prepare_volumetrics(&mut self, settings: &volumetrics::Settings) {
+        let passes = self.volumetrics.get_or_insert_with(|| Volumetrics::new(&self.device, self.samples));
+        passes.write(&self.queue, settings);
+        if self.targets.volumetrics.is_some() { return; }
+        let maps = self.shadows.maps();
+        let world = Inputs {
+            camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+        };
+        self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
     }
 
     fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, vp: Mat4, background: Vec3, eye: Vec3,
@@ -793,7 +812,8 @@ impl Engine {
                 self.pipeline.has_cutouts(), self.pipeline.has_wires(), hollow));
             rebind = true;
         }
-        let sky = lighting::sky(environment);
+        let mut sky = lighting::sky(environment);
+        sky.ambient += volumetrics::flash(environment, c.target.into());
         let sun = sky.direction;
         let radius = fx.shadow_range.unwrap_or((c.focus * 1.3).clamp(16., 350.));
         let sizes = self.shadows.sizes;
@@ -824,6 +844,9 @@ impl Engine {
         let shelter = fx.weather_shelter.map(|range| Shelter::new(c, range));
         rebind |= self.shadows.provide(&self.device, [near.is_some(), beam.is_some(), shelter.is_some()], &self.shadow, &self.cards)?;
         if rebind { self.bind_world(); }
+        let volume = volumetrics::Settings::new(&fx, environment, center, sunny, count > 0);
+        if let Some(settings) = &volume { self.prepare_volumetrics(settings); }
+        let deck = volumetrics::pattern(environment);
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let light = sun_projection(center, sun, radius, radius, sizes.far);
         let beam = beam.map(|source| spot_projection(&source, sizes.spot));
@@ -839,10 +862,13 @@ impl Engine {
             photo: [fx.tilt, fx.focus_band, fx.exposure.exp2(), fx.saturation],
             effects: [fx.vignette, fx.bloom, fx.relief, fx.reflections],
             display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
-            extra: [frame.seconds % 86_400. * CLOUD_SPEED, fx.clouds, frame.seconds % 86_400., 0.],
+            extra: [deck.and_then(|(drift, _)| drift).unwrap_or(frame.seconds % 86_400. * CLOUD_SPEED),
+                deck.map_or(fx.clouds, |(_, cover)| cover), frame.seconds % 86_400., 0.],
             look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
             volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
-            air: [fx.cloud_depth, f32::from(u8::from(fx.wire_aa)), 0., 0.],
+            // How thick the clouds are, steady wires, and clouds from a map of their own.
+            air: [if deck.is_some() { 1. } else { fx.cloud_depth }, f32::from(u8::from(fx.wire_aa)),
+                f32::from(u8::from(deck.is_some())), 0.],
             near_vp: near.as_ref().map_or(Mat4::ZERO, |n| n.light).to_cols_array(),
             spot_vp: beam.unwrap_or(Mat4::ZERO).to_cols_array(),
             near_sun: near.as_ref().map_or([0.; 4], |n| n.filter),
@@ -869,7 +895,7 @@ impl Engine {
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
                 vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, 0.5 * focal], cutaway: [0.; 4], weather,
                 extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
-                volume: [0., level, fx.crown_shading, fx.fog_glow], ground: [puddles, ice, 0., 0.], ..uniforms
+                volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], ..uniforms
             }));
         }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
@@ -897,15 +923,18 @@ impl Engine {
         let eye = Vec3::from(c.eye);
         let everything = Casters::default();
         let view_clip = Frustum::new(vp);
+        let light_clip = Frustum::new(light);
         let mut shadows = Vec::with_capacity(4);
         if sunny {
+            // Light in the air also shows the shadows of tall objects beside the picture.
+            let lit_air = volume.as_ref().is_some_and(|v| v.air());
             let (low, high) = self.actors.iter().map(|v| v.position[2])
-                .fold(scene.heights(&view_clip), |(low, high), z| (low.min(z), high.max(z)));
+                .fold(scene.heights(if lit_air { &light_clip } else { &view_clip }), |(low, high), z| (low.min(z), high.max(z)));
             let low = low.min(self.poses.bounds.min.z);
             let high = high.max(self.poses.bounds.max.z);
             let slack = 0.02 * radius;
             let casters = |light: &Mat4, margin| Casters::new(pyramid(c, aspect), low - slack, high + slack, light, margin);
-            shadows.push((&self.shadow, &self.shadows.far, Frustum::new(light), casters(&light, 8. / resolution), Some(eye)));
+            shadows.push((&self.shadow, &self.shadows.far, light_clip, casters(&light, 8. / resolution), Some(eye)));
             if let (Some(near), Some(target)) = (&near, &self.shadows.near) {
                 target.write(&self.queue, &uniforms, near.light);
                 shadows.push((&target.casters, &target.map, Frustum::new(near.light), casters(&near.light, near.margin), Some(eye)));
@@ -955,6 +984,15 @@ impl Engine {
         if let (Some(indirect), Some(targets)) = (&self.indirect, &self.targets.indirect) {
             indirect.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Light, first, last)));
             drawn[Part::Light as usize] = true;
+        }
+        if let (Some(volume), Some(passes), Some(targets)) = (&volume, &self.volumetrics, &self.targets.volumetrics) {
+            if volume.clouds() {
+                passes.draw_clouds(&mut encoder, targets, timer.and_then(|t| t.pass(Part::Clouds, true, true)));
+                drawn[Part::Clouds as usize] = true;
+            }
+            passes.draw(&mut encoder, targets, self.targets.color(), volume.air(),
+                |first, last| timer.and_then(|t| t.pass(Part::Volumetrics, first, last)));
+            drawn[Part::Volumetrics as usize] = true;
         }
         if fx.bloom > 0. {
             if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {

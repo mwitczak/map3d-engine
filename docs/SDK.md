@@ -592,6 +592,58 @@ has 2048 × 2048 pixels (16 MiB) and is drawn again only after the camera moves 
 by an eighth of the range or a tile changes. Frames without these options look
 and cost the same as before.
 
+#### Light in the air
+
+`effects.volumetrics` shows the light that air scatters on its way: shafts of
+sunlight or moonlight between buildings and trees, cones below street lamps, halos
+and the beams of headlights. An empty object uses the defaults.
+
+```js
+frame.dynamics.effects = { shadowRange: 200, nearShadowRange: 40, volumetrics: { density: 0.002 } };
+```
+
+| Control | Range and default | What it changes |
+|---|---|---|
+| `sun` | 0 to 4, 1 | Strength of the sun or moon |
+| `lights` | 0 to 4, 1 | Strength of all local lights. They shine with `night`, as on surfaces. |
+| `density` | 0 to 0.1, 0.001 | Share of light that a metre of clear air scatters |
+| `anisotropy` | 0 to 0.9, 0.6 | How much light keeps its direction. Higher values gather it around the sun. |
+| `range` | 1 to 2000, 200 | Distance from the camera in metres |
+
+`atmosphere.fog` with `heightFog`, `rain` and `snow` add to the density. The light
+comes on top of the fog, so lower `fogGlow` when you use both. Shafts need shadows:
+they follow both shadow maps of the sun, and air beyond `shadowRange` is fully
+lit. Low values of `density` keep the contrast. Of the local lights, only the spot
+with `castShadow` is stopped by obstacles. Water and wet ground reflect the scene
+without the light in the air.
+
+#### Clouds with a volume
+
+`environment.clouds` replaces the `clouds` and `cloudDepth` effects with a deck that
+is marched in three dimensions. It needs the `sky` effect. The sun lights it from its
+real direction, and the shadows on the ground lie below the same clouds.
+
+```js
+frame.dynamics.effects = { sky: 1, volumetrics: {} };
+frame.dynamics.environment.clouds = { cover: 0.85, storm: 1, drift: metres, flash, flashAt: [600, 3500] };
+```
+
+`cover` runs from a few clouds to a closed cover, 0.6 by default. `storm` turns fair
+weather clouds into dark towers up to 2.6 km thick. Lower `sunScale` with it to dim
+the light below. `drift` is how far the wind has carried the clouds in metres. Add up
+the wind speed over time in the host, so that a change of the wind does not move them
+at once. Without it they keep a steady pace with frame time. `flash` from 0 to 1 is the
+brightness of lightning in this frame. It lights the clouds around `flashAt` and adds
+skylight to the scene, less with the distance to the camera target. The host sets the
+rhythm, so equal frames give equal images. Reflections show simpler clouds in the same
+places, without the storm and the lightning.
+
+Both effects are drawn at half the width and height and laid over the scene before
+bloom, `depthOfField` and `autoExposure`. Together they take about 3.5 MiB at
+1280 × 720. `renderer.timings()` reports the clouds as `clouds`, and the light in the
+air with the pass that lays both over the scene as `volumetrics`. Frames without
+these options create no passes, textures or buffers for them and keep their pixels.
+
 ## Renderer lifetime
 
 The browser uses one sample per pixel by default. Pass
@@ -634,6 +686,7 @@ the whole image sharp.
 | `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
 | `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
 | `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |
+| `volumetrics` | Object, absent | Sunlight and lamps in the air, described under [Weather](#light-in-the-air) |
 
 Bloom allocates two quarter-width, quarter-height floating point images on the
 first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
@@ -800,8 +853,8 @@ bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
-returns milliseconds for `shadow` (all shadow maps together), `mirror`, `scene`, `light`, `bloom`,
-`contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
+returns milliseconds for `shadow` (all shadow maps together), `mirror`, `scene`, `light`, `clouds`,
+`volumetrics`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum.
 

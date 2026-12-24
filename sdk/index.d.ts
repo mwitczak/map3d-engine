@@ -344,6 +344,20 @@ export interface Environment {
   heightFog?: { base: number; scale: number; haze?: number };
   /** Independent 0..1 palette weights. All zero preserves the pack tones. */
   seasons?: Seasonal<number>;
+  /** Clouds with a volume, in place of the `clouds` effect. Needs the `sky` effect. An empty object uses the defaults. */
+  clouds?: CloudDeck;
+}
+export interface CloudDeck {
+  /** From a few clouds to a closed cover, 0..1. Default 0.6. */
+  cover?: number;
+  /** From fair weather clouds to dark towers, 0..1. Default 0. */
+  storm?: number;
+  /** Metres that the wind has carried the clouds. Default: a steady pace with frame time. */
+  drift?: number;
+  /** Brightness of lightning in this frame, 0..1. It lights the clouds and the scene. Default 0. */
+  flash?: number;
+  /** World X and Y of the lightning. Default: above the camera target. */
+  flashAt?: [number, number];
 }
 export interface Signals {
   headlights: boolean;
@@ -416,6 +430,21 @@ export interface RenderEffects {
   depthOfField?: DepthOfField;
   /** Measure the picture on the GPU and correct its exposure over time. Omit it for a fixed exposure. */
   autoExposure?: AutoExposure;
+  /** Sunlight, moonlight and lamps that the air scatters towards the camera, with shadows. Omit it to skip the passes. */
+  volumetrics?: Volumetrics;
+}
+/** An empty object uses the defaults. */
+export interface Volumetrics {
+  /** Strength of the sun or moon, 0..4. Default 1. */
+  sun?: number;
+  /** Strength of all local lights, 0..4. They shine at night, as on surfaces. Default 1. */
+  lights?: number;
+  /** Share of light that a metre of clear air scatters, 0..0.1. Fog, rain and snow add to it. Default 0.001. */
+  density?: number;
+  /** How much of the light keeps its direction, 0..0.9. Higher values brighten the air around the sun. Default 0.6. */
+  anisotropy?: number;
+  /** Distance from the camera in metres that is lit, 1..2000. Default 200. */
+  range?: number;
 }
 /** `focusBand` sets the sharp region and `tilt` turns the focal plane, as for `camera.blur`. */
 export interface DepthOfField {
@@ -505,6 +534,10 @@ export interface Timings {
   scene: number;
   /** Indirect light. */
   light: number;
+  /** `environment.clouds`. */
+  clouds: number;
+  /** `volumetrics`, and laying the light and the clouds over the scene. */
+  volumetrics: number;
   bloom: number;
   /** Contact shading at half resolution. */
   contact: number;

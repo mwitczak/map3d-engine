@@ -239,6 +239,39 @@ fn focus_exposure_and_colour_table_are_checked_options() {
 }
 
 #[test]
+fn light_in_the_air_and_a_deck_of_clouds_are_checked_options() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["effects"] = json!({});
+    let plain = serde_json::from_value::<FrameInput>(frame.clone()).unwrap().dynamics.unwrap();
+    assert!(plain.effects.as_ref().unwrap().volumetrics.is_none() && plain.environment.as_ref().unwrap().clouds.is_none());
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("volumetrics") && !text.contains(r#""clouds":{"#));
+
+    frame["dynamics"]["effects"]["volumetrics"] = json!({});
+    frame["dynamics"]["environment"]["clouds"] = json!({});
+    let data = serde_json::from_value::<FrameInput>(frame.clone()).unwrap().dynamics.unwrap();
+    let (air, deck) = (data.effects.unwrap().volumetrics.unwrap(), data.environment.unwrap().clouds.unwrap());
+    assert_eq!([air.sun, air.lights, air.density, air.anisotropy, air.range], [1., 1., 0.001, 0.6, 200.]);
+    assert_eq!(([deck.cover, deck.storm, deck.flash], deck.drift, deck.flash_at), ([0.6, 0., 0.], None, None));
+
+    for (path, good, bad) in [
+        ("/dynamics/effects/volumetrics", vec![json!({"sun": 0, "lights": 4, "density": 0, "anisotropy": 0.9, "range": 2000})],
+            vec![Value::Null, json!(true), json!([1, 1, 0, 0, 9]), json!({"sun": 4.1}), json!({"lights": -1}), json!({"density": 0.11}),
+                json!({"anisotropy": 0.95}), json!({"anisotropy": -0.1}), json!({"range": 0.5}), json!({"range": 2001}), json!({"steps": 4})]),
+        ("/dynamics/environment/clouds", vec![json!({"cover": 1, "storm": 1, "flash": 1, "drift": -40, "flashAt": [5, -9]})],
+            vec![Value::Null, json!(0.6), json!([1, 1]), json!({"cover": 1.1}), json!({"storm": -0.1}), json!({"flash": 2}),
+                json!({"drift": null}), json!({"drift": 2e7}), json!({"flashAt": [1]}), json!({"flashAt": [1e9, 0]}), json!({"base": 1})]),
+    ] {
+        for (value, valid) in good.into_iter().map(|v| (v, true)).chain(bad.into_iter().map(|v| (v, false))) {
+            let mut candidate = frame.clone();
+            *candidate.pointer_mut(path).unwrap() = value.clone();
+            assert_eq!(checked(&candidate.to_string()).is_ok(), valid, "{path} {value}");
+        }
+    }
+}
+
+#[test]
 fn standing_water_and_ice_are_optional_fractions() {
     use serde_json::{json, Value};
     let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();

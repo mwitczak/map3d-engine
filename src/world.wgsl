@@ -683,7 +683,7 @@ fn skyLight(ray: vec3f, height: f32, steps: i32) -> vec3f {
         sky += vec3f(0.7, 0.78, 0.95) * spark * smoothstep(0.985, 1.0, star) * (view.direct.w - 0.3) * near;
     }
     // Thick air hides the clouds, so there is nothing to look for.
-    if (view.air.x > 0.0 && near * visible < 0.004) { return sky; }
+    if (steps == 0 || (view.air.x > 0.0 && near * visible < 0.004)) { return sky; }
     let cloud = cloudsAlong(ray, steps);
     return mix(sky, mix(airColor(ray), cloud.rgb, visible), cloud.a * near * 0.96);
 }
@@ -1472,13 +1472,20 @@ fn leafSplit(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, s
     return vec4f(p*2.0-vec2f(1), 1, 1);
 }
 
-fn background(p: vec4f) -> vec4f {
-    let ndc = p.xy * view.weather.drift.xy * vec2f(1, -1) + vec2f(-1, 1);
+/// From the camera through a pixel, to the plane one metre ahead.
+fn viewRay(pixel: vec2f) -> vec3f {
+    let ndc = pixel * view.weather.drift.xy * vec2f(1, -1) + vec2f(-1, 1);
     let rows = transpose(view.vp);
-    let ray = normalize(rows[3].xyz
+    return rows[3].xyz
         + rows[0].xyz * (ndc.x / dot(rows[0].xyz, rows[0].xyz))
-        + rows[1].xyz * (ndc.y / dot(rows[1].xyz, rows[1].xyz)));
-    return vec4f(mix(airColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), 40), view.display.w), 1);
+        + rows[1].xyz * (ndc.y / dot(rows[1].xyz, rows[1].xyz));
+}
+
+fn background(p: vec4f) -> vec4f {
+    let ray = normalize(viewRay(p.xy));
+    // A later pass may add the clouds.
+    let steps = select(40, 0, view.air.z > 0.0);
+    return vec4f(mix(airColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps), view.display.w), 1);
 }
 
 @fragment fn skyColor(@builtin(position) p: vec4f) -> @location(0) vec4f {

@@ -197,7 +197,7 @@ function enableHeadroom(context) {
   }
 }
 
-const PARTS = ['shadow', 'mirror', 'scene', 'light', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
+const PARTS = ['shadow', 'mirror', 'scene', 'light', 'clouds', 'volumetrics', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
 
 function checkLutSize(size) {
   if (!Number.isInteger(size) || size < 2 || size > 64) throw new RangeError('Expected a colour table size in 2..64');

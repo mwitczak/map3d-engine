@@ -300,6 +300,30 @@ impl Atmosphere {
 }
 
 named_record!(HeightFog { base: f32, scale: f32, #[serde(default = "haze")] haze: f32 });
+named_record!(CloudDeck {
+    /// From a few clouds to a closed cover.
+    #[serde(default = "cloud_cover")] cover: f32,
+    /// From fair weather clouds to dark towers.
+    #[serde(default)] storm: f32,
+    /// How far the wind has carried the clouds, in metres. They follow the frame time without a value.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    drift: Option<f32>,
+    /// Brightness of the lightning in this frame.
+    #[serde(default)] flash: f32,
+    /// Place of the lightning. Above the camera target without a value.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    flash_at: Option<[f32; 2]>,
+});
+
+fn cloud_cover() -> f32 { 0.6 }
+
+impl CloudDeck {
+    fn valid(&self) -> bool {
+        [self.cover, self.storm, self.flash].into_iter().all(|v| (0.0..=1.0).contains(&v))
+            && self.drift.into_iter().chain(self.flash_at.into_iter().flatten()).all(|v| v.abs() <= 1e7)
+    }
+}
+
 named_record!(SeasonWeights { spring: f32, summer: f32, autumn: f32, winter: f32 });
 
 named_record!(Environment {
@@ -317,6 +341,9 @@ named_record!(Environment {
     height_fog: Option<HeightFog>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     seasons: Option<SeasonWeights>,
+    /// Clouds with a volume, in place of the `clouds` effect.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    clouds: Option<CloudDeck>,
 });
 named_record!(Signals {
     headlights: bool, taillights: bool, braking: bool, reversing: bool, indicator: i8,
@@ -376,6 +403,30 @@ impl AutoExposure {
     }
 }
 
+named_record!(Volumetrics {
+    /// Strength of sunlight or moonlight in the air.
+    #[serde(default = "neutral")] sun: f32,
+    /// Strength of lamps, beams and headlights in the air.
+    #[serde(default = "neutral")] lights: f32,
+    /// Share of light that a metre of clear air scatters. Fog, rain and snow add to it.
+    #[serde(default = "air_density")] density: f32,
+    /// How much of the light keeps its direction.
+    #[serde(default = "air_anisotropy")] anisotropy: f32,
+    /// Metres from the camera.
+    #[serde(default = "air_range")] range: f32,
+});
+
+fn air_density() -> f32 { 0.001 }
+fn air_anisotropy() -> f32 { 0.6 }
+fn air_range() -> f32 { 200. }
+
+impl Volumetrics {
+    fn valid(&self) -> bool {
+        [self.sun, self.lights].into_iter().all(|v| (0.0..=4.0).contains(&v)) && (0.0..=0.1).contains(&self.density)
+            && (0.0..=0.9).contains(&self.anisotropy) && (1.0..=2000.0).contains(&self.range)
+    }
+}
+
 named_record!(RenderEffects {
     #[serde(default = "lens_tilt")] tilt: f32,
     #[serde(default = "focus_band")] focus_band: f32,
@@ -414,6 +465,9 @@ named_record!(RenderEffects {
     depth_of_field: Option<DepthOfField>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     auto_exposure: Option<AutoExposure>,
+    /// Light that the air in front of the scene scatters.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    volumetrics: Option<Volumetrics>,
 });
 
 impl Default for RenderEffects {
@@ -424,7 +478,7 @@ impl Default for RenderEffects {
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
-            lut: 0., depth_of_field: None, auto_exposure: None,
+            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None,
         }
     }
 }
@@ -443,6 +497,7 @@ impl RenderEffects {
                 .all(|v| (0.0..=1.0).contains(&v))
             && self.depth_of_field.as_ref().is_none_or(DepthOfField::valid)
             && self.auto_exposure.as_ref().is_none_or(AutoExposure::valid)
+            && self.volumetrics.as_ref().is_none_or(Volumetrics::valid)
     }
 }
 
@@ -526,6 +581,7 @@ impl Frame {
                     || e.atmosphere.as_ref().is_some_and(|a| !a.valid())
                     || e.height_fog.as_ref().is_some_and(|fog|
                         !fog.base.is_finite() || !(0.1..=100_000.).contains(&fog.scale) || !(0.0..=1.0).contains(&fog.haze))
+                    || e.clouds.as_ref().is_some_and(|c| !c.valid())
                     || e.seasons.as_ref().is_some_and(|s|
                         ![s.spring, s.summer, s.autumn, s.winter].iter()
                             .all(|v| (0.0..=1.0).contains(v)))

@@ -91,12 +91,13 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     ...frame,
     actors: [{ id: 'guest', model: 'palm', at: [0,0,0], yaw: 0, scale: [1,1,1], tint: [1,1,1] }],
     dynamics: {
-      effects: { bloom: 0.25, sky: 1, reflections: 1, srgbInput: true, relief: 0.8 },
+      effects: { bloom: 0.25, sky: 1, reflections: 1, srgbInput: true, relief: 0.8, volumetrics: { density: 0.004 } },
       version: 1, signals: {}, tilts: { guest: [0.2, -0.1] },
       environment: {
         sunAzimuth: 1, sunElevation: -0.2, night: 1, daylight: 0,
         heightFog: { base: 0, scale: 10 },
         seasons: { spring: 0, summer: 0, autumn: 0, winter: 1 },
+        clouds: { cover: 0.8, storm: 1, flash: 0.5, flashAt: [300, -200] },
         atmosphere: { fog: 0.5, wind: 0.6, snowCover: 0.25, sunScale: 0.8 },
         rain: 0, snow: 0.3, wetness: 0.1, moon: { azimuth: 2, elevation: 0.5, strength: 0.7 },
       },

@@ -753,9 +753,9 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   device.pushErrorScope('validation');
   const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.1, far: 100, focus: 10, blur: 0 };
   let seconds = 0;
-  const pixels = effects => {
+  const pixels = (effects, more, view = camera) => {
     const effect = { tilt: 0, ...effects };
-    check(finished.draw({ tick: 0, seconds, camera, actors: [], dynamics: { version: 1, signals: {}, effects: effect } }), 'Draw a finish');
+    check(finished.draw({ tick: 0, seconds, camera: view, actors: [], dynamics: { version: 1, signals: {}, effects: effect, ...more } }), 'Draw a finish');
     const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
     copy.drawImage(canvas, 0, 0);
     return copy.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -828,22 +828,48 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     }
     check(moved <= 1, `The wall in focus stays sharp at ${name}: ${moved}`);
 
+    // Light in the air.
+    check(furthest(pixels({ volumetrics: { density: 0 } }), pixels()) === 0, 'Air without haze scatters nothing at ' + name);
+    check(furthest(pixels({ volumetrics: { sun: 0, density: 0.05 } }), pixels()) === 0, 'Without light the air stays dark at ' + name);
+    // The wall hides this sun. Without shadows its light fills the air in front of the wall.
+    const low = { environment: { ...dynamic.dynamics.environment, sunAzimuth: 0, sunElevation: 0.3, rain: 0, wetness: 0 } };
+    const haze = { volumetrics: { density: 0.005 } };
+    const hidden = mean(pixels({ shadowRange: 200, ...haze }, low)), shining = mean(pixels({ shadowRange: 1, ...haze }, low));
+    check(hidden < 0.8 * shining, `Shadows reach through the air at ${name}: ${hidden} ${shining}`);
+    const lamp = { environment: { ...low.environment, sunElevation: -0.5, daylight: 0, night: 1 },
+      lights: [{ at: [0, 15, 3], radiance: [8, 6, 4], reach: 12, kind: 'downlight' }] };
+    const [unlit, halo] = [pixels({}, lamp), pixels(haze, lamp)];
+    check(changed(halo, unlit) > 2000, 'A lamp lights the air around it at ' + name);
+    check(furthest(pixels({ volumetrics: { lights: 0, density: 0.05 } }, lamp), unlit) === 0, 'Lamps can stay out of the air at ' + name);
+
+    // A deck of clouds.
+    const up = { ...camera, target: [0, 0, 12] };
+    const under = (clouds, effects = { sky: 1 }) => pixels(effects, { environment: { ...low.environment, ...clouds && { clouds } } }, up);
+    const [clear, fair, storm] = [under(), under({}), under({ cover: 1, storm: 1 })];
+    check(changed(fair, clear) > 5000, 'Clouds cover a part of the sky at ' + name);
+    check(mean(storm) < 0.9 * mean(clear), `A storm darkens the sky at ${name}: ${mean(storm)} ${mean(clear)}`);
+    check(mean(under({ cover: 1, storm: 1, flash: 1 })) > 1.1 * mean(storm), 'Lightning brightens the clouds at ' + name);
+    check(changed(under({ drift: 400 }), under({ drift: 0 })) > 2000, 'The wind carries the clouds at ' + name);
+    check(furthest(under(), clear) === 0, 'A clear sky returns at ' + name);
+
     // Everything together, through a resize and a change of samples.
     const all = { bloom: 0.4, lut: 0.7, autoExposure: {}, ...board };
     finished.setLut(createLut(16, ([r, g, b]) => [r, g ** 1.2, b]));
-    pixels(all);
+    Object.assign(all, { sky: 1, volumetrics: { density: 0.004 } });
+    const everything = () => pixels(all, { environment: { ...low.environment, clouds: { storm: 0.6, flash: 0.4 } } }, up);
+    everything();
     finished.setSamples(samples === 1 ? 4 : 1);
     canvas.width = 517;
-    pixels(all);
+    everything();
     finished.setSamples(samples);
     canvas.width = 640;
     for (let i = 0; i < 40 && !finished.timings()?.focus; i++) {
       seconds += 0.02;
-      pixels(all);
+      everything();
       await new Promise(requestAnimationFrame);
     }
     const times = finished.timings();
-    check(!device.features.has('timestamp-query') || (times.focus > 0 && times.exposure >= 0 && times.light > 0 === indirectLight),
+    check(!device.features.has('timestamp-query') || (times.focus > 0 && times.clouds > 0 && times.volumetrics > 0 && times.exposure >= 0 && times.light > 0 === indirectLight),
       `Timings of every part at ${name}: ${JSON.stringify(times)}`);
     seconds = 0;
     finished.load(boards([0.9, 0.05, 0.05]));
