@@ -253,6 +253,7 @@ pub fn read_region(source: &Source, name: &str) -> Result<Region> {
 pub(crate) struct Effects {
     pub emitters: BTreeMap<String, Emitter>,
     pub surfaces: BTreeMap<String, u8>,
+    pub wires: BTreeSet<String>,
     /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
     /// Window grids by name, in the order of their places in the shader.
@@ -264,6 +265,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
     let mut windows = BTreeMap::new();
+    let mut wire_hints: BTreeMap<String, (i32, bool)> = BTreeMap::new();
     for source in &scene.packs {
         let pack = read_pack(source)?;
         if !ids.insert(pack.id) {
@@ -271,8 +273,21 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         }
         let mut emitters = pack.lighting.map(|s| s.emitters).unwrap_or_default();
         let mut flags = BTreeMap::<String, u8>::new();
+        let mut pack_wires = BTreeSet::new();
+        let mut non_wire_finishes = BTreeSet::new();
         for (id, finish) in pack.finishes {
-            flags.insert(id, (finish as u8) << 3);
+            if finish == Finish::Wire {
+                pack_wires.insert(id.clone());
+                flags.entry(id).or_default();
+            } else {
+                non_wire_finishes.insert(id.clone());
+                flags.insert(id, (finish as u8) << 3);
+            }
+        }
+        if let Some(rail) = &pack.rail {
+            if !non_wire_finishes.contains(&rail.wire) && !pack.cards.contains_key(&rail.wire) {
+                pack_wires.insert(rail.wire.clone());
+            }
         }
         if let Some(weather) = pack.weather {
             for id in weather.wet { *flags.entry(id).or_default() |= 2; }
@@ -280,11 +295,16 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         }
         let mut leaves = pack.cards;
         for (id, value) in pack.materials {
-            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id));
+            let wire_flag = pack_wires.remove(&id);
+            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag);
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
             }
+        }
+        for wire_id in pack_wires {
+            let replace = wire_hints.get(&wire_id).is_none_or(|(p, _)| source.priority >= *p);
+            if replace { wire_hints.insert(wire_id, (source.priority, true)); }
         }
         for (name, grid) in pack.window_grids {
             if windows.insert((source.priority, name), grid).is_some() {
@@ -300,7 +320,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((_, id), (m, (emitter, flags, leaves))) in materials {
+    for ((priority, id), (m, (emitter, flags, leaves, is_wire))) in materials {
         if let Some(e) = emitter {
             effects.emitters.insert(id.clone(), e);
         } else {
@@ -316,7 +336,12 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         } else {
             leafy.remove(&id);
         }
+        let replace = wire_hints.get(&id).is_none_or(|(p, _)| priority >= *p);
+        if replace { wire_hints.insert(id.clone(), (priority, is_wire)); }
         scene.materials.insert(id, m);
+    }
+    for (id, (_, is_wire)) in wire_hints {
+        if is_wire { effects.wires.insert(id); }
     }
     for (id, style) in leafy {
         let slot = effects.cards.iter().position(|s| *s == style).unwrap_or(effects.cards.len());

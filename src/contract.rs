@@ -187,6 +187,7 @@ pub enum Finish {
     Asphalt = 9, Timber = 10, Concrete = 11, Water = 12, Evergreen = 13,
     Rock = 14, Sea = 15,
     Window = 16, ArchedWindow = 20,
+    Wire = 32,
 }
 
 /// How a card is cut into leaves. The discriminants match the shader.
@@ -319,6 +320,7 @@ named_record!(Signals {
 fn lens_tilt() -> f32 { 0.28 }
 fn focus_band() -> f32 { 0.07 }
 fn neutral() -> f32 { 1. }
+fn enabled() -> bool { true }
 /// The share of fog that stays above its layer.
 fn haze() -> f32 { 0.25 }
 
@@ -346,6 +348,7 @@ named_record!(RenderEffects {
     #[serde(default)] fog_glow: f32,
     #[serde(default = "neutral")] precipitation: f32,
     #[serde(default = "neutral")] waves: f32,
+    #[serde(default = "enabled")] wire_aa: bool,
     #[serde(default)] agx: bool,
 });
 
@@ -356,7 +359,7 @@ impl Default for RenderEffects {
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None,
-            soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), agx: false,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
         }
     }
 }

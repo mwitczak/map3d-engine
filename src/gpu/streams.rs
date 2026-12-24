@@ -71,19 +71,27 @@ impl Streams {
 
 pub(crate) struct VertexUpload {
     vertices: Vec<GpuVertex>,
+    wires: Vec<GpuVertex>,
     poses: Vec<Pose>,
     offset: usize,
 }
 
 impl VertexUpload {
-    pub(super) fn new(vertices: Vec<GpuVertex>, instances: &mut Instances) -> Self {
-        Self { vertices, poses: std::mem::take(&mut instances.poses), offset: 0 }
+    pub(super) fn new(vertices: Vec<GpuVertex>, wires: Vec<GpuVertex>, instances: &mut Instances) -> Self {
+        Self { vertices, wires, poses: std::mem::take(&mut instances.poses), offset: 0 }
     }
 
     pub fn write(&mut self, queue: &Queue, tile: &super::TileBuffer, sliced: bool) -> Result<bool> {
         let streams = &tile.streams;
         let count = self.vertices.len();
         let total = count + self.poses.len();
+        if self.offset == 0 && !self.wires.is_empty() {
+            if let Some((wires, _)) = &tile.wires {
+                for (i, chunk) in self.wires.chunks(PIECE).enumerate() {
+                    wires.write_mesh(queue, i * PIECE, chunk)?;
+                }
+            }
+        }
         while self.offset < total {
             let end = if self.offset < count { count } else { total }.min(self.offset + PIECE);
             if self.offset < count {
@@ -130,17 +138,18 @@ pub(super) struct Pipelines {
     mesh: Pipeline,
     model: Pipeline,
     cutout: Option<Pipeline>,
+    wire: Option<Pipeline>,
     shadow: bool,
     style: Style,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Mesh, Model, Cutout }
+enum Kind { Mesh, Model, Cutout, Wire }
 
 impl Pipelines {
     pub fn new(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style) -> Self {
         let create = |kind| Self::create(device, shader, inputs, style, kind);
-        Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, shadow: inputs.shadow_map.is_none(), style }
+        Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, wire: None, shadow: inputs.shadow_map.is_none(), style }
     }
 
     /// Leaf cards need their own shaders. Build them once a scene has any.
@@ -150,12 +159,22 @@ impl Pipelines {
         }
     }
 
+    /// Wires use dedicated coverage-preserving anti-aliased shaders. Build them when a scene has wires.
+    pub fn support_wires(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
+        if self.wire.is_none() && !self.shadow {
+            self.wire = Some(Self::create(device, shader, inputs, self.style, Kind::Wire));
+        }
+    }
+
     pub fn has_cutouts(&self) -> bool { self.cutout.is_some() }
+
+    pub fn has_wires(&self) -> bool { self.wire.is_some() }
 
     /// Point the shaders at new textures.
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {
         for ((pipeline, group), kind) in [(&mut self.mesh, Kind::Mesh), (&mut self.model, Kind::Model)].into_iter()
-            .chain(self.cutout.as_mut().map(|p| (p, Kind::Cutout))) {
+            .chain(self.cutout.as_mut().map(|p| (p, Kind::Cutout)))
+            .chain(self.wire.as_mut().map(|p| (p, Kind::Wire))) {
             *group = Self::group(device, pipeline, inputs, kind);
         }
     }
@@ -191,24 +210,42 @@ impl Pipelines {
         };
         let mut layouts = vec![pos];
         if !shadow || kind == Kind::Cutout { layouts.push(attr); }
-        if kind != Kind::Mesh { layouts.push(pose); }
+        if matches!(kind, Kind::Model | Kind::Cutout) { layouts.push(pose); }
         let entry = match (shadow, kind) {
-            (true, Kind::Mesh) => "shadow", (true, Kind::Model) => "shadowModel",
+            (true, Kind::Mesh | Kind::Wire) => "shadow", (true, Kind::Model) => "shadowModel",
             (true, Kind::Cutout) => "shadowLeaves", (false, Kind::Mesh) => "vs",
             (false, Kind::Model) => "vsModel", (false, Kind::Cutout) => "vsLeaves",
+            (false, Kind::Wire) => "vsWire",
         };
         let fragment = match (kind, style.indirect, style.cutaway) {
             (Kind::Cutout, ..) if shadow => Some("leafShadow"),
             _ if shadow => None,
             (Kind::Cutout, false, _) => Some(if style.samples > 1 { "shadeSoftLeaves" } else { "shadeLeaves" }),
             (Kind::Cutout, true, _) => Some(if style.samples > 1 { "shadeSplitSoftLeaves" } else { "shadeSplitLeaves" }),
+            (Kind::Wire, false, false) => Some("shadeWire"), (Kind::Wire, false, true) => Some("shadeWireCut"),
+            (Kind::Wire, true, false) => Some("shadeSplitWire"), (Kind::Wire, true, true) => Some("shadeSplitWireCut"),
             (_, false, false) => Some("shade"), (_, false, true) => Some("shadeCut"),
             (_, true, false) => Some("shadeSplit"), (_, true, true) => Some("shadeSplitCut"),
         };
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
-            kind == Kind::Cutout, &layouts);
+            kind == Kind::Cutout, kind == Kind::Wire, &layouts);
         let group = Self::group(device, &pipeline, inputs, kind);
         (pipeline, group)
+    }
+
+    pub fn draw_wires<'a>(&self, pass: &mut RenderPass<'a>, items: impl IntoIterator<Item = (&'a Streams, u32)>) {
+        let Some((pipeline, group)) = &self.wire else { return };
+        let mut active = false;
+        for (streams, count) in items {
+            if count == 0 { continue; }
+            if !active {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                active = true;
+            }
+            streams.bind(pass, false);
+            pass.draw(0..count, 0..1);
+        }
     }
 
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
@@ -228,6 +265,7 @@ impl Pipelines {
                     Kind::Mesh => &self.mesh,
                     Kind::Model => &self.model,
                     Kind::Cutout => match &self.cutout { Some(p) => p, None => continue },
+                    Kind::Wire => continue,
                 };
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);

@@ -7,8 +7,7 @@ cargo test
 node --test tests/kit.mjs tests/village.mjs tests/city.mjs tests/streets.mjs tests/tracks.mjs tests/poznan.mjs
 node scripts/independence.mjs
 cargo build --release --example canonical
-cargo build --release --lib --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir sdk/wasm target/wasm32-unknown-unknown/release/map3d_engine.wasm
+bash "$root/scripts/build-wasm.sh"
 archive=$(npm pack ./sdk --pack-destination "$trial" --silent)
 kit=$(npm pack ./kit --pack-destination "$trial" --silent)
 city=$(npm pack ./city --pack-destination "$trial" --silent)

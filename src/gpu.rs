@@ -166,13 +166,15 @@ pub(crate) fn attachment(device: &Device, size: Extent3d, format: TextureFormat,
 
 pub(crate) struct TileBuffer {
     streams: Streams,
+    wires: Option<(Streams, u32)>,
     instances: Instances,
     live_bytes: Rc<Cell<u64>>,
 }
 
 impl Drop for TileBuffer {
     fn drop(&mut self) {
-        self.live_bytes.set(self.live_bytes.get() - self.streams.buffer.size());
+        let wire_bytes = self.wires.as_ref().map_or(0, |(s, _)| s.buffer.size());
+        self.live_bytes.set(self.live_bytes.get() - self.streams.buffer.size() - wire_bytes);
     }
 }
 
@@ -292,15 +294,25 @@ fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect:
 
 #[allow(clippy::too_many_arguments)]
 fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
-                  vertex: &str, fragment: Option<&str>, cutout: bool,
+                  vertex: &str, fragment: Option<&str>, cutout: bool, wire: bool,
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
     let Style { samples, indirect, .. } = style;
-    let targets = [Some(HDR.into()), Some(indirect::SURFACE.into())];
+    let hdr = ColorTargetState {
+        format: HDR,
+        blend: wire.then_some(BlendState::ALPHA_BLENDING),
+        write_mask: ColorWrites::ALL,
+    };
+    let surface = ColorTargetState {
+        format: indirect::SURFACE,
+        blend: None,
+        write_mask: if wire { ColorWrites::empty() } else { ColorWrites::ALL },
+    };
+    let targets = [Some(hdr), Some(surface)];
     let targets = if shadow { &[] } else { &targets[..1 + usize::from(indirect)] };
     // Several samples turn the soft edge of a leaf into partial coverage.
     let soft = cutout && !shadow && samples > 1;
     device.create_render_pipeline(&RenderPipelineDescriptor {
-        label: Some(if shadow { "sun" } else { "world" }), layout: None,
+        label: Some(if shadow { "sun" } else if wire { "wire" } else { "world" }), layout: None,
         vertex: VertexState {
             module: shader, entry_point: Some(vertex),
             compilation_options: Default::default(), buffers,
@@ -311,7 +323,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
         }),
         primitive: PrimitiveState::default(),
         depth_stencil: Some(DepthStencilState {
-            format: TextureFormat::Depth32Float, depth_write_enabled: true,
+            format: TextureFormat::Depth32Float, depth_write_enabled: !wire,
             depth_compare: CompareFunction::Less, stencil: Default::default(),
             bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
                 else { Default::default() },
@@ -416,9 +428,11 @@ impl Engine {
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
             let leaves = self.pipeline.has_cutouts();
+            let wires = self.pipeline.has_wires();
             let pipelines = |cutaway| {
                 let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway });
                 if leaves { set.support_cutouts(&self.device, &shader, inputs); }
+                if wires { set.support_wires(&self.device, &shader, inputs); }
                 set
             };
             self.pipeline = pipelines(false);
@@ -448,8 +462,9 @@ impl Engine {
              f64::from(self.budget_rejections.get())]
     }
 
-    fn tile_buffer(&self, count: usize, instances: Instances) -> Result<TileBuffer> {
-        let size = streams::size(count, instances.poses.len());
+    fn tile_buffer(&self, count: usize, wire_count: usize, instances: Instances) -> Result<TileBuffer> {
+        let size = streams::size(count, instances.poses.len())
+            + if wire_count > 0 { streams::size(wire_count, 0) } else { 0 };
         if size > self.device.limits().max_buffer_size {
             return Err("tile exceeds GPU buffer limit".into());
         }
@@ -459,9 +474,10 @@ impl Engine {
             return Err("tile buffer budget exceeded".into());
         }
         let streams = Streams::new(&self.device, "tile", count, instances.poses.len());
+        let wires = (wire_count > 0).then(|| (Streams::new(&self.device, "tile wires", wire_count, 0), wire_count as u32));
         self.tile_bytes.set(total);
         self.peak_tile_bytes.set(self.peak_tile_bytes.get().max(total));
-        Ok(TileBuffer { streams, instances, live_bytes: self.tile_bytes.clone() })
+        Ok(TileBuffer { streams, wires, instances, live_bytes: self.tile_bytes.clone() })
     }
 
     pub fn load(&mut self, scene: Scene) -> Result<()> {
@@ -476,28 +492,38 @@ impl Engine {
             let mut pending = crate::tiles::Pending::new(vec![tile.id.clone()], crate::tiles::Edit::Add)?;
             let mut build = TileBuild::begin(&store.library, &tile, Some(&models))?;
             build.expand(&store.library, &tile, usize::MAX, Some(&models))?;
-            store.stage_baked(&mut pending, tile.id, build.finish()?, |v, instances| {
-                let mut buffer = self.tile_buffer(v.len(), instances)?;
-                VertexUpload::new(v, &mut buffer.instances).write(&self.queue, &buffer, false)?;
+            store.stage_baked(&mut pending, tile.id, build.finish()?, |v, w, instances| {
+                let mut buffer = self.tile_buffer(v.len(), w.len(), instances)?;
+                VertexUpload::new(v, w, &mut buffer.instances).write(&self.queue, &buffer, false)?;
                 Ok(buffer)
             })?;
             store.commit(pending)?;
         }
-        if models.any_cutout() && !self.pipeline.has_cutouts() {
+        let need_cutouts = models.any_cutout() && !self.pipeline.has_cutouts();
+        let need_wires = store.library.has_wires() && !self.pipeline.has_wires();
+        if need_cutouts || need_wires {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
             let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
             let inputs = Inputs {
                 camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
-            self.pipeline.support_cutouts(&self.device, &shader, inputs);
-            self.cutaway.support_cutouts(&self.device, &shader, inputs);
-            self.shadow.support_cutouts(&self.device, &shader, Inputs { shadow_map: None, ..inputs });
+            if need_cutouts {
+                self.pipeline.support_cutouts(&self.device, &shader, inputs);
+                self.cutaway.support_cutouts(&self.device, &shader, inputs);
+                self.shadow.support_cutouts(&self.device, &shader, Inputs { shadow_map: None, ..inputs });
+            }
+            if need_wires {
+                self.pipeline.support_wires(&self.device, &shader, inputs);
+                self.cutaway.support_wires(&self.device, &shader, inputs);
+            }
             if let Some(m) = &mut self.mirror {
-                m.support_cutouts(&self.device, &shader, Inputs {
+                let mirror_inputs = Inputs {
                     camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank,
                     cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
-                });
+                };
+                if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
+                if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
             }
         }
         let styles = store.library.card_styles();
@@ -526,9 +552,9 @@ impl Engine {
                       geometry: crate::geometry::TileGeometry<GpuVertex>) -> Result<VertexUpload> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let mut upload = None;
-        scene.stage_baked(pending, id, geometry, |v, instances| {
-            let mut buffer = self.tile_buffer(v.len(), instances)?;
-            upload = Some(VertexUpload::new(v, &mut buffer.instances));
+        scene.stage_baked(pending, id, geometry, |v, w, instances| {
+            let mut buffer = self.tile_buffer(v.len(), w.len(), instances)?;
+            upload = Some(VertexUpload::new(v, w, &mut buffer.instances));
             Ok(buffer)
         })?;
         upload.ok_or_else(|| "missing tile upload".into())
@@ -562,6 +588,8 @@ impl Engine {
         let count = (self.actors.len() + self.poses.corners) as u32;
         mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
         mirror.air.draw_sky(&mut pass);
+        mirror.pipeline.draw_wires(&mut pass, scene.visible_tiles(&clip)
+            .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
     }
 
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
@@ -595,7 +623,8 @@ impl Engine {
                 camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
             };
-            let mirror = Mirror::new(&self.device, &shader, self.size, inputs, self.pipeline.has_cutouts());
+            let mirror = Mirror::new(&self.device, &shader, self.size, inputs,
+                self.pipeline.has_cutouts(), self.pipeline.has_wires());
             let inputs = Inputs { mirror: &mirror.color, ..inputs };
             self.pipeline.bind(&self.device, inputs);
             self.cutaway.bind(&self.device, inputs);
@@ -655,7 +684,7 @@ impl Engine {
             extra: [frame.seconds % 86_400. * CLOUD_SPEED, fx.clouds, frame.seconds % 86_400., 0.],
             look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
             volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
-            air: [fx.cloud_depth, 0., 0., 0.],
+            air: [fx.cloud_depth, f32::from(u8::from(fx.wire_aa)), 0., 0.],
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
@@ -737,7 +766,10 @@ impl Engine {
             let count = self.actors.len() + self.poses.corners;
             actors.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count as u32)], visible, eye);
             if !attachments.is_empty() {
-                self.air.draw(&mut pass, &uniforms.weather, fx.sky > 0.);
+                if fx.sky > 0. { self.air.draw_sky(&mut pass); }
+                pipeline.draw_wires(&mut pass, scene.visible_tiles(&view_clip)
+                    .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
+                self.air.draw_precipitation(&mut pass, &uniforms.weather);
             }
         }
         if let (Some(indirect), Some(targets)) = (&self.indirect, &self.targets.indirect) {

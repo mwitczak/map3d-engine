@@ -84,6 +84,8 @@ pub(crate) trait TileVertex: From<Vertex> {
     fn cut(&mut self, _corner: [f32; 2]) {}
 
     fn flat(corners: [Vertex; 3]) -> [Self; 3] { corners.map(Self::from) }
+
+    fn wire(v: Vertex) -> Self { v.into() }
 }
 
 impl TileVertex for Vertex {
@@ -103,6 +105,12 @@ impl TileVertex for GpuVertex {
         let shared = Self::from(&corners[0]);
         corners.map(|v| Self { position: v.position, effect: v.effect, ..shared })
     }
+
+    fn wire(v: Vertex) -> Self {
+        let mut gpu = Self::from(&v);
+        gpu.surface = v.surface.map(|s| (s * 65535.).round() as u16);
+        gpu
+    }
 }
 
 /// Material tags from 24 have both bits. Windows have only the higher one.
@@ -116,7 +124,7 @@ pub(crate) struct Bounds { pub min: Vec3, pub max: Vec3 }
 impl Bounds {
     pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
 
-    fn include(&mut self, other: Self) {
+    pub(crate) fn include(&mut self, other: Self) {
         self.min = self.min.min(other.min);
         self.max = self.max.max(other.max);
     }
@@ -244,6 +252,65 @@ fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward
     Ok(())
 }
 
+fn pack_oct_u8(dir: Vec3) -> [u8; 2] {
+    let length = dir.x.abs() + dir.y.abs() + dir.z.abs();
+    if !(length > 0. && length.is_finite()) { return [128, 128]; }
+    let (x, y) = (dir.x / length, dir.y / length);
+    let fold = |a: f32, b: f32| (1. - b.abs()) * if a < 0. { -1. } else { 1. };
+    let oct = if dir.z < 0. { [fold(x, y), fold(y, x)] } else { [x, y] };
+    oct.map(|v| ((v * 0.5 + 0.5) * 255.).round().clamp(0., 255.) as u8)
+}
+
+fn wire_triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, tint: Vec3,
+                                effect: [u8; 4]) -> Result<()> {
+    let [a, b, c] = points;
+    let n = (b - a).cross(c - a);
+    if !n.is_finite() { return Err("invalid geometry".into()); }
+    let Some(normal) = n.try_normalize() else { return Ok(()) };
+    if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+    let edges = [
+        (a, b, a.distance(b)),
+        (b, c, b.distance(c)),
+        (c, a, c.distance(a)),
+    ];
+    let (p0, p1, shortest) = edges.into_iter().min_by(|u, v| u.2.total_cmp(&v.2)).unwrap();
+    let longest = (a.distance(b)).max(b.distance(c)).max(c.distance(a));
+    let color = (Vec3::from(mat.color) * tint).to_array();
+    let w_phys;
+    let encode: [[u8; 3]; 3];
+    if longest < 2.2 * shortest {
+        let centroid = (a + b + c) * (1. / 3.);
+        w_phys = (longest * 0.866).clamp(0.002, 0.255);
+        encode = points.map(|p| {
+            let [ox, oy] = pack_oct_u8((p - centroid).normalize_or_zero());
+            [ox, oy, 128]
+        });
+    } else {
+        let w_vec = p1 - p0;
+        let w_len = w_vec.length().max(1e-6);
+        let w_dir = w_vec / w_len;
+        w_phys = w_len.clamp(0.002, 0.255);
+        encode = points.map(|p| {
+            let sign = if (p - p0).dot(w_dir) <= 0.5 * w_len { -1. } else { 1. };
+            let [ox, oy] = pack_oct_u8(w_dir * sign);
+            [ox, oy, if sign < 0. { 0 } else { 255 }]
+        });
+    }
+    let w_mm = (w_phys * 1000.).round().clamp(1., 255.) as u8;
+    for (p, [ox, oy, u_side]) in points.into_iter().zip(encode) {
+        out.push(V::wire(Vertex {
+            position: p.to_array(),
+            normal: normal.to_array(),
+            color,
+            surface: [mat.roughness, mat.metallic],
+            effect: [ox, oy, u_side, effect[3]],
+            grid: [w_mm, 0],
+            padding: [0; 2],
+        }));
+    }
+    Ok(())
+}
+
 /// Add one face of a window panel. Its indices name corners of one group of
 /// six vertices, which describes the whole panel.
 fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], wall: &Material,
@@ -286,14 +353,18 @@ pub(crate) struct Library {
 
 pub(crate) struct TileGeometry<V = Vertex> {
     pub vertices: Vec<V>,
+    pub wires: Vec<V>,
     pub instances: Instances,
     pub blocks: Vec<Bounds>,
+    pub wire_bounds: Bounds,
     pub lights: Vec<Light>,
     pub features: Vec<(String, Range<u32>)>,
 }
 
 impl<V> TileGeometry<V> {
-    pub fn count(&self) -> usize { self.vertices.len() + self.instances.corners }
+    pub fn count(&self) -> usize { self.vertices.len() + self.wires.len() + self.instances.corners }
+
+    pub fn draw_count(&self) -> usize { self.vertices.len() + self.instances.corners }
 }
 
 #[derive(Clone, Copy)]
@@ -338,8 +409,10 @@ impl<V: TileVertex> TileBuild<V> {
         }
         let output = TileGeometry {
             vertices: Vec::with_capacity(corners.min(MAX_VERTICES)),
+            wires: Vec::new(),
             instances: Instances::default(),
             blocks: Vec::new(),
+            wire_bounds: Bounds::EMPTY,
             features: Vec::with_capacity(order.len()),
             lights: Vec::new(),
         };
@@ -369,11 +442,12 @@ impl<V: TileVertex> TileBuild<V> {
     }
 
     pub fn expand(&mut self, lib: &Library, tile: &Tile, mut quota: usize, models: Option<&Models>) -> Result<bool> {
-        let TileGeometry { vertices, features, lights, blocks, instances } = &mut self.output;
+        let TileGeometry { vertices, wires, features, lights, blocks, wire_bounds, instances } = &mut self.output;
         while let Some(&feature) = self.order.get(features.len()) {
             if quota < 3 { return Ok(false); }
             let start = features.last().map_or(0, |(_, range)| range.end);
             let before = vertices.len();
+            let before_wires = wires.len();
             match feature {
                 Feature::Mesh(i) => {
                     let m = &tile.meshes[i];
@@ -384,6 +458,7 @@ impl<V: TileVertex> TileBuild<V> {
                     if m.indices.is_empty() || m.indices.len() % 3 != 0 {
                         return Err("invalid triangle indices".into());
                     }
+                    let is_wire = V::DRAWN && mat.is_some() && lib.is_wire(&m.material);
                     let (effect, _) = lib.effect(&m.material, None, 0.);
                     let count = (m.indices.len() - self.offset).min(quota - quota % 3);
                     for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
@@ -392,7 +467,11 @@ impl<V: TileVertex> TileBuild<V> {
                         }
                         if let Some(mat) = mat {
                             let point = |j: usize| Vec3::from(m.vertices[face[j] as usize]);
-                            triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                            if is_wire {
+                                wire_triangle(wires, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                            } else {
+                                triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                            }
                         } else if let Some((grid, wall, flags)) = panels {
                             pane_face(vertices, &m.vertices, face, wall, flags, grid, lib.seed)?;
                         }
@@ -401,7 +480,12 @@ impl<V: TileVertex> TileBuild<V> {
                     self.offset += count;
                     if self.offset == m.indices.len() {
                         self.offset = 0;
-                        if vertices.len() + instances.corners == start as usize { return Err("degenerate mesh".into()); }
+                        if !is_wire && vertices.len() + instances.corners == start as usize {
+                            return Err("degenerate mesh".into());
+                        }
+                        if is_wire && wires.len() == before_wires {
+                            return Err("degenerate mesh".into());
+                        }
                     }
                 }
                 Feature::Instance(i) => {
@@ -418,8 +502,11 @@ impl<V: TileVertex> TileBuild<V> {
                     }
                 }
             }
+            if before_wires < wires.len() {
+                wire_bounds.include(Bounds::new(&wires[before_wires..]));
+            }
             let end = vertices.len() + instances.corners;
-            if end > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
+            if end + wires.len() > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
             if before < vertices.len() {
                 let offset = instances.corners;
                 extend_blocks(blocks, before + offset, end, |a, b| Bounds::new(&vertices[a-offset..b-offset]));
@@ -488,6 +575,10 @@ impl Library {
     pub fn weather_seeds(&self) -> [u32; 2] {
         ["rain", "snow"].map(|kind| decision(self.seed, "sky", kind, 0))
     }
+
+    pub fn has_wires(&self) -> bool { !self.effects.wires.is_empty() }
+
+    pub fn is_wire(&self, material: &str) -> bool { self.effects.wires.contains(material) }
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
@@ -1129,5 +1220,48 @@ mod tests {
         let vertices = library.tile(&tiles[0]).unwrap().vertices;
         assert!(vertices.len() <= corners);
         assert_eq!(vertices.capacity(), corners);
+    }
+
+    #[test]
+    fn wire_materials_split_to_wire_buffers_and_encode_width_and_expansion() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        scene.materials.insert("cable".into(), Material { color: [0.2, 0.24, 0.22], roughness: 0.5, metallic: 0.8 });
+        let source_text = serde_json::json!({
+            "format": 1, "id": "wires", "version": "1",
+            "materials": { "cable": { "color": [0.2, 0.24, 0.22], "roughness": 0.5, "metallic": 0.8 } },
+            "models": {},
+            "finishes": { "cable": "wire" }
+        }).to_string();
+        scene.packs.push(crate::Source {
+            sha256: crate::packs::content_hash(&source_text),
+            text: source_text,
+            priority: 1,
+        });
+        scene.materials.remove("cable");
+        scene.tiles[0].meshes.push(Mesh {
+            id: "catenary".into(),
+            material: "cable".into(),
+            vertices: vec![[0., -0.025, 5.5], [12., -0.025, 5.5], [12., 0.025, 5.5], [0., 0.025, 5.5]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        });
+        let baked = library_and_count(&scene);
+        assert_eq!(baked, 0);
+
+        let (lib, tiles) = Library::build(scene).unwrap();
+        assert!(lib.has_wires() && lib.is_wire("cable"));
+        let mut build = TileBuild::<GpuVertex>::begin(&lib, &tiles[0], None).unwrap();
+        assert!(build.expand(&lib, &tiles[0], usize::MAX, None).unwrap());
+        let geom = build.finish().unwrap();
+        assert_eq!(geom.wires.len(), 6);
+        assert!(geom.wire_bounds.min.z > 5.4 && geom.wire_bounds.max.z < 5.6);
+        assert!(geom.wires.iter().all(|v| v.color[3] == 50 && v.effect[3] == 0));
+        assert!(geom.wires.iter().any(|v| v.effect[2] == 0) && geom.wires.iter().any(|v| v.effect[2] == 255));
+        assert_eq!(geom.wires[0].surface, [(0.5_f32 * 65535.).round() as u16, (0.8_f32 * 65535.).round() as u16]);
+
+        fn library_and_count(scene: &Scene) -> usize {
+            let (lib, tiles) = Library::build(scene.clone()).unwrap();
+            let cpu = lib.tile(&tiles[0]).unwrap();
+            cpu.wires.len()
+        }
     }
 }

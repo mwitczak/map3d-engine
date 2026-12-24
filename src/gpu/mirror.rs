@@ -18,7 +18,7 @@ const SKIN: f32 = 0.05;
 const STYLE: Style = Style { samples: 1, indirect: false, cutaway: false };
 
 impl Mirror {
-    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, cutouts: bool) -> Self {
+    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, cutouts: bool, wires: bool) -> Self {
         let half = Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size };
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("mirror"), size: size_of::<View>() as u64, mapped_at_creation: false,
@@ -27,6 +27,7 @@ impl Mirror {
         let inputs = Inputs { camera: &camera, ..world };
         let mut pipeline = Pipelines::new(device, shader, inputs, STYLE);
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
+        if wires { pipeline.support_wires(device, shader, inputs); }
         let air = Air::new(device, shader, &camera, HDR, 1, false);
         Self {
             color: attachment(device, half, HDR, 1), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
@@ -37,6 +38,11 @@ impl Mirror {
     pub fn support_cutouts(&mut self, device: &Device, shader: &ShaderModule, world: Inputs) {
         let inputs = Inputs { camera: &self.camera, ..world };
         self.pipeline.support_cutouts(device, shader, inputs);
+    }
+
+    pub fn support_wires(&mut self, device: &Device, shader: &ShaderModule, world: Inputs) {
+        let inputs = Inputs { camera: &self.camera, ..world };
+        self.pipeline.support_wires(device, shader, inputs);
     }
 
     pub fn bind(&mut self, device: &Device, world: Inputs) {

@@ -879,6 +879,101 @@ fn splitColor(s: Surface, front: bool, light: Shaded) -> Split {
     return splitColor(s, front, shaded(s, front, size));
 }
 
+struct WireSurface {
+    @builtin(position) clip: vec4f,
+    @location(0) p: vec3f,
+    @location(1) n: vec3f,
+    @location(2) color: vec3f,
+    @location(3) params: vec2f,
+    @location(4) @interpolate(flat) effect: vec4u,
+    @location(5) uv: vec2f,
+    @location(6) cover: vec3f,
+}
+
+@vertex fn vsWire(@location(0) p: vec3f, @location(1) n: vec2f,
+                  @location(2) color: vec4f, @location(3) params: vec2f,
+                  @location(4) effect: vec4u) -> WireSurface {
+    let normal = direction(n);
+    var clip = view.vp * vec4f(p, 1.0);
+    let wPhys = max(color.a * 0.255, 0.002);
+    let expandDir = direction((vec2f(f32(effect.x), f32(effect.y)) / 255.0) * 2.0 - vec2f(1.0));
+    let uSide = f32(effect.z) / 255.0;
+    var cover = 1.0;
+    var projPx = 4.0;
+    if (view.air.y > 0.0 && clip.w > 0.05) {
+        let clipOff = view.vp * vec4f(p + expandDir * wPhys, 1.0);
+        if (clipOff.w > 0.05) {
+            let pxVec = (clipOff.xy / clipOff.w - clip.xy / clip.w) / view.weather.drift.xy;
+            projPx = length(pxVec);
+            let isoPx = (wPhys * view.eye.w) / clip.w;
+            let minPx = 1.65;
+            if (projPx > 0.05 * isoPx && projPx < minPx) {
+                clip = vec4f(
+                    clip.xy + 0.5 * (minPx - projPx) * (pxVec / projPx) * view.weather.drift.xy * clip.w,
+                    clip.z,
+                    clip.w
+                );
+            }
+            cover = clamp(projPx / max(projPx, minPx), 0.0, 1.0)
+                * smoothstep(0.05 * isoPx, 0.20 * isoPx, projPx)
+                * smoothstep(0.03, 0.14, isoPx);
+        }
+    }
+    return WireSurface(
+        clip, p, normal, linearColor(color.rgb), params,
+        vec4u(0u, 0u, 0u, effect.w), vec2f(uSide, 0.0), vec3f(cover, projPx, uSide),
+    );
+}
+
+fn wireOutput(w: WireSurface, front: bool) -> vec4f {
+    let s = Surface(w.clip, w.p, w.n, w.color, w.params, w.effect, w.uv);
+    let base = litColor(shaded(s, outside(front), footprint(s)));
+    if (view.air.y <= 0.0) { return vec4f(base.rgb, 1.0); }
+    let expand = smoothstep(2.8, 1.4, w.cover.y);
+    let dist = abs(w.cover.z - 0.5) * 2.0;
+    let profile = mix(1.0, (1.0 - smoothstep(0.15, 1.0, dist)) * 1.45, expand);
+    let alpha = clamp(w.cover.x * profile, 0.0, 1.0);
+    if (alpha < 0.008) { discard; }
+    return vec4f(base.rgb, alpha);
+}
+
+@fragment fn shadeWire(w: WireSurface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return wireOutput(w, front);
+}
+
+@fragment fn shadeWireCut(w: WireSurface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let s = Surface(w.clip, w.p, w.n, w.color, w.params, w.effect, w.uv);
+    let size = footprint(s);
+    cutout(s);
+    let base = litColor(shaded(s, outside(front), size));
+    if (view.air.y <= 0.0) { return vec4f(base.rgb, 1.0); }
+    let expand = smoothstep(2.8, 1.4, w.cover.y);
+    let dist = abs(w.cover.z - 0.5) * 2.0;
+    let profile = mix(1.0, (1.0 - smoothstep(0.15, 1.0, dist)) * 1.45, expand);
+    let alpha = clamp(w.cover.x * profile, 0.0, 1.0);
+    if (alpha < 0.008) { discard; }
+    return vec4f(base.rgb, alpha);
+}
+
+@fragment fn shadeSplitWire(w: WireSurface, @builtin(front_facing) front: bool) -> Split {
+    let out = wireOutput(w, front);
+    return Split(out, vec4f(0.0));
+}
+
+@fragment fn shadeSplitWireCut(w: WireSurface, @builtin(front_facing) front: bool) -> Split {
+    let s = Surface(w.clip, w.p, w.n, w.color, w.params, w.effect, w.uv);
+    let size = footprint(s);
+    cutout(s);
+    let base = litColor(shaded(s, outside(front), size));
+    if (view.air.y <= 0.0) { return Split(vec4f(base.rgb, 1.0), vec4f(0.0)); }
+    let expand = smoothstep(2.8, 1.4, w.cover.y);
+    let dist = abs(w.cover.z - 0.5) * 2.0;
+    let profile = mix(1.0, (1.0 - smoothstep(0.15, 1.0, dist)) * 1.45, expand);
+    let alpha = clamp(w.cover.x * profile, 0.0, 1.0);
+    if (alpha < 0.008) { discard; }
+    return Split(vec4f(base.rgb, alpha), vec4f(0.0));
+}
+
 /// Leaves are drawn on flat cards.
 @vertex fn vsLeaves(@location(0) p: vec3f, @location(1) n: vec2f,
                     @location(2) color: vec4f, @location(3) params: vec2f,

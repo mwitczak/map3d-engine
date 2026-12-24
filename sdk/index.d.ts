@@ -168,7 +168,8 @@ export type Finish =
   | 'rock'
   | 'sea'
   | 'window'
-  | 'archedWindow';
+  | 'archedWindow'
+  | 'wire';
 /** One value per season. The current season weights blend them. */
 export interface Seasonal<T> {
   spring: T;
@@ -391,6 +392,8 @@ export interface RenderEffects {
   waves?: number;
   /** Rain and snow density, 1..8. Default 1. */
   precipitation?: number;
+  /** Stabilize thin wires and catenary lines with screen-space coverage attenuation. Default true. */
+  wireAa?: boolean;
   /** Use the AgX film curve instead of the default one. */
   agx?: boolean;
 }

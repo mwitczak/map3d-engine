@@ -116,8 +116,7 @@ impl Air {
         pass.draw(0..3, 0..1);
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, weather: &Weather, sky: bool) {
-        if sky { self.draw_sky(pass); }
+    pub fn draw_precipitation(&self, pass: &mut RenderPass<'_>, weather: &Weather) {
         let instances = weather.instances();
         if instances.is_empty() { return; }
         pass.set_pipeline(&self.precipitation.pipeline);

@@ -85,6 +85,7 @@ struct Resident<B> {
     blocks: Vec<Bounds>,
     lights: Vec<Light>,
     count: usize,
+    draw_count: usize,
     keys: Vec<String>,
 }
 
@@ -113,6 +114,7 @@ struct Candidate<B> {
     blocks: Vec<Bounds>,
     lights: Vec<Light>,
     count: usize,
+    draw_count: usize,
     features: Vec<(String, Range<u32>)>,
 }
 
@@ -227,27 +229,29 @@ impl<B> TileStore<B> {
     pub fn stage(&self, pending: &mut Pending<B>, tile: Tile,
                  upload: impl FnOnce(Vec<Vertex>) -> Result<B>) -> Result<()> {
         let geometry = self.library.tile(&tile)?;
-        self.stage_baked(pending, tile.id, geometry, |vertices, _| upload(vertices))
+        self.stage_baked(pending, tile.id, geometry, |vertices, _, _| upload(vertices))
     }
 
     pub fn stage_baked<V>(&self, pending: &mut Pending<B>, id: String, geometry: TileGeometry<V>,
-                          upload: impl FnOnce(Vec<V>, Instances) -> Result<B>) -> Result<()> {
+                          upload: impl FnOnce(Vec<V>, Vec<V>, Instances) -> Result<B>) -> Result<()> {
         if !pending.ids.contains(&id) || pending.tiles.iter().any(|t| t.id == id) {
             return Err("unexpected tile ID".into());
         }
         let count = geometry.count();
+        let draw_count = geometry.draw_count();
         self.budget(pending, count)?;
         self.ownership(pending, &geometry.features)?;
         if pending.tiles.iter().any(|staged| share_id(&staged.features, &geometry.features)) {
             return Err("invalid feature ID".into());
         }
         let blocks = geometry.blocks;
-        let bounds = blocks.iter().fold(Bounds::EMPTY, |a, b| Bounds {
+        let mut bounds = blocks.iter().fold(Bounds::EMPTY, |a, b| Bounds {
             min: a.min.min(b.min), max: a.max.max(b.max),
         });
-        let buffer = upload(geometry.vertices, geometry.instances)?;
+        bounds.include(geometry.wire_bounds);
+        let buffer = upload(geometry.vertices, geometry.wires, geometry.instances)?;
         pending.tiles.push(Candidate {
-            id, buffer, bounds, blocks, count, features: geometry.features, lights: geometry.lights,
+            id, buffer, bounds, blocks, count, draw_count, features: geometry.features, lights: geometry.lights,
         });
         pending.count += count;
         Ok(())
@@ -264,7 +268,7 @@ impl<B> TileStore<B> {
     }
 
     fn insert(&mut self, tile: Candidate<B>) {
-        let Candidate { id, buffer, bounds, blocks, count, features, lights } = tile;
+        let Candidate { id, buffer, bounds, blocks, count, draw_count, features, lights } = tile;
         let owner: Arc<str> = id.as_str().into();
         let mut keys = Vec::with_capacity(features.len());
         for (key, range) in features {
@@ -272,7 +276,7 @@ impl<B> TileStore<B> {
             keys.push(key);
         }
         self.repair(&keys);
-        self.tiles.insert(id, Resident { buffer, bounds, blocks, count, keys, lights });
+        self.tiles.insert(id, Resident { buffer, bounds, blocks, count, draw_count, keys, lights });
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -327,7 +331,7 @@ impl<B> TileStore<B> {
         std::iter::from_fn(move || {
             let first = boundaries.next()?;
             let tile = &self.tiles[&*first.tile];
-            let end = boundaries.peek().map_or(tile.count as u32, |next| next.previous_end);
+            let end = boundaries.peek().map_or(tile.draw_count as u32, |next| next.previous_end);
             Some((tile, first.start..end))
         })
     }
@@ -344,6 +348,10 @@ impl<B> TileStore<B> {
             .flat_map(move |(tile, range)| {
                 tile.parts(range, clip, casters).map(move |part| (&tile.buffer, part))
             })
+    }
+
+    pub fn visible_tiles<'a>(&'a self, clip: &'a Frustum) -> impl Iterator<Item = &'a B> + 'a {
+        self.tiles.values().filter(move |tile| clip.meets(&tile.bounds)).map(|tile| &tile.buffer)
     }
 
     pub fn heights(&self, clip: &Frustum) -> (f32, f32) {
