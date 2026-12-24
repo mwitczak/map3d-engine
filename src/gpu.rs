@@ -30,6 +30,7 @@ pub(crate) struct Engine {
     shadow_size: u32,
     blank: TextureView,
     cards: Buffer,
+    grids: Buffer,
     mirror: Option<Mirror>,
     lens: Lens,
     indirect: Option<Indirect>,
@@ -320,7 +321,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                shadow_map: &TextureView, mirror: &TextureView,
-               cards: Option<BindGroupEntry>) -> BindGroup {
+               grids: &Buffer, cards: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -336,6 +337,7 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
             BindGroupEntry { binding: 3, resource: BindingResource::TextureView(mirror) },
             BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
+            BindGroupEntry { binding: 6, resource: grids.as_entire_binding() },
         ].into_iter().chain(cards).collect::<Vec<_>>(),
     })
 }
@@ -354,9 +356,13 @@ impl Engine {
             label: Some("cards"), size: size_of::<[crate::cards::Style; crate::cards::STYLES]>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
+        let grids = device.create_buffer(&BufferDescriptor {
+            label: Some("window grids"), size: size_of::<[crate::grids::Style; crate::grids::STYLES]>() as u64, mapped_at_creation: false,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        });
         let shadow_map = attachment(&device, extent(shadow_size, shadow_size)?, TextureFormat::Depth32Float, 1);
         let blank = attachment(&device, extent(1, 1)?, HDR, 1);
-        let inputs = Inputs { camera: &camera, shadow_map: Some(&shadow_map), mirror: &blank, cards: &cards };
+        let inputs = Inputs { camera: &camera, shadow_map: Some(&shadow_map), mirror: &blank, cards: &cards, grids: &grids };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
         let shadow = Pipelines::new(&device, &shader, Inputs { shadow_map: None, ..inputs },
@@ -366,7 +372,7 @@ impl Engine {
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadow_map, shadow_size, blank, cards, mirror: None, lens, bloom: None, display_peak: 1.,
+            shadow, cutaway, shadow_map, shadow_size, blank, cards, grids, mirror: None, lens, bloom: None, display_peak: 1.,
             air: Air::new(&device, &shader, &camera, HDR, samples, split),
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
@@ -385,7 +391,7 @@ impl Engine {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
             let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards };
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards, grids: &self.grids };
             let leaves = self.pipeline.has_cutouts();
             let pipelines = |cutaway| {
                 let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway });
@@ -457,14 +463,16 @@ impl Engine {
         if models.any_cutout() && !self.pipeline.has_cutouts() {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
             let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards };
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards, grids: &self.grids };
             self.pipeline.support_cutouts(&self.device, &shader, inputs);
             self.cutaway.support_cutouts(&self.device, &shader, inputs);
             self.shadow.support_cutouts(&self.device, &shader, Inputs { shadow_map: None, ..inputs });
-            if let Some(m) = &mut self.mirror { m.support_cutouts(&self.device, &shader, Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards }); }
+            if let Some(m) = &mut self.mirror { m.support_cutouts(&self.device, &shader, Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards, grids: &self.grids }); }
         }
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
+        let styles = store.library.grid_styles();
+        if !styles.is_empty() { self.queue.write_buffer(&self.grids, 0, bytemuck::cast_slice(&styles)); }
         self.models = models;
         self.shared = shared;
         self.scene = Some(store);
@@ -546,7 +554,7 @@ impl Engine {
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         if level.is_some() && self.mirror.as_ref().is_none_or(|m| m.size != self.size) {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards };
+            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards, grids: &self.grids };
             let mirror = Mirror::new(&self.device, &shader, self.size, inputs, self.pipeline.has_cutouts());
             let inputs = Inputs { mirror: &mirror.color, ..inputs };
             self.pipeline.bind(&self.device, inputs);

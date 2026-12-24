@@ -17,7 +17,13 @@ pub(crate) struct Vertex {
     color: Point,
     surface: [f32; 2],
     effect: [u8; 4],
+    /// The corner and grid of a window panel, then its seed. Ordinary vertices hold `NO_GRID`.
+    grid: [u8; 2],
+    padding: [u8; 2],
 }
+
+/// Grid corners are below 32, which the shader tells apart from the alpha of other tile vertices.
+const NO_GRID: [u8; 2] = [255, 0];
 
 impl Vertex {
     pub fn canonical(&self) -> [f32; 11] {
@@ -48,11 +54,17 @@ impl From<&Vertex> for GpuVertex {
         let fold = |a: f32, b: f32| (1. - b.abs()) * if a < 0. { -1. } else { 1. };
         let normal = if z < 0. { [fold(x, y), fold(y, x)] } else { [x, y] };
         let [r, g, b] = v.color.map(|c| (c * 255.).round() as u8);
+        let [code, seed] = v.grid;
+        let mut surface = v.surface.map(|s| (s * 65535.).round() as u16);
+        if v.grid != NO_GRID {
+            // A panel keeps its metallic in the high byte and its seed in the low one.
+            surface[1] = u16::from_be_bytes([(v.surface[1] * 255.).round() as u8, seed]);
+        }
         Self {
             position: v.position,
             normal: normal.map(|n| (n * 32767.).round() as i16),
-            color: [r, g, b, 255],
-            surface: v.surface.map(|s| (s * 65535.).round() as u16),
+            color: [r, g, b, code],
+            surface,
             effect: v.effect,
         }
     }
@@ -86,7 +98,8 @@ impl TileVertex for GpuVertex {
     fn cut(&mut self, corner: [f32; 2]) { self.surface = corner.map(|c| (c * 65535.) as u16); }
 
     fn flat(corners: [Vertex; 3]) -> [Self; 3] {
-        if corners[0].effect[3] & CUTOUT == CUTOUT { return corners.map(Self::from); }
+        // The corners of cards and window panels differ in more than place.
+        if corners[0].effect[3] & CUTOUT == CUTOUT || corners[0].grid != NO_GRID { return corners.map(Self::from); }
         let shared = Self::from(&corners[0]);
         corners.map(|v| Self { position: v.position, effect: v.effect, ..shared })
     }
@@ -190,7 +203,7 @@ fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, 
     let color = Vec3::from(mat.color) * tint;
     let mut vertices = points.map(|p| Vertex {
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
-        surface: [mat.roughness, mat.metallic], effect,
+        surface: [mat.roughness, mat.metallic], effect, grid: NO_GRID, padding: [0; 2],
     });
     if effect[3] & CUTOUT == 128 {
         if normal.z.abs() < 0.001 {
@@ -228,6 +241,31 @@ fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward
         for (v, i) in corners.iter_mut().zip([[0, 1, 2], [0, 2, 3]][half % 2]) { v.cut(CORNERS[i]); }
     }
     out.extend(corners);
+    Ok(())
+}
+
+/// Add one face of a window panel. Its indices name corners of one group of
+/// six vertices, which describes the whole panel.
+fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], wall: &Material,
+                            flags: u8, grid: u8, scene: u32) -> Result<()> {
+    const ERROR: &str = "invalid window grid";
+    let first = face[0] as usize / 6 * 6;
+    let corners = face.iter().map(|&i| (i as usize).checked_sub(first).filter(|&k| k < 4))
+        .collect::<Option<Vec<_>>>().ok_or(ERROR)?;
+    let six = vertices.get(first..first + 6).ok_or(ERROR)?;
+    let panel = crate::grids::panel(six).ok_or(ERROR)?;
+    let points = [0, 1, 2].map(|j| Vec3::from(six[corners[j]]));
+    let mut flat = Vec::<Vertex>::with_capacity(3);
+    triangle(&mut flat, points, wall, Vec3::ONE, [0, 0, 0, flags])?;
+    let Ok(mut flat) = <[Vertex; 3]>::try_from(flat) else { return Ok(()) };
+    if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+    let seed = crate::grids::seed(scene, six[0]);
+    for (v, &k) in flat.iter_mut().zip(&corners) {
+        // Bit 0 is the right edge, bit 1 the upper one.
+        v.grid = [[0, 1, 3, 2][k] | (grid << 2), seed];
+        v.effect = [panel.counts, panel.share[0], panel.share[1], flags];
+    }
+    out.extend(V::flat(flat));
     Ok(())
 }
 
@@ -339,7 +377,10 @@ impl<V: TileVertex> TileBuild<V> {
             match feature {
                 Feature::Mesh(i) => {
                     let m = &tile.meshes[i];
-                    let mat = lib.materials.get(&m.material).ok_or("unknown material")?;
+                    // A material with exactly this ID wins over a window grid.
+                    let mat = lib.materials.get(&m.material);
+                    let panels = if mat.is_none() { lib.panel_wall(&m.material) } else { None };
+                    if mat.is_none() && panels.is_none() { return Err("unknown material".into()); }
                     if m.indices.is_empty() || m.indices.len() % 3 != 0 {
                         return Err("invalid triangle indices".into());
                     }
@@ -349,8 +390,12 @@ impl<V: TileVertex> TileBuild<V> {
                         if face.iter().any(|&i| i as usize >= m.vertices.len()) {
                             return Err("invalid triangle indices".into());
                         }
-                        let point = |j: usize| Vec3::from(m.vertices[face[j] as usize]);
-                        triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                        if let Some(mat) = mat {
+                            let point = |j: usize| Vec3::from(m.vertices[face[j] as usize]);
+                            triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
+                        } else if let Some((grid, wall, flags)) = panels {
+                            pane_face(vertices, &m.vertices, face, wall, flags, grid, lib.seed)?;
+                        }
                     }
                     quota -= count;
                     self.offset += count;
@@ -445,6 +490,21 @@ impl Library {
     }
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
+
+    pub fn grid_styles(&self) -> Vec<crate::grids::Style> {
+        self.effects.grids.iter().map(|(_, style)| *style).collect()
+    }
+
+    /// Split `<grid>/<wall material>` into the place of the grid, the wall and
+    /// the flags of the wall. A panel keeps the finish and weather of its wall,
+    /// but not the finishes of windows or cards.
+    fn panel_wall(&self, material: &str) -> Option<(u8, &Material, u8)> {
+        let (name, wall) = material.split_once('/')?;
+        let grid = self.effects.grids.iter().position(|(n, _)| n == name)?;
+        let flags = self.effects.surfaces.get(wall).copied().unwrap_or_default();
+        let flags = if flags >> 3 >= 16 { flags & 6 } else { flags & !1 };
+        Some((grid as u8, self.materials.get(wall)?, flags))
+    }
 
     fn effect(&self, material: &str, signals: Option<&Signals>, seconds: f32)
         -> ([u8; 4], Option<&Emitter>) {
@@ -843,6 +903,94 @@ mod tests {
     }
 
     #[test]
+    fn window_grids_take_their_glass_from_the_highest_pack() {
+        let pack = |id: &str, red: f32, more: serde_json::Value, priority| {
+            let glass = |r: f32| serde_json::json!({"color": [r, 0.2, 0.2], "roughness": 0.5, "metallic": 0.6});
+            let mut pack = serde_json::json!({"format": 1, "id": id, "version": "1", "models": {},
+                "materials": {"glass": glass(red), "warm": glass(0.8), "arch": glass(0.6), "shade": glass(0.4)},
+                "finishes": {"glass": "window", "warm": "window", "arch": "archedWindow", "shade": "window"},
+                "weather": {"wet": ["shade"], "snow": []},
+                "lighting": {"fixtures": {}, "emitters": {"warm": {"trigger": "night", "radiance": [4, 2, 1], "reach": 0}}}});
+            pack.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let text = pack.to_string();
+            Source { sha256: content_hash(&text), text, priority }
+        };
+        let grids = serde_json::json!({"windowGrids": {
+            "plain": {"glazing": "glass"}, "arches": {"glazing": "arch"},
+            "lights": {"glazing": "glass", "occupied": {"glazing": "warm", "fraction": 0.25}}}});
+        let higher = serde_json::json!({"windowGrids": {"plain": {"glazing": "arch"}}});
+        let library = |packs: Vec<Source>| {
+            let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+            scene.packs = packs;
+            Library::build(scene).unwrap().0
+        };
+        let style = |library: &Library, name: &str| -> Vec<f32> {
+            let at = library.effects.grids.iter().position(|(n, _)| n == name).unwrap();
+            bytemuck::cast_slice(&library.grid_styles()[at..=at]).to_vec()
+        };
+        // Places in the glass: 0 is red, 7 follows the night, 9 is arched and 10 is the share.
+        let one = library(vec![pack("low", 0.2, grids.clone(), 0)]);
+        let plain = style(&one, "plain");
+        assert_eq!((plain[0], plain[7], plain[9]), (51. / 255., 0., 0.));
+        assert_eq!((&plain[12..22], plain[22]), (&plain[..10], 0.));
+        assert_eq!(style(&one, "arches")[9], 1.);
+        let lights = style(&one, "lights");
+        assert_eq!((lights[12], lights[19], lights[22]), (204. / 255., 1., 0.25));
+        assert!(lights[16] > lights[17] && lights[17] > lights[18] && lights[18] > 0.);
+
+        for swap in [false, true] {
+            let mut packs = vec![pack("low", 0.2, grids.clone(), 0), pack("high", 0.2, higher.clone(), 1)];
+            if swap { packs.reverse(); }
+            assert_eq!(style(&library(packs), "plain")[9], 1.);
+        }
+        // A wall that is itself a window keeps its weather, but no window finish.
+        assert_eq!(one.effects.surfaces["shade"] >> 3, Finish::Window as u8);
+        assert_eq!(one.panel_wall("plain/shade").unwrap().2, 2);
+    }
+
+    #[test]
+    fn window_panels_keep_their_layout_and_seed_in_every_slice() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let material = |color: f32| serde_json::json!({"color": [color, color, color], "roughness": 0.5, "metallic": 0.6});
+        let text = serde_json::json!({"format": 1, "id": "city", "version": "1", "models": {},
+            "materials": {"glass": material(0.2), "warm": material(0.8), "plaster": material(0.4)},
+            "finishes": {"glass": "archedWindow", "warm": "archedWindow", "plaster": "plaster"},
+            "weather": {"wet": ["plaster"], "snow": []},
+            "lighting": {"fixtures": {}, "emitters": {"warm": {"trigger": "night", "radiance": [4, 2, 1], "reach": 0}}},
+            "windowGrids": {"w": {"glazing": "glass", "occupied": {"glazing": "warm", "fraction": 0.25}}}}).to_string();
+        scene.packs = vec![Source { sha256: content_hash(&text), text, priority: 0 }];
+        let panel = |id: &str| Mesh {
+            id: id.into(), material: "w/plaster".into(), indices: vec![0, 1, 2, 0, 2, 3],
+            vertices: vec![[1., -0.045, 1.], [11., -0.045, 1.], [11., -0.045, 5.5], [1., -0.045, 5.5],
+                           [3., -0.045, 2.5], [5., -0.045, 4.]],
+        };
+        scene.tiles[0].meshes = vec![panel("a"), panel("b")];
+        scene.tiles[0].instances.clear();
+        let (library, tiles) = Library::build(scene).unwrap();
+        let style = library.grid_styles();
+        assert_eq!(style.len(), 1);
+        assert_eq!(bytemuck::cast_slice::<_, f32>(&style)[9..12], [1., 0., 0.]);
+        assert_eq!(bytemuck::cast_slice::<_, f32>(&style)[20..23], [(0.6f32 * 65535.).round() / 65535., 1., 0.25]);
+
+        let mut build = TileBuild::<GpuVertex>::new(&library, &tiles[0]).unwrap();
+        while !build.advance(&library, &tiles[0], 3).unwrap() {}
+        let drawn = build.finish().unwrap().vertices;
+        let baked: Vec<GpuVertex> = library.tile(&tiles[0]).unwrap().vertices.iter().map(GpuVertex::from).collect();
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&drawn), bytemuck::cast_slice::<_, u8>(&baked));
+        assert_eq!(drawn.len(), 12);
+        let seed = crate::grids::seed(42, [1., -0.045, 1.]);
+        for (v, corner) in drawn.iter().zip([0, 1, 3, 0, 3, 2].into_iter().cycle()) {
+            assert_eq!(v.color, [102, 102, 102, corner]);
+            assert_eq!(v.effect, [2 | (1 << 4), 128, 128, (Finish::Plaster as u8) << 3 | 2]);
+            assert_eq!(v.surface, [32768, u16::from_be_bytes([153, seed])]);
+        }
+        // Ordinary tile vertices keep an opaque colour.
+        let (ordinary, tiles) = Library::build(serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap()).unwrap();
+        let geometry = ordinary.tile(&tiles[0]).unwrap();
+        assert!(geometry.vertices.iter().all(|v| GpuVertex::from(v).color[3] == 255));
+    }
+
+    #[test]
     fn pane_corners_match_across_both_diagonals_and_preserve_emission_and_weather() {
         let material = Material { color: [0.4; 3], roughness: 0.3, metallic: 0.1 };
         let a = Vec3::new(340., -270., 50.);
@@ -953,7 +1101,7 @@ mod tests {
         };
         let pack = |normal: Vec3| GpuVertex::from(&Vertex {
             position: [1., 2., 3.], normal: normal.to_array(), color: [0., 0.72, 1.],
-            surface: [0.35, 1.], effect: [1, 2, 3, 4],
+            surface: [0.35, 1.], effect: [1, 2, 3, 4], grid: NO_GRID, padding: [0; 2],
         });
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             assert_eq!(unfold(pack(axis).normal), axis);

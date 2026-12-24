@@ -1,0 +1,328 @@
+import type { ArchitectureStyle, BridgeStyle, Instance, Mesh, RailStyle, Point, StreetStyle } from '@map3d/engine';
+
+/** A place in scene metres, X east and Y north. */
+export type Place = [x: number, y: number];
+/** A stable name from the source data. Use either text or a number for one thing. The key of a building also seeds the
+ * choice of its colours and lit windows. */
+export type Key = string | number;
+
+/** What stands in one piece of a city. Plain JSON data. Fields without a value can be left out. */
+export interface City {
+  /** Buildings to draw, in this order. */
+  buildings: Building[];
+  /** Buildings around them that something else draws. They hide windows and block entrances. */
+  neighbours?: Building[];
+  /** Streets on the ground, to draw and for entrances and balconies to face. Leave out tunnels, and bridges, which are
+   * a `Streets` of their own. */
+  streets?: Street[];
+  /** Ways for walking and cycling away from a street. */
+  paths?: Path[];
+  /** Places where people cross a street. */
+  crossings?: Crossing[];
+  /** Tracks of trams and trains, one for each pair of rails. */
+  tracks?: Track[];
+}
+
+/** The carriageway of a street with what lies along it. Left and right are as seen along the line. Traffic keeps right. */
+export interface Street {
+  /** Centre line of two or more places. Streets join where their lines share a place, not where they only cross. */
+  line: Place[];
+  /** Name of the street, needed to draw it. Several streets can share one if no piece of the line is there twice. */
+  key?: Key;
+  /** Names of the places of the line, without a slash. Lines meet where the names agree, so places that share a name
+   * must lie together. Without a name, or with null, it is the place itself, rounded to a centimetre. Give names where
+   * two tiles can round a place differently. */
+  nodes?: (string | null)[];
+  /** Metres from kerb to kerb, needed to draw the street. It reaches up to 0.9 m past an end that meets no other street. */
+  width?: number;
+  /** Widths of the sidewalks behind the kerb. Default 0 for none. */
+  walks?: { left?: number; right?: number };
+  /** False for gravel or dirt, which has no paint and no crossings. A paved street has kerbs if it is wider than 4 m or
+   * has a sidewalk, any other only if it has a sidewalk. Default true. */
+  paved?: boolean;
+  /** Stays on the ground where `raised` lifts other streets, as a street below a bridge between two ramps. Where the
+   * two cross without a common place, the raised one hides it. */
+  onGround?: boolean;
+  /** Lanes along the line and against it. Without them there are no lane lines. */
+  lanes?: { forward?: number; backward?: number };
+  /** Widths of cycle lanes inside `width`. They need a `cycleway` in the style. */
+  bikes?: { left?: number; right?: number };
+  /** Arrows of the lanes, from left to right for their drivers, null for none. Each straight piece of the line that
+   * is long enough shows them once. */
+  turns?: { forward?: (TurnArrow | null)[]; backward?: (TurnArrow | null)[] };
+}
+
+export type TurnArrow = 'straight' | 'left' | 'right' | 'straight-left' | 'straight-right' | 'merge-left' | 'merge-right';
+
+export interface Path {
+  line: Place[];
+  /** Name of the path, needed to draw it. */
+  key?: Key;
+  /** As for streets. */
+  nodes?: (string | null)[];
+  /** Metres, needed to draw the path. */
+  width?: number;
+  /** `path` and `cycleway` lie on the ground. `sidewalk` has the height and finish of the sidewalks of streets. A
+   * `cycleway` needs a `cycleway` in the style. It is painted across the streets that it crosses, as a crossing is. Default `path`. */
+  kind?: 'path' | 'cycleway' | 'sidewalk';
+}
+
+/** Give `at` or `line`. */
+export interface Crossing {
+  /** A place on the centre line of a street, or up to 4 m beside it on the carriageway. Where two streets of one width meet it follows a gentle bend, and
+   * where a street splits it stays on the wide side. It is left out if it could belong to several streets. */
+  at?: Place;
+  /** The way of the people. It is a crossing on each street whose centre line it cuts, if there is room for one. */
+  line?: Place[];
+  /** Metres along the street, at most and by default `crossingWidth` of the style. Only with `line`. */
+  width?: number;
+  /** One coloured surface for bicycles instead of stripes. Only with `line`, and it needs a `cycleway` in the style. */
+  cycle?: boolean;
+  /** False for a crossing without paint, which also keeps other crossings within 2 m from being painted. Default true. */
+  marked?: boolean;
+}
+
+/** One outline with walls and a roof. A building of several parts has one entry for each part, all with the same key. */
+export interface Building {
+  key: Key;
+  /** Whole number that tells the parts of a building apart. Default 0. */
+  part?: number;
+  /** Outer wall line in any direction, open or closed. One that encloses no area draws nothing. */
+  outer: Place[];
+  /** Courtyards. */
+  holes?: Place[][];
+  /** Height of the ground floor above scene zero, usually the highest ground along the outline. Default 0. */
+  base?: number;
+  /** Where the walls start, usually a metre below the lowest ground along the outline. Default `base` - 1.
+   * It is not compared with the height of the building. */
+  foot?: number;
+  /** Storeys above ground. Give this, `height` or `wallHeight`. By default it follows from the height.
+   * A wall has at most `maxWindowRows` of the style rows of windows, 12 by default, so storeys are drawn taller
+   * on higher buildings. */
+  levels?: number;
+  /** Metres from `base` to the top of the roof, without chimneys. Not together with `wallHeight`. */
+  height?: number;
+  /** Metres from `base` to the eaves, with the roof on top. By default it follows from `levels`. Walls are at least 2 m high. */
+  wallHeight?: number;
+  /** Use of the building. `generic`, `house`, `apartments` and `retail` have rules of their own. Any other word
+   * gets trim, and balconies if the style lists it in `balconyKinds`. Default `generic`. */
+  kind?: string;
+  /** False for plain walls, as on sheds and garages. Default true. */
+  windows?: boolean;
+  /** Entry of `facades` in the style. `glass` also gives wide windows. By default, and
+   * for a name that the style does not have, the key picks from `wallPalette`. */
+  facade?: string;
+  /** Flat by default. */
+  roof?: Roof;
+}
+
+export interface Roof {
+  /** `skillion` has a single slope. `pitched` is hipped over a compact outline and gabled over a long one. */
+  shape: 'flat' | 'gabled' | 'hipped' | 'pyramidal' | 'dome' | 'skillion' | 'pitched';
+  /** The shape is a guess. Without `height`, `slope`, `direction` and `orientation` the style's `inferredRoof` then
+   * limits the rise, flattens tall buildings and picks the finish. Default false. */
+  assumed?: boolean;
+  /** Metres from the eaves to the top. By default it follows from the slope, up to 8 m. */
+  height?: number;
+  /** Rise divided by horizontal run. Default `roofSlope` of the style. */
+  slope?: number;
+  /** Downhill direction in radians clockwise from north. The ridge lies across it. */
+  direction?: number;
+  /** Whether the ridge runs along the longest wall or across it. `direction` comes first. Default `along`. */
+  orientation?: 'along' | 'across';
+  /** One roof over several adjoining houses. Not together with `direction` or `orientation`. */
+  ridge?: Ridge;
+  /** Entry of `roofMaterials` in the style. Without it, or for a name that the style does not have, an assumed roof
+   * with slopes takes a finish from `inferredRoof.palette`, and any other `pitchedRoof` or `flatRoof`. */
+  material?: string;
+  /** Assumed roofs of the same group get the same finish. Default is the key of the building. */
+  group?: Key;
+}
+
+/** The ridge that adjoining houses share. Give each house the same one. */
+export interface Ridge {
+  /** Unit vector along the ridge. */
+  axis: Place;
+  /** Least and greatest x*axis[0] + y*axis[1] (`along`) and y*axis[0] - x*axis[1] (`across`) over the outlines of
+   * all these houses. An extent that does not hold the outline gives a roof far from the walls. Without it each house spans its own outline and `pitched` is gabled. */
+  extent?: { along: [number, number]; across: [number, number] };
+}
+
+/** Checks and measures the buildings of a city. Bad data fails here with the key of the building. */
+export class Buildings {
+  constructor(city: City, style: ArchitectureStyle, options?: {
+    /** Whole number for another choice of colours and lit windows. Default 0. */
+    seed?: number;
+  });
+  /** Meshes named `name/key/part/walls`, `/roof`, `/windows` and so on, for a tile. The same data gives the same meshes.
+   * With `windowGrid` in the style, windows are panels in `/window-grid` and `/arched/window-grid`, with a material
+   * `<grid>/<wall material>`. A panel has six vertices, of which its indices use the first four.
+   * Throws a RangeError for a building so far from the scene centre that its windows have no width. */
+  meshes(name: string, options?: {
+    /** Draw only the building with this key, for example to pick it. */
+    only?: Key;
+    /** True is the detail `near` and false is `far`. Not together with `detail`. Default true. */
+    facades?: boolean;
+    /** `near` draws everything. `middle` draws walls, roofs, windows and chimneys, without trim, balconies and
+     * doors. `far` draws walls and roofs. Default `near`. */
+    detail?: 'near' | 'middle' | 'far';
+    /** Most indices to make before a GeometryLimitError. Default 6000000. */
+    limit?: number;
+  }): Mesh[];
+}
+
+/** The meshes would need more indices than `limit`. */
+export class GeometryLimitError extends RangeError {}
+
+/** A sheet of ground of equal cells. Each cell folds from its north-western to its south-eastern corner, so ground drawn
+ * with the triangles north-west, south-west, south-east and north-west, south-east, north-east lies just below the streets. */
+export interface Ground {
+  columns: number;
+  rows: number;
+  /** Corners of the cells, row by row from the north-western one: `columns` + 1 in a row and `rows` + 1 rows. All cells
+   * have one size. A place can be off by a hundredth of a cell. */
+  points: Point[];
+}
+
+/** Level ground between two opposite corners, as a single cell. */
+export function flatGround(from: Place, to: Place, height?: number): Ground;
+
+/** One pair of rails. */
+export interface Track {
+  /** Name of the track. Each needs its own. */
+  key: Key;
+  /** Line in the middle between the rails, of two or more places. Tracks join where an end of a piece lies at the same
+   * place, rounded to a centimetre. Give all pieces that come near the ground, not cut at its border. */
+  line: Place[];
+  /** Metres between the middles of the two rails. Default `gauge` of the style. */
+  gauge?: number;
+  /** Whether a wire hangs above it. Default false: `tramWire` of the style is for the application that fills this in. */
+  wire?: boolean;
+  /** Strips in which this track is not drawn, such as below a road that lies on top of a cutting. */
+  hidden?: { line: Place[]; width: number }[];
+}
+
+/** A shape on the map: the outline and then its holes. Its last place is not the first one again. */
+export type Area = Place[][];
+
+/** The height of streets or tracks that do not lie on the ground. */
+export interface Rise {
+  /** Height of the surface below the street at a place where the ground has the height `ground`. It must be the same
+   * function for all tiles, without jumps, and `ground` itself where nothing is raised. The surfaces are flat between
+   * the folds and the cells of the ground, so it must be straight there: give a curve as short straight parts with
+   * folds between them. A height that does not start from `ground` can make tiles differ at their border, because
+   * a tile does not know the ground beyond it. */
+  height(x: number, y: number, ground: number): number;
+  /** Lines, each through two places, along which the height bends. */
+  folds?: [Place, Place][];
+}
+
+interface Parapets {
+  /** Whether the edge at this place has a parapet, asked for each metre. By default all edges have one but the ends of
+   * streets. Leave it out beside raised ground, for example. */
+  parapet?(place: Place): boolean;
+}
+
+/** Where piers can stand. */
+export interface Piers {
+  /** Whether a pier can stand at a place, with this many metres around its centre. By default it can stand everywhere,
+   * also on a street below, which the package does not know. */
+  free?(place: Place, radius: number): boolean;
+  /** The north-western and the south-eastern corner of the ground in metres of a map, X east and Y north. Piers are
+   * counted from its zero, so that they stay in place when the scene has another origin. Default is the scene. */
+  map?: [Place, Place];
+}
+
+interface StreetOptions {
+  ground: Ground;
+  /** Metres around the ground up to which the data is complete, for tiles that must meet at their border. A RangeError
+   * says if a junction or crossing of this data reaches further. What is missing from the data cannot be checked.
+   * Default without this check. */
+  margin?: number;
+  /** Names of places, as in `nodes`, where a street goes on in a surface that is drawn separately, such as from a ramp
+   * to a bridge. A name that this data does not have changes nothing. There it has no kerb across its end. A ramp still ends in a wall, on which the bridge rests. */
+  joints?: string[];
+  /** Most indices to make before a GeometryLimitError. Default 6000000. */
+  limit?: number;
+}
+
+/** Streets, sidewalks, paths and what is painted on them, as surfaces that do not overlap. */
+export class Streets {
+  /** Checks the streets, paths and crossings. Bad data fails here with the key of the street. */
+  constructor(city: Pick<City, 'streets' | 'paths' | 'crossings'>, style: StreetStyle);
+  /** Meshes for a tile, cut at the border of the ground. Their names, such as `name/road/key/node/node/asphalt`, only
+   * tell them apart. The surfaces of streets lie 0.12 m above the ground, sidewalks also `kerbHeight` higher and paths
+   * 0.02 m. The same data gives the same meshes. */
+  meshes(name: string, options: StreetOptions & {
+    /** `near` draws a kerb as two walls, one above the other. `middle` and `far` save the lower one. Default `near`. */
+    detail?: 'near' | 'middle' | 'far';
+    /** Lifts streets above the ground, as on a ramp or a bank. Walls close the sides down to the ground, and edges more
+     * than 0.8 m above it get a parapet that has its full height from 1.8 m. A path follows the raised
+     * surface if it is more than 0.1 m from the ground anywhere along a piece. */
+    raised?: Rise & Parapets & { style: BridgeStyle };
+  }): Mesh[];
+  /** All streets and paths of this data as one bridge: the surfaces with a slab below them, parapets along the edges
+   * and, with `pierSpacing` in the style, piers. Use one `Streets` for each bridge. Paths lie as high as sidewalks
+   * here, 0.12 m and `kerbHeight` above the surface. */
+  bridge(name: string, options: StreetOptions & Rise & Parapets & {
+    style: BridgeStyle;
+    /** False for none. */
+    piers?: false | Piers;
+  }): Mesh[];
+  /** The ground that the streets, sidewalks and paths cover around a tile, for example to lay tracks in a bridge or to
+   * end wires below it. It is not cut at the border. */
+  outline(options: Omit<StreetOptions, 'limit'>): Area[];
+}
+
+interface TrackOptions {
+  ground: Ground;
+  /** Areas where these tracks are not drawn, because something else draws them or covers them. */
+  off?: Area[];
+  /** Areas of bridges above the tracks. No wire is drawn under them. */
+  bridgesAbove?: Area[];
+  /** Most indices to make before a GeometryLimitError. Default 6000000. */
+  limit?: number;
+}
+
+interface TrackDetail {
+  /** `near` draws the sides of rails and wires. `middle` and `far` draw only their upper faces. Default `near`. */
+  detail?: 'near' | 'middle' | 'far';
+}
+
+/** Rails with their bed and the wires above them. Use one `Tracks` for the tracks on the ground and one for each bridge
+ * or ramp. */
+export class Tracks {
+  /** Checks the tracks. Bad data fails here with the key of the track. */
+  constructor(city: Pick<City, 'tracks'>, style: RailStyle);
+  /** Meshes `name/bed`, `name/heads` and `name/wires` for a tile, cut at the border of the ground. The top of the bed
+   * lies 0.09 m above the ground and that of the rails 0.12 m and `railHeight`, so rails stand out of a street. */
+  meshes(name: string, options: TrackOptions & TrackDetail & {
+    /** Lifts the tracks above the ground, as on a bank. The bed gets walls down to the ground. */
+    raised?: Rise;
+    /** Draws only what lies in these areas and leaves out the sides of the bed, for tracks in a street or on its bridge. */
+    on?: Area[];
+  }): Mesh[];
+  /** All tracks of this data as one bridge of their own, with a slab `name/slab` below the bed and, with `pierSpacing`
+   * in the style, `name/piers`. It has no parapets. */
+  bridge(name: string, options: TrackOptions & TrackDetail & Rise & {
+    style: BridgeStyle;
+    /** False for none. */
+    piers?: false | Piers;
+  }): Mesh[];
+  /** Masts that hold the wires of a tile, one at every `mastSpacing` metres, counted along the east-west or the
+   * north-south axis, so on a curve they can be up to twice as far apart. The model `mast` of the style stands beside the track and is scaled to `mastOffset` in X and to
+   * the height of the wire in Z. It must be one unit in size, with its arm along X. No mast stands on another
+   * track of this data, so `mastOffset` must reach over the bed. For a bridge give its height and folds as `raised`: the masts
+   * then stand on the ground below. A mast beyond the border of the ground stands as high as the border. */
+  masts(name: string, options: Omit<TrackOptions, 'limit'> & {
+    /** The same as for `meshes`. */
+    raised?: Rise;
+    /** Whether a mast can stand at a place and hold the wire at another. If not, it stands on the other side of the
+     * track or is left out. By default it can stand everywhere, also in a street, which the package does not know. */
+    free?(foot: Place, wire: Place): boolean;
+    /** As for piers. */
+    map?: [Place, Place];
+  }): Instance[];
+  /** The ground that the bed covers around a tile. It is not cut at the border. */
+  outline(options: Omit<TrackOptions, 'limit' | 'bridgesAbove'>): Area[];
+}

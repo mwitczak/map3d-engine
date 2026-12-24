@@ -12,6 +12,8 @@ PATH="$PWD/target/tools/bin:$PATH" wasm-bindgen --target web --out-dir "$sdk/was
 cp sdk/index.js sdk/index.d.ts sdk/package.json "$sdk/"
 mkdir -p "$site/node_modules/@map3d/kit"
 cp kit/* "$site/node_modules/@map3d/kit/"
+mkdir -p "$site/node_modules/@map3d/city"
+cp city/* "$site/node_modules/@map3d/city/"
 
 cp fixtures/hello.json fixtures/frame.json examples/web/first.ts "$site/"
 cp examples/web/first.html "$site/index.html"

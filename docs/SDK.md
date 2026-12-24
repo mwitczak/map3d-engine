@@ -137,6 +137,55 @@ one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
 waves need `reflections` and repeat every four seconds.
 
+### Window grids
+
+A window grid draws a rectangle of equal windows, up to 16 across and 16 up,
+as one panel on a wall. The renderer splits the panel into panes, draws each
+with the frame of its glass and shows the wall between them. A pack declares
+its grids once:
+
+```json
+{
+  "windowGrids": {
+    "windows": { "glazing": "glass", "occupied": { "glazing": "warm-glass", "fraction": 0.39 } }
+  }
+}
+```
+
+`glazing` and the optional `occupied.glazing` are materials of the same pack,
+both with the `window` finish or both with `archedWindow`. `occupied` gives
+that second glass to about `fraction` of the panes, from 0 to 1. Names are
+not empty and contain no `/`. A scene holds at most eight grids. The higher
+priority wins a name, and equal priorities are an error.
+
+A mesh uses a grid with the material `<grid>/<wall material>`, such as
+`windows/plaster`. A material with exactly this ID takes precedence. The
+wall material gives the colour, roughness, metallic, finish and weather
+between the panes. Its emission, window finishes and card style are ignored.
+Model parts cannot use grids.
+
+Each panel takes six vertices, panel after panel. Vertices 0 to 3 are its
+corners seen from outside: lower left, lower right, upper right and upper
+left. The panel ends at the outer edges of the outer panes. Vertex 4 is the
+upper right corner of the lower left pane. Vertex 5 is the lower left corner
+of the pane one column right and one row up; with one column it has the
+horizontal place of vertex 4, and with one row its height. The indices of the
+panel that starts at vertex `i` are `i, i+1, i+2, i, i+2, i+3`. Keep the
+panel a few centimetres in front of the wall, like a single window.
+
+This panel has three columns and two rows:
+
+```json
+{ "id": "mill/windows", "material": "windows/plaster",
+  "vertices": [[1,-0.045,1],[11,-0.045,1],[11,-0.045,5.5],[1,-0.045,5.5],[3,-0.045,2.5],[5,-0.045,4]],
+  "indices": [0,1,2,0,2,3] }
+```
+
+The lit panes follow the scene seed and the lower left corner of the panel.
+They differ from panel to panel, but not between reloads or tile names. When
+a pixel spans more than one window, all panes show the average light. `bake`
+returns the four corners of each panel in the colour of the wall.
+
 ### Leaf cards
 
 `cards` cuts the flat `card` parts of a material into leaves:
@@ -241,6 +290,15 @@ ID, never by load order. All dimensions are positive metres. Keep
 run. The authoring adapter emits ordinary meshes and bounds repetition
 before allocating them. Profiles do not add geometry automatically.
 
+Five optional fields change what an adapter generates. `windowGrid` and
+`archedWindowGrid` name [window grids](#window-grids) of the same pack for
+the plain and the arched storeys; the second needs the first.
+`townHouseLevels` holds the least and most storeys of houses with arches and
+ledges, `[3, 5]` by default, or `[0, 0]` for none. Large blocks with more
+storeys than `wideWindowsAbove`, 10 by default, have wide windows and no
+block balconies. `maxWindowRows`, 12 by default and at least 1, limits the
+rows of windows on a wall.
+
 When a source has no roof measurements or shape, an adapter can use
 `inferredRoof` to cap the rise in metres (`maxRise`) and switch to flat roofs
 at a storey count (`flatFromLevel`). Both are positive and the storey count
@@ -310,6 +368,7 @@ flash during the first half of each second when that side or hazards are on.
 An absent signal keeps those parts dark. An adapter can choose a second
 window material with the optional `architecture.occupied` object, using its
 `glazing` material and its `fraction` in [0,1] with a stable pane identity.
+[Window grids](#window-grids) choose their lit panes in the renderer.
 
 Use `reach: 0` for emissive surfaces. A positive reach in metres on
 `night`, `downlight` or `headlights` adds a local light at each model part centre.
@@ -693,6 +752,7 @@ or tile data. The engine never needs it.
 |---|---|
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
 | `@map3d/kit` | Generators for plants, ground, shores, houses and the path of the sun |
+| `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
 
@@ -722,3 +782,219 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
   `noise`, `clamp`, `mix` and `step`.
 
 The same seed and input always give the same result.
+
+## City
+
+`@map3d/city` is a separate optional package that turns plain data about a
+city into ordinary meshes: buildings with their roofs, and streets on the
+ground with sidewalks, paths, crossings and road markings. It is plain
+JavaScript without a GPU, and neither the engine nor the kit needs it.
+
+### Buildings
+
+```js
+import { Buildings } from '@map3d/city';
+
+const city = {
+  buildings: [
+    { key: 'mill', outer: [[0, 0], [12, 0], [12, 9], [0, 9]], levels: 3, kind: 'apartments', roof: { shape: 'gabled' } },
+    { key: 'shed', outer: [[12, 0], [16, 0], [16, 5], [12, 5]], wallHeight: 2.6, windows: false },
+  ],
+  streets: [{ line: [[-20, -8], [30, -8]] }],
+};
+const { architecture } = await readPack(source);
+const buildings = new Buildings(city, architecture);
+await renderer.addTile({ id: 'quarter', meshes: buildings.meshes('quarter'), instances: [] });
+```
+
+- Places are metres, X east and Y north. `base` is the height of the ground
+  floor and `foot` the height where the walls start; both are numbers that the
+  application takes from its own ground.
+- A building has `levels`, a `height` to the top of the roof or a `wallHeight`
+  to the eaves. A building of several parts has one entry for each part, all
+  with the same `key`.
+- `neighbours` are buildings that something else draws. Like the buildings
+  themselves they hide covered windows. `streets` show where entrances face.
+- The [architecture profile](#architecture-profiles) of a pack gives the
+  materials and dimensions. Four names have a meaning of their own:
+  `facades.arch`, `facades.occupiedArch`, `roofMaterials.chimney` and `block`
+  in `balconyKinds`.
+- A building of the kind `generic` with an assumed roof is drawn as a large
+  block from `inferredRoof.flatFromLevel` storeys. An older town house, with
+  arched windows and ledges, has an assumed roof, the kind `generic`, `house`
+  or `apartments` and three to five storeys, or the range `townHouseLevels` of
+  the profile. `[0, 0]` leaves such houses out.
+- A large block with more storeys than `wideWindowsAbove`, 10 by default, has
+  wide windows and no block balconies.
+- `meshes` takes `only` for one building, `detail` for the distance and
+  `limit` for the most indices, past which it throws `GeometryLimitError`.
+- `detail: 'near'`, the default, draws everything. `'middle'` draws walls,
+  roofs, windows and chimneys, without trim, balconies and doors. `'far'`
+  draws walls and roofs. `facades: true` and `false` mean `'near'` and
+  `'far'`; give one of the two options.
+- With `windowGrid` in the profile, equal windows side by side and above each
+  other become one panel of at most 16 by 16, in a mesh `window-grid` with the
+  material `<grid>/<wall material>`. The engine draws the windows and the wall
+  between them. `archedWindowGrid` does the same for arched storeys, which
+  otherwise stay single windows. Doors stay single, in front of the panel.
+  Trim moves out so that the panels do not hide it. On low storeys the top
+  band then covers up to 0.1 m of the highest windows.
+- The engine chooses the lit windows of a panel by the `fraction` of the
+  pack's grid. The `seed` of `Buildings` does not change them. They differ
+  from the lit single windows and can change when the scene origin moves or a
+  neighbour newly hides the first windows of a panel. A door keeps the light
+  that the package chose, so it can differ from the window in its place at
+  `'middle'`.
+- Chimneys stand on buildings of two or more storeys with an assumed roof, if
+  `roofMaterials.chimney` is there. A total `height` leaves them out.
+- A wall has at most 12 rows of windows, or `maxWindowRows` of the profile.
+  Higher buildings get taller storeys.
+- Bad data and unknown fields fail with the key of the building. A `facade` or
+  `roof.material` that the style does not name is no error: the building gets
+  the finish that it would have without it.
+
+The same data, style and seed give the same meshes within one JavaScript
+engine. The types in `index.d.ts` describe every field.
+
+### Streets
+
+```js
+import { Streets, flatGround } from '@map3d/city';
+
+const city = {
+  streets: [
+    { key: 'main', line: [[-40, 0], [0, 0], [40, 0]], width: 7, walks: { left: 2, right: 2 }, lanes: { forward: 1, backward: 1 } },
+    { key: 'side', line: [[0, 0], [0, 40]], width: 5, walks: { left: 1.5 } },
+  ],
+  paths: [{ key: 'park', line: [[-30, 5.6], [-30, 40]], width: 2 }],
+  crossings: [{ at: [15, 0] }],
+};
+const { streets: style } = await readPack(source);
+const streets = new Streets(city, style);
+const ground = flatGround([-50, -50], [50, 50]);
+await renderer.addTile({ id: 'quarter', meshes: streets.meshes('quarter', { ground }), instances: [] });
+```
+
+- A street has a `key`, a centre `line` and a `width` from kerb to kerb. Left
+  and right are as seen along the line. Traffic keeps right.
+- Streets join where their lines share a place, rounded to a centimetre, or a
+  name in `nodes`. Lines that cross elsewhere are no junction, but their
+  surfaces do not overlap either.
+- `ground` is a sheet of cells with a height at every corner, row by row from
+  the north-west. `flatGround` makes a level one. Surfaces follow its folds:
+  streets 0.12 m above it, sidewalks also `kerbHeight` higher, paths 0.02 m.
+  The package does not draw the ground itself.
+- The meshes end at the border of the ground. For tiles that meet, give each
+  one the streets around it as well and say in `margin` for how many metres
+  they are complete. `meshes` throws a `RangeError` with the metres that it
+  needs if a junction or a marking could reach further than that. With the
+  usual dimensions 60 m are enough for streets up to 30 m wide. The check only
+  sees the streets that it is given, so choose the margin for the widest one.
+- `lanes` paint lane lines and `turns` arrows. `bikes` are cycle lanes inside
+  the width. They keep clear of junctions and crossings by
+  `junctionClearance`. Lane lines also stop at every place where the line of a
+  street bends, so a curve of many short pieces shows little of them.
+- A crossing with `at` belongs to the street through that place. With `line`
+  it lies on every street whose centre line the way cuts. `cycle` paints one
+  coloured surface instead of stripes. A path of the kind `cycleway` gets the
+  same by itself on the streets that it crosses.
+- A crossing is left out, without an error, where it has no room: at a junction,
+  too close to another crossing, past the end of a street, on an unpaved one,
+  or at a bend so sharp that the stripes would leave their place. With stripes
+  0.5 m wide and 4 m long that is a bend of about 14 degrees. Exactly at a
+  gentler bend the crossing follows it, but one that only reaches over a bend
+  is left out as well. Put it on the bend or on a straight piece.
+- Cycle lanes, cycle paths and cycle crossings need a `cycleway` in the
+  [street profile](#street-profiles). Without it they are not painted.
+- `detail: 'middle'` and `'far'` draw a kerb as one wall instead of two.
+- Tunnels and traffic on the left are not covered.
+- The style's `sidewalkWidth` is for the application. `walks` has no default.
+- One `Streets` can hold a whole city for many tiles. Each tile takes time for
+  all of it, so with thousands of streets give each tile only those near it.
+  Leave out places of a line that are closer than a metre or so: hundreds of
+  short pieces in one curve take seconds.
+- Bad data fails with the key of the street. `limit` works as for buildings.
+
+### Ramps and bridges
+
+The application decides which street runs above which and how high. It gives
+that as a function, and the package draws the structure. The
+[`bridges` profile](#street-profiles) of a pack holds the materials and
+dimensions. `ground` must reach as far as the ramps.
+
+```js
+const { streets: style, bridges } = await readPack(pack);
+const ground = flatGround([-100, -100], [100, 100]);
+const rise = y => 6 * Math.max(0, Math.min(1, (90 - Math.abs(y)) / 70));
+const height = (x, y, ground) => (Math.abs(x) < 9 ? ground + rise(y) : ground);
+const folds = [[[0, -20], [1, -20]], [[0, 20], [1, 20]]];
+
+const ramps = new Streets({ streets: [
+  { key: 'south', line: [[0, -90], [0, -20]], nodes: [null, 'south end'], width: 8 },
+  { key: 'north', line: [[0, 20], [0, 90]], nodes: ['north end', null], width: 8 },
+  { key: 'main', line: [[-90, 0], [90, 0]], width: 8, onGround: true },
+] }, style);
+const over = new Streets({ streets: [
+  { key: 'over', line: [[0, -20], [0, 20]], nodes: ['south end', 'north end'], width: 8 },
+] }, style);
+
+const joints = ['south end', 'north end'];
+const meshes = [
+  ...ramps.meshes('quarter', { ground, joints, raised: { height, folds, style: bridges } }),
+  ...over.bridge('quarter/over', { ground, joints, height, folds, style: bridges, piers: { free: ([x, y]) => Math.abs(y) > 7 } }),
+];
+```
+
+- The height must be straight between the folds and the cells of the ground,
+  because the surfaces are flat there. `folds` are the lines along which it
+  bends. Without them a slope starts at the next cell. Give a curve as short
+  straight parts with folds between them.
+- `raised` lifts the streets of `meshes` wherever its `height` is above the
+  ground. Walls close their sides down to the ground. Edges more than 0.8 m
+  above it get a parapet. A street with `onGround: true` stays on the ground.
+- `bridge` draws everything in its `Streets` as one slab with parapets and
+  piers. Bridges on several levels are several `Streets`.
+- Every outer edge has a parapet but the ends of the streets. `parapet` leaves
+  it out at places that you choose.
+- `joints` name the places where a ramp goes on as a bridge. Without them each
+  part has a kerb across its end. A path is 0.22 m higher on the bridge than
+  on the ramp with a kerb of 0.12 m.
+- Piers stand every `pierSpacing` metres, 2 or more, counted along the
+  east-west or the north-south axis. One that has no room moves by up to 0.3
+  of the spacing or is left out. Nothing narrower than about 1.3 m gets piers.
+  The package does not know what is below the bridge, so say in `piers.free`
+  where a pier can stand.
+
+### Rails
+
+`Tracks` draws tram and railway lines from the [`rail` profile](#street-profiles)
+of a pack: the bed, both rails, the contact wire and the masts that hold it.
+
+```js
+const { rail } = await readPack(pack);
+const line = { tracks: [
+  { key: 'east', line: [[-90, 12], [0, 12], [90, 30]], wire: true },
+  { key: 'west', line: [[-90, 16], [0, 16], [90, 34]], wire: true },
+] };
+const rails = new Tracks(line, rail);
+const bridgesAbove = new Streets({ streets: [{ key: 'over', line: [[0, -20], [0, 60]], width: 8 }] }, style).outline({ ground });
+
+const meshes = rails.meshes('quarter/rail', { ground, bridgesAbove });
+const instances = rails.masts('quarter/rail', { ground, bridgesAbove, free: ([x, y]) => Math.abs(x) > 6 });
+```
+
+- A track is one pair of rails. Rails of one `Tracks` that cross or split are
+  joined, so give all tracks on one level together.
+- `raised` and `bridge` lift tracks as they do streets. A track on the bridge
+  of a street takes the `height` and `folds` of that bridge and its `outline`
+  in `on`. The same area in `off` keeps it out of the other meshes.
+- Tracks and streets are not cut to one another. In a street the rails stand
+  `railHeight` above the surface and the street covers the bed.
+- No wire is drawn under `bridgesAbove`. Give the same `off` and `bridgesAbove`
+  to `masts`, so that each mast has a wire, and use `free` to keep masts out of
+  streets and from under bridges.
+- Tiles meet if each gets all tracks within twice `mastOffset` of its ground, with
+  whole pieces of their lines.
+
+`city/polygons.js` contains polygon-clipping, splaytree and robust-predicates,
+and `city/earcut.js` contains Earcut. Their licences are in these files.

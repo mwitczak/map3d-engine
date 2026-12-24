@@ -1,3 +1,4 @@
+import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground } from '@map3d/city';
 import { Tiles, broadleafTree, deciduous, sunAt, withDistance } from '@map3d/kit';
 import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
 
@@ -31,7 +32,29 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const planted = new Tiles(100);
   planted.plant('maple', [0, 0, 0], sunAt({ latitude: 0.9, tilt: 0, hour: 9 }).azimuth, [1, 1, 1]);
   scene.tiles.push(...planted.list('woods'));
-  const { streets, regions } = await readPack(scene.packs[0]);
+  const { streets, regions, architecture } = await readPack(scene.packs[0]);
+  const city: City = {
+    buildings: [{ key: 'mill', outer: [[0,0],[12,0],[12,9],[0,9]], levels: 3, roof: { shape: 'gabled' } }],
+    streets: [{ key: 'main', line: [[-20,-8],[30,-8]], width: 7, walks: { left: 2 }, lanes: { forward: 1, backward: 1 }, turns: { forward: ['straight-left'] } }],
+    paths: [{ key: 'park', line: [[0,-30],[0,20]], width: 2, kind: 'cycleway' }],
+    crossings: [{ at: [10,-8] }],
+  };
+  const ground: Ground = flatGround([-50,-50], [50,50]);
+  if (streets) scene.tiles[0].meshes.push(...new Streets(city, streets).meshes('quarter', { ground, margin: 60, detail: 'middle' }));
+  const { bridges, rail } = await readPack(scene.packs[0]);
+  if (rail && streets) {
+    const rails = new Tracks({ tracks: [{ key: 'tram', line: [[-28,3],[28,3]], wire: true }] }, rail);
+    const bridgesAbove = new Streets({ streets: [{ key: 'over', line: [[10,-28],[10,12]], width: 6 }] }, streets).outline({ ground });
+    scene.tiles[0].meshes.push(...rails.meshes('quarter/rail', { ground, bridgesAbove, detail: 'middle' }));
+    scene.tiles[0].instances.push(...rails.masts('quarter/rail', { ground, bridgesAbove, free: ([x], [u]) => x > 0 && u > 0 }));
+  }
+  if (streets && bridges) scene.tiles[0].meshes.push(...new Streets({ streets: [{ key: 'over', line: [[10,-28],[10,12]], width: 6 }] }, streets)
+    .bridge('quarter/over', { ground, height: (x, y, z) => z + 6, style: bridges, piers: { free: ([x, y], radius) => Math.abs(y + 8) > 6 + radius } }));
+  if (architecture) try {
+    scene.tiles[0].meshes.push(...new Buildings(city, architecture, { seed: 7 }).meshes('quarter', { limit: 100000 }));
+  } catch (error) {
+    if (!(error instanceof GeometryLimitError)) throw error;
+  }
   if (regions?.oasis) {
     const { placements } = await readRegion(scene.packs[0], 'oasis');
     scene.tiles[0].instances[0].model = placements.bank;

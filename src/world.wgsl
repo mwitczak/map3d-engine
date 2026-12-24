@@ -53,6 +53,20 @@ const BRANCH: u32 = 1u;
 const BLADES: u32 = 2u;
 @group(0) @binding(5) var<uniform> cards: array<CardStyle, 8>;
 
+/// One kind of glass in a window grid.
+struct Glass {
+    /// Colour as in a vertex, then roughness.
+    color: vec4f,
+    /// Radiance, then whether it follows the night.
+    glow: vec4f,
+    /// Metallic, whether the panes are arched and the share of panes with this glass.
+    form: vec4f,
+}
+struct WindowGrid { dark: Glass, lit: Glass }
+/// Marks a window panel in `effect.x`. Other surfaces hold radiance there, at most 255.
+const GRID: u32 = 256u;
+@group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
+
 struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) p: vec3f,
@@ -74,19 +88,31 @@ fn direction(e: vec2f) -> vec3f {
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec2f,
               @location(2) color: vec4f, @location(3) params: vec2f,
               @location(4) effect: vec4u) -> Surface {
-    return surfaceAt(p, direction(n), color.rgb, params, effect);
+    var s = surfaceAt(p, direction(n), color.rgb, params, effect);
+    // Alpha below 32 marks a corner of a window panel: its edges and its grid.
+    let code = u32(round(color.a * 255.0));
+    if (code < 32u) {
+        let counts = vec2f(f32(effect.x & 15u), f32(effect.x >> 4u));
+        let share = vec2f(effect.yz) / 255.0;
+        let packed = u32(round(params.y * 65535.0));
+        // Across the panel `uv` counts panes, from the left and lower edges.
+        s.uv = vec2f(f32(code & 1u), f32((code >> 1u) & 1u)) * (counts / share + vec2f(1));
+        s.params.y = f32(packed >> 8u) / 255.0;
+        s.effect = vec4u(GRID | (code >> 2u), effect.x | (effect.y << 8u) | (effect.z << 16u), packed & 255u, effect.w);
+    }
+    return s;
 }
 
 fn surfaceAt(p: vec3f, n: vec3f, color: vec3f, params: vec2f, effect: vec4u) -> Surface {
     let uv = vec2f(f32((effect.w >> 3u) & 1u), f32((effect.w >> 4u) & 1u));
-    var baseColor: vec3f;
+    return Surface(view.vp * vec4f(p, 1), p, n, linearColor(color), params, effect, uv);
+}
+
+fn linearColor(color: vec3f) -> vec3f {
     if (view.display.z > 0.0) {
-        baseColor = select(pow((color.rgb + vec3f(0.055)) / 1.055, vec3f(2.4)),
-                           color.rgb / 12.92, color.rgb <= vec3f(0.04045));
-    } else {
-        baseColor = pow(color.rgb, vec3f(2.2));
+        return select(pow((color + vec3f(0.055)) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
     }
-    return Surface(view.vp * vec4f(p, 1), p, n, baseColor, params, effect, uv);
+    return pow(color, vec3f(2.2));
 }
 
 fn rotated(q: vec4f, v: vec3f) -> vec3f {
@@ -669,12 +695,57 @@ fn cutout(s: Surface) {
     }
 }
 
-fn footprint(s: Surface) -> vec2f {
-    return vec2f(max(length(dpdx(s.p)), length(dpdy(s.p))),
-                 max(length(dpdx(s.uv)), length(dpdy(s.uv))));
+fn stripes(t: f32, share: f32) -> f32 { return floor(t) * share + min(fract(t), share); }
+
+/// How much of a pixel lies on panes along one axis. A pane starts at every whole number.
+fn paneCover(t: f32, share: f32, width: f32) -> f32 {
+    let w = max(width, 0.001);
+    return clamp((stripes(t + 0.5 * w, share) - stripes(t - 0.5 * w, share)) / w, 0.0, 1.0);
 }
 
-fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
+struct Panes {
+    color: vec3f,
+    params: vec2f,
+    glow: vec3f,
+    cover: f32,
+}
+
+fn paneGlow(glass: Glass) -> vec3f {
+    return glass.glow.rgb * select(1.0, view.direct.w, glass.glow.w > 0.0);
+}
+
+/// The glass of a window panel at one pixel. `size` is that of `footprint`.
+fn panes(s: Surface, size: vec4f) -> Panes {
+    let grid = grids[s.effect.x - GRID];
+    let packed = s.effect.y;
+    let counts = vec2f(f32(packed & 15u), f32((packed >> 4u) & 15u));
+    let share = vec2f(f32((packed >> 8u) & 255u), f32(packed >> 16u)) / 255.0;
+    let t = s.uv * share;
+    let cell = clamp(floor(t), vec2f(0), counts);
+    let place = clamp(s.uv - cell / share, vec2f(0), vec2f(1));
+    let width = size.zw * share;
+    let cover = paneCover(t.x, share.x, width.x) * paneCover(t.y, share.y, width.y);
+    let own = jitter((s.effect.z * 0x9e3779b9u) ^ (u32(cell.x) * 0x8da6b343u) ^ (u32(cell.y) * 0xd8163841u));
+    let fraction = grid.lit.form.z;
+    // With more than one bay in a pixel the light is the average of its panes.
+    let on = mix(select(0.0, 1.0, own < fraction), fraction, smoothstep(0.5, 1.5, max(width.x, width.y)));
+    let color = mix(linearColor(grid.dark.color.rgb), linearColor(grid.lit.color.rgb), on);
+    let params = mix(vec2f(grid.dark.color.w, grid.dark.form.x), vec2f(grid.lit.color.w, grid.lit.form.x), on);
+    let glass = glazing(place, size.y, color, grid.dark.form.y > 0.0);
+    let glow = mix(paneGlow(grid.dark), paneGlow(grid.lit), on) * glass.a;
+    return Panes(glass.rgb, mix(vec2f(0.8, 0), params, glass.a), glow, cover);
+}
+
+/// Pixel size in the world and in `uv`, then in `uv` along each of its axes,
+/// so that panes seen at a low angle stay sharp in the other direction.
+fn footprint(s: Surface) -> vec4f {
+    let x = dpdx(s.uv);
+    let y = dpdy(s.uv);
+    return vec4f(max(length(dpdx(s.p)), length(dpdy(s.p))), max(length(x), length(y)),
+                 length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y)));
+}
+
+fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
     let pixel = size.x;
     let panelPixel = size.y;
     var normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel);
@@ -689,7 +760,6 @@ fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
             normal = waterNormal(s.p, normal, pixel);
         }
     }
-    let n = select(-normal, normal, front);
     let flags = s.effect.w;
     var material = s;
     var lit = 1.0;
@@ -710,6 +780,18 @@ fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
             material.color = seasonal(tag, s.p, material.color);
         }
     }
+    var cover = 0.0;
+    var windowGlow = vec3f(0);
+    if (s.effect.x >= GRID) {
+        let pane = panes(s, size);
+        cover = pane.cover;
+        material.color = mix(material.color, pane.color, cover);
+        material.params = mix(material.params, pane.params, cover);
+        // The relief of the wall ends at the glass.
+        normal = normalize(mix(normal, s.n, cover));
+        windowGlow = cover * pane.glow;
+    }
+    let n = select(-normal, normal, front);
     var wet = 0.0;
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
         let exposure = smoothstep(0.25, 0.85, s.n.z);
@@ -717,8 +799,10 @@ fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
         wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
         material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
-        let film = max(s.params.x * (1.0 - 0.77 * wet), min(s.params.x, 0.6 * view.weather.surface.z));
-        material.params = mix(vec2f(film, s.params.y), vec2f(0.9, 0), snow);
+        // The panes of a window panel keep the smoothness of their glass.
+        let dry = select(s.params, material.params, s.effect.x >= GRID);
+        let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
+        material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }
     var reflected = vec3f(0);
     if (view.effects.w > 0.0 && (water || wet > 0.0)) {
@@ -737,10 +821,12 @@ fn shaded(s: Surface, front: bool, size: vec2f) -> Shaded {
     }
     let direct = directional(material, n) + reflected;
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
-    let glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u);
+    var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
+    // A panel holds its layout where other surfaces hold radiance.
+    if (s.effect.x >= GRID) { glow = windowGlow; }
     let fill = ambient * view.ambient.xyz * material.color;
     let transmission = visibilityThroughAir(s.p);
-    return Shaded(direct, fill, localLight(material, n, wet), glow * lit, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
+    return Shaded(direct, fill, localLight(material, n, wet), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
 }
 
 fn litColor(light: Shaded) -> vec4f {
@@ -1034,7 +1120,7 @@ fn leafWidth(s: Surface) -> vec2f {
     return vec2f(max(length(dpdx(s.params)), length(dpdy(s.params))), edge);
 }
 
-fn leafPixel(s: Surface, front: bool, size: vec2f, width: vec2f, crown: vec2f, soft: bool) -> vec4f {
+fn leafPixel(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, soft: bool) -> vec4f {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return litColor(shaded(s, outside(front), size)); }
@@ -1045,7 +1131,7 @@ fn leafPixel(s: Surface, front: bool, size: vec2f, width: vec2f, crown: vec2f, s
     return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.x, soft));
 }
 
-fn leafSplit(s: Surface, front: bool, size: vec2f, width: vec2f, crown: vec2f, soft: bool) -> Split {
+fn leafSplit(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, soft: bool) -> Split {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return splitColor(s, front, shaded(s, front, size)); }

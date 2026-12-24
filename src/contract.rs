@@ -114,11 +114,28 @@ named_record!(ArchitectureStyle {
     inferred_roof: Option<InferredRoof>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     occupied: Option<OccupiedWindows>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    window_grid: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    arched_window_grid: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    town_house_levels: Option<[u32; 2]>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    wide_windows_above: Option<u32>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    max_window_rows: Option<u32>,
 });
 
 named_record!(InferredRoof { max_rise: f32, flat_from_level: u32, palette: Vec<String> });
 
 named_record!(OccupiedWindows { glazing: String, fraction: f32 });
+
+// The glass in the panes of a window grid. A share of the panes can use a second one.
+named_record!(WindowGrid {
+    glazing: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    occupied: Option<OccupiedWindows>,
+});
 
 named_record!(VegetationStyle {
     terrain: String, park: String, garden: String,
@@ -264,6 +281,8 @@ contract!(PackInput {
     regions: BTreeMap<String, RegionalPreset>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     cards: BTreeMap<String, CardStyle>,
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    window_grids: BTreeMap<String, WindowGrid>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });

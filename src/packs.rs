@@ -1,4 +1,4 @@
-use crate::{cards, Emitter, Trigger, PackInput, Region, Result, Scene, Source, FORMAT};
+use crate::{cards, grids, lighting::emission, Emitter, Finish, Trigger, PackInput, Region, Result, Scene, Source, FORMAT};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +83,23 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             || !dimensions.into_iter().all(|n| n.is_finite() && n > 0.)
             || a.window_width >= a.bay_width || a.sill_height + a.window_height >= a.storey_height {
             return Err("invalid architecture profile".into());
+        }
+        if a.window_grid.iter().chain(&a.arched_window_grid).any(|name| !pack.window_grids.contains_key(name)) {
+            return Err("unknown window grid".into());
+        }
+        if (a.arched_window_grid.is_some() && a.window_grid.is_none())
+            || a.town_house_levels.is_some_and(|[least, most]| least > most)
+            || a.max_window_rows == Some(0) {
+            return Err("invalid architecture profile".into());
+        }
+    }
+    let glazed = |id: &String| pack.finishes.get(id).copied()
+        .filter(|f| matches!(f, Finish::Window | Finish::ArchedWindow) && pack.materials.contains_key(id));
+    for (name, grid) in &pack.window_grids {
+        let finish = glazed(&grid.glazing);
+        if name.is_empty() || name.contains('/') || finish.is_none() || grid.occupied.as_ref().is_some_and(|o|
+            glazed(&o.glazing) != finish || !(0.0..=1.0).contains(&o.fraction)) {
+            return Err("invalid window grid".into());
         }
     }
     if let Some(v) = &pack.vegetation {
@@ -238,12 +255,15 @@ pub(crate) struct Effects {
     pub surfaces: BTreeMap<String, u8>,
     /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
+    /// Window grids by name, in the order of their places in the shader.
+    pub grids: Vec<(String, grids::Style)>,
 }
 
 pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
+    let mut windows = BTreeMap::new();
     for source in &scene.packs {
         let pack = read_pack(source)?;
         if !ids.insert(pack.id) {
@@ -264,6 +284,11 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
+            }
+        }
+        for (name, grid) in pack.window_grids {
+            if windows.insert((source.priority, name), grid).is_some() {
+                return Err("window grid conflict".into());
             }
         }
         for (id, value) in pack.models {
@@ -300,5 +325,22 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         *effects.surfaces.entry(id).or_default() |= (cards::FIRST + slot as u8) << 3;
     }
     for ((_, id), m) in models { scene.models.insert(id, m); }
+    // Later entries have a higher priority. Glass takes the materials that won.
+    let windows: BTreeMap<_, _> = windows.into_iter().map(|((_, name), grid)| (name, grid)).collect();
+    if windows.len() > grids::STYLES { return Err("more than eight window grids".into()); }
+    for (name, grid) in windows {
+        let glass = |id: &str, share| {
+            let material = scene.materials.get(id).ok_or("unknown material")?;
+            let tag = effects.surfaces.get(id).map_or(0, |s| s >> 3);
+            let arched = (Finish::ArchedWindow as u8..cards::FIRST).contains(&tag);
+            Ok::<_, String>(grids::Glass::new(material, emission(effects.emitters.get(id), None, 0.), arched, share))
+        };
+        let dark = glass(&grid.glazing, 0.)?;
+        let lit = match &grid.occupied {
+            Some(o) => glass(&o.glazing, o.fraction)?,
+            None => dark,
+        };
+        effects.grids.push((name, grids::Style { dark, lit }));
+    }
     Ok(effects)
 }

@@ -9,22 +9,34 @@ function independent(name) {
 /** Every module that a script names, in any form of import. */
 const modules = text => [...text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
   .matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"`])(.*?)\1/g)].map(m => m[2]);
-/** The engine never needs the kit. The kit builds plain data and borrows only types from the engine. */
+/** The optional packages build plain data and borrow only types from the engine. */
+const plugins = ['kit', 'city'];
+/** Neither the engine nor another package needs a plugin, and a plugin needs nothing outside itself. */
 function separate(root, file, text) {
   for (const name of modules(text)) {
-    if (root !== 'kit' && /(?:^|[@/])kit(?:\/|$)|@map3d\/kit/.test(name)) throw new Error('kit dependency in ' + root);
-    if (root === 'kit' && !/^\.\/[\w-]+\.js$/.test(name) && !(file.endsWith('.d.ts') && name === '@map3d/engine')) throw new Error('outside dependency in kit');
+    for (const plugin of plugins)
+      if (root !== plugin && new RegExp(`(?:^|[@/])${plugin}(?:\\/|$)`).test(name)) throw new Error(`${plugin} dependency in ${root}`);
+    if (plugins.includes(root) && !/^\.\/[\w-]+\.js$/.test(name) && !(file.endsWith('.d.ts') && name === '@map3d/engine'))
+      throw new Error('outside dependency in ' + root);
   }
 }
-for (const root of ['src', 'sdk', 'kit']) {
+for (const root of ['src', 'sdk', ...plugins]) {
   for (const file of readdirSync(root, { recursive: true })) {
-    if (!/\.(?:rs|wgsl|ts|js)$/.test(file)) continue;
+    if (!/\.(?:rs|wgsl|[cm]?[jt]s)$/.test(file)) continue;
     const text = readFileSync(root + '/' + file, 'utf8');
     independent(text);
-    if (/\.(?:ts|js)$/.test(file)) separate(root, file, text);
+    if (/\.[cm]?[jt]s$/.test(file)) separate(root, file, text);
   }
 }
-assert.equal(JSON.parse(readFileSync('kit/package.json', 'utf8')).version, JSON.parse(readFileSync('sdk/package.json', 'utf8')).version);
+const version = name => JSON.parse(readFileSync(name + '/package.json', 'utf8')).version;
+for (const plugin of plugins) assert.equal(version(plugin), version('sdk'));
+/** Declared packages follow the same rule as imports. */
+function declared(root, { dependencies, optionalDependencies, peerDependencies = {} }) {
+  const names = Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies });
+  if (names.some(name => !plugins.includes(root) || name !== '@map3d/engine' || !(name in peerDependencies)))
+    throw new Error('declared dependency in ' + root);
+}
+for (const root of ['sdk', ...plugins]) declared(root, JSON.parse(readFileSync(root + '/package.json', 'utf8')));
 const graph = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1', '--locked'], {
   encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
 }));
@@ -39,3 +51,10 @@ for (const text of ["import '@map3d/kit'", "import{a}from'../kit/shape.js'", 'co
 for (const text of ["import '@map3d/engine'", 'import{a}from"@map3d/engine"', "export * from './../sdk/index.js'", "import ('x')", "import fs from 'node:fs'"])
   assert.throws(() => separate('kit', 'a.js', text), /outside dependency/);
 separate('kit', 'a.js', "import { a } from './shape.js'");
+for (const [root, text] of [['sdk', "import '@map3d/city'"], ['kit', "import { a } from '../city/shape.js'"]])
+  assert.throws(() => separate(root, 'a.js', text), /city dependency/);
+assert.throws(() => separate('city', 'a.js', "import '@map3d/kit'"), /kit dependency/);
+assert.throws(() => separate('city', 'a.js', "import '@map3d/engine'"), /outside dependency/);
+separate('city', 'index.d.ts', "import type { Mesh } from '@map3d/engine'");
+assert.throws(() => declared('city', { dependencies: { other: '1' } }), /declared dependency/);
+assert.throws(() => declared('sdk', { peerDependencies: { '@map3d/city': '1' } }), /declared dependency/);

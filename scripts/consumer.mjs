@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { Buildings, Streets, flatGround } from '@map3d/city';
 import { bake, decision, initialize, packSource, packTile, readPack, readRegion, validateFrame } from '@map3d/engine';
 import { Tiles, broadleafTree, clump, coniferTree, deciduous, evergreen, frame, house, reeds, shrub, withDistance } from '@map3d/kit';
 import { desert } from './region.js';
@@ -52,6 +53,36 @@ if (isMainThread) {
   tiles.plant('maple', [3, 4, 0], 0.4, [1, 1, 1]); tiles.plant('rushes', [9, 4, 0], 0, [1, 1, 1]);
   house(tiles.at(20, 20), frame([20, 20, 0], 0.3), { w: 10, d: 8, tall: 3, pitch: 1, wall: 'larch', roof: 'bark' });
   const baked = await bake({ format: 1, generator: 1, seed: 1, packs: [await packSource(JSON.stringify(pack))], materials: {}, models: {}, tiles: tiles.list('kit') });
+  assert.ok(baked.byteLength > 0 || baked.length > 0);
+}
+
+if (isMainThread) {
+  const materials = Object.fromEntries(['plaster', 'brick', 'tile', 'slate', 'glass', 'stone'].map(id => [id, { color: [0.5, 0.45, 0.4], roughness: 0.9, metallic: 0 }]));
+  const architecture = {
+    wallPalette: ['plaster'], facades: { brick: 'brick' }, roofMaterials: { chimney: 'brick' },
+    flatRoof: 'slate', pitchedRoof: 'tile', glazing: 'glass', trim: 'stone',
+    balconyKinds: ['apartments'], balconyEvery: 2, balconyDepth: 0.9, bayWidth: 3.6, storeyHeight: 3.2,
+    windowWidth: 1.9, windowHeight: 2, sillHeight: 0.7, roofSlope: 0.5,
+  };
+  const streets = {
+    sidewalk: 'stone', road: 'slate', kerb: 'stone', lane: 'plaster', crossing: 'plaster', cycleway: 'tile',
+    sidewalkWidth: 2, kerbWidth: 0.2, kerbHeight: 0.12, lineWidth: 0.16, dashLength: 3, dashGap: 4.5,
+    crossingWidth: 4, stripeWidth: 0.5, stripeGap: 0.5, junctionClearance: 0.6,
+  };
+  const pack = { format: 1, id: 'city.quarter', version: '1.0.0', minEngine: '0.4.0', materials, models: {}, architecture, streets };
+  const source = await packSource(JSON.stringify(pack));
+  const city = {
+    buildings: [{ key: 'mill', outer: [[0, 0], [12, 0], [12, 9], [0, 9]], levels: 3, kind: 'apartments', facade: 'brick', roof: { shape: 'gabled' } }],
+    streets: [{ key: 'main', line: [[-20, -8], [30, -8]], width: 7, walks: { left: 2, right: 2 }, lanes: { forward: 1, backward: 1 } }],
+    crossings: [{ at: [10, -8] }],
+  };
+  const read = await readPack(source);
+  const meshes = new Buildings(city, read.architecture).meshes('quarter');
+  assert.deepEqual(meshes.map(m => m.id.split('/').slice(3).join('/')), ['walls', 'roof', 'windows', 'trim', 'balconies']);
+  const ways = new Streets(city, read.streets).meshes('quarter', { ground: flatGround([-50, -50], [50, 50]), margin: 60 });
+  assert.deepEqual([...new Set(ways.map(m => m.id.split('/').at(-1)))].sort(), ['asphalt', 'crossing', 'lane', 'sidewalk', 'stone', 'street-edge']);
+  meshes.push(...ways);
+  const baked = await bake({ format: 1, generator: 1, seed: 1, packs: [source], materials: {}, models: {}, tiles: [{ id: 'quarter', meshes, instances: [] }] });
   assert.ok(baked.byteLength > 0 || baked.length > 0);
 }
 

@@ -5,6 +5,7 @@ mod packed;
 pub use packed::unpack_tile;
 mod cards;
 mod geometry;
+mod grids;
 mod lighting;
 mod weather;
 mod tiles;

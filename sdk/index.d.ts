@@ -65,6 +65,22 @@ export interface ArchitectureStyle {
   /** Fallback for missing roof data. Palette entries are local pitched roof materials. */
   inferredRoof?: { maxRise: number; flatFromLevel: number; palette: string[] };
   occupied?: { glazing: string; fraction: number };
+  /** Name in the pack's `windowGrids`. Joins equal windows of a wall into panels. */
+  windowGrid?: string;
+  /** The same for arched storeys. Needs `windowGrid`. */
+  archedWindowGrid?: string;
+  /** Least and most storeys of houses with arches and ledges. Default `[3, 5]`; `[0, 0]` for none. */
+  townHouseLevels?: [number, number];
+  /** Large blocks with more storeys than this have wide windows and no block balconies. Default 10. */
+  wideWindowsAbove?: number;
+  /** Most rows of windows on a wall. Default 12. */
+  maxWindowRows?: number;
+}
+/** The glass in the panes of a window grid: materials with the same `window` or `archedWindow` finish. */
+export interface WindowGrid {
+  glazing: string;
+  /** A second glass for a share of the panes, from 0 to 1. */
+  occupied?: { glazing: string; fraction: number };
 }
 export interface PlantForm {
   model: string;
@@ -226,6 +242,8 @@ export interface Pack {
   regions?: Record<string, RegionalPreset>;
   /** Map material IDs in this source to the look of their `card` parts. A scene holds eight different styles. */
   cards?: Record<string, CardStyle>;
+  /** Glass for window panels, by grid name. A mesh uses one with the material `<grid>/<wall material>`. */
+  windowGrids?: Record<string, WindowGrid>;
 }
 export interface Source {
   text: string;
