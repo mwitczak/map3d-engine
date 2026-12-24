@@ -18,7 +18,7 @@ cp city/* "$site/node_modules/@map3d/city/"
 cp fixtures/hello.json fixtures/frame.json examples/web/first.ts "$site/"
 cp examples/web/first.html "$site/index.html"
 cp examples/web/index.html "$site/island.html"
-for demo in viewer island bielawa village; do
+for demo in viewer island bielawa village poznan; do
   mkdir -p "$site/$demo"
   cp "examples/$demo"/* "$site/$demo/"
 done
