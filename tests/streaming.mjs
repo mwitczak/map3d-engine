@@ -1,0 +1,473 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  tileRing,
+  nearReach,
+  selectDetail,
+  estimateTileBytes,
+  createTileStreamer,
+} from '../sdk/index.js';
+
+function makeTile(id, detail = 'near') {
+  const packedSize = detail === 'near' ? 1000 : detail === 'far' ? 400 : 120;
+  return {
+    id,
+    packed: new ArrayBuffer(packedSize),
+  };
+}
+
+function createMockRenderer({ onDeviceLost, onAddTile, onReplaceTile, onRemoveTile } = {}) {
+  const resident = new Map();
+  let scene = null;
+  let disposed = false;
+  let lost = false;
+  const ops = [];
+
+  return {
+    resident,
+    ops,
+    get scene() { return scene; },
+    get disposed() { return disposed; },
+    load(s) {
+      scene = s;
+      ops.push({ type: 'load', scene: s });
+    },
+    async addTile(tile, { signal } = {}) {
+      ops.push({ type: 'addTile', id: tile.id });
+      if (onAddTile) await onAddTile(tile, signal);
+      if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (disposed || lost) throw new Error('Renderer lost');
+      resident.set(tile.id, tile);
+    },
+    async replaceTile(tile, { signal } = {}) {
+      ops.push({ type: 'replaceTile', id: tile.id });
+      if (onReplaceTile) await onReplaceTile(tile, signal);
+      if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (disposed || lost) throw new Error('Renderer lost');
+      resident.set(tile.id, tile);
+    },
+    removeTile(id) {
+      ops.push({ type: 'removeTile', id });
+      onRemoveTile?.(id);
+      return resident.delete(id);
+    },
+    draw() {
+      return !disposed && !lost;
+    },
+    dispose() {
+      disposed = true;
+      ops.push({ type: 'dispose' });
+    },
+    triggerLoss(err = new Error('Simulated GPU device loss')) {
+      lost = true;
+      onDeviceLost?.(err);
+    },
+  };
+}
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test('tileRing builds a sorted 3x3 window and streamer shifts tiles cleanly on camera movement', async () => {
+  const ring = tileRing([10, 10], { tileSize: 256, radius: 1 });
+  assert.equal(ring.length, 9);
+  assert.equal(ring[0].id, '0,0');
+  assert.equal(ring[0].distance, 0);
+  for (let i = 1; i < ring.length; i++) {
+    assert.ok(ring[i].distance >= ring[i - 1].distance);
+  }
+
+  const renderer = createMockRenderer();
+  const built = [];
+  const evicted = [];
+  const streamer = createTileStreamer({
+    renderer,
+    tileSize: 256,
+    radius: 1,
+    levels: [{ name: 'near', maxDistance: 500 }],
+    buildTile(req) {
+      built.push(req.id);
+      return makeTile(req.id, req.detail);
+    },
+    onTileEvicted(info) {
+      evicted.push(info);
+    },
+  });
+
+  streamer.update([10, 10]);
+  await streamer.waitForIdle();
+  assert.equal(built.length, 9);
+  assert.equal(renderer.resident.size, 9);
+  assert.equal(streamer.stats().resident, 9);
+
+  built.length = 0;
+  streamer.update([266, 10]);
+  await streamer.waitForIdle();
+
+  assert.deepEqual(
+    evicted.map(e => e.id).sort(),
+    ['-1,-1', '-1,0', '-1,1'],
+    'trailing column is evicted when camera shifts +1 tile along X',
+  );
+  assert.ok(evicted.every(e => e.reason === 'out-of-range'));
+  assert.deepEqual(
+    built.sort(),
+    ['2,-1', '2,0', '2,1'],
+    'only the 3 newly entered tiles are built while the 6 overlapping tiles stay untouched',
+  );
+  assert.equal(renderer.resident.size, 9);
+});
+
+test('LOD hysteresis prevents threshold flickering and handles limit-triggered degradation', async () => {
+  assert.equal(nearReach(0.15, 1000), 150);
+  assert.equal(nearReach(0.15, 200), 120);
+  assert.equal(nearReach(0.5, 1000), 240);
+
+  const levels = [
+    { name: 'near', maxDistance: 160 },
+    { name: 'far', maxDistance: 360 },
+    { name: 'bare', maxDistance: Infinity },
+  ];
+  assert.equal(selectDetail(155, undefined, levels, 8), 'near');
+  assert.equal(selectDetail(165, 'near', levels, 8), 'near');
+  assert.equal(selectDetail(168, 'near', levels, 8), 'near');
+  assert.equal(selectDetail(168.1, 'near', levels, 8), 'far');
+  assert.equal(selectDetail(158, 'far', levels, 8), 'far');
+  assert.equal(selectDetail(152.1, 'far', levels, 8), 'far');
+  assert.equal(selectDetail(152, 'far', levels, 8), 'near');
+
+  // Oscillation around x = 160 (edge between tile 0,0 [0..256] and tile 1,0 [256..512]):
+  // Distance to tile 1,0 is (256 - focusX). Threshold = 160 => boundary at focusX = 96.
+  const renderer = createMockRenderer();
+  const history = [];
+  const streamer = createTileStreamer({
+    renderer,
+    tileSize: 256,
+    radius: 0,
+    selectTiles([fx]) {
+      return [
+        { id: 'focus', distance: 0 },
+        { id: 'adj', distance: Math.max(0, 256 - fx) },
+      ];
+    },
+    levels: [
+      { name: 'near', maxDistance: 160 },
+      { name: 'far', maxDistance: 360 },
+      { name: 'bare', maxDistance: Infinity },
+    ],
+    hysteresis: 8,
+    buildTile(req) {
+      history.push(`${req.id}:${req.detail}`);
+      return makeTile(req.id, req.detail);
+    },
+  });
+
+  // Start at fx = 101 => distance to adj = 155 -> near
+  streamer.update([101, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(history, ['focus:near', 'adj:near']);
+  history.length = 0;
+
+  // Oscillate around boundary (distances 165, 158, 163, 160) -> zero rebuilds
+  for (const fx of [91, 98, 93, 96]) {
+    streamer.update([fx, 0]);
+    await streamer.waitForIdle();
+  }
+  assert.deepEqual(history, [], 'hysteresis prevents rebuilds across +/-8m band');
+
+  // Cross beyond 168m (distance 170 => fx = 86) -> demotes adj to far
+  streamer.update([86, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(history, ['adj:far']);
+  history.length = 0;
+
+  // Return to 155m (> 160 - 8) -> stays far
+  streamer.update([101, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(history, []);
+
+  // Return to 150m (<= 152) -> promotes back to near
+  streamer.update([106, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(history, ['adj:near']);
+
+  // Limit error triggers deterministic degradation near -> far -> bare
+  const degraded = [];
+  const limitRenderer = createMockRenderer({
+    onAddTile(tile) {
+      if (tile.id === 'adj' && tile.packed.byteLength >= 400) {
+        const err = new RangeError('Tile vertex limit');
+        err.name = tile.packed.byteLength >= 1000 ? 'TileVertexLimitError' : 'TileGeometryLimitError';
+        throw err;
+      }
+    },
+  });
+  const limitStreamer = createTileStreamer({
+    renderer: limitRenderer,
+    levels,
+    selectTiles: () => [
+      { id: 'focus', distance: 0 },
+      { id: 'adj', distance: 50 },
+    ],
+    buildTile: req => makeTile(req.id, req.detail),
+    onTileDegraded: info => degraded.push(`${info.id}:${info.detail}`),
+  });
+  limitStreamer.update([0, 0]);
+  await limitStreamer.waitForIdle();
+  assert.deepEqual(degraded, ['adj:far', 'adj:bare']);
+  const residentAdj = limitStreamer.residentTiles().find(t => t.id === 'adj');
+  assert.equal(residentAdj?.detail, 'bare');
+});
+
+test('memory budget and maxResidentTiles trigger deterministic eviction without exceeding limits', async () => {
+  assert.ok(estimateTileBytes({ id: 't', meshes: [{ id: 'm', material: 'a', vertices: [[0, 0, 0]], indices: [0, 0, 0] }], instances: [] }) >= 64);
+
+  const renderer = createMockRenderer();
+  const evicted = [];
+  const streamer = createTileStreamer({
+    renderer,
+    tileSize: 100,
+    radius: 0,
+    evictOutsideRange: false,
+    memoryBudgetBytes: 1000,
+    maxResidentTiles: 2,
+    evictionPolicy: 'distance-lru',
+    levels: [{ name: 'near', maxDistance: 500 }, { name: 'far', maxDistance: 1000 }],
+    selectTiles([fx]) {
+      if (fx === 0) return [{ id: 'a', distance: 0 }, { id: 'b', distance: 120 }];
+      return [{ id: 'c', distance: 0 }, { id: 'a', distance: 90 }];
+    },
+    buildTile: req => ({ tile: makeTile(req.id, req.detail), bytes: 450 }),
+    onTileEvicted: info => evicted.push(info),
+  });
+
+  streamer.update([0, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(streamer.residentTiles().map(t => t.id), ['a', 'b']);
+  assert.equal(streamer.stats().residentBytes, 900);
+
+  // Move focus: tile 'c' enters, so out-of-range 'b' (450B) must be evicted deterministically
+  streamer.update([100, 0]);
+  await streamer.waitForIdle();
+  assert.equal(evicted.length, 1);
+  assert.equal(evicted[0].id, 'b');
+  assert.equal(evicted[0].reason, 'budget');
+  assert.deepEqual(streamer.residentTiles().map(t => t.id), ['c', 'a']);
+  assert.ok(streamer.stats().residentBytes <= 1000);
+
+  // Tight budget within a single ring: cannot load farther tile over nearer resident tile
+  const evicted2 = [];
+  const tightStreamer = createTileStreamer({
+    renderer: createMockRenderer(),
+    memoryBudgetBytes: 1000,
+    levels: [{ name: 'near', maxDistance: 500 }],
+    selectTiles: () => [
+      { id: 'center', distance: 0 },
+      { id: 'mid', distance: 50 },
+      { id: 'edge', distance: 100 },
+    ],
+    buildTile: req => ({ tile: makeTile(req.id), bytes: 500 }),
+    onTileEvicted: info => evicted2.push(info),
+  });
+  tightStreamer.update([0, 0]);
+  await tightStreamer.waitForIdle();
+  assert.deepEqual(tightStreamer.residentTiles().map(t => t.id), ['center', 'mid']);
+  assert.equal(tightStreamer.stats().residentBytes, 1000);
+});
+
+test('in-flight builds abort via AbortSignal and late resolutions never pollute resident state', async () => {
+  const signals = new Map();
+  const gates = new Map();
+  const errors = [];
+  const renderer = createMockRenderer();
+
+  const streamer = createTileStreamer({
+    renderer,
+    maxConcurrent: 2,
+    levels: [{ name: 'near', maxDistance: 500 }],
+    selectTiles([fx]) {
+      return fx < 100
+        ? [{ id: 'slow-gone', distance: 0 }]
+        : [{ id: 'fresh', distance: 0 }];
+    },
+    async buildTile(req, signal) {
+      signals.set(req.id, signal);
+      if (req.id === 'slow-gone') {
+        const g = deferred();
+        gates.set(req.id, g);
+        // Deliberately wait for gate WITHOUT rejecting on abort to simulate a slow worker
+        await g.promise;
+        return makeTile(req.id, req.detail);
+      }
+      return makeTile(req.id, req.detail);
+    },
+    onTileError: (id, err) => errors.push({ id, err }),
+  });
+
+  streamer.update([0, 0]);
+  await Promise.resolve();
+  assert.equal(streamer.stats().inFlight, 1);
+
+  // Move camera away while 'slow-gone' is mid-build
+  streamer.update([200, 0]);
+  assert.equal(signals.get('slow-gone').aborted, true);
+  gates.get('slow-gone').resolve();
+  await streamer.waitForIdle();
+
+  assert.equal(errors.length, 0, 'cancelled builds do not surface as errors');
+  assert.deepEqual(streamer.residentTiles().map(t => t.id), ['fresh']);
+  assert.equal(renderer.resident.has('slow-gone'), false);
+
+  // Commit-point race: invalidate during addTile after builder finished
+  const addGate = deferred();
+  const raceRenderer = createMockRenderer({
+    async onAddTile(tile) {
+      if (tile.id === 'raced') await addGate.promise;
+    },
+  });
+  let buildCount = 0;
+  let invSignal;
+  const raceStreamer = createTileStreamer({
+    renderer: raceRenderer,
+    selectTiles: () => [{ id: 'raced', distance: 0 }],
+    buildTile(req, signal) {
+      buildCount++;
+      invSignal = signal;
+      return makeTile(req.id, 'near');
+    },
+  });
+  raceStreamer.update([0, 0]);
+  await Promise.resolve();
+  raceStreamer.invalidate('raced');
+  assert.equal(invSignal.aborted, true);
+  addGate.resolve();
+  await raceStreamer.waitForIdle();
+  assert.equal(buildCount, 2, 'invalidated tile is rebuilt cleanly after previous upload resolves');
+  assert.equal(raceRenderer.resident.has('raced'), true);
+});
+
+test('device.lost triggers exponential backoff recovery, reloads all active tiles, and guards against rapid loops', async () => {
+  let clock = 10_000;
+  const sleepCalls = [];
+  const events = [];
+  const scenes = [];
+  const renderers = [];
+  let buildGate;
+  let createCalls = 0;
+
+  const streamer = createTileStreamer({
+    scene: () => ({ seed: 7 }),
+    tileSize: 256,
+    radius: 1,
+    maxConcurrent: 3,
+    levels: [{ name: 'near', maxDistance: 600 }],
+    recoveryBackoffMs: [100, 400, 1600],
+    minRecoveryIntervalMs: 120_000,
+    now: () => clock,
+    sleep(ms, signal) {
+      sleepCalls.push(ms);
+      assert.equal(signal.aborted, false);
+      return Promise.resolve();
+    },
+    async createRenderer(onLost) {
+      createCalls++;
+      if (createCalls === 2 || createCalls === 3) {
+        throw new Error('no compatible GPU adapter');
+      }
+      const r = createMockRenderer({
+        onDeviceLost: onLost,
+        onAddTile: tile => {
+          scenes.push(tile.id);
+        },
+      });
+      renderers.push(r);
+      return r;
+    },
+    async buildTile(req, signal) {
+      if (buildGate && req.id === '0,0') {
+        const currentGate = buildGate;
+        buildGate = null;
+        await currentGate.promise;
+        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      }
+      return makeTile(req.id, req.detail);
+    },
+    onDeviceLost: info => events.push({ kind: 'lost', recovering: info.recovering, losses: info.losses }),
+    onRecovered: info => events.push({ kind: 'recovered', recoveries: info.recoveries, count: info.reloadedIds.length }),
+    onRecoveryFailed: info => events.push({ kind: 'failed', losses: info.losses }),
+  });
+
+  await streamer.open();
+  assert.equal(streamer.state, 'ready');
+  streamer.update([10, 10]);
+  await streamer.waitForIdle();
+  assert.equal(renderers[0].resident.size, 9);
+
+  // Trigger an in-flight rebuild and simulate device loss mid-upload
+  const activeGate = deferred();
+  buildGate = activeGate;
+  streamer.invalidate('0,0');
+  await Promise.resolve();
+  assert.equal(streamer.stats().inFlight, 1);
+
+  const recoveryDone = streamer.handleDeviceLost(new Error('WebGPU device lost'));
+  activeGate.resolve();
+  const ok = await recoveryDone;
+  await streamer.waitForIdle();
+
+  assert.equal(ok, true);
+  assert.equal(streamer.state, 'ready');
+  assert.equal(renderers[0].disposed, true);
+  assert.equal(renderers.length, 2);
+  assert.deepEqual(renderers[1].scene, { seed: 7 });
+  assert.equal(renderers[1].resident.size, 9, 'all 9 tiles are rebuilt on the recovered renderer');
+  assert.deepEqual(sleepCalls, [100, 400], 'retried twice with configured backoff delays');
+  assert.deepEqual(events.slice(0, 2), [
+    { kind: 'lost', recovering: true, losses: 1 },
+    { kind: 'recovered', recoveries: 1, count: 9 },
+  ]);
+
+  // Second device loss within minRecoveryIntervalMs must stop cleanly as 'failed'
+  clock += 30_000;
+  const secondOk = await streamer.handleDeviceLost(new Error('Repeated loss'));
+  assert.equal(secondOk, false);
+  assert.equal(streamer.state, 'failed');
+  assert.equal(renderers[1].disposed, true);
+  assert.deepEqual(events.slice(2), [
+    { kind: 'lost', recovering: false, losses: 2 },
+    { kind: 'failed', losses: 2 },
+  ]);
+
+  // Separate streamer: dispose() aborts active recovery backoff sleep cleanly
+  const abortedSleeps = [];
+  const slowStreamer = createTileStreamer({
+    buildTile: req => makeTile(req.id),
+    recoveryBackoffMs: [5000],
+    async createRenderer(onLost) {
+      if (abortedSleeps.length === 0 && !slowStreamerReady) {
+        return createMockRenderer({ onDeviceLost: onLost });
+      }
+      throw new Error('still dead');
+    },
+    sleep(ms, signal) {
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          abortedSleeps.push(ms);
+          reject(new DOMException('Disposed', 'AbortError'));
+        }, { once: true });
+      });
+    },
+  });
+  let slowStreamerReady = false;
+  await slowStreamer.open();
+  slowStreamerReady = true;
+  const lossPromise = slowStreamer.handleDeviceLost(new Error('lost'));
+  await Promise.resolve();
+  slowStreamer.dispose();
+  assert.equal(await lossPromise, false);
+  assert.equal(slowStreamer.state, 'disposed');
+  assert.deepEqual(abortedSleeps, [5000]);
+});

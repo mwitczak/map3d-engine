@@ -1,6 +1,11 @@
 import init, {
   open, bake as compileScene, decision as choose, read_pack, read_region, validate_frame,
 } from './wasm/map3d_engine.js';
+import {
+  tileRing, nearReach, selectDetail, estimateTileBytes, createTileStreamer as createStreamer,
+} from './streaming.js';
+
+export { tileRing, nearReach, selectDetail, estimateTileBytes };
 
 let ready;
 const canvases = new WeakSet();
@@ -439,6 +444,17 @@ export async function decision(seed, feature, domain, draw = 0) {
   }
   await initialize();
   return choose(seed, feature, domain, draw);
+}
+
+export function createTileStreamer(options = {}) {
+  if (options?.canvas && !options.createRenderer && !options.renderer) {
+    const { canvas, rendererOptions, ...rest } = options;
+    return createStreamer({
+      ...rest,
+      createRenderer: onDeviceLost => createRenderer(canvas, { ...rendererOptions, onDeviceLost }),
+    });
+  }
+  return createStreamer(options);
 }
 
 // Browsers resolve the sibling WASM automatically. Offline tools can supply its bytes.

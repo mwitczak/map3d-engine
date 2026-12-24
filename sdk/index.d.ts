@@ -520,3 +520,151 @@ export function decision(
   draw?: number
 ): Promise<number>;
 export function initialize(bytes?: Uint8Array): Promise<void>;
+
+export interface TileDescriptor {
+  id: string;
+  coords?: [number, number];
+  bounds?: [number, number, number, number];
+  center?: [number, number];
+  distance: number;
+  revision?: string | number | symbol;
+}
+export interface DetailLevel {
+  name: string;
+  maxDistance: number;
+}
+export interface TileBuildRequest extends TileDescriptor {
+  detail: string;
+  levels: string[];
+}
+export interface TileBuildResult {
+  tile: TileInput;
+  bytes?: number;
+}
+export interface ResidentTileInfo {
+  id: string;
+  detail: string;
+  bytes: number;
+  distance: number;
+  lastUsed: number;
+  revision?: string | number | symbol;
+}
+export interface TileStreamerStats {
+  state: 'idle' | 'opening' | 'ready' | 'recovering' | 'failed' | 'disposed';
+  desired: number;
+  resident: number;
+  inFlight: number;
+  residentBytes: number;
+  memoryBudgetBytes: number;
+  evictions: number;
+  cancellations: number;
+  deviceLosses: number;
+  recoveries: number;
+}
+export type StreamerRenderer = Pick<
+  Renderer,
+  'addTile' | 'replaceTile' | 'removeTile' | 'draw' | 'dispose'
+> &
+  Partial<Pick<Renderer, 'load'>>;
+export interface TileStreamerOptions {
+  renderer?: StreamerRenderer;
+  createRenderer?: (
+    onDeviceLost: (error: Error) => void
+  ) => Promise<StreamerRenderer>;
+  canvas?: HTMLCanvasElement;
+  rendererOptions?: Parameters<typeof createRenderer>[1];
+  scene?: Scene | (() => Scene | Promise<Scene>);
+  buildTile: (
+    request: TileBuildRequest,
+    signal: AbortSignal
+  ) => TileInput | TileBuildResult | Promise<TileInput | TileBuildResult>;
+  selectTiles?: (focus: [number, number]) => TileDescriptor[];
+  tileSize?: number;
+  radius?: number;
+  origin?: [number, number];
+  tileId?: (cx: number, cy: number) => string;
+  revision?: (cx: number, cy: number, id: string) => string | number;
+  levels?: DetailLevel[];
+  hysteresis?: number;
+  memoryBudgetBytes?: number;
+  maxResidentTiles?: number;
+  evictOutsideRange?: boolean;
+  evictionPolicy?: 'distance-lru' | 'lru';
+  maxConcurrent?: number;
+  recoveryBackoffMs?: number[];
+  minRecoveryIntervalMs?: number;
+  maxRecoveries?: number;
+  disposeRenderer?: boolean;
+  now?: () => number;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  onTileLoaded?: (info: {
+    id: string;
+    detail: string;
+    bytes: number;
+    distance: number;
+    replaced: boolean;
+  }) => void;
+  onTileEvicted?: (info: {
+    id: string;
+    detail: string;
+    bytes: number;
+    distance: number;
+    reason: 'out-of-range' | 'budget' | 'cancelled';
+  }) => void;
+  onTileDegraded?: (info: {
+    id: string;
+    detail: string;
+    reason: unknown;
+  }) => void;
+  onTileError?: (id: string, error: unknown) => void;
+  onDeviceLost?: (info: {
+    error: Error;
+    recovering: boolean;
+    losses: number;
+  }) => void;
+  onRecovered?: (info: {
+    losses: number;
+    recoveries: number;
+    reloadedIds: string[];
+  }) => void;
+  onRecoveryFailed?: (info: { error: unknown; losses: number }) => void;
+}
+export interface TileStreamer {
+  readonly state: TileStreamerStats['state'];
+  readonly renderer: StreamerRenderer | undefined;
+  open(): Promise<TileStreamer>;
+  update(
+    focus: [number, number] | Point,
+    options?: { levels?: DetailLevel[] }
+  ): TileStreamerStats;
+  invalidate(id?: string): void;
+  draw(frame: Frame): boolean;
+  handleDeviceLost(error: Error): Promise<boolean>;
+  waitForIdle(): Promise<void>;
+  residentTiles(): ResidentTileInfo[];
+  stats(): TileStreamerStats;
+  dispose(): void;
+}
+export function tileRing(
+  focus: [number, number] | Point,
+  options?: {
+    tileSize?: number;
+    radius?: number;
+    origin?: [number, number];
+    tileId?: (cx: number, cy: number) => string;
+    revision?: (cx: number, cy: number, id: string) => string | number;
+  }
+): TileDescriptor[];
+export function nearReach(
+  featureSize: number,
+  focalPixels: number,
+  bounds?: { min?: number; max?: number }
+): number;
+export function selectDetail(
+  distance: number,
+  currentDetail: string | undefined,
+  levels?: DetailLevel[],
+  hysteresis?: number
+): string;
+export function estimateTileBytes(tile: TileInput): number;
+export function createTileStreamer(options: TileStreamerOptions): TileStreamer;
