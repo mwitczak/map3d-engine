@@ -376,6 +376,25 @@ impl RenderEffects {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LightKind {
+    #[default]
+    Point,
+    Downlight,
+    Spot,
+}
+
+named_record!(LocalLight {
+    at: Point,
+    radiance: Point,
+    reach: f32,
+    #[serde(default)]
+    kind: LightKind,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    direction: Option<Point>,
+});
+
 named_record!(FrameDynamics {
     version: u32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -386,6 +405,8 @@ named_record!(FrameDynamics {
     /// Local X and Y rotations in radians, applied after scaling and before yaw.
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     tilts: BTreeMap<String, [f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lights: Vec<LocalLight>,
 });
 
 named_record!(FrameInput {
@@ -447,6 +468,19 @@ impl Frame {
             for (id, tilt) in &data.tilts {
                 if !actors.contains_key(id.as_str()) { return Err("unknown tilt actor".into()); }
                 if !tilt.iter().all(|v| v.is_finite()) { return Err("invalid actor tilt".into()); }
+            }
+            for light in &data.lights {
+                let valid_dir = |d: Point| {
+                    let v = glam::Vec3::from(d);
+                    v.is_finite() && v.length_squared() > 1e-12
+                };
+                if !light.at.iter().all(|v| v.is_finite())
+                    || !light.radiance.iter().all(|v| (0.0..=8.0).contains(v))
+                    || !light.reach.is_finite() || light.reach <= 0.
+                    || (light.kind == LightKind::Spot && !light.direction.is_some_and(valid_dir))
+                    || light.direction.is_some_and(|d| !valid_dir(d)) {
+                    return Err("invalid local light".into());
+                }
             }
         }
         Ok(actors)

@@ -1,7 +1,7 @@
 use crate::{geometry::{GpuVertex, Library, TileBuild}, tiles::{Casters, Frustum, TileStore}, Camera, Frame, FrameDynamics, Result, Scene};
 use crate::bloom::{self, Bloom};
 use crate::indirect::{self, Indirect};
-use crate::lighting::{self, Light, LIGHTS};
+use crate::lighting::{self, Light, LightGrid, GRID_CELLS};
 use crate::weather::{Air, Weather};
 use glam::{Mat4, Vec3};
 use std::{cell::Cell, rc::Rc};
@@ -52,6 +52,9 @@ pub(crate) struct Engine {
     poses: Instances,
     moving_lights: Vec<Light>,
     moving: Streams,
+    light_grid: LightGrid,
+    light_data: Buffer,
+    light_cells: Buffer,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,7 +75,7 @@ struct View {
     cutaway: [f32; 4],
     direct: [f32; 4],
     ambient: [f32; 4],
-    lights: [Light; LIGHTS],
+    light_grid: [f32; 4],
     weather: Weather,
     photo: [f32; 4],
     effects: [f32; 4],
@@ -321,7 +324,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                shadow_map: &TextureView, mirror: &TextureView,
-               grids: &Buffer, cards: Option<BindGroupEntry>) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, cards: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -338,7 +341,18 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 3, resource: BindingResource::TextureView(mirror) },
             BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
             BindGroupEntry { binding: 6, resource: grids.as_entire_binding() },
+            BindGroupEntry { binding: 7, resource: lights.as_entire_binding() },
+            BindGroupEntry { binding: 8, resource: light_cells.as_entire_binding() },
         ].into_iter().chain(cards).collect::<Vec<_>>(),
+    })
+}
+
+fn storage_buffer(device: &Device, label: &'static str, bytes: u64) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some(label),
+        size: bytes.max(16),
+        mapped_at_creation: false,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
     })
 }
 
@@ -360,9 +374,14 @@ impl Engine {
             label: Some("window grids"), size: size_of::<[crate::grids::Style; crate::grids::STYLES]>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
+        let light_data = storage_buffer(&device, "lights", (256 * size_of::<Light>()) as u64);
+        let light_cells = storage_buffer(&device, "light cells", ((GRID_CELLS * 2 + 16_384) * size_of::<u32>()) as u64);
         let shadow_map = attachment(&device, extent(shadow_size, shadow_size)?, TextureFormat::Depth32Float, 1);
         let blank = attachment(&device, extent(1, 1)?, HDR, 1);
-        let inputs = Inputs { camera: &camera, shadow_map: Some(&shadow_map), mirror: &blank, cards: &cards, grids: &grids };
+        let inputs = Inputs {
+            camera: &camera, shadow_map: Some(&shadow_map), mirror: &blank,
+            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells,
+        };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
         let shadow = Pipelines::new(&device, &shader, Inputs { shadow_map: None, ..inputs },
@@ -376,7 +395,8 @@ impl Engine {
             air: Air::new(&device, &shader, &camera, HDR, samples, split),
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
-            moving_lights: Vec::new(), tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
+            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells,
+            tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
             vertex_limit: crate::geometry::MAX_VERTICES, timer: None,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
         })
@@ -391,7 +411,10 @@ impl Engine {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
             let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards, grids: &self.grids };
+            let inputs = Inputs {
+                camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+            };
             let leaves = self.pipeline.has_cutouts();
             let pipelines = |cutaway| {
                 let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway });
@@ -463,11 +486,19 @@ impl Engine {
         if models.any_cutout() && !self.pipeline.has_cutouts() {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
             let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror, cards: &self.cards, grids: &self.grids };
+            let inputs = Inputs {
+                camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+            };
             self.pipeline.support_cutouts(&self.device, &shader, inputs);
             self.cutaway.support_cutouts(&self.device, &shader, inputs);
             self.shadow.support_cutouts(&self.device, &shader, Inputs { shadow_map: None, ..inputs });
-            if let Some(m) = &mut self.mirror { m.support_cutouts(&self.device, &shader, Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards, grids: &self.grids }); }
+            if let Some(m) = &mut self.mirror {
+                m.support_cutouts(&self.device, &shader, Inputs {
+                    camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank,
+                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                });
+            }
         }
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
@@ -540,9 +571,15 @@ impl Engine {
         let c = &frame.camera;
         let environment = dynamics.and_then(|d| d.environment.as_ref());
         self.moving_lights.clear();
-        let sources = environment.is_some_and(|e| e.night > 0.).then_some(&mut self.moving_lights);
+        let night_active = environment.is_some_and(|e| e.night > 0.);
+        let sources = night_active.then_some(&mut self.moving_lights);
         scene.library.collect_actors(frame, dynamics, &mut self.actors, sources,
                                      Some((&self.models, &mut self.poses)))?;
+        if night_active {
+            if let Some(explicit) = dynamics.map(|d| &d.lights) {
+                self.moving_lights.extend(explicit.iter().map(Light::from_local));
+            }
+        }
         let fx = dynamics.and_then(|d| d.effects.as_ref()).cloned().unwrap_or_default();
         if fx.bloom > 0. && self.targets.bloom.is_none() {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
@@ -554,7 +591,10 @@ impl Engine {
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         if level.is_some() && self.mirror.as_ref().is_none_or(|m| m.size != self.size) {
             let shader = self.device.create_shader_module(include_wgsl!("world.wgsl"));
-            let inputs = Inputs { camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank, cards: &self.cards, grids: &self.grids };
+            let inputs = Inputs {
+                camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+            };
             let mirror = Mirror::new(&self.device, &shader, self.size, inputs, self.pipeline.has_cutouts());
             let inputs = Inputs { mirror: &mirror.color, ..inputs };
             self.pipeline.bind(&self.device, inputs);
@@ -566,10 +606,41 @@ impl Engine {
         let radius = fx.shadow_range.unwrap_or((c.focus * 1.3).clamp(16., 350.));
         let resolution = self.shadow_size as f32;
         let center = Vec3::from(c.target);
-        let (lights, count) = if sky.night > 0. {
-            lighting::nearest(center, scene.lights().chain(&self.moving_lights))
+        let (light_grid, count) = if sky.night > 0. {
+            let n = self.light_grid.build(center, scene.lights().chain(&self.moving_lights));
+            if n > 0 {
+                let data_bytes = (self.light_grid.lights.len() * size_of::<Light>()) as u64;
+                let cell_bytes = (self.light_grid.cells.len() * size_of::<u32>()) as u64;
+                let mut resized = false;
+                if data_bytes > self.light_data.size() {
+                    self.light_data = storage_buffer(&self.device, "lights", data_bytes * 2);
+                    resized = true;
+                }
+                if cell_bytes > self.light_cells.size() {
+                    self.light_cells = storage_buffer(&self.device, "light cells", cell_bytes * 2);
+                    resized = true;
+                }
+                if resized {
+                    let mirror = self.mirror.as_ref().map_or(&self.blank, |m| &m.color);
+                    let inputs = Inputs {
+                        camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror,
+                        cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                    };
+                    self.pipeline.bind(&self.device, inputs);
+                    self.cutaway.bind(&self.device, inputs);
+                    if let Some(m) = &mut self.mirror {
+                        m.bind(&self.device, Inputs {
+                            camera: &self.camera, shadow_map: Some(&self.shadow_map), mirror: &self.blank,
+                            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
+                        });
+                    }
+                }
+                self.queue.write_buffer(&self.light_data, 0, bytemuck::cast_slice(&self.light_grid.lights));
+                self.queue.write_buffer(&self.light_cells, 0, bytemuck::cast_slice(&self.light_grid.cells));
+            }
+            (self.light_grid.grid, n)
         } else {
-            ([Light::default(); LIGHTS], 0)
+            ([0.; 4], 0)
         };
         let light = shadow_projection(center, sun, radius, self.shadow_size);
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
@@ -588,7 +659,7 @@ impl Engine {
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
-            lights,
+            light_grid,
             weather: Weather::new(environment, frame.seconds, sky.background,
                 scene.library.weather_seeds(), self.size, fx.precipitation),
         };

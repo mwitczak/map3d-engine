@@ -39,6 +39,10 @@ impl Mirror {
         self.pipeline.support_cutouts(device, shader, inputs);
     }
 
+    pub fn bind(&mut self, device: &Device, world: Inputs) {
+        self.pipeline.bind(device, Inputs { camera: &self.camera, ..world });
+    }
+
     pub fn pixels(&self) -> [f32; 2] { [2. / self.half.width as f32, 2. / self.half.height as f32] }
 
     pub fn pass<'a>(&self, encoder: &'a mut CommandEncoder, background: Vec3,

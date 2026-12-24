@@ -1,8 +1,3 @@
-struct LocalLight {
-    position: vec4f,
-    radiance: vec4f,
-    forward: vec4f,
-}
 struct Weather {
     surface: vec4f,
     fog: vec4f,
@@ -20,7 +15,7 @@ struct View {
     cutaway: vec4f,
     direct: vec4f,
     ambient: vec4f,
-    lights: array<LocalLight, 16>,
+    lightGrid: vec4f,
     weather: Weather,
     photo: vec4f,
     effects: vec4f,

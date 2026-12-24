@@ -87,7 +87,10 @@ pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seco
     [r, g, b, u8::from(m >= 2)]
 }
 
-pub(crate) const LIGHTS: usize = 16;
+pub(crate) const MAX_LIGHTS: usize = 2048;
+pub(crate) const GRID_SIDE: usize = 64;
+pub(crate) const GRID_CELLS: usize = GRID_SIDE * GRID_SIDE;
+const MIN_CELL_METERS: f32 = 8.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -110,27 +113,124 @@ impl Light {
             forward: beam.to_array(),
         }
     }
+
+    pub fn from_local(local: &crate::LocalLight) -> Self {
+        let beam = match local.kind {
+            crate::LightKind::Point => Vec3::ZERO.extend(0.),
+            crate::LightKind::Downlight => Vec3::NEG_Z.extend(1.),
+            crate::LightKind::Spot => Vec3::from(local.direction.unwrap_or([0., 0., -1.])).normalize_or_zero().extend(0.),
+        };
+        Self {
+            position: Vec3::from(local.at).extend(local.reach).to_array(),
+            radiance: Vec3::from(local.radiance).extend(0.).to_array(),
+            forward: beam.to_array(),
+        }
+    }
 }
 
-pub(crate) fn nearest<'a>(target: Vec3, lights: impl Iterator<Item = &'a Light>) -> ([Light; LIGHTS], usize) {
-    let mut selected = [Light::default(); LIGHTS];
-    let mut distances = [f32::INFINITY; LIGHTS];
-    let mut count = 0;
-    for light in lights {
-        let d = Vec3::from_slice(&light.position).distance_squared(target);
-        let mut i = 0;
-        while i < count && (distances[i] < d || (distances[i] == d &&
-            bytemuck::bytes_of(&selected[i]) <= bytemuck::bytes_of(light))) {
-            i += 1;
+pub(crate) struct LightGrid {
+    pub lights: Vec<Light>,
+    pub cells: Vec<u32>,
+    pub grid: [f32; 4],
+    counts: Vec<u32>,
+    cursors: Vec<u32>,
+}
+
+impl Default for LightGrid {
+    fn default() -> Self {
+        Self {
+            lights: Vec::new(),
+            cells: vec![0; GRID_CELLS * 2],
+            grid: [0.; 4],
+            counts: vec![0; GRID_CELLS],
+            cursors: vec![0; GRID_CELLS],
         }
-        if i >= LIGHTS { continue; }
-        count = (count + 1).min(LIGHTS);
-        selected[i..count].rotate_right(1);
-        distances[i..count].rotate_right(1);
-        selected[i] = *light;
-        distances[i] = d;
     }
-    (selected, count)
+}
+
+fn for_each_cell(light: &Light, origin_x: f32, origin_y: f32, step: f32, inv_step: f32, mut f: impl FnMut(usize)) {
+    let r = light.position[3];
+    let dx = light.position[0] - origin_x;
+    let dy = light.position[1] - origin_y;
+    let cx0 = ((dx - r) * inv_step).floor().max(0.) as i32;
+    let cy0 = ((dy - r) * inv_step).floor().max(0.) as i32;
+    let cx1 = ((dx + r) * inv_step).floor().min((GRID_SIDE - 1) as f32) as i32;
+    let cy1 = ((dy + r) * inv_step).floor().min((GRID_SIDE - 1) as f32) as i32;
+    let r2 = r * r;
+    for cy in cy0..=cy1 {
+        let y0 = cy as f32 * step;
+        let ay = (y0 - dy).max(0.).max(dy - (y0 + step));
+        let ay2 = ay * ay;
+        if ay2 > r2 { continue; }
+        for cx in cx0..=cx1 {
+            let x0 = cx as f32 * step;
+            let ax = (x0 - dx).max(0.).max(dx - (x0 + step));
+            if ax * ax + ay2 <= r2 {
+                f(cy as usize * GRID_SIDE + cx as usize);
+            }
+        }
+    }
+}
+
+impl LightGrid {
+    pub fn build<'a>(&mut self, target: Vec3, sources: impl Iterator<Item = &'a Light>) -> usize {
+        self.lights.clear();
+        self.lights.extend(sources.copied().filter(|l| l.position[3] > 0.));
+        if self.lights.is_empty() {
+            self.grid = [0.; 4];
+            self.cells.resize(GRID_CELLS * 2, 0);
+            self.cells[..GRID_CELLS * 2].fill(0);
+            return 0;
+        }
+        if self.lights.len() > MAX_LIGHTS {
+            self.lights.sort_unstable_by(|a, b| {
+                let da = Vec3::from_slice(&a.position).distance_squared(target);
+                let db = Vec3::from_slice(&b.position).distance_squared(target);
+                da.total_cmp(&db).then_with(|| bytemuck::bytes_of(a).cmp(bytemuck::bytes_of(b)))
+            });
+            self.lights.truncate(MAX_LIGHTS);
+        }
+
+        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for l in &self.lights {
+            let (x, y, r) = (l.position[0], l.position[1], l.position[3]);
+            min_x = min_x.min(x - r);
+            min_y = min_y.min(y - r);
+            max_x = max_x.max(x + r);
+            max_y = max_y.max(y + r);
+        }
+        let origin_x = min_x.floor() - 1.0;
+        let origin_y = min_y.floor() - 1.0;
+        let span = (max_x - origin_x).max(max_y - origin_y) + 2.0;
+        let step = (span / GRID_SIDE as f32).max(MIN_CELL_METERS);
+        let inv_step = 1.0 / step;
+        self.grid = [origin_x, origin_y, inv_step, GRID_SIDE as f32];
+
+        self.counts.fill(0);
+        for l in &self.lights {
+            for_each_cell(l, origin_x, origin_y, step, inv_step, |cell| self.counts[cell] += 1);
+        }
+        let mut offset = (GRID_CELLS * 2) as u32;
+        self.cells.resize(GRID_CELLS * 2, 0);
+        for cell in 0..GRID_CELLS {
+            let count = self.counts[cell];
+            self.cells[cell * 2] = offset;
+            self.cells[cell * 2 + 1] = count;
+            self.cursors[cell] = offset;
+            offset += count;
+        }
+        self.cells.resize(offset as usize, 0);
+        for (i, l) in self.lights.iter().enumerate() {
+            let idx = i as u32;
+            for_each_cell(l, origin_x, origin_y, step, inv_step, |cell| {
+                let pos = self.cursors[cell] as usize;
+                self.cells[pos] = idx;
+                self.cursors[cell] = (pos + 1) as u32;
+            });
+        }
+        self.lights.len()
+    }
 }
 
 #[cfg(test)]
@@ -206,17 +306,43 @@ mod tests {
         let e = Emitter { trigger: Trigger::Downlight, radiance: [1.; 3], reach: 18. };
         assert_eq!(emission(Some(&e), None, 0.)[3], 1);
         assert_eq!(Light::new(&e, Vec3::Z, Vec3::X).forward, [0., 0., -1., 1.]);
+        let local = crate::LocalLight {
+            at: [1., 2., 5.], radiance: [3., 2., 1.], reach: 16.,
+            kind: crate::LightKind::Spot, direction: Some([2., 0., 0.]),
+        };
+        assert_eq!(Light::from_local(&local).forward, [1., 0., 0., 0.]);
     }
 
     #[test]
-    fn nearby_lights_are_bounded_and_ties_ignore_traversal_order() {
-        let e = Emitter { trigger: Trigger::Night, radiance: [1.; 3], reach: 12. };
-        let lights: Vec<_> = (-10..=10).map(|x| Light::new(&e, Vec3::X * x as f32, Vec3::Y)).collect();
-        let (a, n) = nearest(Vec3::ZERO, lights.iter());
-        let (b, m) = nearest(Vec3::ZERO, lights.iter().rev());
-        assert_eq!((n, m), (LIGHTS, LIGHTS));
-        assert_eq!(bytemuck::bytes_of(&a), bytemuck::bytes_of(&b));
-        assert_eq!(a[0].position, [0., 0., 0., 12.]);
-        assert_eq!(a[n-1].position[0].abs(), 8.);
+    fn light_grid_handles_hundreds_of_lights_and_bounded_overflow() {
+        let e = Emitter { trigger: Trigger::Downlight, radiance: [2., 1.5, 1.], reach: 18. };
+        let lights: Vec<_> = (0..240).map(|i| {
+            let x = (i % 20) as f32 * 25.0 - 240.0;
+            let y = (i / 20) as f32 * 25.0 - 150.0;
+            Light::new(&e, Vec3::new(x, y, 6.0), Vec3::Y)
+        }).collect();
+        let mut grid = LightGrid::default();
+        assert_eq!(grid.build(Vec3::ZERO, lights.iter()), 240);
+        let [ox, oy, inv, side] = grid.grid;
+        let query = |x: f32, y: f32| {
+            let cx = ((x - ox) * inv).floor() as usize;
+            let cy = ((y - oy) * inv).floor() as usize;
+            let header = (cy * side as usize + cx) * 2;
+            let start = grid.cells[header] as usize;
+            let count = grid.cells[header + 1] as usize;
+            grid.cells[start..start + count].iter().map(|&idx| grid.lights[idx as usize]).collect::<Vec<_>>()
+        };
+        assert!(query(10., 0.).iter().any(|l| (l.position[0] - 10.).abs() < 1e-4));
+        assert!(grid.cells.len() >= GRID_CELLS * 2 + 240);
+
+        let too_many: Vec<_> = (-1200..=1200).map(|x| Light::new(&e, Vec3::X * x as f32, Vec3::Y)).collect();
+        let mut ga = LightGrid::default();
+        let mut gb = LightGrid::default();
+        assert_eq!(ga.build(Vec3::ZERO, too_many.iter()), MAX_LIGHTS);
+        assert_eq!(gb.build(Vec3::ZERO, too_many.iter().rev()), MAX_LIGHTS);
+        assert_eq!(bytemuck::cast_slice::<Light, u8>(&ga.lights), bytemuck::cast_slice::<Light, u8>(&gb.lights));
+
+        assert_eq!(grid.build(Vec3::ZERO, std::iter::empty()), 0);
+        assert_eq!(grid.grid, [0.; 4]);
     }
 }

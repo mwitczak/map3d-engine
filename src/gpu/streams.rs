@@ -113,6 +113,10 @@ pub(super) struct Inputs<'a> {
     pub cards: &'a Buffer,
     /// The window grids of the scene.
     pub grids: &'a Buffer,
+    /// Local lights storage buffer.
+    pub lights: &'a Buffer,
+    /// 2D spatial light cell CSR storage buffer.
+    pub light_cells: &'a Buffer,
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +163,10 @@ impl Pipelines {
     fn group(device: &Device, pipeline: &RenderPipeline, inputs: Inputs, kind: Kind) -> BindGroup {
         let cards = (kind == Kind::Cutout).then_some(BindGroupEntry { binding: 5, resource: inputs.cards.as_entire_binding() });
         match inputs.shadow_map {
-            Some(map) => super::world_group(device, pipeline, inputs.camera, map, inputs.mirror, inputs.grids, cards),
+            Some(map) => super::world_group(
+                device, pipeline, inputs.camera, map, inputs.mirror, inputs.grids,
+                inputs.lights, inputs.light_cells, cards,
+            ),
             None => device.create_bind_group(&BindGroupDescriptor {
                 label: None, layout: &pipeline.get_bind_group_layout(0),
                 entries: &[BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() }].into_iter()

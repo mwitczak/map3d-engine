@@ -394,6 +394,17 @@ export interface RenderEffects {
   /** Use the AgX film curve instead of the default one. */
   agx?: boolean;
 }
+export interface LocalLight {
+  at: Point;
+  /** Linear RGB in [0,8]. */
+  radiance: Point;
+  /** Illumination reach in metres (> 0). */
+  reach: number;
+  /** Beam profile. Default `'point'`. */
+  kind?: 'point' | 'downlight' | 'spot';
+  /** Spot direction vector (required when `kind` is `'spot'`). */
+  direction?: Point;
+}
 export interface FrameDynamics {
   version: 1;
   environment?: Environment;
@@ -402,6 +413,8 @@ export interface FrameDynamics {
   signals: Record<string, Signals>;
   /** Radians about local X and Y, after scaling and before yaw. */
   tilts?: Record<string, [number, number]>;
+  /** Dynamic frame-local point, downlight and spot lights. */
+  lights?: LocalLight[];
 }
 export interface Frame {
   tick: number;

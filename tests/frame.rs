@@ -194,3 +194,30 @@ fn atmospheric_layers_and_growth_use_explicit_controls() {
         assert!(checked(&frame.to_string()).is_err());
     }
 }
+
+#[test]
+fn frame_local_lights_validate_kind_reach_radiance_and_spot_direction() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["lights"] = json!([
+        {"at": [1, 2, 5], "radiance": [3, 2, 1], "reach": 16},
+        {"at": [4, 5, 6], "radiance": [4, 3, 2], "reach": 20, "kind": "downlight"},
+        {"at": [0, 0, 3], "radiance": [6, 5, 4], "reach": 24, "kind": "spot", "direction": [1, 0, -0.2]}
+    ]);
+    checked(&frame.to_string()).unwrap();
+
+    for invalid in [
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 0}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": -5}]),
+        json!([{"at": [0, 0, 1], "radiance": [9, 1, 1], "reach": 10}]),
+        json!([{"at": [0, 0, 1], "radiance": [-0.1, 1, 1], "reach": 10}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot"}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot", "direction": [0, 0, 0]}]),
+        json!([{"at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "laser"}]),
+        json!(null),
+        json!([[0, 0, 1], [1, 1, 1], 10]),
+    ] {
+        frame["dynamics"]["lights"] = invalid;
+        assert!(checked(&frame.to_string()).is_err());
+    }
+}

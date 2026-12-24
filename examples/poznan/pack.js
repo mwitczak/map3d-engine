@@ -338,8 +338,8 @@ export const pack = {
     emitters: {
       litGlass: { trigger: 'night', radiance: [3.2, 1.75, 0.65], reach: 0 },
       archLitGlass: { trigger: 'night', radiance: [3.4, 1.85, 0.7], reach: 0 },
-      lampSodium: { trigger: 'downlight', radiance: [3.2, 2.0, 0.9], reach: 16 },
-      lampLed: { trigger: 'downlight', radiance: [2.8, 3.1, 3.5], reach: 16 },
+      lampSodium: { trigger: 'downlight', radiance: [4.2, 2.4, 0.95], reach: 20 },
+      lampLed: { trigger: 'downlight', radiance: [3.4, 3.7, 4.2], reach: 20 },
       lampWarm: { trigger: 'night', radiance: [3.0, 2.2, 1.3], reach: 0 },
       signalGreen: { trigger: 'night', radiance: [0.3, 2.8, 0.8], reach: 0 },
       headlight: { trigger: 'headlights', radiance: [7.0, 6.2, 4.6], reach: 16 },

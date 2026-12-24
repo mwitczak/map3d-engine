@@ -20,7 +20,7 @@ struct View {
     cutaway: vec4f,
     direct: vec4f,
     ambient: vec4f,
-    lights: array<LocalLight, 16>,
+    lightGrid: vec4f,
     weather: Weather,
     photo: vec4f,
     effects: vec4f,
@@ -66,6 +66,8 @@ struct WindowGrid { dark: Glass, lit: Glass }
 /// Marks a window panel in `effect.x`. Other surfaces hold radiance there, at most 255.
 const GRID: u32 = 256u;
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
+@group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
+@group(0) @binding(8) var<storage, read> lightCells: array<u32>;
 
 struct Surface {
     @builtin(position) clip: vec4f,
@@ -203,11 +205,18 @@ fn visibility(nd: f32, k: f32) -> f32 {
 }
 
 fn localLight(s: Surface, n: vec3f, wet: f32) -> vec3f {
-    if (view.ambient.w == 0.0) { return vec3f(0); }
+    if (view.ambient.w == 0.0 || view.lightGrid.z <= 0.0) { return vec3f(0); }
+    let side = i32(view.lightGrid.w);
+    let cell = vec2i(floor((s.p.xy - view.lightGrid.xy) * view.lightGrid.z));
+    if (any(cell < vec2i(0)) || any(cell >= vec2i(side))) { return vec3f(0); }
+    let header = u32(cell.y * side + cell.x) * 2u;
+    let start = lightCells[header];
+    let count = lightCells[header + 1u];
+    if (count == 0u) { return vec3f(0); }
     var sum = vec3f(0);
     let eye = normalize(view.eye.xyz - s.p);
-    for (var i = 0u; i < u32(view.ambient.w); i++) {
-        let lamp = view.lights[i];
+    for (var i = 0u; i < count; i++) {
+        let lamp = lightData[lightCells[start + i]];
         let ray = lamp.position.xyz - s.p;
         let distance2 = dot(ray, ray);
         if (distance2 >= lamp.position.w * lamp.position.w) { continue; }
