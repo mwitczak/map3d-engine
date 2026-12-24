@@ -117,6 +117,29 @@ export class Tiles {
   list(name: string): Tile[];
 }
 
+export interface Lake {
+  outline: Ground[][][];
+  level?: number;
+}
+export interface LakeBank {
+  level: number;
+  distance(x: number, y: number): number;
+}
+/** Validate a reported lake elevation against a measured sample within `tolerance` metres. */
+export function lakeLevel(elevation: number | undefined, measured: number | undefined, provisional: number | undefined, tolerance?: number): number | undefined;
+/** Compute a flat water level and signed shore distance for one standing-water lake outline. */
+export function lakeBank(lake: Lake, height: (x: number, y: number) => number | undefined, reach: number): LakeBank | undefined;
+/** Flatten vertices within `diagonal` of lakes and smoothstep back to terrain height `z` over `blend` metres. */
+export function bankHeight(banks: LakeBank[], x: number, y: number, z: number, diagonal: number, blend: number): number;
+/** Wrap a terrain `height` field so standing-water lakes are flat and shores blend smoothly. */
+export function flattenLakes(height: Field, lakes: Lake[], options?: { cell?: number; diagonal?: number; blend?: number }): Field;
+/** Separate triangles whose slope is at least `minGrade` into `<mesh.id>/rock`. */
+export function slopeMeshes(mesh: Mesh, rock: string, minGrade?: number): Mesh[];
+/** Traverse `[minX, maxX) × [minY, maxY)` in cells of `step`, subdividing while `split` returns true. */
+export function refine(area: { minX: number; minY: number; maxX: number; maxY: number; step: number }, split: (x: number, y: number, size: number) => boolean, emit: (x: number, y: number, size: number) => void): void;
+/** Cut a convex polygon across ordered `[material, field, map?]` layers and return the uncovered remainder. */
+export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers: [material: string, field: (point: P) => number, map?: (point: P) => number[]][]): P[];
+
 /** Tilt of the sun over the equator in radians on a day of the year, 1 to 365. */
 export function declination(day: number): number;
 /** Azimuth and elevation of the sun in radians at an hour of local solar time. */

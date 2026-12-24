@@ -15,7 +15,7 @@ const object = [isObject, 'an object'];
 const word = words => [v => words.includes(v), 'one of ' + words.join(', ')];
 const key = [isKey, 'text that is not empty or a finite number'];
 
-const cityRules = { buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list };
+const cityRules = { buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list, areas: list, waterways: list };
 const buildingRules = {
   key,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
@@ -399,4 +399,67 @@ export function checkDetail(detail, facades) {
 export function checkOnly(only, keys) {
   if (only !== undefined && !(isKey(only) && keys.has(String(only))))
     fail('Buildings', `no building has the key ${JSON.stringify(only)}`);
+}
+
+const areaRules = { key, kind: text, outer: list, holes: list, axis: number };
+const waterwayRules = { key, line: list, width: positive, bank: size };
+const landStyleRules = { terrain: text, cover: object, order: list, rock: text, rockGrade: positive, bankWidth: size, rows: object };
+
+function checkArea(area, at) {
+  if (!isObject(area)) fail(at, 'must be an object');
+  const where = isKey(area.key) ? `Area ${JSON.stringify(area.key)}` : at;
+  fields(area, areaRules, where);
+  if (!area.kind) fail(where, 'kind is missing');
+  places(area.outer, where, 'outer');
+  if (area.outer.length < 3) fail(where, 'outer must have three or more places');
+  (area.holes ?? []).forEach((hole, i) => {
+    places(hole, where, `holes[${i}]`);
+    if (hole.length < 3) fail(where, `holes[${i}] must have three or more places`);
+  });
+}
+
+function checkWaterway(way, at) {
+  const where = checkWay(way, waterwayRules, at, 'Waterway');
+  if (way.width === undefined) fail(where, 'width is missing');
+}
+
+/** What `Land` reads. Everything else stays unchecked here. */
+export function checkLand(city) {
+  if (!isObject(city)) fail('City', 'must be an object');
+  fields(city, cityRules, 'City');
+  (city.areas ?? []).forEach((area, i) => checkArea(area, `City areas[${i}]`));
+  (city.waterways ?? []).forEach((way, i) => checkWaterway(way, `City waterways[${i}]`));
+}
+
+export function checkLandStyle(style) {
+  if (!isObject(style)) fail('Style', 'must be an object');
+  fields(style, landStyleRules, 'Style');
+  if (!style.terrain) fail('Style', 'terrain is missing');
+  if (style.cover) {
+    for (const [k, v] of Object.entries(style.cover))
+      if (!text[0](v)) fail('Style', `cover.${k} must be text`);
+  }
+  if (style.order && !style.order.every(k => text[0](k) && k))
+    fail('Style', 'order must be a list of names');
+  if (style.rock !== undefined && !style.rock) fail('Style', 'rock must not be empty');
+  if (style.rows) {
+    for (const [k, r] of Object.entries(style.rows)) {
+      fields(r, { pitch: positive, width: positive }, 'Style', `rows.${k}.`);
+      if (r.pitch === undefined || r.width === undefined) fail('Style', `rows.${k} must have pitch and width`);
+      if (!(r.width >= 0.1 && r.pitch - r.width >= 0.1))
+        fail('Style', `rows.${k} bands and gaps must each span at least 0.1 metres`);
+    }
+  }
+}
+
+export function checkLandOptions(options) {
+  if (!isObject(options)) fail('Land', 'the options must be an object');
+  for (const name of Object.keys(options))
+    if (!['ground', 'limit', 'frame'].includes(name)) fail('Land', `unknown option ${name}`);
+  const { frame } = options;
+  if (frame !== undefined) {
+    fields(frame, { east: number, north: number, eastScale: positive }, 'Land', 'frame.');
+    if (frame.east === undefined || frame.north === undefined || frame.eastScale === undefined)
+      fail('Land', 'frame must have east, north and eastScale');
+  }
 }

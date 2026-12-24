@@ -512,36 +512,72 @@ function buildTramCorridor(filterFn) {
 
 const tramRoutes = [buildTramCorridor(([, y]) => y < -200)].filter(r => r.length >= 2);
 
-// 7. Parks, water basins, far land cover and trees.
-const parks = [];
-const water = [];
+// 7. Landcover areas, waterways, far land cover and trees.
+const areas = [];
+const waterways = [];
 const farParks = [];
 const farWater = [];
 const farRailAreas = [];
 
+function areaKind(t) {
+  if (t.natural === 'water') return 'water';
+  if (((t.highway === 'pedestrian' || t.highway === 'footway') && t.area === 'yes') || t.place === 'square') return 'pavement';
+  if (t.amenity === 'parking') return 'parking';
+  if (t.landuse === 'railway') return 'ballast';
+  if (t.leisure === 'park' || t.leisure === 'garden' || t.landuse === 'grass' || t.landuse === 'recreation_ground' ||
+      t.landuse === 'allotments' || t.landuse === 'village_green' || (t.landuse === 'construction' && t.construction === 'park'))
+    return 'park';
+  if (t.natural === 'wood' || t.landuse === 'forest') return 'forest';
+  if (t.landuse === 'meadow' || t.natural === 'grassland') return 'meadow';
+  if (t.leisure === 'playground' || t.leisure === 'pitch' || t.landuse === 'brownfield' ||
+      (t.landuse === 'construction' && t.construction !== 'park'))
+    return 'yard';
+  if (t.landuse === 'residential' || t.landuse === 'retail' || t.landuse === 'commercial' || t.landuse === 'industrial')
+    return 'urban';
+  return null;
+}
+
 for (const e of elements.values()) {
-  if (!e.polygons || !e.tags) continue;
+  if (!e.tags) continue;
   const t = e.tags;
-  const isPark = t.leisure === 'park' || t.landuse === 'grass' || t.leisure === 'garden' || t.landuse === 'meadow' || t.natural === 'wood' || t.landuse === 'recreation_ground' || t.landuse === 'allotments';
-  const isWater = t.natural === 'water';
-  const isRailArea = t.landuse === 'railway';
-  if (!isPark && !isWater && !isRailArea) continue;
-  for (const poly of e.polygons) {
-    const outer = cleanRing(poly[0] ?? [], isPark || isRailArea ? 1.5 : 0.4);
-    if (outer.length < 3 || ringArea(outer) < (isWater ? 8 : 30)) continue;
-    const holes = poly.slice(1).map(r => cleanRing(r, 1.5)).filter(h => h.length >= 3 && ringArea(h) >= 4);
-    if (intersectsBox(outer, HALF + 40)) {
-      if (isWater) water.push({ outer, ...(holes.length ? { holes } : {}) });
-      else if (isPark) parks.push({ outer, ...(holes.length ? { holes } : {}) });
+  if (e.geometry && (t.waterway === 'river' || t.waterway === 'canal' || t.waterway === 'stream')) {
+    const pts = deduplicateLine(cleanLine(e.geometry, 0.5));
+    if (pts.length >= 2 && intersectsBox(pts, HALF + 25)) {
+      const w = parseNumeric(t.width);
+      waterways.push({
+        key: `${e.type[0]}${e.id}`,
+        line: pts,
+        width: Number.isFinite(w) && w > 0 ? round1(w) : t.waterway === 'river' ? 14 : t.waterway === 'canal' ? 8 : 3,
+      });
     }
-    if (intersectsBox(outer, FAR_HALF)) {
+  }
+  if (!e.polygons) continue;
+  const kind = areaKind(t);
+  if (!kind) continue;
+  const isGreen = kind === 'park' || kind === 'forest' || kind === 'meadow';
+  const stepDist = kind === 'water' ? 0.4 : kind === 'pavement' || kind === 'parking' || kind === 'park' ? 0.5 : 1.0;
+  const minArea = kind === 'park' || kind === 'pavement' ? 6 : kind === 'water' ? 8 : kind === 'parking' || kind === 'yard' ? 12 : 30;
+  for (let pIdx = 0; pIdx < e.polygons.length; pIdx++) {
+    const poly = e.polygons[pIdx];
+    const outer = cleanRing(poly[0] ?? [], stepDist);
+    if (outer.length < 3 || ringArea(outer) < minArea) continue;
+    const holes = poly.slice(1).map(r => cleanRing(r, stepDist)).filter(h => h.length >= 3 && ringArea(h) >= 4);
+    if (intersectsBox(outer, HALF + 40)) {
+      areas.push({
+        key: pIdx ? `${e.type[0]}${e.id}_${pIdx}` : `${e.type[0]}${e.id}`,
+        kind,
+        outer,
+        ...(holes.length ? { holes } : {}),
+      });
+    }
+    if ((kind === 'water' || kind === 'ballast' || isGreen) && intersectsBox(outer, FAR_HALF)) {
       const box = [
         Math.min(...outer.map(p => p[0])), Math.max(...outer.map(p => p[0])),
         Math.min(...outer.map(p => p[1])), Math.max(...outer.map(p => p[1])),
       ];
       const item = { outer, holes, box };
-      if (isWater) farWater.push(item);
-      else if (isRailArea) farRailAreas.push(item);
+      if (kind === 'water') farWater.push(item);
+      else if (kind === 'ballast') farRailAreas.push(item);
       else farParks.push(item);
     }
   }
@@ -683,8 +719,8 @@ const out = {
   rails,
   bridges: [],
   tramRoutes,
-  parks,
-  water,
+  areas,
+  waterways,
   species: SPECIES,
   trees: Buffer.from(packedTrees.buffer).toString('base64'),
 };
@@ -707,7 +743,7 @@ console.log({
   trams: trams.length,
   rails: rails.length,
   tramRoutes: tramRoutes.map(r => r.length),
-  parks: parks.length,
-  water: water.length,
+  areas: areas.length,
+  waterways: waterways.length,
   trees: trees.length,
 });

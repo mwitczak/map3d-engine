@@ -4,5 +4,5 @@
   "type": "module",
   "peerDependencies": { "@map3d/engine": "^0.4.0" },
   "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
-  "files": ["index.js", "index.d.ts", "check.js", "buildings.js", "roofs.js", "facades.js", "frontage.js", "near.js", "shape.js", "earcut.js", "streets.js", "raised.js", "cut.js", "tracks.js", "plan.js", "marks.js", "ground.js", "polygons.js"]
+  "files": ["index.js", "index.d.ts", "check.js", "buildings.js", "roofs.js", "facades.js", "frontage.js", "near.js", "shape.js", "earcut.js", "streets.js", "raised.js", "cut.js", "tracks.js", "plan.js", "marks.js", "ground.js", "polygons.js", "land.js"]
 }

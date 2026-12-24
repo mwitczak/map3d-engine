@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { GeometryLimitError, Land, flatGround } from '../city/index.js';
+
+const style = {
+  terrain: 'earth',
+  cover: {
+    water: 'canal',
+    pavement: 'paving',
+    parking: 'macadam',
+    bank: 'creek-bank',
+    park: 'lawn',
+    meadow: 'pasture',
+    urban: 'courtyard',
+    'crop.cereal': 'corn',
+    'crop.cereal.row': 'corn-row',
+    orchard: 'orchard-bed',
+    'orchard.row': 'orchard-row',
+  },
+  rock: 'granite',
+  rockGrade: 0.6,
+  bankWidth: 2,
+};
+
+function makeGround(west, south, east, north, cols, rows, zAt = () => 0) {
+  const points = [];
+  for (let r = 0; r <= rows; r++) {
+    const y = north - ((north - south) * r) / rows;
+    for (let c = 0; c <= cols; c++) {
+      const x = west + ((east - west) * c) / cols;
+      points.push([x, y, zAt(x, y)]);
+    }
+  }
+  return { columns: cols, rows, points };
+}
+
+function area2D(mesh) {
+  let sum = 0;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
+    sum += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+  }
+  return sum;
+}
+
+test('landcover drapes non-overlapping polygons with priority and holes over sloped ground', () => {
+  const ground = makeGround(-20, -20, 20, 20, 4, 4, (x, y) => 0.1 * x + 0.05 * y);
+  const land = new Land({
+    areas: [
+      { key: 'u', kind: 'urban', outer: [[-20, -20], [20, -20], [20, 20], [-20, 20]] },
+      {
+        key: 'p',
+        kind: 'park',
+        outer: [[-10, -10], [10, -10], [10, 10], [-10, 10]],
+        holes: [[[-2, -2], [2, -2], [2, 2], [-2, 2]]],
+      },
+      { key: 's', kind: 'pavement', outer: [[0, -10], [10, -10], [10, 10], [0, 10]] },
+    ],
+  }, { ...style, rock: undefined });
+  const meshes = land.meshes('c', { ground });
+  const byMat = Object.fromEntries(meshes.map(m => [m.material, m]));
+  // pavement: [0,10]x[-10,10] = 200
+  // park: [-10,0]x[-10,10] minus hole [-2,0]x[-2,2] (8) = 192
+  // urban: total 1600 - 200 - 192 = 1208
+  assert.ok(Math.abs(area2D(byMat.paving) - 200) < 1e-4, `paving ${area2D(byMat.paving)}`);
+  assert.ok(Math.abs(area2D(byMat.lawn) - 192) < 1e-4, `lawn ${area2D(byMat.lawn)}`);
+  assert.ok(Math.abs(area2D(byMat.courtyard) - 1208) < 1e-4, `courtyard ${area2D(byMat.courtyard)}`);
+  for (const m of meshes) {
+    assert.ok(m.vertices.every(([x, y, z]) => Math.abs(z - (0.1 * x + 0.05 * y)) < 1e-5));
+  }
+});
+
+test('waterways buffer rounded channels with banks clipped against lake polygons', () => {
+  const ground = flatGround([-30, -30], [30, 30]);
+  const land = new Land({
+    areas: [{ key: 'lake', kind: 'water', outer: [[-10, -10], [10, -10], [10, 10], [-10, 10]] }],
+    waterways: [{ key: 'brook', line: [[-25, 0], [25, 0]], width: 4 }],
+  }, { ...style, rock: undefined });
+  const meshes = land.meshes('w', { ground });
+  const byMat = Object.fromEntries(meshes.map(m => [m.material, m]));
+  const total = meshes.reduce((s, m) => s + area2D(m), 0);
+  assert.ok(Math.abs(total - 3600) < 1e-3, `total area ${total}`);
+  assert.ok(area2D(byMat.canal) > 400 + 30 * 4 * 0.9, 'lake + river channels present');
+  assert.ok(area2D(byMat['creek-bank']) > 20, 'stream banks present outside lake');
+});
+
+test('farmland and orchard slice alternating crop row bands deterministically', () => {
+  const ground = flatGround([-20, -20], [20, 20]);
+  const city = {
+    areas: [
+      { key: 'f1', kind: 'farmland', axis: 0, outer: [[-18, -18], [0, -18], [0, 18], [-18, 18]] },
+      { key: 'o1', kind: 'orchard', axis: Math.PI / 4, outer: [[2, -18], [18, -18], [18, 18], [2, 18]] },
+    ],
+  };
+  const a = new Land(city, { ...style, rock: undefined }, { seed: 3 }).meshes('farm', {
+    ground,
+    frame: { east: 10, north: 5, eastScale: 1 },
+  });
+  const b = new Land(city, { ...style, rock: undefined }, { seed: 3 }).meshes('farm', {
+    ground,
+    frame: { east: 10, north: 5, eastScale: 1 },
+  });
+  assert.deepEqual(a, b);
+  const mats = new Set(a.map(m => m.material));
+  assert.ok(mats.has('corn') && mats.has('corn-row') && mats.has('orchard-bed') && mats.has('orchard-row'));
+});
+
+test('steep natural terrain separates into rock while artificial surfaces stay intact', () => {
+  const ground = makeGround(-10, -10, 10, 10, 2, 2, x => (x > 0 ? x * 1.2 : 0));
+  const meshes = new Land({
+    areas: [{ key: 'walk', kind: 'pavement', outer: [[0, 0], [10, 0], [10, 10], [0, 10]] }],
+  }, style).meshes('slope', { ground });
+  const mats = Object.fromEntries(meshes.map(m => [m.material, m]));
+  assert.ok(mats.granite && area2D(mats.granite) > 90, 'steep earth slope became rock');
+  assert.ok(mats.paving && Math.abs(area2D(mats.paving) - 100) < 1e-4, 'sloped pavement stays paving');
+});
+
+test('validation rejects invalid areas, waterways, styles and limits', () => {
+  assert.throws(() => new Land({ areas: [{ outer: [[0, 0], [1, 0], [1, 1]] }] }, style), /kind is missing/);
+  assert.throws(() => new Land({ waterways: [{ line: [[0, 0], [5, 0]] }] }, style), /width is missing/);
+  assert.throws(() => new Land({}, { ...style, terrain: '' }), /terrain is missing/);
+  assert.throws(() => new Land({}, { ...style, rows: { orchard: { pitch: 0.2, width: 0.15 } } }), /at least 0\.1 metres/);
+  assert.throws(() => new Land({}, style).meshes('lim', { ground: flatGround([0, 0], [20, 20]), limit: 1 }), GeometryLimitError);
+});

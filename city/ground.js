@@ -226,6 +226,28 @@ export class Ground {
     }
   }
 
+  /** Adds a rectangular block of whole ground cells along the NW-to-SE fold without clipping. */
+  groundBlock(mesh, col0, row0, span, lift = 0) {
+    const col1 = Math.min(this.columns, col0 + span);
+    const row1 = Math.min(this.rows, row0 + span);
+    if (col1 <= col0 || row1 <= row0) return;
+    const cols = col1 - col0 + 1;
+    const start = mesh.vertices.length;
+    for (let r = row0; r <= row1; r++) {
+      for (let c = col0; c <= col1; c++) mesh.vertices.push(this.point([c, r], lift));
+    }
+    for (let r = 0; r < row1 - row0; r++) {
+      for (let c = 0; c < col1 - col0; c++) {
+        this.reserve(6);
+        const nw = start + r * cols + c;
+        const ne = nw + 1;
+        const sw = nw + cols;
+        const se = sw + 1;
+        mesh.indices.push(nw, sw, se, nw, se, ne);
+      }
+    }
+  }
+
   /** Adds polygons `lift` above the ground. */
   fill(mesh, polygons, lift) {
     for (const polygon of polygons) {

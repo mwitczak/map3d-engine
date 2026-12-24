@@ -92,3 +92,50 @@ test('a house stands on the ground under a closed roof', () => {
   assert.ok(Math.min(...meshes.find(m => m.material === 'wall').vertices.map(v => v[2])) <= 5, 'the walls reach the ground');
   assert.ok(Math.abs(Math.max(...meshes.flatMap(m => m.vertices.map(v => v[2]))) - (5 + 0.4 + 3 + 4)) < 1e-9);
 });
+
+test('lakeLevel, lakeBank and flattenLakes level standing water and blend shores', () => {
+  assert.equal(kit.lakeLevel(12, 14, undefined, 5), 12);
+  assert.equal(kit.lakeLevel(40, 14, undefined, 5), 14);
+  assert.equal(kit.lakeLevel(undefined, undefined, 10), undefined);
+  const lake = { outline: [[[[-20, -20], [20, -20], [20, 20], [-20, 20]]]] };
+  const raw = (x, y) => 5 + Math.hypot(x, y) * 0.2;
+  const bank = kit.lakeBank(lake, raw, 30);
+  assert.ok(bank && Math.abs(bank.level - 6.3) < 1.5);
+  const flat = kit.flattenLakes(raw, [{ ...lake, level: 5 }], { cell: 5, blend: 15 });
+  assert.equal(flat(0, 0), 5);
+  assert.equal(flat(21, 0), 5);
+  assert.ok(flat(31, 0) > 5 && flat(31, 0) < raw(31, 0));
+  assert.equal(flat(80, 0), raw(80, 0));
+});
+
+test('slopeMeshes splits only steep triangles into rock with unchanged winding', () => {
+  const mesh = {
+    id: 'm/ground',
+    material: 'ground',
+    vertices: [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [10, 10, 12], [20, 0, 0], [20, 10, 12]],
+    indices: [0, 1, 2, 0, 2, 3, 1, 5, 6, 1, 6, 4],
+  };
+  const split = kit.slopeMeshes(mesh, 'rock', 0.65);
+  assert.deepEqual(split.map(m => [m.id, m.material]), [['m/ground', 'ground'], ['m/ground/rock', 'rock']]);
+  assert.equal(split[0].indices.length, 6);
+  assert.equal(split[1].indices.length, 6);
+  assert.equal(kit.slopeMeshes(split[0], 'rock', 0.65).length, 1);
+  assert.equal(kit.slopeMeshes(split[1], 'rock', 0.65)[0].material, 'rock');
+});
+
+test('refine subdivides boundary cells and cutLayers cuts convex polygons in order', () => {
+  const sizes = new Set();
+  kit.refine({ minX: 0, minY: 0, maxX: 20, maxY: 20, step: 10 },
+    (x, y, s) => s > 2.5 && x < 10 && y < 10,
+    (_x, _y, s) => sizes.add(s));
+  assert.deepEqual([...sizes].sort((a, b) => a - b), [2.5, 10]);
+
+  const out = new kit.Shapes();
+  const rest = kit.cutLayers(out, [[-1, -10, 0], [6, -10, 0], [6, 10, 0], [-1, 10, 0]], [
+    ['road', p => 2 - Math.abs(p[0])],
+    ['verge', p => 4 - Math.abs(p[0])],
+  ]);
+  const mats = out.meshes('test').map(m => m.material).sort();
+  assert.deepEqual(mats, ['road', 'verge']);
+  assert.ok(rest.length >= 3);
+});

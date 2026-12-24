@@ -1,5 +1,5 @@
 import { SEA } from './pack.js';
-import { Shapes, clamp, cut, frame, mix, noise, random, step, toSegment } from '@map3d/kit';
+import { Shapes, clamp, cutLayers, frame, mix, noise, random, step, toSegment } from '@map3d/kit';
 
 const TAU = 2 * Math.PI;
 const EXTENT = 92;
@@ -133,14 +133,8 @@ function paintGround(shapes, land, grid, paths, fields) {
     for (let i = 1; i < grid.side; i++) {
       const a = low[i - 1], b = low[i], c = high[i], d = high[i - 1];
       if (Math.max(a[2], b[2], c[2], d[2]) < -0.5) continue;
-      for (let rest of [[a, b, c], [a, c, d]]) {
-        for (const [material, field] of layers) {
-          const [match, other] = cut(rest, field);
-          shapes.polygon(material, match);
-          rest = other;
-          if (rest.length < 3) break;
-        }
-        shapes.polygon('grass', rest);
+      for (const poly of [[a, b, c], [a, c, d]]) {
+        shapes.polygon('grass', cutLayers(shapes, poly, layers));
       }
     }
     low = high;
@@ -158,20 +152,16 @@ function paintSea(shapes, land, grid) {
     const edge = step(EXTENT - 12, EXTENT, Math.max(Math.abs(x), Math.abs(y)));
     return [x, y, 0, mix(grid.get(i, j) + 0.35 * step(0.4, 3, -grid.get(i, j)) * land.relief(x / 8, y / 8), -8, edge)];
   };
+  const seaLayers = [
+    ['foam', p => 0.075 - depth(p), p => [p[0], p[1], 0.015]],
+    ...levels.map((level, k) => [SEA[k + 1], p => depth(p) - level]).reverse(),
+  ];
   for (let j = 0; j + stride < grid.side; j += stride) {
     for (let i = 0; i + stride < grid.side; i += stride) {
       const a = at(i, j), b = at(i + stride, j), c = at(i + stride, j + stride), d = at(i, j + stride);
       if (Math.min(a[3], b[3], c[3], d[3]) > 0.5) continue;
-      for (let rest of [[a, b, c], [a, c, d]]) {
-        const [wet, shore] = cut(rest, p => depth(p) - 0.075);
-        shapes.polygon('foam', shore.map(p => [p[0], p[1], 0.015]));
-        rest = wet;
-        for (let k = levels.length; k-- > 0 && rest.length > 2;) {
-          const [deep, shallow] = cut(rest, p => depth(p) - levels[k]);
-          shapes.polygon(SEA[k + 1], deep);
-          rest = shallow;
-        }
-        shapes.polygon(SEA[0], rest);
+      for (const poly of [[a, b, c], [a, c, d]]) {
+        shapes.polygon(SEA[0], cutLayers(shapes, poly, seaLayers));
       }
     }
   }

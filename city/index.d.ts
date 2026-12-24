@@ -21,6 +21,45 @@ export interface City {
   crossings?: Crossing[];
   /** Tracks of trams and trains, one for each pair of rails. */
   tracks?: Track[];
+  /** Landcover and standing water polygons, clipped cleanly against each other. */
+  areas?: LandArea[];
+  /** Linear rivers, canals and streams to drape onto the ground. */
+  waterways?: Waterway[];
+}
+
+export interface LandArea {
+  key?: Key;
+  /** Cover role such as `park`, `forest`, `meadow`, `farmland`, `orchard`, `water`, `pavement`, `parking` or `urban`. */
+  kind: string;
+  /** Outer boundary ring, X east and Y north. */
+  outer: Place[];
+  /** Inner exclusion rings. */
+  holes?: Place[][];
+  /** Crop-row direction in radians for `farmland` and `orchard`. */
+  axis?: number;
+}
+
+export interface Waterway {
+  key?: Key;
+  line: Place[];
+  /** Water channel width in metres. */
+  width: number;
+  /** Bank verge width added on both sides. Default comes from `LandStyle.bankWidth`. */
+  bank?: number;
+}
+
+export interface LandStyle {
+  terrain: string;
+  cover?: Record<string, string>;
+  /** Drawing priority from highest to lowest. */
+  order?: string[];
+  /** Material used for steep terrain slopes (`slope >= rockGrade`). */
+  rock?: string;
+  rockGrade?: number;
+  /** Default bank width around linear waterways in metres. */
+  bankWidth?: number;
+  /** Explicit crop-band spacing per role or `crop.<name>`. */
+  rows?: Record<string, { pitch: number; width: number }>;
 }
 
 /** The carriageway of a street with what lies along it. Left and right are as seen along the line. Traffic keeps right. */
@@ -325,4 +364,14 @@ export class Tracks {
   }): Instance[];
   /** The ground that the bed covers around a tile. It is not cut at the border. */
   outline(options: Omit<TrackOptions, 'limit' | 'bridgesAbove'>): Area[];
+}
+
+/** Landcover areas, linear waterways, crop-row bands and steep slope separation draped over Ground. */
+export class Land {
+  constructor(city: Pick<City, 'areas' | 'waterways'>, style: LandStyle, options?: { seed?: number });
+  meshes(name: string, options: {
+    ground: Ground;
+    limit?: number;
+    frame?: { east: number; north: number; eastScale: number };
+  }): Mesh[];
 }

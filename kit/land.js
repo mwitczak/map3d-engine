@@ -1,4 +1,4 @@
-import { Shapes, clamp, mix, toSegment } from './shape.js';
+import { Shapes, clamp, cut, mix, step, toSegment } from './shape.js';
 
 /** A grid of values that is read between its points. `values` run along X first. */
 export function field({ half, cell, columns, rows, values }) {
@@ -97,5 +97,149 @@ export class Tiles {
       return { id, meshes: this.shapes.get(k)?.meshes(id) ?? [], instances: plants.map(named) };
     });
   }
+}
+
+function shoreDistance(outline, x, y) {
+  let nearest = Infinity, wet = false;
+  for (const polygon of outline) {
+    let covered = true;
+    for (let i = 0; i < polygon.length; i++) {
+      const ring = polygon[i];
+      if (!ring?.length) continue;
+      let hit = false;
+      let u = ring.at(-1)[0], v = ring.at(-1)[1];
+      for (const p of ring) {
+        const a = p[0], b = p[1];
+        if (b > y !== v > y && x < u + ((a - u) * (y - v)) / (v - b)) hit = !hit;
+        nearest = Math.min(nearest, toSegment(x, y, [u, v], p));
+        u = a;
+        v = b;
+      }
+      if (hit !== (i === 0)) covered = false;
+    }
+    wet ||= covered;
+  }
+  return (wet ? -1 : 1) * nearest;
+}
+
+/** Validate a reported water elevation against a measured sample within `tolerance` metres. */
+export function lakeLevel(elevation, measured, provisional, tolerance = 20) {
+  const reference = measured ?? provisional;
+  if (reference === undefined || !Number.isFinite(reference)) return;
+  if (elevation !== undefined && Math.abs(elevation - reference) <= tolerance) return elevation;
+  return measured;
+}
+
+/** Water surface height and signed shore distance for one standing-water lake polygon list. */
+export function lakeBank({ outline, level }, height, reach) {
+  let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+  for (const polygon of outline) for (const [x, y] of polygon[0] ?? []) {
+    west = Math.min(west, x); east = Math.max(east, x);
+    south = Math.min(south, y); north = Math.max(north, y);
+  }
+  if (!(east > west && north > south)) return;
+  const bank = waterLevel => ({
+    level: waterLevel,
+    distance(x, y) {
+      if (x < west - reach || x > east + reach || y < south - reach || y > north + reach) return Infinity;
+      return shoreDistance(outline, x, y);
+    },
+  });
+  if (level !== undefined) return Number.isFinite(level) ? bank(level) : undefined;
+  const samples = [];
+  let deepest = 0;
+  const cols = Math.min(16, Math.max(3, Math.ceil((east - west) / 20)));
+  const rows = Math.min(16, Math.max(3, Math.ceil((north - south) / 20)));
+  for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+    const x = west + ((east - west) * (i + 0.5)) / cols, y = south + ((north - south) * (j + 0.5)) / rows;
+    const depth = -shoreDistance(outline, x, y);
+    if (depth <= 0) continue;
+    const z = height(x, y);
+    if (z === undefined || !Number.isFinite(z)) continue;
+    deepest = Math.max(depth, deepest);
+    samples.push({ z, depth });
+  }
+  if (!samples.length) return;
+  const values = samples.filter(s => s.depth >= Math.min(30, deepest * 0.6)).map(s => s.z).sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  const median = values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  return bank(median);
+}
+
+/** Flatten terrain inside `diagonal` of lakes and smoothly blend the shore over `blend` metres. */
+export function bankHeight(banks, x, y, z, diagonal, blend) {
+  let nearest = diagonal + blend, level = z;
+  for (const bank of banks) {
+    const d = bank.distance(x, y);
+    if (d < nearest) { nearest = d; level = bank.level; }
+  }
+  if (nearest <= diagonal) return level;
+  return mix(level, z, step(diagonal, diagonal + blend, nearest));
+}
+
+/** Wrap a terrain `height` field so standing-water lakes are flat and shores blend smoothly. */
+export function flattenLakes(height, lakes, options = {}) {
+  const { cell = 10, diagonal = cell * Math.SQRT2 + 0.001, blend = cell * 2 } = options;
+  const reach = diagonal + blend;
+  const banks = lakes.map(lake => lakeBank(lake, height, reach)).filter(Boolean);
+  if (!banks.length) return height;
+  return (x, y) => {
+    const z = height(x, y);
+    return z === undefined ? undefined : bankHeight(banks, x, y, z, diagonal, blend);
+  };
+}
+
+/** Separate steep triangles (`slope >= minGrade`) into `<mesh.id>/rock` without altering winding. */
+export function slopeMeshes(mesh, rock, minGrade = 0.65) {
+  if (mesh.material === rock || !mesh.indices.length) return [mesh];
+  const steep = [], target = minGrade * minGrade;
+  let flat;
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const i0 = mesh.indices[i], i1 = mesh.indices[i + 1], i2 = mesh.indices[i + 2];
+    const a = mesh.vertices[i0], b = mesh.vertices[i1], c = mesh.vertices[i2];
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const ex = c[0] - a[0], ey = c[1] - a[1], ez = c[2] - a[2];
+    const nx = dy * ez - dz * ey, ny = dz * ex - dx * ez, nz = dx * ey - dy * ex;
+    if (nx * nx + ny * ny >= target * nz * nz) {
+      flat ??= mesh.indices.slice(0, i);
+      steep.push(i0, i1, i2);
+    } else flat?.push(i0, i1, i2);
+  }
+  if (!flat) return [mesh];
+  if (!flat.length) return [{ ...mesh, id: mesh.id + '/rock', material: rock }];
+  const subset = (id, material, indices) => {
+    const remap = new Uint32Array(mesh.vertices.length), vertices = [];
+    for (let i = 0; i < indices.length; i++) {
+      const orig = indices[i];
+      if (!remap[orig]) remap[orig] = vertices.push(mesh.vertices[orig]);
+      indices[i] = remap[orig] - 1;
+    }
+    return { id, material, vertices, indices };
+  };
+  return [subset(mesh.id, mesh.material, flat), subset(mesh.id + '/rock', rock, steep)];
+}
+
+/** Recursively subdivide square grid cells while `split(x, y, size)` returns true, then call `emit(x, y, size)`. */
+export function refine({ minX, minY, maxX, maxY, step: size }, split, emit) {
+  const visit = (x, y, s) => {
+    if (split(x, y, s)) {
+      const half = s / 2;
+      for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) visit(x + i * half, y + j * half, half);
+    } else emit(x, y, s);
+  };
+  for (let y = minY; y < maxY; y += size) for (let x = minX; x < maxX; x += size) visit(x, y, size);
+}
+
+/** Cut a convex polygon across ordered `[material, field, map?]` layers and return the uncovered remainder. */
+export function cutLayers(out, polygon, layers) {
+  let rest = polygon;
+  for (const [material, field, map] of layers) {
+    if (rest.length < 3) break;
+    if (!rest.some(p => field(p) > 0)) continue;
+    const [match, other] = cut(rest, field);
+    if (match.length >= 3) out.polygon(material, map ? match.map(map) : match);
+    rest = other;
+  }
+  return rest;
 }
 

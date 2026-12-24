@@ -65,6 +65,8 @@ test('all Jezyce city roles, tracks, masts and surround are built with valid mat
   assert.ok(streetMeshes >= 8, 'streets and crossings present');
   assert.ok(trackMeshes >= 6, 'tram and rail tracks present');
   assert.ok(materials.has('park'), 'park surface present');
+  assert.ok(materials.has('parking'), 'parking surface present');
+  assert.ok(materials.has('courtyard'), 'urban courtyard surface present');
   assert.ok(materials.has('ballast'), 'railway ballast present');
   assert.ok(materials.has('embankment'), 'cutting embankment grass present');
   assert.ok(materials.has('urban') && materials.has('meadow'), 'varied surround terrain present');

@@ -4,8 +4,9 @@ export const TREE = 20;
 
 const colors = {
   // Ground & parks
-  ground: [0.38, 0.36, 0.33], urban: [0.40, 0.38, 0.35], embankment: [0.31, 0.40, 0.20],
-  park: [0.34, 0.44, 0.21], meadow: [0.37, 0.45, 0.22], water: [0.10, 0.17, 0.18],
+  ground: [0.50, 0.47, 0.42], urban: [0.44, 0.41, 0.37], courtyard: [0.56, 0.52, 0.47],
+  parking: [0.42, 0.41, 0.40], yard: [0.52, 0.48, 0.41], embankment: [0.31, 0.40, 0.20],
+  park: [0.35, 0.46, 0.22], meadow: [0.37, 0.45, 0.22], forest: [0.25, 0.37, 0.20], water: [0.10, 0.17, 0.18],
   // Streets & bridges
   asphalt: [0.22, 0.22, 0.24], sidewalk: [0.56, 0.54, 0.50], kerb: [0.48, 0.46, 0.43],
   lane: [0.86, 0.85, 0.80], crossing: [0.88, 0.87, 0.82], cycleway: [0.55, 0.25, 0.20],
@@ -95,6 +96,25 @@ const walls = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'pal
 const roofs = ['clayRoof', 'slateRoof', 'copperRoof', 'flatRoof'];
 const leaves = ['linden', 'maple', 'oak', 'birch'];
 const needles = ['pine', 'spruce'];
+
+export const land = {
+  terrain: 'ground',
+  rock: 'embankment',
+  rockGrade: 0.22,
+  cover: {
+    water: 'water',
+    pavement: 'sidewalk',
+    parking: 'parking',
+    ballast: 'ballast',
+    park: 'park',
+    grass: 'park',
+    garden: 'park',
+    forest: 'forest',
+    meadow: 'meadow',
+    yard: 'yard',
+    urban: 'courtyard',
+  },
+};
 
 export const pack = {
   id: 'example.poznan',
@@ -194,8 +214,8 @@ export const pack = {
     ...finish('asphalt', ['asphalt']),
     ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
     ...finish('concrete', ['slab']),
-    ...finish('grain', ['ground', 'urban', 'ballast', 'meadow']),
-    ...finish('grass', ['park', 'embankment']),
+    ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'meadow']),
+    ...finish('grass', ['park', 'forest', 'embankment']),
     ...finish('water', ['water']),
     ...finish('plaster', [...walls, 'stone', 'sandstone']),
     ...finish('brick', ['brick']),
@@ -213,8 +233,8 @@ export const pack = {
     ...finish(evergreen(), needles),
   ]),
   weather: {
-    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'ballast', 'slab', ...roofs],
-    snow: ['ground', 'urban', 'embankment', 'park', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'slab', ...roofs, ...leaves, ...needles],
+    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'slab', ...roofs],
+    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'slab', ...roofs, ...leaves, ...needles],
   },
   lighting: {
     fixtures: {},

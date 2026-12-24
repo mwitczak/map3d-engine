@@ -1,4 +1,4 @@
-import { Tiles, clamp, field, frame, house, inside, levelled, mix, noise, random, shoreField, step, toSegment } from '@map3d/kit';
+import { Tiles, clamp, field, frame, house, inside, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
 import { TREE, WATER } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -29,20 +29,20 @@ export function createLandscape(data) {
   const quad = (out, material, x, y, size, height) => out.polygon(material, [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([a, b]) => [a, b, height(a, b)]));
 
   // The island and its shallows in five metre cells, the other shores in twenty metre cells.
-  const land = (x, y, size) => {
-    const cx = x + size / 2, cy = y + size / 2, d = nearShore(cx, cy);
-    if (d < -24) return;
-    if (size > 1.5 && Math.abs(d) < size * 1.1) {
-      for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) land(x + i * size / 2, y + j * size / 2, size / 2);
-      return;
-    }
-    const kind = d < -3 ? 'bed' : d < 0.5 ? 'shore' : d < 1.5 + 3 * vary(cx / 22, cy / 22) && vary(cx / 70, cy / 70) > 0.12 ? 'sand'
-      : area(cx, cy, ['reedbed', 'wet_meadow']) ? 'marsh'
-        : area(cx, cy, ['wood']) && !area(cx, cy, ['grassland']) ? 'forestFloor'
-          : area(cx, cy, ['grassland', 'residential', 'farmyard']) ? (vary(cx / 60, cy / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
-    quad(tiles.at(cx, cy), kind, x, y, size, ground);
-  };
-  for (let y = -ny; y < ny; y += 5) for (let x = -nx; x < nx; x += 5) land(x, y, 5);
+  refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: 5 },
+    (x, y, size) => {
+      const d = nearShore(x + size / 2, y + size / 2);
+      return d >= -24 && size > 1.5 && Math.abs(d) < size * 1.1;
+    },
+    (x, y, size) => {
+      const cx = x + size / 2, cy = y + size / 2, d = nearShore(cx, cy);
+      if (d < -24) return;
+      const kind = d < -3 ? 'bed' : d < 0.5 ? 'shore' : d < 1.5 + 3 * vary(cx / 22, cy / 22) && vary(cx / 70, cy / 70) > 0.12 ? 'sand'
+        : area(cx, cy, ['reedbed', 'wet_meadow']) ? 'marsh'
+          : area(cx, cy, ['wood']) && !area(cx, cy, ['grassland']) ? 'forestFloor'
+            : area(cx, cy, ['grassland', 'residential', 'farmyard']) ? (vary(cx / 60, cy / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
+      quad(tiles.at(cx, cy), kind, x, y, size, ground);
+    });
   const canopy = bytes(data.far.canopy), cell = data.far.cell;
   const wooded = (x, y) => canopy[clamp(Math.round((y + fy) / cell), 0, data.far.rows - 1) * data.far.columns + clamp(Math.round((x + fx) / cell), 0, data.far.columns - 1)];
   for (let y = -fy; y < fy; y += cell) for (let x = -fx; x < fx; x += cell) {
@@ -55,16 +55,16 @@ export function createLandscape(data) {
 
   // Water: fine cells near a shore, one colour step at a time, and large squares elsewhere.
   const shade = d => WATER[clamp(Math.floor((-d + 1.5 * vary(d, 3)) / 26 * WATER.length), 0, WATER.length - 1)];
-  const water = (x, y, size) => {
-    const cx = x + size / 2, cy = y + size / 2, d = shore(cx, cy);
-    if (d > size) return;
-    if (size > (!isNear(cx, cy) ? 20 : d > -9 ? 2.5 : 5) && d > -26 - size * 0.75) {
-      for (const [i, j] of [[0, 0], [1, 0], [0, 1], [1, 1]]) water(x + i * size / 2, y + j * size / 2, size / 2);
-      return;
-    }
-    quad((isNear(cx, cy) ? tiles : wide).at(cx, cy), shade(d), x, y, size, () => 0);
-  };
-  for (let y = -fy; y < fy; y += 80) for (let x = -fx; x < fx; x += 80) water(x, y, 80);
+  refine({ minX: -fx, minY: -fy, maxX: fx, maxY: fy, step: 80 },
+    (x, y, size) => {
+      const cx = x + size / 2, cy = y + size / 2, d = shore(cx, cy);
+      return d <= size && size > (!isNear(cx, cy) ? 20 : d > -9 ? 2.5 : 5) && d > -26 - size * 0.75;
+    },
+    (x, y, size) => {
+      const cx = x + size / 2, cy = y + size / 2, d = shore(cx, cy);
+      if (d > size) return;
+      quad((isNear(cx, cy) ? tiles : wide).at(cx, cy), shade(d), x, y, size, () => 0);
+    });
 
   // Every measured tree top becomes a tree of that height.
   const list = shorts(data.trees), roofs = data.buildings, woods = ['beech1', 'beech2', 'beech3', 'oak1', 'oak2', 'birch1', 'birch2', 'pine1', 'pine2', 'spruce1'];

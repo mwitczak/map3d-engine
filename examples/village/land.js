@@ -1,4 +1,4 @@
-import { Tiles, clamp, cut, frame, house, levelled, mix, noise, random, step } from '@map3d/kit';
+import { Tiles, clamp, cutLayers, frame, house, levelled, mix, noise, random, step } from '@map3d/kit';
 import { church } from './buildings.js';
 import { CROPS, FAR_CROPS, TREE } from './pack.js';
 
@@ -107,19 +107,13 @@ export function createLand(season) {
 
   /** Lay one cell of a field and cut out what covers it: woods, the village and roads. */
   const lay = (out, polygon, material, tall, low) => {
-    let rest = polygon;
-    const take = (field, name) => {
-      if (rest.length < 3) return;
-      const values = rest.map(field);
-      if (values.every(v => v <= 0)) return;
-      const [inside, outside] = cut(rest, p => field(p));
-      out.polygon(name, inside.map(([x, y, z]) => [x, y, z]));
-      rest = outside;
-    };
-    take(p => -road(p[0], p[1]), 'road');
-    take(p => 3.2 - road(p[0], p[1]), 'verge');
-    take(p => settled(p[0], p[1]), 'yard');
-    take(p => forest(p[0], p[1]), 'forestFloor');
+    const flat = ([x, y, z]) => [x, y, z];
+    const rest = cutLayers(out, polygon, [
+      ['road', p => -road(p[0], p[1]), flat],
+      ['verge', p => 3.2 - road(p[0], p[1]), flat],
+      ['yard', p => settled(p[0], p[1]), flat],
+      ['forestFloor', p => forest(p[0], p[1]), flat],
+    ]);
     if (rest.length < 3) return;
     // Single stalks need room to stand out of the crop.
     const full = (x, y) => mix(0.55, 1, step(NEARBY - 25, NEARBY, Math.min(...CLOSE.map(([a, b]) => Math.hypot(x - a, y - b)))));
