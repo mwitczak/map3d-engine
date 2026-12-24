@@ -14,3 +14,4 @@ export * from './vehicles.js';
 export * from './polyline.js';
 export * from './strobe.js';
 export * from './camera.js';
+export * from './labels.js';

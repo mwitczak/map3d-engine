@@ -735,3 +735,87 @@ export interface OrbitControls {
 }
 /** Drive an orbit with a pointer, wheel or two fingers. Returns a function that removes every listener. */
 export function attachOrbit(element: HTMLElement, controls: OrbitControls): () => void;
+
+/** Size of the screen in the pixels that all label functions use. X runs right and Y runs down from the top left. */
+export interface LabelViewport { width: number; height: number }
+export interface ScreenPoint {
+  x: number; y: number;
+  /** 0 at the near plane to 1 at the far plane. */
+  depth: number;
+  /** Clip-space divisor. For a perspective camera this is the distance along the view direction. */
+  w: number;
+}
+/** A point of a projected line. `at` is its place on the input: 2.25 is a quarter of the way from point 2 to 3. */
+export interface PathPoint extends ScreenPoint { at: number }
+export interface LabelPlace {
+  x: number; y: number;
+  /** Clockwise on the screen in radians, as in a CSS `rotate`. Default 0. */
+  angle?: number;
+}
+export interface LabelBox extends LabelPlace { width: number; height: number }
+export interface LabelSegment extends LabelBox {
+  /** Above -90 and up to 90 degrees, in radians. */
+  angle: number;
+  /** Place of the middle of the text on the input line. */
+  at: number;
+  /** Pixels by which the street leaves the middle line of the text. */
+  bend: number;
+  /** Lower is better. Compare it only between places found with the same options. */
+  cost: number;
+}
+export interface Label {
+  /** Labels that share an id are shown once. */
+  id: string;
+  width: number; height: number;
+  /** Higher goes first. Default 0. */
+  priority?: number;
+  /** Centres to try, best first. */
+  places: readonly LabelPlace[];
+}
+export interface PlacedLabel extends LabelBox {
+  id: string; angle: number;
+  /** Index in `places`. */
+  place: number;
+}
+/** The matrix that the engine draws a camera with: 16 numbers, column by column, with depth from 0 to 1. */
+export function viewProjection(camera: Pick<Camera, 'eye' | 'target' | 'fovY' | 'near' | 'far'> & { up?: Point }, aspect: number): number[];
+/** Where a point lies on the screen. Undefined when it is outside the near or far plane or more than `margin` pixels off the screen. Default margin 0. */
+export function projectPoint(matrix: ArrayLike<number>, point: readonly number[], viewport: LabelViewport, margin?: number): ScreenPoint | undefined;
+/** The visible parts of a line in the world, cut at the sides of the view and up to `margin` pixels outside the screen. */
+export function projectPath(matrix: ArrayLike<number>, points: readonly (readonly number[])[], viewport: LabelViewport, margin?: number): PathPoint[][];
+/** The same slope, turned by half a circle where text would be upside down: above -90 and up to 90 degrees, in radians. */
+export function readableAngle(angle: number): number;
+export interface LabelSegmentOptions {
+  /** Size of the text in pixels, with any space wanted around it. */
+  width: number; height: number;
+  /** Most pixels that the street may leave the middle line of the text. Default half the height. */
+  bend?: number;
+  /** Steepest text in radians, 0..π/2. Default π/2. */
+  slope?: number;
+  /** Prefer places near this point of the screen. Default the middle of each visible part. */
+  focus?: readonly [number, number];
+  /** Place of the last frame. The label stays there in the world until another place is clearly better. */
+  previous?: { at: number };
+  /** Most places to return. Default 6. */
+  limit?: number;
+}
+/** Places along a projected street where a text can be read, best first and at least half a `width` apart. */
+export function labelSegments(runs: readonly (readonly PathPoint[])[], options: LabelSegmentOptions): LabelSegment[];
+/** The best place of `labelSegments`, or undefined when the text fits nowhere. */
+export function labelSegment(runs: readonly (readonly PathPoint[])[], options: Omit<LabelSegmentOptions, 'limit'>): LabelSegment | undefined;
+/** Whether two turned boxes come closer than `gap` pixels. Boxes that only touch do not overlap. */
+export function labelsOverlap(a: LabelBox, b: LabelBox, gap?: number): boolean;
+/**
+ * Chooses labels that do not overlap, by priority and then in input order. Each
+ * takes the first of its `places` that is free, or is left out.
+ */
+export function layoutLabels(labels: readonly Label[], options?: {
+  /** Keep labels wholly on this screen. */
+  viewport?: LabelViewport;
+  /** Pixels between labels. Default 2. */
+  gap?: number;
+  /** Boxes to keep free, such as controls. */
+  blocked?: readonly LabelBox[];
+  /** Ids shown in the last frame. They go first among labels of equal priority. */
+  previous?: Iterable<string>;
+}): PlacedLabel[];

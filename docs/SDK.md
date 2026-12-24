@@ -778,7 +778,7 @@ or tile data. The engine never needs it.
 | Layer | Holds |
 |---|---|
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
-| `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes, camera math and the path of the sun |
+| `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes, camera math, places for labels and the path of the sun |
 | `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
@@ -823,6 +823,8 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
 - Packs: `finish` lists one finish for several materials, `model` joins parts
   and drops empty ones, and `moved`, `axle` and `barrel` place parts.
 - Camera: lenses, projection, orbit and chase, described below.
+- Labels: `viewProjection`, `projectPoint`, `projectPath`, `labelSegments`,
+  `labelSegment`, `readableAngle`, `labelsOverlap` and `layoutLabels`, described below.
 
 The same seed and input always give the same result.
 
@@ -936,6 +938,27 @@ const place = screenToGround(camera, viewport, [event.offsetX, event.offsetY]);
   look for hills between the eye and the target.
 - Motion: `damp`, `dampAngle`, `smoothDamp`, `ease`, `mixPoint`, `mixAngle` and
   `wrapAngle`.
+
+### Labels
+
+Labels are numbers only. The application measures and draws the text:
+
+```js
+import { labelSegments, layoutLabels, projectPath, projectPoint, viewProjection } from '@map3d/kit';
+
+const screen = { width: canvas.clientWidth, height: canvas.clientHeight };
+const matrix = viewProjection(frame.camera, screen.width / screen.height);
+const labels = [];
+const middle = projectPoint(matrix, [120, 80, 30], screen);
+if (middle) labels.push({ id: 'old-town', width: 90, height: 18, priority: 2, places: [middle] });
+const places = labelSegments(projectPath(matrix, street, screen), { width: 110, height: 14 });
+labels.push({ id: 'mill-street', width: 110, height: 14, priority: 1, places });
+const placed = layoutLabels(labels, { viewport: screen, previous: placedBefore.map(l => l.id) });
+```
+
+Each placed label has the centre `x` and `y` in pixels and a clockwise `angle`
+in radians. Buildings do not hide labels. Text stays straight, so a street that
+bends too much for its name gets no label there.
 
 ## City
 
