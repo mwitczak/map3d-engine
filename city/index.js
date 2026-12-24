@@ -1,4 +1,5 @@
 export { Buildings } from './buildings.js';
+export { DeckSurface, buildDeckSurface } from './deck.js';
 export { Furniture } from './furniture.js';
 export { flatGround } from './ground.js';
 export { Horizon } from './horizon.js';

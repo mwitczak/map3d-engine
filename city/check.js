@@ -704,3 +704,24 @@ export function checkHeight(z, x, y) {
   if (!Number.isFinite(z)) failHorizon(`height(${x}, ${y}) must be a finite number`);
   return z;
 }
+
+/** The triangles of a mesh are not checked one by one, because `Streets` and `Tracks` made them. */
+export function checkDeckLayers(layers, name) {
+  const where = 'DeckSurface';
+  if (!Array.isArray(layers)) fail(where, `${name} must be a list`);
+  layers.forEach((layer, i) => {
+    fields(layer, { meshes: list, level: [Number.isInteger, 'a whole number'] }, where, `${name}[${i}].`);
+    if (!layer.meshes) fail(where, `${name}[${i}] needs meshes`);
+    layer.meshes.forEach((mesh, j) => {
+      if (!(isObject(mesh) && text[0](mesh.id) && Array.isArray(mesh.vertices) && Array.isArray(mesh.indices)))
+        fail(where, `${name}[${i}].meshes[${j}] must be a mesh`);
+    });
+  });
+}
+
+export function checkDeckOptions(options, tracks) {
+  const where = 'DeckSurface';
+  if (!isObject(options)) fail(where, 'the options must be an object');
+  fields(options, { cellSize: positive, hysteresis: size, railHeight: size }, where);
+  if (tracks && options.railHeight === undefined) fail(where, 'tracks need the railHeight of their style');
+}

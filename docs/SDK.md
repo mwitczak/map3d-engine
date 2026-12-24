@@ -1150,5 +1150,46 @@ const instances = rails.masts('quarter/rail', { ground, bridgesAbove, free: ([x,
 - Tiles meet if each gets all tracks within twice `mastOffset` of its ground, with
   whole pieces of their lines.
 
+### Heights for vehicles
+
+`buildDeckSurface` indexes the surfaces of streets and tracks, so that vehicles
+can stand on ramps and bridges and drive below them. It takes the meshes that
+`Streets` and `Tracks` returned, one layer for each call. With the ramps,
+the bridge and the rails from above:
+
+```js
+import { DeckSurface, buildDeckSurface } from '@map3d/city';
+
+// In a worker, beside the meshes.
+const deck = buildDeckSurface(
+  [{ meshes: rampMeshes }, { meshes: bridgeMeshes, level: 1 }],
+  [{ meshes: railMeshes }],
+  { railHeight: rail.railHeight },
+);
+const packed = deck.pack();
+postMessage({ meshes, packed }, packed.transfer);
+
+// On the page.
+const surface = DeckSurface.fromTransfer(packed);
+const probe = {}; // one for each vehicle
+const { height, pitch, roll } = surface.wheelTilt(x, y, yaw, 2.7, 1.6, lastHeight, terrainHeight, probe);
+actor.at = [x, y, height];
+dynamics.tilts = { [actor.id]: [pitch, roll] };
+```
+
+- Places are X east and Y north and heights are Z, as in the meshes.
+- `contactHeight(x, y, refZ, groundHeight, probe?)` gives the height at one
+  place. Where surfaces lie above one another, the one nearest to `refZ`, the
+  last height of the vehicle, counts. Away from them it is `groundHeight`, a
+  number or a function of the place.
+- A `probe` keeps a vehicle on its level until another one is nearer by more
+  than `hysteresis` metres. It also tells the level and the normal. Use a new
+  one when a vehicle jumps to another place.
+- Trams and trains use a probe with `on: 'track'`. They stand on the rails,
+  `railHeight` above the street.
+- `pack` makes no copy. After a transfer only the receiver can use the surface.
+- A surface knows only its own meshes. At the border of a tile, give a
+  `groundHeight` function that asks the surface of the neighbour.
+
 `city/polygons.js` contains polygon-clipping, splaytree and robust-predicates,
 and `city/earcut.js` contains Earcut. Their licences are in these files.

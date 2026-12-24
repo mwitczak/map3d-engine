@@ -716,3 +716,93 @@ export class Horizon {
     limit?: number;
   }): Tile[];
 }
+
+/** Meshes on which vehicles stand, as `Streets` or `Tracks` made them. */
+export interface DeckLayer {
+  /** What one call of `meshes` or `bridge` returned, for any `detail`. Walls, parapets, handrails, piers, tunnel
+   * portals and wires in it do not count. Without other meshes, such as buildings: their roofs would count. */
+  meshes: Mesh[];
+  /** Whole number that a `DeckProbe` tells, such as 1 for a bridge. It does not change which height is found.
+   * Default 0. */
+  level?: number;
+}
+
+/** One vehicle between two queries. Start with an empty object, or one with `on`, and give the same one each time. */
+export interface DeckProbe {
+  /** Only streets or only tracks count, besides the ground. By default both do, and where a track lies in a street the
+   * street counts. Use `track` for trams and trains: they then stand on the rails and not on the street. */
+  on?: 'street' | 'track';
+  /** The height that was found. The next query keeps to it, so remove it when the vehicle jumps to another place. */
+  height?: number;
+  /** What was found there. */
+  kind?: 'street' | 'track' | 'ground';
+  /** `level` of the layer that was found, undefined on the ground. */
+  level?: number;
+  /** Unit vector away from the surface that was found, undefined on the ground. */
+  normal?: Point;
+}
+
+/** Height of the ground, as a number or for each place. The function also gets the height of the vehicle there, so
+ * it can ask the surface of the neighbouring tile. */
+export type GroundHeight = number | ((x: number, y: number, refZ: number) => number);
+
+/** A `DeckSurface` as plain data for `postMessage` or `structuredClone`. */
+export interface PackedDeckSurface {
+  format: 1;
+  /** South-western corner of the cells, their size in metres and how many there are to the east and to the north. */
+  left: number;
+  bottom: number;
+  cell: number;
+  columns: number;
+  rows: number;
+  hysteresis: number;
+  layers: { kind: 'street' | 'track'; level: number }[];
+  /** Three numbers for each place: X east, Y north, Z up. */
+  vertices: Float32Array;
+  /** Three places for each triangle. */
+  triangles: Uint32Array;
+  /** The layer of each triangle. */
+  owners: Uint32Array;
+  /** Where the triangles of each cell start in `items`, row by row from the south-west, and the end of the last one. */
+  starts: Uint32Array;
+  items: Uint32Array;
+  /** The buffers above, for the list of things to transfer. */
+  transfer: ArrayBuffer[];
+}
+
+/** Indexes the surfaces of streets, sidewalks, paths and tracks on all levels by place. It uses the meshes that are
+ * drawn, so heights, ramps, folds and bridges agree with the picture. Make it where the meshes are made, for example
+ * in a worker, and send it on with `pack`. */
+export function buildDeckSurface(streets?: DeckLayer[], tracks?: DeckLayer[], options?: {
+  /** `railHeight` of the `RailStyle`, needed with tracks. A track is as high as its rails over the whole bed. */
+  railHeight?: number;
+  /** A vehicle with a `DeckProbe` changes to another level only if that is nearer to it by more than this many metres.
+   * Default 1. */
+  hysteresis?: number;
+  /** Metres of the cells of the index. They are larger if there would be more than about a million. Default 4. */
+  cellSize?: number;
+}): DeckSurface;
+
+/** The height of what a vehicle stands on, where streets and tracks can lie above one another.
+ *
+ * Places are in scene metres, X east and Y north, and heights are Z. Surfaces within 1 m of height are one level, on
+ * which a street hides a track, both hide the ground and otherwise the highest one counts. Of several levels, the
+ * ground among them, the one nearest to `refZ` counts. */
+export class DeckSurface {
+  private constructor();
+  /** The surface that `pack` gave, on the same buffers. Throws a TypeError for data of another format. */
+  static fromTransfer(packed: PackedDeckSurface): DeckSurface;
+  /** Plain data on the buffers of this surface, without a copy: `postMessage(packed, packed.transfer)`. After a
+   * transfer this surface throws an Error for each query. */
+  pack(): PackedDeckSurface;
+  /** Height of the surface at a place for a vehicle at the height `refZ`, or the height of the ground where there is no
+   * surface near that height. `refZ` is usually the last height of the vehicle, and a very large number finds the
+   * highest surface. Without a `probe` the nearest level always counts. */
+  contactHeight(x: number, y: number, refZ: number, groundHeight: GroundHeight, probe?: DeckProbe): number;
+  /** How a vehicle with four wheels stands. `x` and `y` are its middle and `yaw` is that of an `Actor`: 0 looks north
+   * and a positive one turns to the west. The height is that of the middle between the wheels. `[pitch, roll]` are the
+   * `tilts` of a frame: a positive pitch lifts the front and a positive roll the left side. The `probe` is for the
+   * middle of the vehicle. A wheel more than 1 m off the plane of the surface in the middle, as over the edge of a
+   * bridge, stays in that plane. */
+  wheelTilt(x: number, y: number, yaw: number, wheelbase: number, trackWidth: number, refZ: number, groundHeight: GroundHeight, probe?: DeckProbe): { height: number; pitch: number; roll: number };
+}

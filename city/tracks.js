@@ -7,7 +7,7 @@ import { addPiers, raise, ROAD_LIFT, stationsOf } from './raised.js';
 import { GeometryLimitError, MAX_INDICES, surface } from './shape.js';
 
 /** Metres of the top of the bed above the ground. */
-const BED_LIFT = ROAD_LIFT * 0.75;
+export const BED_LIFT = ROAD_LIFT * 0.75;
 /** Piers under a track are narrower than those under a street. */
 const PIER_WING = 1;
 const MAX_MASTS = 125_000;
