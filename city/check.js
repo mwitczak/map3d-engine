@@ -475,8 +475,8 @@ export function checkName(name, where = 'Buildings') {
   if (typeof name !== 'string' || !name) fail(where, 'name must be text that is not empty');
 }
 
-export function checkSeed(seed) {
-  if (!Number.isInteger(seed)) fail('Buildings', 'seed must be a whole number');
+export function checkSeed(seed, where = 'Buildings') {
+  if (!Number.isInteger(seed)) fail(where, 'seed must be a whole number');
 }
 
 export function checkLimit(limit, where = 'Buildings') {
@@ -638,4 +638,69 @@ export function checkFurnitureOptions(options, allowed) {
       ['bridgesAbove']
     );
   }
+}
+
+const share = [v => Number.isFinite(v) && v >= 0 && v <= 1, 'a number from 0 to 1'];
+const callable = [v => typeof v === 'function', 'a function'];
+const isBox = v => Array.isArray(v) && v.length === 2 && v.every(isPlace) && v[0][0] < v[1][0] && v[0][1] > v[1][1];
+const horizonRules = {
+  inner: [v => positive[0](v) || isBox(v), 'a radius or the north-western and the south-eastern corner'],
+  edge: list,
+  center: [isPlace, 'a place of two finite numbers'],
+  outer: positive,
+  cell: positive,
+  step: positive,
+  height: callable,
+  blend: size,
+  hills: object,
+  cover: callable,
+  town: object,
+  woods: share,
+  skirt: size,
+};
+const horizonStyleRules = { terrain: text, cover: object, walls: list, roofs: list, flatRoof: text, canopy: text };
+
+export function failHorizon(message) {
+  fail('Horizon', message);
+}
+
+export function checkHorizon(shape) {
+  if (!isObject(shape)) failHorizon('the shape must be an object');
+  fields(shape, horizonRules, 'Horizon');
+  const { inner, edge, hills, town } = shape;
+  if ((inner === undefined) === (edge === undefined)) failHorizon('give inner or edge, one of the two');
+  if (shape.outer === undefined) failHorizon('outer is missing');
+  if (edge) {
+    if (shape.step !== undefined) failHorizon('step is only for inner');
+    edge.forEach((p, i) => {
+      if (!(Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) failHorizon(`edge[${i}] must be a point of three finite numbers`);
+    });
+  }
+  if (hills) fields(hills, { height: size, size: positive }, 'Horizon', 'hills.');
+  if (town) {
+    const range = [v => Array.isArray(v) && v.length === 2 && v.every(positive[0]) && v[0] <= v[1], 'two positive numbers, the least first'];
+    fields(town, { reach: size, share, height: range }, 'Horizon', 'town.');
+  }
+}
+
+export function checkHorizonStyle(style) {
+  if (!isObject(style)) fail('Style', 'must be an object');
+  fields(style, horizonStyleRules, 'Style');
+  if (!style.terrain) fail('Style', 'terrain is missing');
+  for (const [name, v] of Object.entries(style.cover ?? {})) if (!text[0](v)) fail('Style', `cover.${name} must be text`);
+  for (const name of ['walls', 'roofs'])
+    if (!(style[name] ?? []).every(v => text[0](v) && v)) fail('Style', `${name} must be a list of names`);
+}
+
+export function checkHorizonOptions(options) {
+  if (!isObject(options)) failHorizon('the options must be an object');
+  for (const name of Object.keys(options)) if (!['limit', 'sectors'].includes(name)) failHorizon(`unknown option ${name}`);
+  const { sectors } = options;
+  if (sectors !== undefined && !(Number.isInteger(sectors) && sectors >= 1)) failHorizon('sectors must be a whole number from 1');
+}
+
+/** A height that the application gives. */
+export function checkHeight(z, x, y) {
+  if (!Number.isFinite(z)) failHorizon(`height(${x}, ${y}) must be a finite number`);
+  return z;
 }

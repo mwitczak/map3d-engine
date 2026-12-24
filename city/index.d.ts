@@ -1,4 +1,4 @@
-import type { ArchitectureStyle, BridgeStyle, Instance, Mesh, RailStyle, Point, StreetStyle } from '@map3d/engine';
+import type { ArchitectureStyle, BridgeStyle, Instance, Mesh, RailStyle, Point, StreetStyle, Tile } from '@map3d/engine';
 
 /** A place in scene metres, X east and Y north. */
 export type Place = [x: number, y: number];
@@ -643,4 +643,76 @@ export class Furniture {
     map?: [Place, Place];
     bridgesAbove?: Area[];
   }): Instance[];
+}
+
+/** Where the surroundings of a scene lie and what they look like. All sizes are in metres. */
+export interface HorizonShape {
+  /** Area of the detailed tiles, which stays empty: a radius around `center`, or the north-western and the
+   * south-eastern corner. Give this or `edge`. */
+  inner?: number | [Place, Place];
+  /** Border of the detailed tiles as a closed line in any direction, with the height of each point. The ring starts at
+   * exactly these points. Pieces longer than two cells get more points in between. All of it must be visible from
+   * `center`. */
+  edge?: Point[];
+  /** Default is the middle of the inner area, and [0, 0] for a radius. */
+  center?: Place;
+  /** Radius of the outer border around `center`. */
+  outer: number;
+  /** Size of the cells at the inner edge. They grow with the distance. Default is 1/160 of the length of the edge, at
+   * least 20. */
+  cell?: number;
+  /** Distance of the points on the edge of a rectangular `inner`. Give the cell size of the detailed ground, so that
+   * both have the same points. Default `cell`. */
+  step?: number;
+  /** Height of the ground around the detailed tiles, and on the edge if there is no `edge`. Default is level ground: the
+   * mean height of `edge`, or 0. */
+  height?(x: number, y: number): number;
+  /** Distance over which a difference between `edge` and `height` fades out. Default a third of the width of the ring. */
+  blend?: number;
+  /** Hills on top of that, which start flat at the inner edge. `height` is that of the highest ones: by default 0 with a
+   * `height` function and else 1/50 of the width of the ring. `size` is the distance between hills. */
+  hills?: { height?: number; size?: number };
+  /** Kind of land in the cell around a place. `urban` gets buildings, `forest` gets trees, and any kind takes its finish
+   * from `cover` of the style. By default the seed makes a town that thins out, woods and open land. */
+  cover?(x: number, y: number): string | undefined;
+  /** `reach` is where a town made by the seed ends, by default half of the width of the ring, and `share` how much of
+   * the land it takes at the inner edge, from 0 to 1, by default about 0.6. `height` is that of the lowest and the
+   * highest buildings, also with `cover`. Default [6, 18]. */
+  town?: { reach?: number; share?: number; height?: [number, number] };
+  /** Rough share of the open land that woods made by the seed take, from 0 to 1. Default 0.3. */
+  woods?: number;
+  /** Depth of a wall below the inner edge, which hides small gaps between the two grounds. Default 2, and 0 for none. */
+  skirt?: number;
+}
+
+/** Materials of the surroundings. */
+export interface HorizonStyle {
+  terrain: string;
+  /** Finish of the ground by kind. Without one it is `terrain`. The seed uses `urban`, `forest`, `meadow`,
+   * `farmland` and `grass`. */
+  cover?: Record<string, string>;
+  /** Walls of buildings. Without them there are none. */
+  walls?: string[];
+  /** Pitched roofs of low buildings. Without them all are flat. */
+  roofs?: string[];
+  /** Default is the first of `roofs`, or else the wall. */
+  flatRoof?: string;
+  /** Tree crowns. Without it there are none. */
+  canopy?: string;
+}
+
+/** Simple surroundings from the border of the detailed tiles to the horizon, as one sheet of ground without gaps. */
+export class Horizon {
+  /** Lays the ground. Bad data fails here. The seed is a whole number, by default 0. */
+  constructor(shape: HorizonShape, style: HorizonStyle, options?: { seed?: number });
+  /** Height of the drawn ground at a place, or null outside of the ring. */
+  height(x: number, y: number): number | null;
+  /** Complete tiles `name/0`, `name/1` and so on, one for each sector counterclockwise. The same data gives the same
+   * tiles. */
+  tiles(name: string, options?: {
+    /** Number of tiles, so that the renderer can skip those out of view. Default 8. */
+    sectors?: number;
+    /** Most indices of all tiles together before a GeometryLimitError. Default 6000000. */
+    limit?: number;
+  }): Tile[];
 }
