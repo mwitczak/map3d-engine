@@ -144,3 +144,30 @@ export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers:
 export function declination(day: number): number;
 /** Azimuth and elevation of the sun in radians at an hour of local solar time. */
 export function sunAt(options: { latitude: number; tilt: number; hour: number }): { azimuth: number; elevation: number };
+
+/** Street or park lamp grounded at `z = 0`. */
+export function streetLamp(options: {
+  style?: 'road' | 'park' | 'wall';
+  pole: string; housing?: string; bulb: string; height?: number; arm?: number;
+}): Model;
+/** Traffic signal mast with optional cantilever arm along `+X`. */
+export function trafficSignal(options: {
+  pole: string; housing: string; trim?: string; active: string;
+  height?: number; arm?: number; cantilever?: boolean;
+}): Model;
+/** Public transit shelter or open stop post grounded at `z = 0`. */
+export function transitShelter(options: {
+  frame: string; glass: string; roof: string; bench?: string; accent?: string; sign?: string;
+  length?: number; depth?: number; height?: number; open?: boolean;
+}): Model;
+/** Neutral geometric road sign facing `+X`, grounded at `z = 0`. */
+export function trafficSign(options: {
+  shape?: 'circle' | 'triangle' | 'yield' | 'octagon' | 'square' | 'diamond';
+  pole: string; border: string; face?: string; back?: string; height?: number; size?: number;
+}): Model;
+/** Park or street bench aligned along `X`, facing `-Y`. */
+export function bench(options: { wood: string; frame: string; length?: number; backrest?: boolean }): Model;
+/** Street bollard with optional contrast bands. */
+export function bollard(options: { body: string; band?: string; height?: number; width?: number }): Model;
+/** Inverted-U bicycle rack hoops along `X`, optionally covered. */
+export function bicycleRack(options: { metal: string; roof?: string; hoops?: number; covered?: boolean }): Model;

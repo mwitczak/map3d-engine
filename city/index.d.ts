@@ -31,6 +31,24 @@ export interface City {
   areas?: LandArea[];
   /** Linear rivers, canals and streams to drape onto the ground. */
   waterways?: Waterway[];
+  /** Draped 3D fences, hedges, walls and guard rails. */
+  barriers?: Barrier[];
+  /** Raised masonry planter beds, optionally topped with shrubs. */
+  planters?: Planter[];
+  /** Mapped street or park lamps. */
+  lamps?: Lamp[];
+  /** Mapped traffic signals. */
+  signals?: Signal[];
+  /** Public transit stops and shelters. */
+  stops?: TransitStop[];
+  /** Street and park benches. */
+  benches?: Bench[];
+  /** Bollards and safety posts. */
+  bollards?: Bollard[];
+  /** Bicycle racks. */
+  racks?: BicycleRack[];
+  /** Neutral geometric traffic signs. */
+  signs?: TrafficSign[];
 }
 
 export interface LandArea {
@@ -101,8 +119,12 @@ export interface Street {
   yield?: { start?: boolean; end?: boolean };
   /** Draw stop bars at the start or end of the street line. */
   stop?: { start?: boolean; end?: boolean };
-  /** Set false to omit manhole covers and kerb drains along this street. Default true. */
+  /** Set false to omit manholes and kerb drains along this street. Default true. */
   manholes?: boolean;
+  /** False to skip procedural road-side lamps along this street. Default true when paved. */
+  lit?: boolean;
+  /** Fixture role for procedural lamps along this street. */
+  lamp?: 'road' | 'major' | 'park';
 }
 
 export type ParkingKind = 'parallel' | 'diagonal' | 'perpendicular';
@@ -433,4 +455,124 @@ export class Land {
     limit?: number;
     frame?: { east: number; north: number; eastScale: number };
   }): Mesh[];
+}
+
+export interface Barrier {
+  key?: Key;
+  kind: 'fence' | 'hedge' | 'wall' | 'retaining_wall' | 'city_wall' | 'guard_rail';
+  line: Place[];
+  width?: number;
+  height?: number;
+}
+
+export interface Planter {
+  key?: Key;
+  outer: Place[];
+  height?: number;
+  rim?: number;
+  shrub?: boolean;
+}
+
+export interface Lamp {
+  key?: Key;
+  at: Place;
+  style?: 'road' | 'major' | 'park' | 'wall';
+  yaw?: number;
+  height?: number;
+}
+
+export interface Signal {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+  cantilever?: boolean;
+}
+
+export interface TransitStop {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+  shelter?: boolean;
+  platform?: boolean;
+  length?: number;
+}
+
+export interface Bench {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+  backrest?: boolean;
+}
+
+export interface Bollard {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+}
+
+export interface BicycleRack {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+  hoops?: number;
+  covered?: boolean;
+}
+
+export interface TrafficSign {
+  key?: Key;
+  at: Place;
+  yaw?: number;
+  shape?: 'circle' | 'triangle' | 'yield' | 'octagon' | 'square' | 'diamond';
+  size?: number;
+}
+
+export interface FurnitureStyle {
+  fence?: string;
+  fencePost?: string;
+  hedge?: string;
+  hedgeTop?: string;
+  wall?: string;
+  retainingWall?: string;
+  cityWall?: string;
+  wallCap?: string;
+  guardRail?: string;
+  guardRailPost?: string;
+  planterRim?: string;
+  planterSoil?: string;
+  platform?: string;
+  platformEdge?: string;
+  models?: Record<string, string>;
+  lampSpacing?: number;
+  lampOffset?: number;
+  lampDedupe?: number;
+  majorStreetWidth?: number;
+  shrubScale?: number;
+}
+
+export interface FurniturePlacement {
+  id: string;
+  kind: 'lamp' | 'signal' | 'stop' | 'bench' | 'bollard' | 'rack' | 'sign' | 'shrub';
+  model?: string;
+  at: Point;
+  yaw: number;
+  scale: Point;
+  variation: number;
+}
+
+/** Draped 3D barriers, planters, transit platforms and street furniture placement. */
+export class Furniture {
+  constructor(city: Pick<City, 'streets' | 'tracks' | 'barriers' | 'planters' | 'lamps' | 'signals' | 'stops' | 'benches' | 'bollards' | 'racks' | 'signs'>, style?: FurnitureStyle);
+  meshes(name: string, options: { ground: Ground; limit?: number }): Mesh[];
+  placements(name: string, options: {
+    ground: Ground;
+    free?(place: Place, kind: FurniturePlacement['kind']): boolean;
+    map?: [Place, Place];
+    bridgesAbove?: Area[];
+  }): FurniturePlacement[];
+  instances(name: string, options: {
+    ground: Ground;
+    free?(place: Place, kind: FurniturePlacement['kind']): boolean;
+    map?: [Place, Place];
+    bridgesAbove?: Area[];
+  }): Instance[];
 }

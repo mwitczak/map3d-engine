@@ -139,3 +139,29 @@ test('refine subdivides boundary cells and cutLayers cuts convex polygons in ord
   assert.deepEqual(mats, ['road', 'verge']);
   assert.ok(rest.length >= 3);
 });
+
+test('parametric furniture builders produce finite grounded parts with caller materials', () => {
+  const models = [
+    kit.streetLamp({ style: 'road', pole: 'pole', housing: 'head', bulb: 'bulb' }),
+    kit.streetLamp({ style: 'park', pole: 'pole', bulb: 'bulb' }),
+    kit.streetLamp({ style: 'wall', pole: 'pole', housing: 'head', bulb: 'bulb' }),
+    kit.trafficSignal({ pole: 'pole', housing: 'head', active: 'green' }),
+    kit.transitShelter({ frame: 'frame', glass: 'glass', roof: 'roof', bench: 'wood' }),
+    kit.transitShelter({ frame: 'frame', glass: 'glass', roof: 'roof', open: true }),
+    kit.trafficSign({ shape: 'yield', pole: 'pole', border: 'red', face: 'yellow' }),
+    kit.trafficSign({ shape: 'circle', pole: 'pole', border: 'red', face: 'white' }),
+    kit.trafficSign({ shape: 'octagon', pole: 'pole', border: 'red', face: 'white' }),
+    kit.trafficSign({ shape: 'diamond', pole: 'pole', border: 'white', face: 'yellow' }),
+    kit.bench({ wood: 'wood', frame: 'frame' }),
+    kit.bollard({ body: 'post', band: 'band' }),
+    kit.bicycleRack({ metal: 'steel', roof: 'roof', hoops: 5, covered: true }),
+  ];
+  for (const model of models) {
+    assert.ok(model.parts.length >= 2);
+    for (const p of model.parts) {
+      assert.ok(['box', 'frustum', 'crown', 'taperedBox', 'card'].includes(p.shape), p.shape);
+      assert.ok(p.center.every(Number.isFinite) && p.size.every(n => Number.isFinite(n) && n > 0));
+      assert.ok(p.center[2] - p.size[2] / 2 >= -0.05, 'part sits grounded at z=0');
+    }
+  }
+});

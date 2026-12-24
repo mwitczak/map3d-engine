@@ -403,9 +403,31 @@ const rails = [];
 const roundabouts = [];
 const calming = [];
 const tunnels = [];
+const barriers = [];
+const lamps = [];
+const signals = [];
+const stops = [];
+const benches = [];
+const bollards = [];
+const racks = [];
+const signs = [];
 const signNodes = [];
 const seenWaySegments = new Set();
+const BARRIER_KINDS = new Set(['fence', 'hedge', 'wall', 'retaining_wall', 'city_wall', 'guard_rail']);
 const ROAD_RANK = { primary: 4, secondary: 3, tertiary: 2, tertiary_link: 2, unclassified: 1, residential: 1, living_street: 0, service: 0 };
+
+function mapSignShape(tags) {
+  if (tags.highway === 'give_way') return 'yield';
+  if (tags.highway === 'stop') return 'octagon';
+  const raw = String(tags.traffic_sign ?? '').toUpperCase();
+  if (!raw) return 'circle';
+  if (raw.includes('B-20')) return 'octagon';
+  if (raw.includes('A-7')) return 'yield';
+  if (raw.includes('D-1')) return 'diamond';
+  if (/^(?:[A-Z]{2}:)?A-/.test(raw)) return 'triangle';
+  if (/^(?:[A-Z]{2}:)?[DEFG]-/.test(raw)) return 'square';
+  return 'circle';
+}
 
 function parkingSide(val) {
   if (!val) return undefined;
@@ -456,9 +478,40 @@ for (const e of elements.values()) {
     if (hwNode === 'crossing') {
       const pt = toLocal(e.lon, e.lat);
       if (Math.abs(pt[0]) <= HALF + 10 && Math.abs(pt[1]) <= HALF + 10) crossings.push({ at: pt });
-    } else if (hwNode === 'stop' || hwNode === 'give_way') {
+    } else if (hwNode === 'street_lamp') {
       const pt = toLocal(e.lon, e.lat);
-      if (Math.abs(pt[0]) <= HALF + 25 && Math.abs(pt[1]) <= HALF + 25) signNodes.push({ kind: hwNode, at: pt });
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) {
+        lamps.push({ key: `n${e.id}`, at: pt, style: e.tags.lamp_mount === 'straight_mast' ? 'park' : 'road' });
+      }
+    } else if (hwNode === 'traffic_signals') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) signals.push({ key: `n${e.id}`, at: pt });
+    } else if (hwNode === 'bus_stop' || e.tags?.railway === 'tram_stop' || e.tags?.public_transport === 'platform') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) {
+        stops.push({ key: `n${e.id}`, at: pt, shelter: e.tags.shelter === 'yes', platform: true });
+      }
+    } else if (e.tags?.amenity === 'bench') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) {
+        benches.push({ key: `n${e.id}`, at: pt, ...(e.tags.backrest === 'no' ? { backrest: false } : {}) });
+      }
+    } else if (e.tags?.barrier === 'bollard') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) bollards.push({ key: `n${e.id}`, at: pt });
+    } else if (e.tags?.amenity === 'bicycle_parking') {
+      const pt = toLocal(e.lon, e.lat);
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) {
+        racks.push({ key: `n${e.id}`, at: pt, covered: e.tags.covered === 'yes' });
+      }
+    } else if (hwNode === 'stop' || hwNode === 'give_way' || e.tags?.traffic_sign) {
+      const pt = toLocal(e.lon, e.lat);
+      if (hwNode === 'stop' || hwNode === 'give_way') {
+        if (Math.abs(pt[0]) <= HALF + 25 && Math.abs(pt[1]) <= HALF + 25) signNodes.push({ kind: hwNode, at: pt });
+      }
+      if (Math.abs(pt[0]) <= HALF && Math.abs(pt[1]) <= HALF) {
+        signs.push({ key: `n${e.id}`, at: pt, shape: mapSignShape(e.tags) });
+      }
     } else if (tcNode && ['hump', 'table', 'cushion', 'rumble_strip'].includes(tcNode)) {
       const pt = toLocal(e.lon, e.lat);
       if (Math.abs(pt[0]) <= HALF + 10 && Math.abs(pt[1]) <= HALF + 10) {
@@ -505,6 +558,8 @@ for (const e of elements.values()) {
     const walks = streetWalks(t);
     const parking = streetParking(t);
     const paved = !['gravel', 'dirt', 'ground', 'unpaved', 'compacted'].includes(t.surface ?? '');
+    const lit = t.lit === 'no' || (hw === 'service' && t.lit !== 'yes') ? false : t.lit === 'yes' ? true : undefined;
+    const lamp = hw === 'primary' || hw === 'secondary' ? 'major' : undefined;
     const segKey = `${pts[0].join(',')}|${pts.at(-1).join(',')}`;
     const revKey = `${pts.at(-1).join(',')}|${pts[0].join(',')}`;
     if (seenWaySegments.has(segKey) || seenWaySegments.has(revKey)) continue;
@@ -517,9 +572,21 @@ for (const e of elements.values()) {
       ...(lanes ? { lanes } : {}),
       ...(parking ? { parking } : {}),
       ...(paved ? {} : { paved: false }),
+      ...(lit !== undefined ? { lit } : {}),
+      ...(lamp ? { lamp } : {}),
       _rank: ROAD_RANK[hw] ?? 1,
       _name: t.name ?? '',
       _oneway: t.oneway === 'yes' || t.oneway === '1',
+    });
+  } else if (BARRIER_KINDS.has(t.barrier)) {
+    const h = parseNumeric(t.height);
+    const w = parseNumeric(t.width);
+    barriers.push({
+      key: `b${e.id}`,
+      kind: t.barrier,
+      line: pts,
+      ...(Number.isFinite(h) && h > 0.3 && h < 6 ? { height: round1(h) } : e.id === 1355002971 ? { height: 1.05 } : {}),
+      ...(Number.isFinite(w) && w > 0.1 && w < 3 ? { width: round1(w) } : {}),
     });
   } else if (t.footway === 'crossing' || t.cycleway === 'crossing') {
     crossings.push({ line: pts, ...(t.cycleway === 'crossing' ? { cycle: true } : {}) });
@@ -605,10 +672,19 @@ const tramRoutes = [buildTramCorridor(([, y]) => y < -200)].filter(r => r.length
 
 // 7. Landcover areas, waterways, far land cover and trees.
 const areas = [];
+const planters = [];
 const waterways = [];
 const farParks = [];
 const farWater = [];
 const farRailAreas = [];
+const buildingBounds = buildings.map(b => ({
+  outer: b.outer,
+  minX: Math.min(...b.outer.map(p => p[0])), maxX: Math.max(...b.outer.map(p => p[0])),
+  minY: Math.min(...b.outer.map(p => p[1])), maxY: Math.max(...b.outer.map(p => p[1])),
+}));
+const insideBuilding = (x, y) => buildingBounds.some(b =>
+  x >= b.minX && x <= b.maxX && y >= b.minY && y <= b.maxY && insideRing(b.outer, x, y)
+);
 
 function areaKind(t) {
   if (t.natural === 'water') return 'water';
@@ -643,6 +719,46 @@ for (const e of elements.values()) {
     }
   }
   if (!e.polygons) continue;
+  if (BARRIER_KINDS.has(t.barrier)) {
+    const h = parseNumeric(t.height);
+    const w = parseNumeric(t.width);
+    for (let pIdx = 0; pIdx < e.polygons.length; pIdx++) {
+      const outer = cleanRing(e.polygons[pIdx]?.[0] ?? [], 0.4);
+      if (outer.length < 3 || !intersectsBox(outer, HALF + 25)) continue;
+      barriers.push({
+        key: pIdx ? `b${e.id}_${pIdx}` : `b${e.id}`,
+        kind: t.barrier,
+        line: [...outer, outer[0]],
+        ...(Number.isFinite(h) && h > 0.3 && h < 6 ? { height: round1(h) } : e.id === 1355002971 ? { height: 1.05 } : {}),
+        ...(Number.isFinite(w) && w > 0.1 && w < 3 ? { width: round1(w) } : {}),
+      });
+    }
+  }
+  if (t.amenity === 'shelter' && t.shelter_type === 'public_transport') {
+    const outer = cleanRing(e.polygons[0]?.[0] ?? [], 0.3);
+    if (outer.length >= 3) {
+      const cx = round1(outer.reduce((s, p) => s + p[0], 0) / outer.length);
+      const cy = round1(outer.reduce((s, p) => s + p[1], 0) / outer.length);
+      if (Math.abs(cx) <= HALF && Math.abs(cy) <= HALF) {
+        stops.push({ key: `s${e.id}`, at: [cx, cy], shelter: true, platform: true });
+      }
+    }
+  }
+  if (t.leisure === 'garden' || t.man_made === 'planter' || t.landuse === 'grass') {
+    for (let pIdx = 0; pIdx < e.polygons.length; pIdx++) {
+      const outer = cleanRing(e.polygons[pIdx]?.[0] ?? [], 0.25);
+      if (outer.length < 3 || !intersectsBox(outer, HALF)) continue;
+      const area = ringArea(outer);
+      const xs = outer.map(p => p[0]), ys = outer.map(p => p[1]);
+      const spanX = Math.max(...xs) - Math.min(...xs), spanY = Math.max(...ys) - Math.min(...ys);
+      const cx = xs.reduce((s, v) => s + v, 0) / outer.length;
+      const cy = ys.reduce((s, v) => s + v, 0) / outer.length;
+      if (Math.abs(cx) <= HALF && Math.abs(cy) <= HALF && area >= 1.5 && area <= 32 &&
+          Math.min(spanX, spanY) >= 0.8 && Math.max(spanX, spanY) <= 6.8 && !insideBuilding(cx, cy)) {
+        planters.push({ key: pIdx ? `pl${e.id}_${pIdx}` : `pl${e.id}`, outer });
+      }
+    }
+  }
   const kind = areaKind(t);
   if (!kind) continue;
   const isGreen = kind === 'park' || kind === 'forest' || kind === 'meadow';
@@ -809,6 +925,15 @@ const out = {
   roundabouts,
   calming,
   tunnels,
+  barriers,
+  planters,
+  lamps,
+  signals,
+  stops,
+  benches,
+  bollards,
+  racks,
+  signs,
   trams,
   rails,
   bridges: [],
@@ -837,6 +962,15 @@ console.log({
   roundabouts: roundabouts.length,
   calming: calming.length,
   tunnels: tunnels.length,
+  barriers: barriers.length,
+  planters: planters.length,
+  lamps: lamps.length,
+  signals: signals.length,
+  stops: stops.length,
+  benches: benches.length,
+  bollards: bollards.length,
+  racks: racks.length,
+  signs: signs.length,
   trams: trams.length,
   rails: rails.length,
   tramRoutes: tramRoutes.map(r => r.length),

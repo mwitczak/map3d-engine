@@ -1,4 +1,20 @@
-import { broadleafTree, coniferTree, deciduous, evergreen, grove, part, shrub, withDistance } from '@map3d/kit';
+import {
+  bench,
+  bicycleRack,
+  bollard,
+  broadleafTree,
+  coniferTree,
+  deciduous,
+  evergreen,
+  grove,
+  part,
+  shrub,
+  streetLamp,
+  trafficSign,
+  trafficSignal,
+  transitShelter,
+  withDistance,
+} from '@map3d/kit';
 
 export const TREE = 20;
 
@@ -29,13 +45,22 @@ const colors = {
   tramGreen: [0.12, 0.42, 0.24], tramYellow: [0.88, 0.72, 0.14], tramWhite: [0.90, 0.90, 0.88],
   tramRoof: [0.34, 0.36, 0.37], tramGlass: [0.12, 0.15, 0.19],
   headlight: [0.98, 0.95, 0.86], taillight: [0.82, 0.12, 0.10], bird: [0.26, 0.28, 0.31],
+  // Street furniture & barriers
+  lampPole: [0.34, 0.36, 0.39], lampHousing: [0.24, 0.27, 0.30],
+  lampSodium: [1.0, 0.72, 0.34], lampLed: [0.92, 0.96, 1.0], lampWarm: [1.0, 0.84, 0.56],
+  fenceMetal: [0.30, 0.33, 0.36], hedge: [0.25, 0.38, 0.18], hedgeTop: [0.32, 0.46, 0.22],
+  planterStone: [0.62, 0.59, 0.54], soil: [0.28, 0.22, 0.17], wood: [0.58, 0.38, 0.22],
+  signRed: [0.76, 0.16, 0.12], signWhite: [0.92, 0.92, 0.89], signBlue: [0.12, 0.34, 0.62], signYellow: [0.92, 0.78, 0.16],
+  signalGreen: [0.24, 0.88, 0.46], shelterGlass: [0.34, 0.46, 0.54],
 };
 
 const roughness = {
   water: 0.15, glazing: 0.12, litGlass: 0.12, archGlass: 0.12, archLitGlass: 0.12,
-  glassWall: 0.18, tramGlass: 0.12, steel: 0.35, copperRoof: 0.55, headlight: 0.2, taillight: 0.2,
+  glassWall: 0.18, tramGlass: 0.12, shelterGlass: 0.14, steel: 0.35, copperRoof: 0.55,
+  headlight: 0.2, taillight: 0.2, lampSodium: 0.2, lampLed: 0.2, lampWarm: 0.2, signalGreen: 0.2,
+  lampPole: 0.45, lampHousing: 0.42, fenceMetal: 0.48,
 };
-const metallic = { steel: 0.75, parapet: 0.5, wire: 0.4, tramRoof: 0.3 };
+const metallic = { steel: 0.75, parapet: 0.5, wire: 0.4, tramRoof: 0.3, lampPole: 0.55, lampHousing: 0.5, fenceMetal: 0.55 };
 
 const materials = Object.fromEntries(
   Object.entries(colors).map(([id, color]) => [id, { color, roughness: roughness[id] ?? 0.88, metallic: metallic[id] ?? 0 }])
@@ -90,6 +115,21 @@ const models = {
       part('box', 'bird', [-0.55, 0, 0.12], [1.1, 0.34, 0.04], { tilt: 0.22 }),
     ],
   },
+  lampRoad: streetLamp({ style: 'road', pole: 'lampPole', housing: 'lampHousing', bulb: 'lampSodium', height: 6.0, arm: 1.35 }),
+  lampMajor: streetLamp({ style: 'road', pole: 'lampPole', housing: 'lampHousing', bulb: 'lampLed', height: 6.8, arm: 1.5 }),
+  lampPark: streetLamp({ style: 'park', pole: 'lampPole', housing: 'lampHousing', bulb: 'lampWarm', height: 4.1 }),
+  signal: trafficSignal({ pole: 'lampPole', housing: 'lampHousing', trim: 'signWhite', active: 'signalGreen' }),
+  shelter: transitShelter({ frame: 'lampHousing', glass: 'shelterGlass', roof: 'slateRoof', bench: 'wood', accent: 'tramGreen', sign: 'tramYellow' }),
+  stopPole: transitShelter({ frame: 'lampPole', glass: 'shelterGlass', roof: 'slateRoof', accent: 'tramGreen', sign: 'tramYellow', open: true }),
+  bench: bench({ wood: 'wood', frame: 'lampHousing' }),
+  bollard: bollard({ body: 'lampHousing', band: 'signWhite' }),
+  rack: bicycleRack({ metal: 'steel', hoops: 4 }),
+  signYield: trafficSign({ shape: 'yield', pole: 'lampPole', border: 'signRed', face: 'signYellow' }),
+  signStop: trafficSign({ shape: 'octagon', pole: 'lampPole', border: 'signRed', face: 'signWhite' }),
+  signCircle: trafficSign({ shape: 'circle', pole: 'lampPole', border: 'signRed', face: 'signWhite' }),
+  signTriangle: trafficSign({ shape: 'triangle', pole: 'lampPole', border: 'signRed', face: 'signYellow' }),
+  signSquare: trafficSign({ shape: 'square', pole: 'lampPole', border: 'signBlue', face: 'signWhite' }),
+  signDiamond: trafficSign({ shape: 'diamond', pole: 'lampPole', border: 'signWhite', face: 'signYellow' }),
 };
 
 const finish = (kind, ids) => ids.map(id => [id, kind]);
@@ -108,6 +148,45 @@ export const streetDetails = {
   portal: 'slab',
   tunnel: 'tunnel',
   stopBar: true,
+};
+
+export const furnitureStyle = {
+  fence: 'fenceMetal',
+  fencePost: 'lampHousing',
+  hedge: 'hedge',
+  hedgeTop: 'hedgeTop',
+  wall: 'planterStone',
+  retainingWall: 'slab',
+  wallCap: 'kerb',
+  guardRail: 'steel',
+  guardRailPost: 'parapet',
+  planterRim: 'planterStone',
+  planterSoil: 'soil',
+  platform: 'sidewalk',
+  platformEdge: 'tramYellow',
+  lampSpacing: 32,
+  lampOffset: 0.75,
+  lampDedupe: 18,
+  majorStreetWidth: 9.2,
+  shrubScale: 0.22,
+  models: {
+    lampRoad: 'lampRoad',
+    lampMajor: 'lampMajor',
+    lampPark: 'lampPark',
+    signal: 'signal',
+    shelter: 'shelter',
+    stopPole: 'stopPole',
+    bench: 'bench',
+    bollard: 'bollard',
+    rack: 'rack',
+    signYield: 'signYield',
+    signOctagon: 'signStop',
+    signCircle: 'signCircle',
+    signTriangle: 'signTriangle',
+    signSquare: 'signSquare',
+    signDiamond: 'signDiamond',
+    shrub: 'shrub1',
+  },
 };
 
 export const land = {
@@ -226,11 +305,12 @@ export const pack = {
   finishes: Object.fromEntries([
     ...finish('asphalt', ['asphalt', 'tunnel']),
     ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
-    ...finish('concrete', ['slab', 'manhole', 'drain']),
-    ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'meadow']),
-    ...finish('grass', ['park', 'forest', 'embankment']),
+    ...finish('concrete', ['slab', 'manhole', 'drain', 'lampPole', 'lampHousing', 'fenceMetal']),
+    ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'meadow', 'soil']),
+    ...finish('grass', ['park', 'forest', 'embankment', 'hedge', 'hedgeTop']),
     ...finish('water', ['water']),
-    ...finish('plaster', [...walls, 'stone', 'sandstone']),
+    ...finish('plaster', [...walls, 'stone', 'sandstone', 'planterStone']),
+    ...finish('timber', ['wood']),
     ...finish('brick', ['brick']),
     ...finish('rock', ['trim']),
     ...finish('tiles', ['clayRoof', 'slateRoof']),
@@ -246,14 +326,22 @@ export const pack = {
     ...finish(evergreen(), needles),
   ]),
   weather: {
-    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'manhole', 'drain', 'slab', ...roofs],
-    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'manhole', 'drain', 'slab', ...roofs, ...leaves, ...needles],
+    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'manhole', 'drain', 'slab', 'planterStone', ...roofs],
+    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'manhole', 'drain', 'slab', 'planterStone', 'soil', 'hedge', 'hedgeTop', ...roofs, ...leaves, ...needles],
   },
   lighting: {
-    fixtures: {},
+    fixtures: {
+      roadSodium: 'lampRoad',
+      roadLed: 'lampMajor',
+      park: 'lampPark',
+    },
     emitters: {
       litGlass: { trigger: 'night', radiance: [3.2, 1.75, 0.65], reach: 0 },
       archLitGlass: { trigger: 'night', radiance: [3.4, 1.85, 0.7], reach: 0 },
+      lampSodium: { trigger: 'downlight', radiance: [3.2, 2.0, 0.9], reach: 16 },
+      lampLed: { trigger: 'downlight', radiance: [2.8, 3.1, 3.5], reach: 16 },
+      lampWarm: { trigger: 'night', radiance: [3.0, 2.2, 1.3], reach: 0 },
+      signalGreen: { trigger: 'night', radiance: [0.3, 2.8, 0.8], reach: 0 },
       headlight: { trigger: 'headlights', radiance: [7.0, 6.2, 4.6], reach: 16 },
       taillight: { trigger: 'taillights', radiance: [3.8, 0.3, 0.2], reach: 0 },
     },

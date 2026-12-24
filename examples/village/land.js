@@ -281,9 +281,22 @@ function settle({ next, tiles }) {
       if (settled(px, py) > -16 && free(px, py, 3) && road(px, py) > 5 && next() < 0.86) put(next() < 0.5 ? 'fruit1' : 'fruit2', px, py, 5 + 1.6 * next(), 1.35);
     }
     if (next() < 0.8) { const px = x + 10 + 3 * next(), py = street(x) + side * (7 + 2 * next()); if (free(px, py, 2) && road(px, py) > 2) put(next() < 0.5 ? 'linden1' : 'fruit1', px, py, 7 + 7 * next()); }
+    if (side > 0 && road(x, y - 6.2) > 4.2 && free(x, y - 6.2, 2)) {
+      const fBase = Math.min(height(x - 6, y - 6.2), height(x + 6, y - 6.2));
+      const fPlace = frame([x, y - 6.2, fBase], yaw), fOut = tiles.at(x, y - 6.2);
+      fOut.box('timber', fPlace, [0, 0, 0.88], [11.5, 0.08, 0.1]);
+      fOut.box('timber', fPlace, [0, 0, 0.48], [11.5, 0.08, 0.1]);
+      for (let p = -5.4; p <= 5.4; p += 2.7) fOut.box('timber', fPlace, [p, 0, 0.55], [0.12, 0.12, 1.1]);
+    }
+    if (side < 0 && next() < 0.35) {
+      const bx = x + 6 * (next() - 0.5), by = street(bx) - 5.2;
+      if (road(bx, by) > 3.5 && free(bx, by, 2)) tiles.plant('bench', [bx, by, height(bx, by)], yaw, [1, 1, 1]);
+    }
   }
   const base = height(...CHURCH) - 0.4;
   church(tiles.at(...CHURCH), frame([...CHURCH, base], 0.12));
+  tiles.plant('bench', [CHURCH[0] - 11, CHURCH[1] - 14, height(CHURCH[0] - 11, CHURCH[1] - 14)], -0.4, [1, 1, 1]);
+  tiles.plant('bench', [CHURCH[0] + 12, CHURCH[1] - 12, height(CHURCH[0] + 12, CHURCH[1] - 12)], 0.5, [1, 1, 1]);
   for (let i = 0; i < 11; i++) { const a = i / 11 * 6.28 + 0.3; put(i % 3 ? 'linden1' : 'maple1', CHURCH[0] + Math.cos(a) * 25, CHURCH[1] + Math.sin(a) * 21, 13 + 5 * next()); }
 }
 

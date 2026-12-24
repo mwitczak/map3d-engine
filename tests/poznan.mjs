@@ -79,6 +79,27 @@ test('all Jezyce city roles, tracks, masts and surround are built with valid mat
   assert.notEqual(pack.finishes.ground, 'paving', 'ground does not use paving finish');
   assert.ok(models.has('mast'), 'catenary masts present');
   assert.ok([...models].some(m => m.startsWith('linden') || m.startsWith('maple')), 'trees present');
+  assert.ok(models.has('lampRoad') && models.has('lampMajor'), 'road and major street lamps present');
+  assert.ok(materials.has('fenceMetal') && materials.has('planterStone') && materials.has('soil'), 'barriers and planters present');
+  assert.ok(city.tiles.some(t => t.instances.some(i => i.id.includes('/furniture/shrub/planter/'))), 'planter shrubs present');
+  const distSeg = (x, y, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / l2));
+    return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
+  };
+  for (const tile of city.tiles) {
+    for (const inst of tile.instances) {
+      if (inst.model !== 'lampRoad' && inst.model !== 'lampMajor') continue;
+      for (const s of data.streets) {
+        if (s.paved === false) continue;
+        for (let i = 1; i < s.line.length; i++) {
+          assert.ok(distSeg(inst.at[0], inst.at[1], s.line[i - 1], s.line[i]) >= s.width / 2 + 0.3, `lamp in carriageway at ${inst.at}`);
+        }
+      }
+    }
+  }
+  const rawBytes = readFileSync(new URL('../examples/poznan/poznan.json', import.meta.url)).length;
+  assert.ok(rawBytes < 450_000, `poznan.json ${rawBytes} bytes exceeds 450 KB`);
 });
 
 test('all film scenes produce valid frames across seasons and weather', () => {

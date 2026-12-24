@@ -15,7 +15,12 @@ const object = [isObject, 'an object'];
 const word = words => [v => words.includes(v), 'one of ' + words.join(', ')];
 const key = [isKey, 'text that is not empty or a finite number'];
 
-const cityRules = { buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list, areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list };
+const cityRules = {
+  buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list,
+  areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list,
+  barriers: list, planters: list, lamps: list, signals: list, stops: list,
+  benches: list, bollards: list, racks: list, signs: list,
+};
 const buildingRules = {
   key,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
@@ -51,6 +56,8 @@ const streetRules = {
   walks: object,
   paved: truth,
   onGround: truth,
+  lit: truth,
+  lamp: word(['road', 'major', 'park']),
   lanes: object,
   bikes: object,
   turns: object,
@@ -515,5 +522,87 @@ export function checkLandOptions(options) {
     fields(frame, { east: number, north: number, eastScale: positive }, 'Land', 'frame.');
     if (frame.east === undefined || frame.north === undefined || frame.eastScale === undefined)
       fail('Land', 'frame must have east, north and eastScale');
+  }
+}
+
+const barrierKinds = ['fence', 'hedge', 'wall', 'retaining_wall', 'city_wall', 'guard_rail'];
+const lampStyles = ['road', 'major', 'park', 'wall'];
+const signShapes = ['circle', 'triangle', 'yield', 'octagon', 'square', 'diamond'];
+const barrierRules = { key, kind: word(barrierKinds), line: list, width: positive, height: positive };
+const planterRules = { key, outer: list, height: positive, rim: positive, shrub: truth };
+const lampRules = { key, at: list, style: word(lampStyles), yaw: number, height: positive };
+const signalRules = { key, at: list, yaw: number, cantilever: truth };
+const stopRules = { key, at: list, yaw: number, shelter: truth, platform: truth, length: positive };
+const benchRules = { key, at: list, yaw: number, backrest: truth };
+const bollardRules = { key, at: list, yaw: number };
+const rackRules = { key, at: list, yaw: number, hoops: positive, covered: truth };
+const signRules = { key, at: list, yaw: number, shape: word(signShapes), size: positive };
+const furnitureStyleRules = {
+  fence: text, fencePost: text, hedge: text, hedgeTop: text,
+  wall: text, retainingWall: text, cityWall: text, wallCap: text,
+  guardRail: text, guardRailPost: text,
+  planterRim: text, planterSoil: text,
+  platform: text, platformEdge: text,
+  models: object,
+  lampSpacing: positive, lampOffset: positive, lampDedupe: size, majorStreetWidth: positive,
+  shrubScale: positive,
+};
+
+function checkPointItem(item, rules, where, required = []) {
+  if (!isObject(item)) fail(where, 'must be an object');
+  const label = isKey(item.key) ? `${where} ${JSON.stringify(item.key)}` : where;
+  fields(item, rules, label);
+  if (!isPlace(item.at)) fail(label, 'at must be a place of two finite numbers');
+  for (const name of required) if (item[name] === undefined) fail(label, `${name} is missing`);
+}
+
+/** What `Furniture` reads. Other city fields stay unchecked here. */
+export function checkFurniture(city) {
+  if (!isObject(city)) fail('City', 'must be an object');
+  fields(city, cityRules, 'City');
+  (city.streets ?? []).forEach((street, i) => checkStreet(street, `City streets[${i}]`));
+  (city.tracks ?? []).forEach((track, i) => checkTrack(track, `City tracks[${i}]`));
+  (city.barriers ?? []).forEach((item, i) => {
+    const where = isObject(item) && isKey(item.key) ? `Barrier ${JSON.stringify(item.key)}` : `City barriers[${i}]`;
+    fields(item, barrierRules, where);
+    if (!item.kind) fail(where, 'kind is missing');
+    places(item.line, where, 'line');
+    if (item.line.length < 2) fail(where, 'line must have two or more places');
+  });
+  (city.planters ?? []).forEach((item, i) => {
+    const where = isObject(item) && isKey(item.key) ? `Planter ${JSON.stringify(item.key)}` : `City planters[${i}]`;
+    fields(item, planterRules, where);
+    places(item.outer, where, 'outer');
+    if (item.outer.length < 3) fail(where, 'outer must have three or more places');
+  });
+  (city.lamps ?? []).forEach((item, i) => checkPointItem(item, lampRules, `City lamps[${i}]`));
+  (city.signals ?? []).forEach((item, i) => checkPointItem(item, signalRules, `City signals[${i}]`));
+  (city.stops ?? []).forEach((item, i) => checkPointItem(item, stopRules, `City stops[${i}]`));
+  (city.benches ?? []).forEach((item, i) => checkPointItem(item, benchRules, `City benches[${i}]`));
+  (city.bollards ?? []).forEach((item, i) => checkPointItem(item, bollardRules, `City bollards[${i}]`));
+  (city.racks ?? []).forEach((item, i) => checkPointItem(item, rackRules, `City racks[${i}]`));
+  (city.signs ?? []).forEach((item, i) => checkPointItem(item, signRules, `City signs[${i}]`));
+}
+
+export function checkFurnitureStyle(style) {
+  if (!isObject(style)) fail('Style', 'must be an object');
+  fields(style, furnitureStyleRules, 'Style');
+  for (const [k, v] of Object.entries(style.models ?? {})) {
+    if (v !== undefined && !(text[0](v) && v)) fail('Style', `models.${k} must be text`);
+  }
+}
+
+export function checkFurnitureOptions(options, allowed) {
+  if (!isObject(options)) fail('Furniture', 'the options must be an object');
+  for (const name of Object.keys(options))
+    if (!['ground', ...allowed].includes(name)) fail('Furniture', `unknown option ${name}`);
+  if (options.free !== undefined && typeof options.free !== 'function')
+    fail('Furniture', 'free must be a function');
+  if (options.map !== undefined) checkPiers({ map: options.map }, 'Furniture', '');
+  if (options.bridgesAbove !== undefined) {
+    checkTrackOptions(
+      { ground: { columns: 1, rows: 1, points: [[0, 1, 0], [1, 1, 0], [0, 0, 0], [1, 0, 0]] }, bridgesAbove: options.bridgesAbove },
+      ['bridgesAbove']
+    );
   }
 }

@@ -1,6 +1,6 @@
-import { Buildings, Land, Streets, Tracks } from '@map3d/city';
+import { Buildings, Furniture, Land, Streets, Tracks } from '@map3d/city';
 import { Tiles, clamp, field, frame, inside } from '@map3d/kit';
-import { TREE, land as landStyle, pack, streetDetails } from './pack.js';
+import { TREE, furnitureStyle, land as landStyle, pack, streetDetails } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const shorts = text => new Int16Array(bytes(text).buffer);
@@ -111,11 +111,29 @@ export function createCity(data) {
   );
   const groundTrams = new Tracks({ tracks: data.trams }, pack.rail);
   const groundRails = new Tracks({ tracks: data.rails }, pack.rail);
+  const furniture = new Furniture(
+    {
+      streets: data.streets,
+      tracks: data.trams,
+      barriers: data.barriers ?? [],
+      planters: data.planters ?? [],
+      lamps: data.lamps ?? [],
+      signals: data.signals ?? [],
+      stops: data.stops ?? [],
+      benches: data.benches ?? [],
+      bollards: data.bollards ?? [],
+      racks: data.racks ?? [],
+      signs: data.signs ?? [],
+    },
+    furnitureStyle
+  );
 
   const pierFree = ([x, y], radius) =>
     distToLines(x, y, data.rails) > radius + 2.2 && !inBuilding(x, y, radius + 0.5);
   const mastFree = ([x, y]) =>
     !inBuilding(x, y, 0.8) && distToLines(x, y, data.streets) > 3.2;
+  const furnitureFree = ([x, y]) =>
+    !inBuilding(x, y, 0.7) && distToLines(x, y, data.rails) > 3.5 && distToLines(x, y, data.trams) > 2.2;
 
   // Build the 2x2 core tiles covering [-nx, nx] x [-ny, ny] at 10 m grid resolution.
   const step = data.near.cell;
@@ -192,6 +210,7 @@ export function createCity(data) {
       // Tram tracks on ground and continuous railway tracks in cutting.
       meshes.push(...groundTrams.meshes(`${id}/trams`, { ground: tileGround, off: allBridgeOutlines }));
       meshes.push(...groundRails.meshes(`${id}/rails`, { ground: tileGround, bridgesAbove: allBridgeOutlines }));
+      meshes.push(...furniture.meshes(`${id}/furniture`, { ground: tileGround }));
 
       instances.push(
         ...groundTrams.masts(`${id}/tram-masts`, { ground: tileGround, off: allBridgeOutlines, free: mastFree, map: mapCorners }),
@@ -200,6 +219,12 @@ export function createCity(data) {
           bridgesAbove: allBridgeOutlines,
           free: mastFree,
           map: mapCorners,
+        }),
+        ...furniture.instances(`${id}/furniture`, {
+          ground: tileGround,
+          free: furnitureFree,
+          map: [[x0, y1], [x1, y0]],
+          bridgesAbove: allBridgeOutlines,
         })
       );
 

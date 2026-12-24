@@ -304,7 +304,7 @@ test('bad data fails with the key of the building', () => {
   assert.throws(() => new Buildings({ buildings: [good, { ...good }] }, style), /"way\/7": part 0 is there twice/);
   assert.throws(() => new Buildings({ buildings: [{ ...good, key: 7 }], neighbours: [{ ...good, key: '7' }] }, style), /twice/);
   assert.throws(() => new Buildings({}, style), /buildings is missing/);
-  assert.throws(() => new Buildings({ buildings: [], lamps: [] }, style), /unknown field lamps/);
+  assert.throws(() => new Buildings({ buildings: [], fountains: [] }, style), /unknown field fountains/);
   assert.throws(() => new Buildings({ buildings: [], streets: [{ line: [[0, 0]] }] }, style), /two or more places/);
   assert.throws(() => new Buildings({ buildings: [] }, style, { seed: 0.5 }), /seed must be/);
   for (const [field, value] of [['wallPalette', []], ['bayWidth', 0], ['balconyEvery', 0.5], ['inferredRoof', { maxRise: 2, flatFromLevel: 6, palette: [] }]])
