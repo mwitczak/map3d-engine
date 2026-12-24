@@ -10,7 +10,7 @@ function independent(name) {
 const modules = text => [...text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
   .matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"`])(.*?)\1/g)].map(m => m[2]);
 /** The optional packages build plain data and borrow only types from the engine. */
-const plugins = ['kit', 'city'];
+const plugins = ['kit', 'city', 'osm'];
 /** Neither the engine nor another package needs a plugin, and a plugin needs nothing outside itself. */
 function separate(root, file, text) {
   for (const name of modules(text)) {
@@ -56,5 +56,10 @@ for (const [root, text] of [['sdk', "import '@map3d/city'"], ['kit', "import { a
 assert.throws(() => separate('city', 'a.js', "import '@map3d/kit'"), /kit dependency/);
 assert.throws(() => separate('city', 'a.js', "import '@map3d/engine'"), /outside dependency/);
 separate('city', 'index.d.ts', "import type { Mesh } from '@map3d/engine'");
+for (const [root, text] of [['sdk', "import '@map3d/osm'"], ['src', "import '@map3d/osm'"], ['kit', "import { a } from '../osm/index.js'"], ['city', "import '@map3d/osm'"]])
+  assert.throws(() => separate(root, 'a.js', text), /osm dependency/);
+assert.throws(() => separate('osm', 'a.js', "import '@map3d/city'"), /city dependency/);
+assert.throws(() => separate('osm', 'a.js', "import '@map3d/engine'"), /outside dependency/);
 assert.throws(() => declared('city', { dependencies: { other: '1' } }), /declared dependency/);
+assert.throws(() => declared('osm', { peerDependencies: { '@map3d/city': '1' } }), /declared dependency/);
 assert.throws(() => declared('sdk', { peerDependencies: { '@map3d/city': '1' } }), /declared dependency/);

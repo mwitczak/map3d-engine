@@ -509,11 +509,11 @@ export function convoy(line: Polyline, distance: number, vehicles: readonly (num
   mode?: TravelMode;
 }): LinePlace[];
 /** The pose of an actor. `tilt` is its entry in the tilts of a frame and replaces `pitch`. */
-export interface Pose { at: Point; yaw?: number; pitch?: number; tilt?: [number, number]; scale?: Point }
+export interface ActorPose { at: Point; yaw?: number; pitch?: number; tilt?: [number, number]; scale?: Point }
 /** A direction in the frame of an actor, turned into the world as the engine turns the actor. */
-export function aim(pose: Omit<Pose, 'at' | 'scale'>, direction: Point): Point;
+export function aim(pose: Omit<ActorPose, 'at' | 'scale'>, direction: Point): Point;
 /** A place on an actor in local metres, such as its roof, as a place in the world. */
-export function attach(pose: Pose, offset: Point): Point;
+export function attach(pose: ActorPose, offset: Point): Point;
 /** How a floating thing moves on the waves. `lift` is in metres, and `tilt` goes into the tilts of a frame. */
 export function sway(time: number, options?: {
   lift?: number; pitch?: number; roll?: number;
@@ -558,7 +558,7 @@ export interface StrobeTiming {
 export function strobe(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming & { channel?: number }): number;
 /** Lights for the `lights` of a frame, with the dark ones left out. The lamps are local to `pose` when there is one. */
 export function strobeLights(
-  pattern: StrobeName | StrobePattern, time: number, lamps: readonly (LocalLight & { channel?: number })[], options?: StrobeTiming & { pose?: Pose },
+  pattern: StrobeName | StrobePattern, time: number, lamps: readonly (LocalLight & { channel?: number })[], options?: StrobeTiming & { pose?: ActorPose },
 ): LocalLight[];
 /** Signals that switch the two lenses of a `lightbar` actor with channels 0 and 1. */
 export function strobeSignals(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming): Signals;

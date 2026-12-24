@@ -375,9 +375,9 @@ Use `reach: 0` for emissive surfaces. A positive reach in metres on
 Downlights follow the night fraction and use a wide cone towards world −Z.
 Wet surfaces can reflect local light. Mesh surfaces have no part centre and
 only glow. Headlight beams point along
-the actor's local +Y. The sixteen closest active sources to the camera target
-light nearby surfaces without occlusion or additional shadows. Distant
-emitters still glow. Static sources are committed and removed with their
+the actor's local +Y. Active sources light nearby surfaces without occlusion
+or additional shadows. Of more than 2048, those closest to the camera target
+count. Emitters beyond that still glow. Static sources are committed and removed with their
 tiles. The GPU vertex stride is 28 bytes, with 8 bits per color
 channel. Repeated models can share a vertex buffer across tiles and actors.
 Only adjacent instances of the same model are batched, preserving the global
@@ -547,6 +547,7 @@ the whole image sharp.
 | `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
 | `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
+| `wireAa` | Boolean, true | Keep thin overhead wires steady instead of flickering in the distance |
 
 Bloom allocates two quarter-width, quarter-height floating point images on the
 first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
@@ -769,6 +770,41 @@ Interleaved IDs can still produce a draw per feature. Adapters can group immutab
 stable spatial namespace independent of buffer labels and loading order.
 Keep that namespace fixed across detail levels and reloads.
 
+### Streaming tiles
+
+`createTileStreamer` keeps the tiles around a place loaded. It builds the
+nearest ones first, lowers their detail with the distance, removes those out of
+range and loads everything again after a device loss.
+
+```js
+import { createRenderer, createTileStreamer } from '@map3d/engine';
+
+const streamer = createTileStreamer({
+  createRenderer: onDeviceLost => createRenderer(canvas, { tileBudgetBytes: 256 * 2 ** 20, onDeviceLost }),
+  scene, tileSize: 256, radius: 1,
+  levels: [{ name: 'near', maxDistance: 160 }, { name: 'far', maxDistance: Infinity }],
+  buildTile: ({ id, bounds, detail }, signal) => buildTile(id, bounds, detail, signal),
+  onTileError: (id, error) => console.warn(id, error),
+});
+await streamer.open();
+streamer.update([x, y]); // whenever the focus moves
+streamer.draw(frame);
+```
+
+- `selectTiles` replaces the square window of `radius` tiles with a list of
+  your own. `hysteresis` keeps a tile near a threshold from changing its detail
+  back and forth.
+- `memoryBudgetBytes` and `maxResidentTiles` limit the tiles by the sizes that
+  the streamer estimates or `buildTile` returns as `{ tile, bytes }`.
+- Over `vertexLimit` or `tileBudgetBytes` of the renderer, the farthest tile that
+  has a coarser level changes to it, and `onTileDegraded` tells which one. Its
+  finer buffer goes first if both do not fit in `tileBudgetBytes`, so the tile
+  can be missing for a moment.
+- A tile that does not fit at any level goes to `onTileError`. For
+  `tileBudgetBytes` the error is a `RangeError` named `TileBudgetError`, and the
+  tile gets another try when other tiles free their buffers.
+- A lowered tile stays coarse until you call `invalidate(id)`.
+
 ## Quality tiers
 
 A quality tier is one frozen profile with the cost limits for a class of
@@ -858,8 +894,9 @@ a tier accepts a name or a profile from `getTier`, `listTiers` or
   tiles together during a replacement. Return `{ tile, bytes }` from
   `buildTile` to count real sizes.
 - `nearShadowSize`, `nearShadowRange` and `spotShadowSize` size extra shadow
-  maps. This renderer has one map for the sun and ignores them. `wireAA` is a
-  hint for applications that smooth thin wires themselves.
+  maps. This renderer has one map for the sun and ignores them.
+- `wireAA` is a hint that `limitFrame` does not apply. The renderer smooths
+  thin wires unless a frame sets `effects.wireAa` to false.
 
 ### Changing the tier
 
@@ -907,6 +944,7 @@ or tile data. The engine never needs it.
 | `@map3d/engine` | Geometry, materials, light, air, water, GPU resources and the rules that packs can use |
 | `@map3d/kit` | Generators for plants, ground, shores, houses and vehicles, planting and lookups on the ground, movement along lines, strobes, camera math, places for labels and the path of the sun |
 | `@map3d/city` | Buildings, roofs, streets, paths, bridges and rails from plain data about a city |
+| `@map3d/osm` | OpenStreetMap elements and height grids as plain data for `@map3d/city` |
 | Pack | Species, colours, seasons, building styles and surfaces of a region |
 | Application | Map data, camera, weather and time |
 
@@ -1130,6 +1168,11 @@ await renderer.addTile({ id: 'quarter', meshes: buildings.meshes('quarter'), ins
   the profile. `[0, 0]` leaves such houses out.
 - A large block with more storeys than `wideWindowsAbove`, 10 by default, has
   wide windows and no block balconies.
+- Optional details of a building: `openGround`, `cornice`, `eaves`,
+  `balconies`, `shopfront`, `entrance` and `roofDetails`. Give `true` for the
+  usual form or an object with sizes. `minHeight` lifts a part above the ground,
+  `blindWalls` leaves out openings against neighbours, and `canopy` draws the
+  outline as an open platform with a roof on columns.
 - `meshes` takes `only` for one building, `detail` for the distance and
   `limit` for the most indices, past which it throws `GeometryLimitError`.
 - `detail: 'near'`, the default, draws everything. `'middle'` draws walls,
@@ -1341,5 +1384,69 @@ dynamics.tilts = { [actor.id]: [pitch, roll] };
 - A surface knows only its own meshes. At the border of a tile, give a
   `groundHeight` function that asks the surface of the neighbour.
 
+### Surroundings to the horizon
+
+`Horizon` fills the space between the detailed tiles and the horizon with one
+sheet of ground, hills, simple buildings and tree crowns. The cells grow with
+the distance.
+
+```js
+import { Horizon } from '@map3d/city';
+
+const horizon = new Horizon(
+  { inner: [[-300, 200], [300, -200]], step: 20, outer: 4000, height: terrainHeight },
+  { terrain: 'grass', cover: { urban: 'paving', forest: 'moss' }, walls: ['plaster'], roofs: ['tile'], canopy: 'leaves' },
+  { seed: 7 },
+);
+for (const tile of horizon.tiles('horizon')) await renderer.addTile(tile);
+```
+
+- `inner` is a radius or the north-western and south-eastern corner of the
+  detailed tiles. `edge` takes their exact border with heights instead, so
+  that both grounds share their points. Give one of the two.
+- `height` is the ground outside. Without it the ground is level with `hills`
+  on top. `blend` fades out a difference between `edge` and `height`.
+- `cover` names the kind of land at a place. `urban` gets buildings and
+  `forest` gets trees. By default the seed makes a town, woods and open land.
+- Without `walls` there are no buildings, and without `canopy` no trees.
+- `tiles` returns one tile for each of the 8 `sectors`, so that the renderer
+  skips those out of view. `limit` works as for buildings.
+- `horizon.height(x, y)` is the height of the drawn ground, or null outside.
+
 `city/polygons.js` contains polygon-clipping, splaytree and robust-predicates,
 and `city/earcut.js` contains Earcut. Their licences are in these files.
+
+## OpenStreetMap
+
+`@map3d/osm` is a separate optional package that turns OpenStreetMap elements
+and height grids into the data that `@map3d/city` reads. It works on data in
+memory, loads nothing itself and depends on no other package.
+
+```js
+import { Buildings, Streets } from '@map3d/city';
+import { createHeights, createProjection, groundFromHeights, osmToCity, parseAsciiGrid } from '@map3d/osm';
+
+const projection = createProjection({ lat: 52.4158, lon: 16.906, system: 'epsg2180' });
+const height = createHeights(parseAsciiGrid(gridText), { projection, level: 60 });
+const bounds = [[-200, -200], [200, 200]];
+const ground = groundFromHeights(height, bounds, 10, { missing: 0 });
+const { city, bridges, tunnels, trees } = osmToCity(overpassAnswer, { projection, bounds, ground: height });
+
+const meshes = [
+  ...new Streets(city, streetStyle).meshes('quarter', { ground }),
+  ...new Buildings(city, architectureStyle).meshes('quarter'),
+];
+```
+
+- `createProjection` puts its origin at scene zero. `local` works everywhere.
+  `epsg2180` keeps the axes of the Polish national grid, so its height grids
+  need no resampling.
+- `parseAsciiGrid` reads Esri ASCII grids. `createHeights` joins several and
+  returns NaN where there is no data, and `level` is the height of scene zero.
+- `osmToCity` takes an answer of Overpass or a list of elements. `city` holds what
+  lies on the ground. Each entry of `bridges` and `tunnels` has a `layer`, a
+  `city` of its own and the `joints` for `Streets`.
+- `trees` has mapped trees and those of rows. The application picks the models.
+- `mapStreet`, `mapPath`, `mapTrack`, `mapBuilding`, `areaKind` and the other
+  `map` functions read the tags of single elements.
+- Applications that show OpenStreetMap data have to credit its contributors.

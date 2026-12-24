@@ -758,7 +758,7 @@ export interface QualityTier {
     readonly bloom: boolean;
     /** Clouds with depth, sampled in steps along each ray. */
     readonly volumetrics: boolean;
-    /** A hint for applications that smooth thin wires themselves. No renderer option uses it. */
+    /** A hint for `wireAa` in `dynamics.effects`, which is on by default. `limitFrame` does not apply it. */
     readonly wireAA: boolean;
     /** Most entries in `dynamics.lights`, 0..2048. Lights of tiles and actors do not count. */
     readonly maxLights: number;

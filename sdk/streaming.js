@@ -14,6 +14,15 @@ const AGGREGATE_LIMIT_NAMES = new Set([
   'TileVertexLimitError',
   'TileBudgetError',
 ]);
+// What the engine rejects with over `tileBudgetBytes`: plain text, not an Error.
+const TILE_BUDGET_MESSAGE = 'tile buffer budget exceeded';
+
+function namedError(error) {
+  if (error !== TILE_BUDGET_MESSAGE) return error;
+  const named = new RangeError(error);
+  named.name = 'TileBudgetError';
+  return named;
+}
 
 function compareIds(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -305,6 +314,8 @@ export function createTileStreamer(options = {}) {
   const degraded = new Map();
   // id -> error revision
   const failed = new Map();
+  // Failed ids that only lacked GPU bytes. They get another try once buffers are freed.
+  const overBudget = new Set();
   const idleWaiters = new Set();
 
   function levelIndex(name) {
@@ -362,6 +373,11 @@ export function createTileStreamer(options = {}) {
     return removed;
   }
 
+  function retryOverBudget() {
+    for (const id of overBudget) failed.delete(id);
+    overBudget.clear();
+  }
+
   function victimCandidates(protectId, maxDistanceLimit) {
     const candidates = [];
     for (const entry of resident.values()) {
@@ -417,6 +433,7 @@ export function createTileStreamer(options = {}) {
       compareIds(b.descriptor.id, a.descriptor.id),
     );
     for (const entry of out) removeResident(entry, 'out-of-range');
+    if (out.length > 0) retryOverBudget();
   }
 
   function targetDetailFor(descriptor) {
@@ -538,7 +555,7 @@ export function createTileStreamer(options = {}) {
     };
     consider(id, detail, distance);
     for (const [cid, entry] of resident) {
-      if (cid !== id) consider(cid, entry.detail, entry.distance);
+      if (cid !== id && !failed.has(cid)) consider(cid, entry.detail, entry.distance);
     }
     return Boolean(victimId && degradeTile(victimId, victimNextIdx, error));
   }
@@ -614,14 +631,26 @@ export function createTileStreamer(options = {}) {
       });
       residentBytes += bytes;
       failed.delete(id);
+      if (existing) retryOverBudget();
       onTileLoaded?.({ id, detail, bytes, distance: descriptor.distance, replaced: Boolean(existing) });
-    } catch (error) {
+    } catch (reason) {
+      const error = namedError(reason);
       if (isAbortError(error) || signal.aborted) return;
       if (epoch !== recoveryEpoch || disposed || state !== 'ready') return;
+      const noBytes = error?.name === 'TileBudgetError';
+      const old = resident.get(id);
+      if (noBytes && old && levelIndex(detail) > levelIndex(old.detail)) {
+        // A replacement needs room for both buffers. Free the finer one, and the next pass adds the coarser one.
+        removeResident(old, 'budget');
+        retryOverBudget();
+        return;
+      }
       if (LIMIT_ERROR_NAMES.has(error?.name) && handleLimitError(id, detail, descriptor.distance, error)) {
         return;
       }
       failed.set(id, revision);
+      if (noBytes) overBudget.add(id);
+      else overBudget.delete(id);
       onTileError?.(id, error);
     } finally {
       if (inFlight.get(id) === job) inFlight.delete(id);

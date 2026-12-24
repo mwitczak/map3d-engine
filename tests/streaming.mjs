@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   tileRing,
@@ -276,6 +277,94 @@ test('memory budget and maxResidentTiles trigger deterministic eviction without 
   await tightStreamer.waitForIdle();
   assert.deepEqual(tightStreamer.residentTiles().map(t => t.id), ['center', 'mid']);
   assert.equal(tightStreamer.stats().residentBytes, 1000);
+});
+
+/** Counts bytes as the engine does with `tileBudgetBytes`: a new buffer needs room beside the one that it replaces. */
+function createBudgetRenderer(budget) {
+  const stats = { peak: 0, rejected: 0 };
+  const check = tile => {
+    const total = [...renderer.resident.values()].reduce((sum, t) => sum + t.packed.byteLength, 0) + tile.packed.byteLength;
+    if (total > budget) {
+      stats.rejected++;
+      throw 'tile buffer budget exceeded';
+    }
+    stats.peak = Math.max(stats.peak, total);
+  };
+  const renderer = createMockRenderer({ onAddTile: check, onReplaceTile: check });
+  return { renderer, stats };
+}
+const details = streamer => streamer.residentTiles().map(t => `${t.id}:${t.detail}`);
+
+test('the text of the engine for tileBudgetBytes is the one that the streamer knows', () => {
+  const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
+  for (const file of ['../src/gpu.rs', '../sdk/streaming.js']) assert.match(read(file), /["']tile buffer budget exceeded["']/);
+});
+
+test('a full tileBudgetBytes lowers the detail of the farthest tile', async () => {
+  const { renderer, stats } = createBudgetRenderer(1500);
+  const lowered = [], errors = [];
+  const streamer = createTileStreamer({
+    renderer,
+    selectTiles: () => [{ id: 'a', distance: 0 }, { id: 'b', distance: 50 }],
+    buildTile: req => makeTile(req.id, req.detail),
+    onTileDegraded: info => lowered.push(info),
+    onTileError: (id, error) => errors.push(error),
+  });
+  streamer.update([0, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(details(streamer), ['a:near', 'b:far']);
+  assert.deepEqual(lowered.map(l => `${l.id}:${l.detail}`), ['b:far']);
+  assert.ok(lowered[0].reason instanceof RangeError);
+  assert.equal(lowered[0].reason.name, 'TileBudgetError');
+  assert.deepEqual(errors, []);
+  assert.equal(stats.rejected, 1);
+});
+
+test('a tile gives up its finer buffer when both do not fit in tileBudgetBytes', async () => {
+  for (const maxConcurrent of [1, 3]) {
+    const { renderer, stats } = createBudgetRenderer(2100);
+    const errors = [];
+    const streamer = createTileStreamer({
+      renderer,
+      maxConcurrent,
+      selectTiles: ([x]) => [{ id: 'a', distance: 0 }, { id: 'b', distance: 50 }, ...(x > 0 ? [{ id: 'c', distance: 100 }] : [])],
+      buildTile: req => makeTile(req.id, req.detail),
+      onTileError: (id, error) => errors.push(error),
+    });
+    streamer.update([0, 0]);
+    await streamer.waitForIdle();
+    assert.deepEqual(details(streamer), ['a:near', 'b:near']);
+    streamer.update([1, 0]);
+    await streamer.waitForIdle();
+    assert.deepEqual(streamer.residentTiles().map(t => t.id), ['a', 'b', 'c']);
+    assert.ok(details(streamer).includes('b:far') && details(streamer).includes('c:far'));
+    assert.deepEqual(errors, []);
+    assert.ok(stats.peak <= 2100);
+    assert.equal(streamer.stats().residentBytes, [...renderer.resident.values()].reduce((sum, t) => sum + t.packed.byteLength, 0));
+  }
+});
+
+test('a tile without room in tileBudgetBytes loads after other tiles leave', async () => {
+  const { renderer, stats } = createBudgetRenderer(1100);
+  const errors = [];
+  const streamer = createTileStreamer({
+    renderer,
+    levels: [{ name: 'near', maxDistance: 500 }],
+    selectTiles: ([x]) => (x < 100 ? [{ id: 'a', distance: 0 }, { id: 'b', distance: 50 }] : [{ id: 'b', distance: 0 }]),
+    buildTile: req => makeTile(req.id, req.detail),
+    onTileError: (id, error) => errors.push(`${id}:${error.name}`),
+  });
+  streamer.update([0, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(details(streamer), ['a:near']);
+  assert.deepEqual(errors, ['b:TileBudgetError']);
+  streamer.update([10, 0]);
+  await streamer.waitForIdle();
+  assert.equal(stats.rejected, 1, 'nothing was freed, so there is no second try');
+  streamer.update([100, 0]);
+  await streamer.waitForIdle();
+  assert.deepEqual(details(streamer), ['b:near']);
+  assert.equal(errors.length, 1);
 });
 
 test('in-flight builds abort via AbortSignal and late resolutions never pollute resident state', async () => {
