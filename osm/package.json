@@ -1,0 +1,7 @@
+{
+  "name": "@map3d/osm",
+  "version": "0.4.0",
+  "type": "module",
+  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
+  "files": ["index.js", "index.d.ts", "projection.js", "heights.js", "values.js", "roads.js", "buildings.js", "land.js", "rings.js", "convert.js"]
+}
