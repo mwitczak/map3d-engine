@@ -66,12 +66,17 @@ test('all city roles, bridge, tracks and masts are built with valid materials an
 
   assert.ok(buildingMeshes > 100, 'buildings present');
   assert.ok(streetMeshes >= 8, 'streets and crossings present');
-  assert.ok(bridgeMeshes >= 3, 'bridge soffit, parapet and piers present');
+  assert.ok(bridgeMeshes >= 4, 'both bridges present');
   assert.ok(trackMeshes >= 9, 'tram and rail tracks present');
   assert.ok(materials.has('water'), 'reflecting basin present');
   assert.ok(materials.has('park'), 'park surface present');
+  assert.ok(materials.has('ballast'), 'railway ballast present');
+  assert.ok(materials.has('embankment'), 'cutting embankment grass present');
+  assert.ok(materials.has('urban') && materials.has('meadow'), 'varied surround terrain present');
+  assert.notEqual(pack.finishes.ground, 'paving', 'ground does not use paving finish');
   assert.ok(models.has('mast'), 'catenary masts present');
   assert.ok([...models].some(m => m.startsWith('linden') || m.startsWith('maple')), 'trees present');
+  assert.ok(data.rails.every(r => !r.hidden), 'no hidden rail workarounds needed');
 });
 
 test('all film scenes produce valid frames across seasons and weather', () => {

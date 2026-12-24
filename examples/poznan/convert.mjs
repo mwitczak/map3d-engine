@@ -11,13 +11,15 @@ if (!osmDir || !nmtDir || !lod1Path || !outDir) {
   process.exit(1);
 }
 
-// Poznań city centre: Plac Mickiewicza, Park Mickiewicza, Zamek Cesarski, Opera and Most Uniwersytecki.
+// Poznań city centre: Plac Mickiewicza, Park Mickiewicza, Zamek Cesarski, Opera, Most Uniwersytecki and surroundings.
 const ORIGIN_LON = 16.9165;
 const ORIGIN_LAT = 52.4086;
 const HALF = 340;
 const FAR_HALF = 1100;
+const SURROUND_HALF = 860;
 const NEAR_CELL = 10;
 const FAR_CELL = 40;
+const COVER_CELL = 20;
 
 /** WGS 84 to the Polish national grid, EPSG:2180, in metres. */
 function toGrid(lon, lat) {
@@ -73,7 +75,6 @@ for (const file of elevFiles) {
 }
 if (!elevTiles.length) throw new Error(`No NMT elevation tiles found near ${ORIGIN_LAT}, ${ORIGIN_LON}`);
 
-// Build a lookup from local (x, y) to NMT elevation using bilinear interpolation.
 const ky = 111320;
 const kx = 111320 * Math.cos(ORIGIN_LAT * Math.PI / 180);
 function sampleNmt(x, y) {
@@ -94,7 +95,7 @@ function sampleNmt(x, y) {
   return NaN;
 }
 
-// 2. Load OSM elements (use matching g1 tiles if present, otherwise all JSON/GZ files in osmDir).
+// 2. Load OSM elements from matching g1 tiles (or all JSON/GZ files in osmDir).
 const elements = new Map();
 const targetedOsm = [];
 for (const [tx, ty] of tileCoords) {
@@ -109,10 +110,10 @@ for (const file of osmFiles) {
   for (const e of data.elements ?? []) elements.set(`${e.type}/${e.id}`, e);
 }
 
-// 3. Load GUGiK LoD1 buildings from zip or folder, keeping sheets overlapping FAR_HALF.
+// 3. Load GUGiK LoD1 buildings from zip or folder covering SURROUND_HALF.
 function readLod1Buildings() {
-  const boxMinE = origin[0] - HALF - 80, boxMaxE = origin[0] + HALF + 80;
-  const boxMinN = origin[1] - HALF - 80, boxMaxN = origin[1] + HALF + 80;
+  const boxMinE = origin[0] - SURROUND_HALF - 80, boxMaxE = origin[0] + SURROUND_HALF + 80;
+  const boxMinN = origin[1] - SURROUND_HALF - 80, boxMaxN = origin[1] + SURROUND_HALF + 80;
   const sheets = [];
   if (statSync(lod1Path).isDirectory()) {
     for (const file of walkFiles(lod1Path, n => n.endsWith('.gml'))) sheets.push(readFileSync(file, 'utf8'));
@@ -145,7 +146,7 @@ function readLod1Buildings() {
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
       }
-      if (ring.length < 3 || maxX < -HALF - 60 || minX > HALF + 60 || maxY < -HALF - 60 || minY > HALF + 60) continue;
+      if (ring.length < 3 || maxX < -SURROUND_HALF - 60 || minX > SURROUND_HALF + 60 || maxY < -SURROUND_HALF - 60 || minY > SURROUND_HALF + 60) continue;
       buildings.push({ ring, cx: sx / ring.length, cy: sy / ring.length, minX, maxX, minY, maxY, height: h });
     }
   }
@@ -172,23 +173,23 @@ function insideRing(ring, x, y) {
   return inside;
 }
 
-function cleanRing(raw) {
+function cleanRing(raw, minStep = 0.15) {
   const pts = [];
   for (const p of raw) {
     if (!p) continue;
     const pt = toLocal(p.lon, p.lat);
-    if (!pts.length || Math.hypot(pt[0] - pts.at(-1)[0], pt[1] - pts.at(-1)[1]) >= 0.15) pts.push(pt);
+    if (!pts.length || Math.hypot(pt[0] - pts.at(-1)[0], pt[1] - pts.at(-1)[1]) >= minStep) pts.push(pt);
   }
-  if (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) < 0.15) pts.pop();
+  if (pts.length > 1 && Math.hypot(pts[0][0] - pts.at(-1)[0], pts[0][1] - pts.at(-1)[1]) < minStep) pts.pop();
   return pts;
 }
 
-function cleanLine(raw) {
+function cleanLine(raw, minStep = 0.2) {
   const pts = [];
   for (const p of raw) {
     if (!p) continue;
     const pt = toLocal(p.lon, p.lat);
-    if (!pts.length || Math.hypot(pt[0] - pts.at(-1)[0], pt[1] - pts.at(-1)[1]) >= 0.2) pts.push(pt);
+    if (!pts.length || Math.hypot(pt[0] - pts.at(-1)[0], pt[1] - pts.at(-1)[1]) >= minStep) pts.push(pt);
   }
   return pts;
 }
@@ -208,7 +209,20 @@ function parseNumeric(value) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-// 4. Buildings (OSM footprints + GUGiK LoD1 heights).
+function matchLod1(cx, cy) {
+  for (const l of lod1Buildings) {
+    if (cx >= l.minX - 2 && cx <= l.maxX + 2 && cy >= l.minY - 2 && cy <= l.maxY + 2 && insideRing(l.ring, cx, cy)) return l;
+  }
+  let best = null, bestD = 18;
+  for (const l of lod1Buildings) {
+    if (cx < l.minX - 12 || cx > l.maxX + 12 || cy < l.minY - 12 || cy > l.maxY + 12) continue;
+    const d = Math.hypot(cx - l.cx, cy - l.cy);
+    if (d < bestD) { bestD = d; best = l; }
+  }
+  return best;
+}
+
+// 4. Buildings: full @map3d/city outlines inside HALF, compact oriented boxes in SURROUND_HALF.
 function mapFacade(tags) {
   const m = `${tags['building:material'] ?? ''} ${tags['building:facade:material'] ?? ''}`.toLowerCase();
   if (m.includes('glass')) return 'glass';
@@ -257,8 +271,30 @@ function mapRoof(tags, levels) {
   return { shape: 'flat', ...base };
 }
 
+function orientedBox(ring) {
+  let best = [ring[0], ring[1]], bestLen = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (len > bestLen) { bestLen = len; best = [a, b]; }
+  }
+  const yaw = Math.atan2(best[1][1] - best[0][1], best[1][0] - best[0][0]);
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  for (const [x, y] of ring) {
+    const u = x * c + y * s, v = y * c - x * s;
+    if (u < u0) u0 = u; if (u > u1) u1 = u;
+    if (v < v0) v0 = v; if (v > v1) v1 = v;
+  }
+  const uc = (u0 + u1) / 2, vc = (v0 + v1) / 2;
+  return { cx: uc * c - vc * s, cy: uc * s + vc * c, w: u1 - u0, d: v1 - v0, yaw };
+}
+
+const FAR_WALLS = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'paleGrey', 'brick'];
 const buildings = [];
+const farBuildingsList = [];
 let matchedLod1 = 0;
+
 for (const e of elements.values()) {
   if (!e.polygons || !e.tags?.building) continue;
   const bTag = String(e.tags.building).toLowerCase();
@@ -266,28 +302,17 @@ for (const e of elements.values()) {
   for (let pIdx = 0; pIdx < e.polygons.length; pIdx++) {
     const poly = e.polygons[pIdx];
     const outer = cleanRing(poly[0] ?? []);
-    if (outer.length < 3 || ringArea(outer) < 12 || !intersectsBox(outer, HALF + 15)) continue;
-    const holes = poly.slice(1).map(cleanRing).filter(h => h.length >= 3 && ringArea(h) >= 4);
+    if (outer.length < 3) continue;
+    const area = ringArea(outer);
+    if (area < 12) continue;
     const cx = outer.reduce((s, p) => s + p[0], 0) / outer.length;
     const cy = outer.reduce((s, p) => s + p[1], 0) / outer.length;
 
-    let match = null;
-    for (const l of lod1Buildings) {
-      if (cx >= l.minX - 2 && cx <= l.maxX + 2 && cy >= l.minY - 2 && cy <= l.maxY + 2 && insideRing(l.ring, cx, cy)) {
-        match = l;
-        break;
-      }
-    }
-    if (!match) {
-      let bestD = 18;
-      for (const l of lod1Buildings) {
-        if (cx < l.minX - 12 || cx > l.maxX + 12 || cy < l.minY - 12 || cy > l.maxY + 12) continue;
-        const d = Math.hypot(cx - l.cx, cy - l.cy);
-        if (d < bestD) { bestD = d; match = l; }
-      }
-    }
-    if (match) matchedLod1++;
+    const inCore = intersectsBox(outer, HALF + 15);
+    const inSurround = !inCore && Math.abs(cx) <= SURROUND_HALF && Math.abs(cy) <= SURROUND_HALF && area >= 45;
+    if (!inCore && !inSurround) continue;
 
+    const match = matchLod1(cx, cy);
     const rawLevels = parseNumeric(e.tags['building:levels']);
     const levels = Number.isFinite(rawLevels) && rawLevels >= 1
       ? Math.min(20, Math.round(rawLevels))
@@ -299,28 +324,42 @@ for (const e of elements.values()) {
       ? round1(Math.max(3, Math.min(75, match.height)))
       : Number.isFinite(osmHeight) && osmHeight >= 2.5
         ? round1(Math.min(75, osmHeight))
-        : undefined;
+        : round1(levels * 3.4);
 
-    const kind = mapKind(e.tags);
-    const facade = mapFacade(e.tags);
-    const roof = mapRoof(e.tags, levels);
-    const windows = bTag === 'garage' || bTag === 'garages' || bTag === 'shed' ? false : undefined;
-
-    buildings.push({
-      key: pIdx ? `${e.type[0]}${e.id}_${pIdx}` : `${e.type[0]}${e.id}`,
-      outer,
-      ...(holes.length ? { holes } : {}),
-      levels,
-      ...(height ? { height } : {}),
-      kind,
-      ...(facade ? { facade } : {}),
-      roof,
-      ...(windows === false ? { windows } : {}),
-    });
+    if (inCore) {
+      if (match) matchedLod1++;
+      const holes = poly.slice(1).map(r => cleanRing(r)).filter(h => h.length >= 3 && ringArea(h) >= 4);
+      const kind = mapKind(e.tags);
+      const facade = mapFacade(e.tags);
+      const roof = mapRoof(e.tags, levels);
+      const windows = bTag === 'garage' || bTag === 'garages' || bTag === 'shed' ? false : undefined;
+      buildings.push({
+        key: pIdx ? `${e.type[0]}${e.id}_${pIdx}` : `${e.type[0]}${e.id}`,
+        outer,
+        ...(holes.length ? { holes } : {}),
+        levels,
+        height,
+        kind,
+        ...(facade ? { facade } : {}),
+        roof,
+        ...(windows === false ? { windows } : {}),
+      });
+    } else {
+      const box = orientedBox(outer);
+      if (box.w < 3 || box.d < 3) continue;
+      const facade = mapFacade(e.tags);
+      const wallIdx = facade && FAR_WALLS.includes(facade)
+        ? FAR_WALLS.indexOf(facade)
+        : Math.abs(e.id) % FAR_WALLS.length;
+      const pitched = levels <= 5 ? 1 : 0;
+      const roofMat = Math.abs(e.id) % 3;
+      const styleByte = (wallIdx & 7) | (pitched << 3) | ((roofMat & 3) << 4);
+      farBuildingsList.push([box.cx, box.cy, box.w, box.d, box.yaw, height, styleByte]);
+    }
   }
 }
 
-// 5. Streets, bridge, paths, crossings and tracks.
+// 5. Streets, bridges (Most Uniwersytecki & Most Teatralny footbridge), paths, crossings and tracks.
 const ROAD_TYPES = new Set(['primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'service', 'pedestrian']);
 const DEFAULT_WIDTH = { primary: 11, secondary: 9.5, tertiary: 8.5, unclassified: 7, residential: 6.5, living_street: 5.5, service: 4.5, pedestrian: 7 };
 
@@ -356,7 +395,6 @@ function streetWalks(tags) {
   return { left: 2.2, right: 2.2 };
 }
 
-// Most Uniwersytecki viaduct corridor over the railway cutting (includes central pier span and tramways).
 const inUniCorridor = pts => {
   const minX = Math.min(...pts.map(p => p[0])), maxX = Math.max(...pts.map(p => p[0]));
   const minY = Math.min(...pts.map(p => p[1])), maxY = Math.max(...pts.map(p => p[1]));
@@ -368,13 +406,19 @@ const isUniBridge = (pts, tags) =>
     pts.some(([x, y]) => x >= -255 && x <= -135 && y >= -155 && y <= -55)) ||
     (inUniCorridor(pts) && (tags.railway === 'tram' || /Most Uniwersytecki|Dworcowa/.test(tags.name ?? '') || tags.highway === 'tertiary')));
 
+// Northern pedestrian/cycle viaduct across the railway cutting beside Most Teatralny / Opera.
+const isTeatralnyBridge = (pts, tags) =>
+  tags.railway !== 'rail' &&
+  tags.bridge && tags.bridge !== 'no' && Number(tags.layer ?? 1) >= 1 &&
+  pts.every(([x, y]) => x >= -130 && x <= -72 && y >= 166 && y <= 212);
+
 const streets = [];
-const bridgeStreets = [];
+const farRoads = [];
+const uniBridge = { streets: [], paths: [], trams: [] };
+const teatralnyBridge = { streets: [], paths: [], trams: [] };
 const paths = [];
-const bridgePaths = [];
 const crossings = [];
 const trams = [];
-const bridgeTrams = [];
 const rails = [];
 const seenWaySegments = new Set();
 
@@ -383,10 +427,20 @@ function deduplicateLine(pts) {
   for (let i = 1; i < pts.length; i++) {
     const a = out.at(-1), b = pts[i];
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.25) continue;
-    // Skip immediate backtracking A -> B -> A.
     if (out.length >= 2 && Math.hypot(b[0] - out.at(-2)[0], b[1] - out.at(-2)[1]) < 0.25) continue;
     out.push(b);
   }
+  return out;
+}
+
+function simplifyLine(pts, minStep) {
+  const out = [[Math.round(pts[0][0]), Math.round(pts[0][1])]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p = pts[i];
+    if (Math.hypot(p[0] - out.at(-1)[0], p[1] - out.at(-1)[1]) >= minStep) out.push([Math.round(p[0]), Math.round(p[1])]);
+  }
+  const last = [Math.round(pts.at(-1)[0]), Math.round(pts.at(-1)[1])];
+  if (Math.hypot(last[0] - out.at(-1)[0], last[1] - out.at(-1)[1]) >= 2) out.push(last);
   return out;
 }
 
@@ -400,9 +454,23 @@ for (const e of elements.values()) {
   const t = e.tags;
   if (t.tunnel && t.tunnel !== 'no') continue;
   const pts = deduplicateLine(cleanLine(e.geometry));
-  if (pts.length < 2 || !intersectsBox(pts, HALF + 25)) continue;
+  if (pts.length < 2) continue;
 
   const hw = t.highway;
+  // Collect simplified far arterial avenues for the surrounding neighborhood tiles.
+  if (hw && ['primary', 'secondary', 'tertiary'].includes(hw) &&
+      pts.some(([x, y]) => (Math.abs(x) > HALF - 10 || Math.abs(y) > HALF - 10) && Math.abs(x) <= SURROUND_HALF && Math.abs(y) <= SURROUND_HALF)) {
+    const clipped = pts.filter(([x, y]) => Math.abs(x) <= SURROUND_HALF + 60 && Math.abs(y) <= SURROUND_HALF + 60);
+    if (clipped.length >= 2) {
+      const simp = simplifyLine(clipped, 14);
+      if (simp.length >= 2) farRoads.push({ w: streetWidth(t), pts: simp });
+    }
+  }
+
+  if (!intersectsBox(pts, HALF + 25)) continue;
+
+  const targetBridge = isUniBridge(pts, t) ? uniBridge : isTeatralnyBridge(pts, t) ? teatralnyBridge : null;
+
   if (hw && ROAD_TYPES.has(hw)) {
     const width = streetWidth(t);
     const lanes = streetLanes(t, width);
@@ -420,61 +488,65 @@ for (const e of elements.values()) {
       ...(lanes ? { lanes } : {}),
       ...(paved ? {} : { paved: false }),
     };
-    if (isUniBridge(pts, t)) bridgeStreets.push(obj);
+    if (targetBridge) targetBridge.streets.push(obj);
     else streets.push(obj);
   } else if (t.footway === 'crossing' || t.cycleway === 'crossing') {
     crossings.push({ line: pts, ...(t.cycleway === 'crossing' ? { cycle: true } : {}) });
   } else if (hw === 'cycleway') {
     const obj = { key: `c${e.id}`, line: pts, width: 2.2, kind: 'cycleway' };
-    if (isUniBridge(pts, t)) bridgePaths.push(obj);
+    if (targetBridge) targetBridge.paths.push(obj);
     else paths.push(obj);
   } else if (hw === 'footway' || hw === 'path' || hw === 'steps') {
     const obj = { key: `p${e.id}`, line: pts, width: hw === 'steps' ? 2.4 : 2.0, kind: 'path' };
-    if (isUniBridge(pts, t)) bridgePaths.push(obj);
+    if (targetBridge) targetBridge.paths.push(obj);
     else paths.push(obj);
   }
 
   if (t.railway === 'tram') {
     const obj = { key: `t${e.id}`, line: pts, wire: true, gauge: 1.435 };
-    if (isUniBridge(pts, t)) bridgeTrams.push(obj);
+    if (targetBridge) targetBridge.trams.push(obj);
     else trams.push(obj);
   } else if (t.railway === 'rail') {
-    // Under Most Teatralny (y ~ 155..215), hide tracks where the road stays at bridge-deck NMT height.
-    const hidden = [{ line: [[-185, 160], [-185, 212]], width: 45 }, { line: [[-145, 160], [-145, 212]], width: 45 }];
-    rails.push({ key: `r${e.id}`, line: pts, wire: true, gauge: 1.435, hidden });
+    rails.push({ key: `r${e.id}`, line: pts, wire: true, gauge: 1.435 });
   }
 }
 
-// Compute shared joints where bridge streets meet ground streets so kerbs and parapets open cleanly.
-const bridgeJoints = [];
-const groundEndNodes = [];
-for (const s of streets) {
-  groundEndNodes.push({ s, idx: 0, pt: s.line[0] }, { s, idx: s.line.length - 1, pt: s.line.at(-1) });
-}
+// Snap shared joints where bridge streets/paths meet ground streets/paths so kerbs and parapets open cleanly.
 let jointSeq = 0;
-for (const bs of bridgeStreets) {
-  for (const bIdx of [0, bs.line.length - 1]) {
-    const bp = bs.line[bIdx];
-    const matches = groundEndNodes.filter(g => Math.hypot(g.pt[0] - bp[0], g.pt[1] - bp[1]) < 0.8);
-    if (!matches.length) continue;
-    const name = `j${jointSeq++}`;
-    bridgeJoints.push(name);
-    bs.nodes ??= bs.line.map(() => null);
-    bs.nodes[bIdx] = name;
-    for (const m of matches) {
-      m.s.nodes ??= m.s.line.map(() => null);
-      m.s.nodes[m.idx] = name;
-      m.s.line[m.idx] = [...bp];
+function linkBridgeJoints(bridge) {
+  const joints = [];
+  const bridgeEnds = [...bridge.streets, ...bridge.paths];
+  const groundEnds = [];
+  for (const s of [...streets, ...paths]) {
+    groundEnds.push({ s, idx: 0, pt: s.line[0] }, { s, idx: s.line.length - 1, pt: s.line.at(-1) });
+  }
+  for (const bs of bridgeEnds) {
+    for (const bIdx of [0, bs.line.length - 1]) {
+      const bp = bs.line[bIdx];
+      const matches = groundEnds.filter(g => Math.hypot(g.pt[0] - bp[0], g.pt[1] - bp[1]) < 0.8);
+      if (!matches.length) continue;
+      const name = `j${jointSeq++}`;
+      joints.push(name);
+      bs.nodes ??= bs.line.map(() => null);
+      bs.nodes[bIdx] = name;
+      for (const m of matches) {
+        m.s.nodes ??= m.s.line.map(() => null);
+        m.s.nodes[m.idx] = name;
+        m.s.line[m.idx] = [...bp];
+      }
     }
   }
+  return joints;
 }
+
+uniBridge.joints = linkBridgeJoints(uniBridge);
+teatralnyBridge.joints = linkBridgeJoints(teatralnyBridge);
 
 // 6. Build smoothed tram routes for animated trams in film.js.
 function buildTramCorridor(yPred) {
-  const segs = [...trams, ...bridgeTrams]
+  const segs = [...trams, ...uniBridge.trams, ...teatralnyBridge.trams]
     .filter(t => t.line.some(p => yPred(p)))
     .map(t => t.line);
-  // Assemble longest continuous chain of segments.
   const used = new Set();
   let best = [];
   for (let start = 0; start < segs.length; start++) {
@@ -507,20 +579,38 @@ const tramRoutes = [
   buildTramCorridor(([x, y]) => x < -140 && y > 0 && y < 320),
 ].filter(r => r.length >= 2);
 
-// 7. Parks, water basins and trees.
+// 7. Parks, water basins, far land cover and trees.
 const parks = [];
 const water = [];
+const farParks = [];
+const farWater = [];
+const farRailAreas = [];
+
 for (const e of elements.values()) {
   if (!e.polygons || !e.tags) continue;
   const t = e.tags;
-  const isPark = t.leisure === 'park' || t.landuse === 'grass' || t.leisure === 'garden' || t.landuse === 'meadow' || t.natural === 'wood';
+  const isPark = t.leisure === 'park' || t.landuse === 'grass' || t.leisure === 'garden' || t.landuse === 'meadow' || t.natural === 'wood' || t.landuse === 'recreation_ground' || t.landuse === 'allotments';
   const isWater = t.natural === 'water';
-  if (!isPark && !isWater) continue;
+  const isRailArea = t.landuse === 'railway';
+  if (!isPark && !isWater && !isRailArea) continue;
   for (const poly of e.polygons) {
-    const outer = cleanRing(poly[0] ?? []);
-    if (outer.length < 3 || ringArea(outer) < (isWater ? 8 : 30) || !intersectsBox(outer, HALF + 40)) continue;
-    const holes = poly.slice(1).map(cleanRing).filter(h => h.length >= 3 && ringArea(h) >= 4);
-    (isWater ? water : parks).push({ outer, ...(holes.length ? { holes } : {}) });
+    const outer = cleanRing(poly[0] ?? [], isPark || isRailArea ? 1.0 : 0.2);
+    if (outer.length < 3 || ringArea(outer) < (isWater ? 8 : 30)) continue;
+    const holes = poly.slice(1).map(r => cleanRing(r, 1.0)).filter(h => h.length >= 3 && ringArea(h) >= 4);
+    if (intersectsBox(outer, HALF + 40)) {
+      if (isWater) water.push({ outer, ...(holes.length ? { holes } : {}) });
+      else if (isPark) parks.push({ outer, ...(holes.length ? { holes } : {}) });
+    }
+    if (intersectsBox(outer, FAR_HALF)) {
+      const box = [
+        Math.min(...outer.map(p => p[0])), Math.max(...outer.map(p => p[0])),
+        Math.min(...outer.map(p => p[1])), Math.max(...outer.map(p => p[1])),
+      ];
+      const item = { outer, holes, box };
+      if (isWater) farWater.push(item);
+      else if (isRailArea) farRailAreas.push(item);
+      else farParks.push(item);
+    }
   }
 }
 
@@ -548,7 +638,7 @@ for (const e of elements.values()) {
   trees.push([x, y, round1(tall), speciesIndex(e.tags)]);
 }
 
-// 8. Pack NMT grids cleanly, lowering the ALS bridge-deck spikes on the railway cutting under Most Uniwersytecki.
+// 8. Pack NMT grids cleanly, keeping the full railway cutting floor below both viaducts.
 function distToSegments(x, y, list) {
   let best = Infinity;
   for (const item of list) {
@@ -568,7 +658,6 @@ function sampleGrid(half, cell, carveCutting) {
   const columns = Math.round((2 * half) / cell);
   const rows = Math.round((2 * half) / cell);
   const values = new Float32Array((columns + 1) * (rows + 1));
-  // Compute flat floor height for Park Mickiewicza reflecting basin if present.
   const pond = water[0]?.outer;
   const pondZ = pond ? Math.min(...pond.map(([px, py]) => sampleNmt(px, py))) : NaN;
   const pondBox = pond ? [
@@ -581,14 +670,19 @@ function sampleGrid(half, cell, carveCutting) {
       const x = -half + col * cell;
       let z = sampleNmt(x, y);
       if (carveCutting) {
-        // Under Most Uniwersytecki and the southern cutting (y < 60), ALS returns bridge decks (~82 m) instead of track bed (~76 m).
-        if (y < 60 && distToSegments(x, y, rails) < 16 && z > 77.6) {
-          const floor = x < -180 ? 76.8 : 75.8;
+        // Keep railway track bed below both Most Uniwersytecki and the northern footbridge where ALS returned deck heights.
+        if (distToSegments(x, y, rails) < 15 && z > 76.8) {
+          const grade = y <= 0 ? 76.3 : y >= 180 ? 73.9 : 76.3 - 2.4 * (y / 180);
+          const floor = x < -180 ? 76.8 : grade;
           z = Math.min(z, floor);
         }
         // Keep the eastern abutment of Most Uniwersytecki flush with the approach street (~81.2 m).
-        if (x >= -144 && x <= -122 && y >= -132 && y <= -85 && z < 81.2) {
+        if (x >= -144 && x <= -122 && y >= -132 && y <= -82 && z < 81.2) {
           z = 81.2;
+        }
+        // Keep the embankments on both sides of the northern footbridge flush (~79.3 m).
+        if (((x >= -136 && x <= -118) || (x >= -84 && x <= -66)) && y >= 168 && y <= 212 && z < 79.3) {
+          z = 79.3;
         }
         // Level the ground across the Park Mickiewicza reflecting basin so the water surface sits flush.
         if (pondBox && Number.isFinite(pondZ) && x >= pondBox[0] && x <= pondBox[1] && y >= pondBox[2] && y <= pondBox[3]) {
@@ -620,6 +714,26 @@ function packGrid(half, cell, { columns, rows, values }) {
   return { half, cell, columns, rows, heights: Buffer.from(packed.buffer).toString('base64') };
 }
 
+// Pack 20 m land-cover grid over FAR_HALF: 0 = urban, 1 = green/park, 2 = water, 3 = rail/ballast.
+const coverCols = Math.round((2 * FAR_HALF) / COVER_CELL);
+const coverRows = Math.round((2 * FAR_HALF) / COVER_CELL);
+const farCoverBytes = new Uint8Array(coverCols * coverRows);
+const inPolyList = (list, x, y) => list.some(p =>
+  x >= p.box[0] && x <= p.box[1] && y >= p.box[2] && y <= p.box[3] &&
+  insideRing(p.outer, x, y) && !p.holes.some(h => insideRing(h, x, y))
+);
+for (let r = 0; r < coverRows; r++) {
+  const y = FAR_HALF - (r + 0.5) * COVER_CELL;
+  for (let c = 0; c < coverCols; c++) {
+    const x = -FAR_HALF + (c + 0.5) * COVER_CELL;
+    let code = 0;
+    if (inPolyList(farWater, x, y)) code = 2;
+    else if (inPolyList(farParks, x, y)) code = 1;
+    else if (inPolyList(farRailAreas, x, y) || distToSegments(x, y, rails) < 18) code = 3;
+    farCoverBytes[r * coverCols + c] = code;
+  }
+}
+
 const packedTrees = new Int16Array(trees.length * 4);
 trees.forEach(([x, y, h, sp], i) => {
   packedTrees[i * 4] = Math.round(x * 10);
@@ -628,12 +742,28 @@ trees.forEach(([x, y, h, sp], i) => {
   packedTrees[i * 4 + 3] = sp;
 });
 
-// Compute Most Uniwersytecki bridge deck profile endpoints from ground heights at the west and east abutments.
-const deckSpan = {
+const packedFarBuildings = new Int16Array(farBuildingsList.length * 7);
+farBuildingsList.forEach(([cx, cy, w, d, yaw, h, styleByte], i) => {
+  packedFarBuildings[i * 7] = Math.round(cx * 2);
+  packedFarBuildings[i * 7 + 1] = Math.round(cy * 2);
+  packedFarBuildings[i * 7 + 2] = Math.round(w * 4);
+  packedFarBuildings[i * 7 + 3] = Math.round(d * 4);
+  packedFarBuildings[i * 7 + 4] = Math.round(yaw * 1000);
+  packedFarBuildings[i * 7 + 5] = Math.round(h * 10);
+  packedFarBuildings[i * 7 + 6] = styleByte;
+});
+
+uniBridge.span = {
   westX: -245,
   westZ: round2((sampleNmt(-245, -100) || 82.4) - level),
   eastX: -140,
-  eastZ: round2(Math.max(81.0, sampleNmt(-120, -110) || 81.2) - level),
+  eastZ: round2(Math.max(81.2, sampleNmt(-120, -110) || 81.2) - level),
+};
+teatralnyBridge.span = {
+  westX: -120,
+  westZ: round2(Math.max(79.3, sampleNmt(-125, 195) || 79.5) - level),
+  eastX: -80,
+  eastZ: round2(Math.max(79.3, sampleNmt(-76, 185) || 79.4) - level),
 };
 
 const out = {
@@ -643,20 +773,22 @@ const out = {
   lon: ORIGIN_LON,
   level,
   near: packGrid(HALF, NEAR_CELL, nearGrid),
-  far: packGrid(FAR_HALF, FAR_CELL, farGrid),
+  far: {
+    ...packGrid(FAR_HALF, FAR_CELL, farGrid),
+    coverCell: COVER_CELL,
+    coverColumns: coverCols,
+    coverRows: coverRows,
+    cover: Buffer.from(farCoverBytes.buffer).toString('base64'),
+  },
   buildings,
+  farBuildings: Buffer.from(packedFarBuildings.buffer).toString('base64'),
+  farRoads,
   streets,
   paths,
   crossings,
   trams,
   rails,
-  bridge: {
-    span: deckSpan,
-    streets: bridgeStreets,
-    paths: bridgePaths,
-    trams: bridgeTrams,
-    joints: bridgeJoints,
-  },
+  bridges: [uniBridge, teatralnyBridge],
   tramRoutes,
   parks,
   water,
@@ -674,16 +806,15 @@ console.log({
   elevationRange: [round2(minZ - level), round2(maxZ - level)],
   buildings: buildings.length,
   matchedLod1,
+  farBuildings: farBuildingsList.length,
+  farRoads: farRoads.length,
   streets: streets.length,
-  bridgeStreets: bridgeStreets.length,
-  bridgePaths: bridgePaths.length,
-  bridgeTrams: bridgeTrams.length,
-  bridgeJoints: bridgeJoints.length,
+  uniBridge: { streets: uniBridge.streets.length, paths: uniBridge.paths.length, trams: uniBridge.trams.length, joints: uniBridge.joints.length },
+  teatralnyBridge: { streets: teatralnyBridge.streets.length, paths: teatralnyBridge.paths.length, trams: teatralnyBridge.trams.length, joints: teatralnyBridge.joints.length },
   paths: paths.length,
   crossings: crossings.length,
   trams: trams.length,
   rails: rails.length,
-  tramRoutes: tramRoutes.map(r => r.length),
   parks: parks.length,
   water: water.length,
   trees: trees.length,

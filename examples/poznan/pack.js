@@ -4,7 +4,8 @@ export const TREE = 20;
 
 const colors = {
   // Ground & parks
-  ground: [0.36, 0.34, 0.31], park: [0.34, 0.44, 0.21], meadow: [0.40, 0.47, 0.24], water: [0.10, 0.17, 0.18],
+  ground: [0.38, 0.36, 0.33], urban: [0.40, 0.38, 0.35], embankment: [0.31, 0.40, 0.20],
+  park: [0.34, 0.44, 0.21], meadow: [0.37, 0.45, 0.22], water: [0.10, 0.17, 0.18],
   // Streets & bridges
   asphalt: [0.22, 0.22, 0.24], sidewalk: [0.56, 0.54, 0.50], kerb: [0.48, 0.46, 0.43],
   lane: [0.86, 0.85, 0.80], crossing: [0.88, 0.87, 0.82], cycleway: [0.55, 0.25, 0.20],
@@ -191,10 +192,10 @@ export const pack = {
   },
   finishes: Object.fromEntries([
     ...finish('asphalt', ['asphalt']),
-    ...finish('paving', ['sidewalk', 'kerb', 'cycleway', 'ground']),
+    ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
     ...finish('concrete', ['slab']),
-    ...finish('grain', ['ballast', 'meadow']),
-    ...finish('grass', ['park']),
+    ...finish('grain', ['ground', 'urban', 'ballast', 'meadow']),
+    ...finish('grass', ['park', 'embankment']),
     ...finish('water', ['water']),
     ...finish('plaster', [...walls, 'stone', 'sandstone']),
     ...finish('brick', ['brick']),
@@ -212,8 +213,8 @@ export const pack = {
     ...finish(evergreen(), needles),
   ]),
   weather: {
-    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'ballast', 'slab', ...roofs],
-    snow: ['ground', 'park', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'slab', ...roofs, ...leaves, ...needles],
+    wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'ballast', 'slab', ...roofs],
+    snow: ['ground', 'urban', 'embankment', 'park', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'slab', ...roofs, ...leaves, ...needles],
   },
   lighting: {
     fixtures: {},

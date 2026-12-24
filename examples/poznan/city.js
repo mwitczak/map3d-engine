@@ -1,5 +1,5 @@
 import { Buildings, Streets, Tracks } from '@map3d/city';
-import { Tiles, clamp, field, inside } from '@map3d/kit';
+import { Tiles, clamp, field, frame, inside } from '@map3d/kit';
 import { TREE, pack } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -30,7 +30,7 @@ function distSqToPoly(x, y, poly) {
 function distToLines(x, y, list) {
   let best = Infinity;
   for (const item of list) {
-    const line = item.line;
+    const line = item.line ?? item.pts;
     for (let i = 1; i < line.length; i++) {
       const [ax, ay] = line[i - 1], [bx, by] = line[i];
       const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1;
@@ -74,6 +74,9 @@ function triangulate(ring) {
   return tris;
 }
 
+const FAR_WALLS = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'paleGrey', 'brick'];
+const FAR_ROOFS = ['clayRoof', 'slateRoof', 'copperRoof'];
+
 export function createCity(data) {
   const nx = data.near.half, ny = data.near.half;
   const fx = data.far.half, fy = data.far.half;
@@ -97,6 +100,13 @@ export function createCity(data) {
     inside(p.outer, x, y) && !(p.holes?.some(h => inside(h, x, y)))
   );
 
+  const railBoxes = data.rails.map(r => ({
+    minX: Math.min(...r.line.map(q => q[0])) - 28, maxX: Math.max(...r.line.map(q => q[0])) + 28,
+    minY: Math.min(...r.line.map(q => q[1])) - 28, maxY: Math.max(...r.line.map(q => q[1])) + 28,
+  }));
+  const touchesRail = (x0, y0, x1, y1) =>
+    railBoxes.some(r => r.maxX >= x0 && r.minX <= x1 && r.maxY >= y0 && r.minY <= y1);
+
   const buildingBoxes = data.buildings.map(b => ({
     ...b,
     cx: b.outer.reduce((s, p) => s + p[0], 0) / b.outer.length,
@@ -109,7 +119,6 @@ export function createCity(data) {
     (inside(b.outer, x, y) || (pad > 0 && distSqToPoly(x, y, b.outer) < pad * pad))
   );
 
-  // Set base and foot heights on every building from the NMT ground along its footprint.
   const preparedBuildings = buildingBoxes.map(b => {
     const zs = b.outer.map(([x, y]) => ground(x, y));
     const maxZ = Math.max(...zs), minZ = Math.min(...zs);
@@ -129,21 +138,21 @@ export function createCity(data) {
     };
   });
 
-  // Linear deck elevation profile for the Most Uniwersytecki viaduct over the railway cutting.
-  const { westX, westZ, eastX, eastZ } = data.bridge.span;
-  const deckSlope = (eastZ - westZ) / (eastX - westX);
-  const bridgeHeight = x => westZ + deckSlope * (clamp(x, westX, eastX) - westX);
+  const allJoints = data.bridges.flatMap(b => b.joints);
+  const bridgeProfiles = data.bridges.map(b => {
+    const { westX, westZ, eastX, eastZ } = b.span;
+    const slope = (eastZ - westZ) / (eastX - westX);
+    const height = x => westZ + slope * (clamp(x, westX, eastX) - westX);
+    const streets = new Streets({ streets: b.streets, paths: b.paths, crossings: [] }, pack.streets);
+    const trams = b.trams.length ? new Tracks({ tracks: b.trams }, pack.rail) : null;
+    return { ...b, height, streets, trams };
+  });
 
   const groundStreets = new Streets(
     { streets: data.streets, paths: data.paths, crossings: data.crossings },
     pack.streets
   );
-  const bridgeStreets = new Streets(
-    { streets: data.bridge.streets, paths: data.bridge.paths, crossings: [] },
-    pack.streets
-  );
   const groundTrams = new Tracks({ tracks: data.trams }, pack.rail);
-  const bridgeTrams = new Tracks({ tracks: data.bridge.trams }, pack.rail);
   const groundRails = new Tracks({ tracks: data.rails }, pack.rail);
 
   const pierFree = ([x, y], radius) =>
@@ -173,12 +182,11 @@ export function createCity(data) {
       const tileGround = { columns: cols, rows, points };
       const meshes = [];
 
-      // Terrain surface triangles matching Ground's NW-to-SE diagonal; subdivide cells near parks for crisp lawns.
-      const groundVerts = [], groundIdx = [], parkVerts = [], parkIdx = [];
-      const emitCell = (ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, isGreen) => {
-        const verts = isGreen ? parkVerts : groundVerts;
-        const idx = isGreen ? parkIdx : groundIdx;
-        const k = verts.length;
+      // Terrain surface triangles matching Ground's NW-to-SE diagonal; subdivide cells near parks or rail cutting.
+      const surfVerts = { ground: [], park: [], ballast: [], embankment: [] };
+      const surfIdx = { ground: [], park: [], ballast: [], embankment: [] };
+      const emitCell = (ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, kind) => {
+        const verts = surfVerts[kind], idx = surfIdx[kind], k = verts.length;
         verts.push([ax, ay, az], [cx, cy, cz], [dx, dy, dz], [bx, by, bz]);
         idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
       };
@@ -186,13 +194,22 @@ export function createCity(data) {
         u >= v
           ? nw[2] + u * (ne[2] - nw[2]) + v * (se[2] - ne[2])
           : nw[2] + v * (sw[2] - nw[2]) + u * (se[2] - sw[2]);
+      const terrainKind = (mx, my, zSpan) => {
+        if (inPark(mx, my)) return 'park';
+        const dRail = distToLines(mx, my, data.rails);
+        if (dRail < 7.5) return 'ballast';
+        if (dRail < 24 || (zSpan > 1.1 && distToLines(mx, my, data.streets) > 6.5)) return 'embankment';
+        return 'ground';
+      };
+
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const nw = points[r * (cols + 1) + c];
           const ne = points[r * (cols + 1) + c + 1];
           const sw = points[(r + 1) * (cols + 1) + c];
           const se = points[(r + 1) * (cols + 1) + c + 1];
-          if (touchesPark(nw[0], se[1], se[0], nw[1])) {
+          const zSpan = Math.max(nw[2], ne[2], sw[2], se[2]) - Math.min(nw[2], ne[2], sw[2], se[2]);
+          if (touchesPark(nw[0], se[1], se[0], nw[1]) || touchesRail(nw[0], se[1], se[0], nw[1]) || zSpan > 1.1) {
             const sub = 4;
             for (let sj = 0; sj < sub; sj++) {
               const v0 = sj / sub, v1 = (sj + 1) / sub;
@@ -201,22 +218,19 @@ export function createCity(data) {
                 const u0 = si / sub, u1 = (si + 1) / sub;
                 const xA = nw[0] + u0 * (ne[0] - nw[0]), xB = nw[0] + u1 * (ne[0] - nw[0]);
                 const mx = (xA + xB) / 2, my = (yA + yB) / 2;
-                emitCell(
-                  xA, yA, bilerp(nw, ne, sw, se, u0, v0),
-                  xB, yA, bilerp(nw, ne, sw, se, u1, v0),
-                  xA, yB, bilerp(nw, ne, sw, se, u0, v1),
-                  xB, yB, bilerp(nw, ne, sw, se, u1, v1),
-                  inPark(mx, my)
-                );
+                const az = bilerp(nw, ne, sw, se, u0, v0), bz = bilerp(nw, ne, sw, se, u1, v0);
+                const cz = bilerp(nw, ne, sw, se, u0, v1), dz = bilerp(nw, ne, sw, se, u1, v1);
+                emitCell(xA, yA, az, xB, yA, bz, xA, yB, cz, xB, yB, dz, terrainKind(mx, my, zSpan));
               }
             }
           } else {
-            emitCell(nw[0], nw[1], nw[2], ne[0], ne[1], ne[2], sw[0], sw[1], sw[2], se[0], se[1], se[2], false);
+            emitCell(nw[0], nw[1], nw[2], ne[0], ne[1], ne[2], sw[0], sw[1], sw[2], se[0], se[1], se[2], 'ground');
           }
         }
       }
-      if (groundIdx.length) meshes.push({ id: `${id}/ground`, material: 'ground', vertices: groundVerts, indices: groundIdx });
-      if (parkIdx.length) meshes.push({ id: `${id}/park`, material: 'park', vertices: parkVerts, indices: parkIdx });
+      for (const kind of Object.keys(surfIdx)) {
+        if (surfIdx[kind].length) meshes.push({ id: `${id}/${kind}`, material: kind, vertices: surfVerts[kind], indices: surfIdx[kind] });
+      }
 
       // Water basin in Park Mickiewicza.
       for (let wIdx = 0; wIdx < data.water.length; wIdx++) {
@@ -250,45 +264,52 @@ export function createCity(data) {
       }
 
       // Streets, crossings and paths on ground.
-      meshes.push(...groundStreets.meshes(id, { ground: tileGround, joints: data.bridge.joints }));
+      meshes.push(...groundStreets.meshes(id, { ground: tileGround, joints: allJoints }));
 
-      // Most Uniwersytecki bridge deck, parapets and piers.
-      const bridgeOpts = {
-        ground: tileGround,
-        height: bridgeHeight,
-        joints: data.bridge.joints,
-        style: pack.bridges,
-        piers: { free: pierFree, map: mapCorners },
-      };
-      const bridgeMeshes = bridgeStreets.bridge(`${id}/bridge`, bridgeOpts);
-      meshes.push(...bridgeMeshes);
-      const bridgeOutline = bridgeStreets.outline({ ground: tileGround, joints: data.bridge.joints });
-
-      // Tram tracks on ground and on bridge, plus railway tracks in cutting.
-      meshes.push(...groundTrams.meshes(`${id}/trams`, { ground: tileGround, off: bridgeOutline }));
-      meshes.push(...bridgeTrams.meshes(`${id}/bridge-trams`, {
-        ground: tileGround,
-        raised: { height: bridgeHeight },
-        on: bridgeOutline,
-      }));
-      meshes.push(...groundRails.meshes(`${id}/rails`, { ground: tileGround, bridgesAbove: bridgeOutline }));
-
-      const instances = [
-        ...groundTrams.masts(`${id}/tram-masts`, { ground: tileGround, off: bridgeOutline, free: mastFree, map: mapCorners }),
-        ...bridgeTrams.masts(`${id}/bridge-tram-masts`, {
+      // Both viaducts (Most Uniwersytecki road+tram bridge and northern pedestrian/cycle footbridge).
+      const allBridgeOutlines = [];
+      const instances = [];
+      bridgeProfiles.forEach((b, bIdx) => {
+        const bridgeId = `${id}/bridge-${bIdx}`;
+        const opts = {
           ground: tileGround,
-          raised: { height: bridgeHeight },
-          map: mapCorners,
-        }),
+          height: b.height,
+          joints: b.joints,
+          style: pack.bridges,
+          piers: { free: pierFree, map: mapCorners },
+        };
+        meshes.push(...b.streets.bridge(bridgeId, opts));
+        const outline = b.streets.outline({ ground: tileGround, joints: b.joints });
+        allBridgeOutlines.push(...outline);
+        if (b.trams) {
+          meshes.push(...b.trams.meshes(`${id}/bridge-trams-${bIdx}`, {
+            ground: tileGround,
+            raised: { height: b.height },
+            on: outline,
+          }));
+          instances.push(...b.trams.masts(`${id}/bridge-tram-masts-${bIdx}`, {
+            ground: tileGround,
+            raised: { height: b.height },
+            map: mapCorners,
+          }));
+        }
+      });
+
+      // Tram tracks on ground and continuous railway tracks in cutting.
+      meshes.push(...groundTrams.meshes(`${id}/trams`, { ground: tileGround, off: allBridgeOutlines }));
+      meshes.push(...groundRails.meshes(`${id}/rails`, { ground: tileGround, bridgesAbove: allBridgeOutlines }));
+
+      instances.push(
+        ...groundTrams.masts(`${id}/tram-masts`, { ground: tileGround, off: allBridgeOutlines, free: mastFree, map: mapCorners }),
         ...groundRails.masts(`${id}/rail-masts`, {
           ground: tileGround,
-          bridgesAbove: bridgeOutline,
+          bridgesAbove: allBridgeOutlines,
           free: mastFree,
           map: mapCorners,
-        }),
-      ];
+        })
+      );
 
-      // Real OSM trees inside this tile, excluding buildings, carriageways and railway beds.
+      // Real OSM trees inside this tile, excluding buildings and railway beds.
       for (let i = 0; i < treeList.length; i += 4) {
         const tx = treeList[i] / 10, ty = treeList[i + 1] / 10;
         if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) continue;
@@ -308,28 +329,120 @@ export function createCity(data) {
         });
       }
 
+      // Embankment shrubs along grassy railway cutting slopes.
+      let shrubIdx = 0;
+      for (let sy = y0 + 5; sy < y1; sy += 9) {
+        for (let sx = x0 + 5; sx < x1; sx += 9) {
+          const jitterX = sx + Math.sin(sx * 0.37 + sy * 0.71) * 3.2;
+          const jitterY = sy + Math.cos(sx * 0.53 - sy * 0.29) * 3.2;
+          const dRail = distToLines(jitterX, jitterY, data.rails);
+          if (dRail < 10 || dRail > 22) continue;
+          if (inBuilding(jitterX, jitterY, 1.5) || distToLines(jitterX, jitterY, data.streets) < 6) continue;
+          if (jitterY > -155 && jitterY < -55 && jitterX > -250 && jitterX < -135) continue;
+          const h = ((Math.sin(jitterX * 19.1 + jitterY * 43.7) * 913.7) % 1 + 1) % 1;
+          if (h > 0.42) continue;
+          const sc = 0.75 + h * 1.1;
+          instances.push({
+            id: `${id}/shrub/${shrubIdx++}`,
+            model: h < 0.22 ? 'shrub1' : 'shrub2',
+            at: [jitterX, jitterY, ground(jitterX, jitterY) - 0.15],
+            yaw: h * Math.PI * 10,
+            scale: [sc * 1.15, sc * 1.15, sc],
+            variation: h,
+          });
+        }
+      }
+
       tiles.push({ id, meshes: meshes.filter(m => m.indices.length), instances });
     }
   }
 
-  // Far surround ring from [-fx, fx] x [-fy, fy] outside the core square.
+  // Far surround ring from [-fx, fx] x [-fy, fy] outside the core square using OSM cover, avenues and buildings.
   const wide = new Tiles(1100);
+  const coverBytes = bytes(data.far.cover);
+  const coverCell = data.far.coverCell, coverCols = data.far.coverColumns, coverRows = data.far.coverRows;
+  const coverAt = (x, y) => {
+    const c = clamp(Math.floor((x + fx) / coverCell), 0, coverCols - 1);
+    const r = clamp(Math.floor((fy - y) / coverCell), 0, coverRows - 1);
+    return coverBytes[r * coverCols + c];
+  };
+  const coverMat = ['urban', 'meadow', 'water', 'ballast'];
+  const emitFarCell = (x, y, cellSize) => {
+    const cx = x + cellSize / 2, cy = y + cellSize / 2;
+    const code = coverAt(cx, cy);
+    wide.at(cx, cy).polygon(
+      coverMat[code] ?? 'urban',
+      [[x, y], [x + cellSize, y], [x + cellSize, y + cellSize], [x, y + cellSize]].map(([a, b]) => [a, b, ground(a, b)])
+    );
+    if (code === 1 || (code === 0 && Math.sin(cx * 0.041 + cy * 0.037) > 0.65)) {
+      if (distToLines(cx, cy, data.farRoads) > 7) {
+        const h = Math.sin(cx * 0.053 + cy * 0.029);
+        if (code === 1 ? h > -0.35 : h > 0.72) {
+          wide.plant(h > 0.65 ? 'grovePine' : 'groveBroad', [cx, cy, ground(cx, cy) - 0.4], (cx + cy) * 0.1, [1.05, 1.05, 0.75]);
+        }
+      }
+    }
+  };
   const farStep = data.far.cell;
   for (let y = -fy; y < fy; y += farStep) {
     for (let x = -fx; x < fx; x += farStep) {
       const cx = x + farStep / 2, cy = y + farStep / 2;
       if (Math.abs(cx) < nx && Math.abs(cy) < ny) continue;
-      const mat = Math.sin(cx * 0.011 + cy * 0.008) > 0.25 ? 'ground' : 'meadow';
-      wide.at(cx, cy).polygon(mat, [[x, y], [x + farStep, y], [x + farStep, y + farStep], [x, y + farStep]].map(([a, b]) => [a, b, ground(a, b)]));
-      if (Math.abs(cx) > nx + 40 || Math.abs(cy) > ny + 40) {
-        const h = Math.sin(cx * 0.037 + cy * 0.023);
-        if (h > 0.55) {
-          wide.plant(h > 0.8 ? 'grovePine' : 'groveBroad', [cx, cy, ground(cx, cy) - 0.4], (cx + cy) * 0.1, [1.1, 1.1, 0.75]);
-        }
+      if (Math.abs(cx) < 860 && Math.abs(cy) < 860) {
+        for (const dy of [0, coverCell]) for (const dx of [0, coverCell]) emitFarCell(x + dx, y + dy, coverCell);
+      } else {
+        emitFarCell(x, y, farStep);
       }
     }
   }
+
+  // Far arterial avenues radiating from the core into surrounding neighborhoods.
+  for (const road of data.farRoads) {
+    const hw = road.w / 2;
+    const pts = road.pts;
+    for (let i = 1; i < pts.length; i++) {
+      const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+      if (Math.abs((ax + bx) / 2) < nx - 4 && Math.abs((ay + by) / 2) < ny - 4) continue;
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 1) continue;
+      const nxv = (-(by - ay) / len) * hw, nyv = ((bx - ax) / len) * hw;
+      const out = wide.at((ax + bx) / 2, (ay + by) / 2);
+      out.polygon('asphalt', [
+        [ax - nxv, ay - nyv, ground(ax - nxv, ay - nyv) + 0.18],
+        [bx - nxv, by - nyv, ground(bx - nxv, by - nyv) + 0.18],
+        [bx + nxv, by + nyv, ground(bx + nxv, by + nyv) + 0.18],
+        [ax + nxv, ay + nyv, ground(ax + nxv, ay + nyv) + 0.18],
+      ]);
+    }
+  }
+
+  // Far surrounding OSM+GUGiK buildings as lightweight oriented blocks with roofs.
+  const farB = shorts(data.farBuildings);
+  for (let i = 0; i < farB.length; i += 7) {
+    const cx = farB[i] / 2, cy = farB[i + 1] / 2;
+    const w = farB[i + 2] / 4, d = farB[i + 3] / 4;
+    const yaw = farB[i + 4] / 1000, h = farB[i + 5] / 10, st = farB[i + 6];
+    const wall = FAR_WALLS[st & 7] ?? 'cream';
+    const pitched = (st >> 3) & 1;
+    const roof = pitched ? (FAR_ROOFS[(st >> 4) & 3] ?? 'clayRoof') : 'flatRoof';
+    const out = wide.at(cx, cy);
+    const place = frame([cx, cy, ground(cx, cy) - 1.5], yaw);
+    const wallH = pitched ? Math.max(2.5, h - 1.4) + 1.5 : h + 1.5;
+    out.box(wall, place, [0, 0, wallH / 2], [w, d, wallH]);
+    if (pitched && Math.min(w, d) >= 4) {
+      const rise = Math.min(2.6, Math.min(w, d) * 0.18);
+      const top = wallH;
+      const hw = w / 2, hd = d / 2;
+      out.facing(roof, [place(-hw, -hd, top), place(hw, -hd, top), place(hw, 0, top + rise), place(-hw, 0, top + rise)], place(0, 0, top - 2));
+      out.facing(roof, [place(hw, hd, top), place(-hw, hd, top), place(-hw, 0, top + rise), place(hw, 0, top + rise)], place(0, 0, top - 2));
+      out.facing(wall, [place(hw, -hd, top), place(hw, hd, top), place(hw, 0, top + rise)], place(0, 0, top));
+      out.facing(wall, [place(-hw, hd, top), place(-hw, -hd, top), place(-hw, 0, top + rise)], place(0, 0, top));
+    } else {
+      out.box(roof, place, [0, 0, wallH + 0.12], [w + 0.2, d + 0.2, 0.24]);
+    }
+  }
+
   tiles.push(...wide.list('poznan-far'));
 
-  return { tiles, ground, bridgeHeight, tramRoutes: data.tramRoutes };
+  return { tiles, ground, bridgeHeight: bridgeProfiles[0].height, tramRoutes: data.tramRoutes };
 }
