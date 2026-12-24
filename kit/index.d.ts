@@ -1,0 +1,123 @@
+import type { CardStyle, Mesh, Model, Part, Point, Seasonal, Tile } from '@map3d/engine';
+
+type Ground = [number, number];
+/** Reads a value, such as a height, at a place on the ground. */
+export type Field = (x: number, y: number) => number;
+
+/** Seeded numbers in [0,1). The same seed always gives the same row. */
+export function random(seed: number): () => number;
+/** Smooth value noise around zero, about -1 to 1. */
+export function noise(seed: number): (x: number, y: number, octaves?: number) => number;
+export function clamp(value: number, low?: number, high?: number): number;
+export function mix(a: number, b: number, t: number): number;
+/** Smooth step from 0 at `low` to 1 at `high`. */
+export function step(low: number, high: number, value: number): number;
+/** Distance from a point to a segment on the ground. */
+export function toSegment(x: number, y: number, a: Ground, b: Ground): number;
+/** Whether a point lies in a closed ring, by the even-odd rule. */
+export function inside(ring: Ground[], x: number, y: number): boolean;
+/** Cut a convex polygon along field zero. Returns the parts above and below it. */
+export function cut<P extends number[]>(polygon: P[], field: (point: P) => number): [P[], P[]];
+/** Local X and Y turned by yaw and moved to a place in the world. */
+export function frame(at: Point, yaw: number): (x: number, y: number, z: number) => Point;
+/** One solid or card of a model, with the usual values filled in. */
+export function part(shape: Part['shape'], material: string, center: Point, size: Point, extra?: Partial<Part>): Part;
+/** Collects triangles by material and turns them into engine meshes. */
+export class Shapes {
+  polygon(material: string, points: number[][]): void;
+  /** Turns a flat polygon so that its front looks away from a point behind it. */
+  facing(material: string, points: Point[], behind: Point): void;
+  box(material: string, frame: (x: number, y: number, z: number) => Point, center: Point, size: Point): void;
+  meshes(name: string): Mesh[];
+}
+
+/** One value per season. */
+export function year<T>(spring: T, summer: T, autumn: T, winter: T): Seasonal<T>;
+/** Card style of a tree that takes on the `turned` colours in autumn and is bare in winter. */
+export function deciduous(turned: Point[], options?: { turning?: number; shed?: number; spring?: Point; twigs?: Point }): CardStyle;
+/** Card style that keeps its needles and only looks colder in winter. */
+export function evergreen(winter?: Point): CardStyle;
+/** Card style of upright blades that dry to `straw` and stay so until the new ones grow. */
+export function reeds(straw?: Point[], plumes?: Point): CardStyle;
+/** A deciduous tree. All sizes are in metres. */
+export function broadleafTree(seed: number, options: {
+  bark: string; leaves: string;
+  /** Default 20. */
+  height?: number;
+  /** Width of the crown. */
+  width: number;
+  /** Share of the height below the crown, 0..1. */
+  low: number;
+  /** Number of leaf cards. Use 40 to 70. */
+  sprays: number;
+  /** Width of one leaf card. */
+  size: number;
+  /** Trunk at the ground. Default 0.5. */
+  thick?: number;
+  /** Large branches. Default 4. */
+  branches?: number;
+}): Model;
+/** A tree with whorls of branches around its trunk. All sizes are in metres. */
+export function coniferTree(seed: number, options: {
+  bark: string; needles: string;
+  /** Default 20. */
+  height?: number;
+  /** Width of the crown. */
+  width: number;
+  /** Share of the height below the crown, 0..1. */
+  low: number;
+  /** Levels of branches. */
+  whorls: number;
+  /** Branches on each level. */
+  each: number;
+  /** Trunk at the ground. Default 0.45. */
+  thick?: number;
+  /** Round like a pine instead of pointed like a spruce. */
+  round?: boolean;
+}): Model;
+/** Undergrowth without a trunk, about 4 m wide and 3 m high. */
+export function shrub(seed: number, leaves: string): Model;
+/** Several distant trees in one model, within `spread` metres. `light` leaves out a third of the cards. */
+export function grove(seed: number, options: { leaves: string; count: number; spread: number; height?: number; light?: boolean }): Model;
+/** Crossed upright cards for reeds, tall grass or crops. Sizes in metres. */
+export function clump(material: string, wide: number, tall: number, count?: number): Model;
+export interface Thinning {
+  /** Keep every nth card. */
+  every: number;
+  /** Enlarge the cards that stay by this factor. */
+  grow: number;
+  /** Keep a solid trunk instead of two crossed cards. */
+  trunk?: boolean;
+}
+/** The same plant with fewer and larger cards, for the distance. */
+export function lighter(model: Model, options: Thinning): Model;
+/** Add stand-ins to plants. Each step is used from its distance in metres. They are named `id/1`, `id/2` and so on. */
+export function withDistance(plants: Record<string, Model>, steps: (Thinning & { from: number })[]): Record<string, Model>;
+
+/** A gabled building with its ridge along local X. Leave out a material to leave out what it is for. */
+export function house(out: Shapes, place: (x: number, y: number, z: number) => Point, options: {
+  /** Length, depth and wall height in metres. */
+  w: number; d: number; tall: number;
+  /** Rise of the roof per metre. */
+  pitch: number;
+  wall: string; roof: string; trim?: string; plinth?: string; window?: string; chimney?: string;
+}): void;
+
+/** A grid of values that is read between its points. `values` run along X first, from `-half`. */
+export function field(grid: { half: Ground; cell: number; columns: number; rows: number; values: ArrayLike<number> }): Field;
+/** Ground that is straight between the points of a square grid, so that cells of different sizes meet without gaps. No cell may be larger than `size` or cross a grid line. */
+export function levelled(height: Field, size: number): Field;
+/** Distance to the nearest shore in metres, positive on land and cut off at `reach`. Water lies in a ring of `lake` and in no ring of `land`. */
+export function shoreField(options: { land: Ground[][]; lake: Ground[][]; half: Ground; cell: number; reach: number }): Field;
+/** Splits shapes and plants over square tiles, so that the engine can skip what is out of view. */
+export class Tiles {
+  constructor(size: number);
+  at(x: number, y: number): Shapes;
+  plant(model: string, at: Point, yaw: number, scale: Point): void;
+  list(name: string): Tile[];
+}
+
+/** Tilt of the sun over the equator in radians on a day of the year, 1 to 365. */
+export function declination(day: number): number;
+/** Azimuth and elevation of the sun in radians at an hour of local solar time. */
+export function sunAt(options: { latitude: number; tilt: number; hour: number }): { azimuth: number; elevation: number };

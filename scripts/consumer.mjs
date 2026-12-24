@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { bake, decision, initialize, packSource, packTile, readPack, readRegion, validateFrame } from '@map3d/engine';
+import { Tiles, broadleafTree, clump, coniferTree, deciduous, evergreen, frame, house, reeds, shrub, withDistance } from '@map3d/kit';
 import { desert } from './region.js';
 
 if (isMainThread) {
@@ -29,6 +30,30 @@ if (isMainThread) {
   assert.equal(failed[0].reason, failed[1].reason);
 }
 await initialize(readFileSync('node_modules/@map3d/engine/wasm/map3d_engine_bg.wasm'));
+
+if (isMainThread) {
+  const plain = color => ({ color, roughness: 0.9, metallic: 0 });
+  const pack = {
+    format: 1, id: 'kit.woods', version: '1.0.0', minEngine: '0.4.0',
+    materials: { bark: plain([0.3, 0.25, 0.2]), maple: plain([0.3, 0.4, 0.15]), larch: plain([0.2, 0.3, 0.2]), rush: plain([0.4, 0.5, 0.2]) },
+    cards: { maple: deciduous([[0.7, 0.3, 0.05]]), larch: evergreen(), rush: reeds() },
+    models: {
+      ...withDistance({
+        maple: broadleafTree(1, { bark: 'bark', leaves: 'maple', width: 9, low: 0.2, sprays: 40, size: 4 }),
+        larch: coniferTree(2, { bark: 'bark', needles: 'larch', width: 6, low: 0.1, whorls: 8, each: 5, thick: 0.4 }),
+      }, [{ from: 100, every: 2, grow: 1.4 }]),
+      bush: shrub(3, 'maple'), rushes: clump('rush', 2, 2),
+    },
+  };
+  const read = await readPack(await packSource(JSON.stringify(pack)));
+  assert.deepEqual(Object.keys(read.cards), ['larch', 'maple', 'rush']);
+  assert.equal(read.models.maple.distant.model, 'maple/1');
+  const tiles = new Tiles(50);
+  tiles.plant('maple', [3, 4, 0], 0.4, [1, 1, 1]); tiles.plant('rushes', [9, 4, 0], 0, [1, 1, 1]);
+  house(tiles.at(20, 20), frame([20, 20, 0], 0.3), { w: 10, d: 8, tall: 3, pitch: 1, wall: 'larch', roof: 'bark' });
+  const baked = await bake({ format: 1, generator: 1, seed: 1, packs: [await packSource(JSON.stringify(pack))], materials: {}, models: {}, tiles: tiles.list('kit') });
+  assert.ok(baked.byteLength > 0 || baked.length > 0);
+}
 
 function work(scene) {
   return new Promise((resolve, reject) => {

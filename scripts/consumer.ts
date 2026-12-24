@@ -1,4 +1,5 @@
-import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Scene } from '@map3d/engine';
+import { Tiles, broadleafTree, deciduous, sunAt, withDistance } from '@map3d/kit';
+import { bake, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
@@ -19,6 +20,17 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     shape: 'taperedBox', material: 'linen', center: [0,0,1.5], size: [2,2,1],
     taper: 0.4, repeat: 1, yaw: 0, tilt: 0, fixedColor: true,
   }] };
+  const maple = broadleafTree(1, { bark: 'linen', leaves: 'leaf', width: 8, low: 0.2, sprays: 30, size: 3 });
+  const woods: Pack = {
+    format: 1, id: 'woods', version: '1.0.0',
+    materials: { linen: { color: [1, 1, 1], roughness: 1, metallic: 0 }, leaf: { color: [0.3, 0.4, 0.1], roughness: 1, metallic: 0 } },
+    models: withDistance({ maple }, [{ from: 100, every: 2, grow: 1.3 }]),
+    cards: { leaf: deciduous([[0.7, 0.4, 0.1]]) },
+  };
+  scene.packs.push(await packSource(JSON.stringify(woods)));
+  const planted = new Tiles(100);
+  planted.plant('maple', [0, 0, 0], sunAt({ latitude: 0.9, tilt: 0, hour: 9 }).azimuth, [1, 1, 1]);
+  scene.tiles.push(...planted.list('woods'));
   const { streets, regions } = await readPack(scene.packs[0]);
   if (regions?.oasis) {
     const { placements } = await readRegion(scene.packs[0], 'oasis');
