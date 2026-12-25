@@ -97,12 +97,14 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
 }
 
 /// Light that the air in front of the scene scatters towards the camera, at half resolution.
+/// Alpha holds the depth of the scene up to the reach.
 @fragment fn lightAir(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
     let pixel = min(p * 2, lastPixel());
     let ahead = viewRay(vec2f(pixel) + vec2f(0.5));
     let ray = normalize(ahead);
-    let reach = min(length(ahead) * depthAt(pixel), volume.light.w);
+    let depth = depthAt(pixel);
+    let reach = min(length(ahead) * depth, volume.light.w);
     let sun = volume.light.x * view.direct.xyz * scattering(dot(ray, view.sun.xyz), volume.form.x);
     let sunny = any(sun > vec3f(0));
     let lamps = volume.light.y > 0.0 && view.ambient.w > 0.0 && view.lightGrid.z > 0.0;
@@ -125,7 +127,7 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
         open *= kept;
         start = end;
     }
-    return vec4f(sum, 1);
+    return vec4f(sum, min(depth, volume.light.w));
 }
 
 /// Puts both half resolution pictures over the scene. Alpha is the share of the scene that stays.
@@ -133,10 +135,10 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
 /// from places at about its own depth.
 @fragment fn composeAir(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
-    let reach = volume.light.w;
-    let z = min(depthAt(p), reach);
-    let tolerance = 0.1 + 0.04 * z;
     let sky = select(0.0, skyShare(p), volume.form.z > 0.0);
+    if (volume.form.y == 0.0 && sky == 0.0) { return vec4f(0, 0, 0, 1); }
+    let z = min(depthAt(p), volume.light.w);
+    let tolerance = 0.1 + 0.04 * z;
     let last = (lastPixel() + vec2i(2)) / 2 - vec2i(1);
     let origin = at.xy * 0.5 - vec2f(2);
     let corner = vec2i(floor(origin));
@@ -150,8 +152,9 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
         let edge = select(select(vec2f(1), part, step == vec2i(4)), vec2f(1) - part, step == vec2i(0));
         let weight = edge.x * edge.y;
         if (volume.form.y > 0.0) {
-            let gap = (min(depthAt(q * 2), reach) - z) / tolerance;
-            air += vec4f(textureLoad(litAir, q, 0).rgb, 1) * (weight * (exp(-gap * gap) + 0.0001));
+            let there = textureLoad(litAir, q, 0);
+            let gap = (there.a - z) / tolerance;
+            air += vec4f(there.rgb, 1) * (weight * (exp(-gap * gap) + 0.0001));
         }
         if (sky > 0.0) {
             // Negative alpha marks places without sky.
