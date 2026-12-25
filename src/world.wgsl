@@ -301,8 +301,9 @@ fn localLight(s: Surface, n: vec3f, wet: f32, slick: f32) -> vec3f {
         }
         let cosine = max(0.0, dot(n, l));
         if (lamp.radiance.w > 0.5 && power * cosine > 0.0) { power *= spotlight(s.p, n, ray); }
+        if (power * cosine <= 0.0) { continue; }
         var highlight = 0.0;
-        if (wet > 0.0 && cosine > 0.0) {
+        if (wet > 0.0) {
             let alignment = clamp(dot(reflect(-l, n), eye), 0.0, 1.0);
             highlight = wet * 0.32 * pow(alignment, 26.0);
             if (view.effects.w > 0.0) {
@@ -985,13 +986,15 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
         let bare = 1.0 - view.weather.surface.y * f32((flags >> 2u) & 1u);
         var puddle = 0.0;
         if (level > 0.0) { puddle = level * open * bare * (1.0 - ice) * pool(s.p.xy, view.ground.x); }
-        let grown = clamp(0.6 + 1.1 * mottling(s.p.xy * 0.9) + 0.5 * mottling(s.p.xy * 6.0), 0.0, 1.0);
+        var grown = 0.0;
+        if (view.ground.y > 0.0) { grown = clamp(0.6 + 1.1 * mottling(s.p.xy * 0.9) + 0.5 * mottling(s.p.xy * 6.0), 0.0, 1.0); }
         let frost = view.ground.y * open * bare * (1.0 - ice) * smoothstep(0.25, 0.85, s.n.z) * grown;
         slick = max(puddle, ice);
         material.color *= 1.0 - 0.45 * puddle;
         material.color = mix(material.color, vec3f(0.74, 0.82, 0.9), 0.5 * frost);
         // Clear ice is dark. Trapped air clouds it in places.
-        let cloudy = smoothstep(-0.15, 0.4, mottling(s.p.xy * 1.7) + 0.4 * mottling(s.p.xy * 7.0));
+        var cloudy = 0.0;
+        if (ice > 0.0) { cloudy = smoothstep(-0.15, 0.4, mottling(s.p.xy * 1.7) + 0.4 * mottling(s.p.xy * 7.0)); }
         material.color = mix(material.color, vec3f(0.42, 0.52, 0.6), ice * mix(0.18, 0.55, cloudy));
         material.params = mix(material.params, vec2f(0.45, 0), frost);
         material.params = mix(material.params, vec2f(mix(0.16, 0.26, ice * cloudy), 0), slick);
