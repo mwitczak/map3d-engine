@@ -91,6 +91,10 @@ override barkSurfaces: bool = true;
 fn isBark(s: Surface) -> bool { return barkSurfaces && s.effect.x == BARK; }
 /// Only meshes can blend two materials.
 override blendSurfaces: bool = true;
+/// Whether one of the two can be rock. Pipelines without such blends leave its code out.
+override rockBlends: bool = true;
+/// Whether weather can treat the two differently. Pipelines without such blends leave out that as well.
+override mixedWeather: bool = true;
 fn isBlend(s: Surface) -> bool { return blendSurfaces && s.effect.x == MIXED; }
 fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK; }
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
@@ -1046,7 +1050,7 @@ struct Look {
     uneven: bool,
 }
 
-/// Windows, rock and the sea get their colour elsewhere.
+/// Windows and the sea get their colour elsewhere, and rock is left black for `rockColor`.
 fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> Look {
     let pixel = area.size.x;
     let fine = isDetailed(tag);
@@ -1063,6 +1067,7 @@ fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> L
         // Between the corners of a stem the normal gets shorter.
         look.normal = normalize(detailedNormal(tag, s.p, s.n, pixel));
     }
+    if (tag == 14u) { look.color = vec3f(0); }
     if (tag == 0u || (tag >= 14u && tag < 24u)) { return look; }
     if (!fine) { look.color *= pattern(tag, s.p, s.n, pixel); }
     if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
@@ -1084,17 +1089,25 @@ fn underneath(s: Surface) -> Under {
         (finish & 0xfeu) | ((finish & 1u) * ((SOIL - 6u) << 3u)));
 }
 
-/// How much of a blend its second material covers. Up close the two grow into each other in tufts, and
-/// `lead` lets the one that stands higher win. Pixels too wide for the tufts see their average, a plain gradient.
-fn blendCover(weight: f32, p: vec2f, pixel: f32, lead: f32) -> f32 {
-    let w = clamp(weight, 0.0, 1.0);
+/// The tufts in which two materials grow into each other. Pixels too wide for them see their average, zero.
+fn blendTufts(p: vec2f, pixel: f32) -> f32 {
     let broad = 1.0 - smoothstep(0.1, 0.45, pixel);
     let fine = 1.0 - smoothstep(0.02, 0.09, pixel);
-    var tufts = lead * fine;
+    var tufts = 0.0;
     if (broad > 0.0) { tufts += broad * 0.9 * mottling(p * 1.9 + 5.0); }
     if (fine > 0.0) { tufts += fine * (0.7 * mottling(p * 6.7 - 2.0) + 0.45 * mottling(p * 21.0)); }
-    let soft = mix(0.5, 0.22, broad);
-    return smoothstep(0.5 - soft, 0.5 + soft, w + 2.4 * w * (1.0 - w) * tufts);
+    return tufts;
+}
+
+/// The most that the detail of one ground can stand above that of another: twice the range of `Look.high`.
+const MOST_LEAD: f32 = 0.6;
+
+/// How much of a blend its second material covers. Up close `lead` lets the one that stands higher win.
+fn blendCover(weight: f32, pixel: f32, tufts: f32, lead: f32) -> f32 {
+    let w = clamp(weight, 0.0, 1.0);
+    let raised = tufts + lead * (1.0 - smoothstep(0.02, 0.09, pixel));
+    let soft = mix(0.5, 0.22, 1.0 - smoothstep(0.1, 0.45, pixel));
+    return smoothstep(0.5 - soft, 0.5 + soft, w + 2.4 * w * (1.0 - w) * raised);
 }
 
 /// Width of the root map in metres.
@@ -1123,29 +1136,47 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     var coarse = 0.0;
     // Whether the finish changes the roughness.
     var uneven = bark || isPanel(s);
-    var flags = s.effect.w;
+    let flags = s.effect.w;
+    var tag = flags >> 3u;
+    // How much of the second material of a blend shows.
+    var blended = 0.0;
     if (bark) {
         let look = barkLook(s, area);
         normal = look.normal;
         material.color = look.color;
         material.params.x = clamp(s.params.x + look.rough, 0.16, 1.0);
     } else {
-        var look = dressed(flags >> 3u, s.color, s.params.x, s, area);
+        var color = s.color;
+        var rough = s.params.x;
+        var under = Under(vec3f(0), 0.0, flags);
+        var tufts = 0.0;
+        // Whether both materials show, each with a finish of its own.
+        var double = false;
         if (isBlend(s) && s.uv.x > 0.0) {
-            let under = underneath(s);
+            under = underneath(s);
+            tufts = blendTufts(s.p.xy, pixel);
             if ((under.flags >> 3u) == (flags >> 3u)) {
-                // Two shades of the same finish differ only in what it was laid on.
-                let cover = blendCover(s.uv.x, s.p.xy, pixel, 0.0);
-                look.color *= mix(vec3f(1), under.color / max(s.color, vec3f(0.001)), cover);
-                look.rough = clamp(look.rough + cover * (under.rough - s.params.x), 0.16, 1.0);
-                if (cover > 0.5) { flags = under.flags; }
+                blended = blendCover(s.uv.x, pixel, tufts, 0.0);
+                color = mix(color, under.color, blended);
+                rough = mix(rough, under.rough, blended);
             } else {
-                let other = dressed(under.flags >> 3u, under.color, under.rough, s, area);
-                let cover = blendCover(s.uv.x, s.p.xy, pixel, 2.0 * (other.high - look.high));
-                look = Look(mix(look.color, other.color, cover), mix(look.rough, other.rough, cover), normalize(mix(look.normal, other.normal, cover)),
-                    mix(look.high, other.high, cover), mix(look.soak, other.soak, cover), mix(look.coarse, other.coarse, cover), true);
-                if (cover > 0.5) { flags = under.flags; }
+                // Where one side covers the pixel, however high the other stands, only its finish is needed.
+                blended = step(1.0, blendCover(s.uv.x, pixel, tufts, -MOST_LEAD));
+                double = blended == 0.0 && blendCover(s.uv.x, pixel, tufts, MOST_LEAD) > 0.0;
+                if (blended == 1.0) {
+                    tag = under.flags >> 3u;
+                    color = under.color;
+                    rough = under.rough;
+                }
             }
+            uneven = true;
+        }
+        var look = dressed(tag, color, rough, s, area);
+        if (double) {
+            let other = dressed(under.flags >> 3u, under.color, under.rough, s, area);
+            blended = blendCover(s.uv.x, pixel, tufts, 2.0 * (other.high - look.high));
+            look = Look(mix(look.color, other.color, blended), mix(look.rough, other.rough, blended), normalize(mix(look.normal, other.normal, blended)),
+                mix(look.high, other.high, blended), mix(look.soak, other.soak, blended), mix(look.coarse, other.coarse, blended), true);
         }
         normal = look.normal;
         material.color = look.color;
@@ -1167,14 +1198,23 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         }
     }
     var lit = 1.0;
-    let tag = flags >> 3u;
     if (tag >= 16u && tag < 24u) {
         let glass = glazing(s.uv, panelPixel, s.color, tag >= 20u);
         material.color = glass.rgb;
         material.params = mix(vec2f(0.8, 0), s.params, glass.a);
         lit = glass.a;
-    } else if (tag == 14u) {
-        material.color = rockColor(s.p, s.n, pixel, s.color);
+    } else if ((flags >> 3u) == 14u || (rockBlends && isBlend(s) && (underneath(s).flags >> 3u) == 14u)) {
+        // One call serves both sides of a blend. Within `dressed` it would slow down all other ground.
+        var base = s.color;
+        var share = 1.0;
+        if (rockBlends && isBlend(s)) {
+            // Values kept from above would slow it down as well, so read the second material again.
+            let second = underneath(s);
+            if ((second.flags >> 3u) == (flags >> 3u)) { base = mix(base, second.color, blended); }
+            else if ((flags >> 3u) == 14u) { share = 1.0 - blended; }
+            else { base = second.color; share = blended; }
+        }
+        material.color += share * rockColor(s.p, s.n, pixel, base);
     } else if (tag == 15u) {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
     }
@@ -1205,16 +1245,20 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     var slick = 0.0;
     var open = 1.0;
     var ice = 0.0;
-    let level = select(0.0, smoothstep(0.985, 0.998, s.n.z), front && (flags & 2u) != 0u);
-    if ((flags & 6u) != 0u && (any(view.weather.surface.xy > vec2f(0)) || any(view.ground.xy > vec2f(0)))) {
+    // How much of the surface can get wet, and how much can keep snow.
+    var shares = vec2f((vec2u(flags) >> vec2u(1, 2)) & vec2u(1));
+    if (mixedWeather && isBlend(s)) { shares = mix(shares, vec2f((vec2u(underneath(s).flags) >> vec2u(1, 2)) & vec2u(1)), blended); }
+    let level = select(0.0, shares.x * smoothstep(0.985, 0.998, s.n.z), front);
+    let weathered = any(shares > vec2f(0));
+    if (weathered && (any(view.weather.surface.xy > vec2f(0)) || any(view.ground.xy > vec2f(0)))) {
         if (view.shelter.x > 0.0) { open = 1.0 - covered(s.p); }
         if (level > 0.0) { ice = level * open * pool(s.p.xy, view.ground.y, high); }
     }
-    if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
+    if (any(view.weather.surface.xy > vec2f(0)) && weathered) {
         let exposure = smoothstep(0.25, 0.85, s.n.z) * open;
         // Snow does not hold on smooth ice.
-        let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u) * (1.0 - 0.85 * ice);
-        wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
+        let snow = shares.y * exposure * view.weather.surface.y * (1.0 - 0.85 * ice);
+        wet = shares.x * exposure * view.weather.surface.x * (1.0 - snow);
         material.color = mix(material.color * (1.0 - soak * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
         // The panes of a window panel keep the smoothness of their glass.
@@ -1222,8 +1266,8 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
         material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }
-    if (any(view.ground.xy > vec2f(0)) && (flags & 6u) != 0u && front) {
-        let bare = 1.0 - view.weather.surface.y * f32((flags >> 2u) & 1u);
+    if (any(view.ground.xy > vec2f(0)) && weathered && front) {
+        let bare = 1.0 - view.weather.surface.y * shares.y;
         var puddle = 0.0;
         if (level > 0.0) { puddle = level * open * bare * (1.0 - ice) * pool(s.p.xy, view.ground.x, high); }
         var grown = 0.0;

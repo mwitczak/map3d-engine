@@ -227,12 +227,14 @@ export function slopeMeshes(mesh, rock, minGrade = 0.65) {
 
 /**
  * Lay one cell of ground whose material `kindAt(x, y)` names. The cell takes the kind at its middle and fades towards
- * corners of another kind, so that neighbours meet without a step. Kinds in `solid`, such as water, keep a sharp edge.
+ * corners of another kind, so that two kinds meet without a step. A cell can fade into one other kind only, the one at
+ * most of its corners, so a small step stays where three kinds meet. Kinds in `solid`, such as water, keep a sharp edge.
  */
 export function layCell(out, points, kindAt, solid = []) {
   const middle = [0, 1].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
   const own = kindAt(...middle), kinds = solid.includes(own) ? [] : points.map(p => kindAt(p[0], p[1]));
-  const other = kinds.find(k => k !== own && !solid.includes(k));
+  const others = kinds.filter(k => k !== own && !solid.includes(k)), count = kind => others.filter(k => k === kind).length;
+  const other = others.reduce((best, k) => best === undefined || count(k) > count(best) ? k : best, undefined);
   out.polygon(own, points, other && [other, kinds.map(k => k === own || solid.includes(k) ? 0 : 1)]);
 }
 

@@ -55,6 +55,11 @@ impl Weather {
         environment.map_or([0.; 2], |e| [e.puddles * (5. * e.wetness).min(1.), e.ice_cover])
     }
 
+    /// Whether anything lies on the ground: a film of water, puddles, snow or ice.
+    pub fn settles(environment: &Environment) -> bool {
+        environment.wetness > 0. || environment.ice_cover > 0. || environment.atmosphere.as_ref().is_some_and(|a| a.snow_cover > 0.)
+    }
+
     /// Whether rain or snow falls in the frame.
     pub fn falls(&self) -> bool { !self.instances().is_empty() }
 

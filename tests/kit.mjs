@@ -199,6 +199,11 @@ test('layers and cells fade into their neighbours and rock does not', () => {
   });
   assert.deepEqual([...share].sort((a, b) => a[0] - b[0]), [[-10, 0], [0, 1], [10, 1], [20, 1]]);
 
+  // Among several other kinds the one at most corners shows.
+  const three = new kit.Shapes();
+  kit.layCell(three, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], (x, y) => x === 0.5 ? 'grass' : x === 0 && y === 0 ? 'sand' : 'soil');
+  assert.deepEqual(three.meshes('c').map(m => [m.material, m.blend.material]), [['grass', 'soil']]);
+
   const [flat, rock] = kit.slopeMeshes({ id: 'm', material: 'grass', vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 5]], indices: [0, 1, 2, 0, 1, 3],
     blend: { material: 'soil', weights: [0, 0.5, 1, 0.25] } }, 'rock');
   assert.deepEqual(flat.blend, { material: 'soil', weights: [0, 0.5, 1] });

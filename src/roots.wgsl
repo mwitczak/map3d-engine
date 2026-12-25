@@ -26,9 +26,11 @@ struct Foot {
 
 @fragment fn shadeFoot(f: Foot) -> @location(0) vec4f {
     let away = max(0.0, length(max(abs(f.offset) - f.half.xy, vec2f(0))) - f.half.z);
+    // The map keeps the greatest height, so a foot must not raise the ground beyond its reach.
+    if (away >= f.reach) { discard; }
     let girth = min(f.half.x, f.half.y) + f.half.z;
     // The part of the sky that an upright round body hides, faded out at the reach of the foot.
     let hidden = asin(girth / (girth + away)) / 1.5707963;
-    let edge = clamp(1.0 - away / f.reach, 0.0, 1.0);
+    let edge = 1.0 - away / f.reach;
     return vec4f(f.strength * hidden * edge * (2.0 - edge), f.up, 0, 0);
 }

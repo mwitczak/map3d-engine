@@ -202,6 +202,8 @@ try {
   await rejects(() => renderer.replaceTiles(pair, id =>
     id === tile.id ? packed(omitTowers(id)) : { id, packed: new ArrayBuffer(3) }), /truncated/);
   check(picture() === original, 'Malformed packed input leaves the pair in place');
+  await checkGround(renderer, tile, dynamic);
+  check(picture() === original, 'Plain ground returns');
   await rejects(() => renderer.replaceTile({ id: tile.id, json: JSON.stringify(extra) }), /ID changed/);
   await rejects(() => renderer.replaceTiles([tile.id], async () => ({
     id: extra.id, json: JSON.stringify(tile),
@@ -684,6 +686,36 @@ function checkProbes(target, plain) {
   check(target.draw(dynamic) && canvas.toDataURL() === plain, 'Light probes switch off without a trace');
   check(show(true) === first, 'Light probes start afresh');
   check(target.draw(dynamic) && canvas.toDataURL() === plain, 'The plain image returns');
+}
+
+/** A floor fades into a second material, and models darken the ground at their feet. */
+async function checkGround(target, tile, frame) {
+  const [floor] = tile.meshes;
+  const show = async (mesh, effects = {}) => {
+    await target.replaceTile({ id: tile.id, packed: packTile({ ...tile, meshes: [mesh] }) });
+    check(target.draw({ ...frame, dynamics: { ...frame.dynamics, effects } }), 'Draw ground');
+    return canvas.toDataURL();
+  };
+  const pixels = () => {
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
+    copy.drawImage(canvas, 0, 0);
+    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const blend = (...weights) => ({ ...floor, blend: { material: 'clay', weights } });
+  const felt = await show(floor), clay = await show({ ...floor, material: 'clay' }), alone = pixels();
+  check(await show(blend(0, 0, 0, 0)) === felt, 'A blend without weight is its first material');
+  await show(blend(1, 1, 1, 1));
+  // A blend keeps its roughness in fewer bits.
+  check(pixels().every((v, i) => Math.abs(v - alone[i]) <= 1), 'A blend of full weight is its second material');
+  const fading = await show(blend(0, 1, 1, 0));
+  check(![felt, clay].includes(fading), 'A blend shows both materials');
+  const detailed = await show(blend(0, 1, 1, 0), { surfaceDetail: true, groundVariation: 1 });
+  const shaded = await show(blend(0, 1, 1, 0), { surfaceDetail: true, groundVariation: 1, groundContact: 1 });
+  check(shaded !== detailed, 'Feet darken blended ground');
+  check(await show(floor, { groundContact: 1 }) !== felt, 'Feet darken plain ground');
+  check(await show(floor, { groundContact: 0 }) === felt, 'The shade at the feet leaves no trace');
+  await rejects(() => target.replaceTile({ ...tile, meshes: [{ ...floor, blend: { material: 'none', weights: [0, 1, 1, 0] } }] }), /invalid blend/);
+  await target.replaceTile(tile);
 }
 
 function checkOverlays(target, plain) {

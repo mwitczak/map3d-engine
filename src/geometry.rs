@@ -139,6 +139,25 @@ impl TileVertex for GpuVertex {
     }
 }
 
+/// The tag of the finish `rock`.
+const ROCK: u8 = 14;
+
+/// Surfaces whose shader code slows down all others. Pipelines leave it out until a scene has any.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Rare {
+    pub bark: bool,
+    /// Rock on either side of a blend.
+    pub rock: bool,
+    /// A blend of two materials that do not both get wet or keep snow. It waits for the first frame with such weather.
+    pub weather: bool,
+}
+
+impl Rare {
+    pub fn or(self, other: Self) -> Self { Self { bark: self.bark || other.bark, rock: self.rock || other.rock, weather: self.weather || other.weather } }
+
+    pub fn dry(self) -> Self { Self { weather: false, ..self } }
+}
+
 /// The second material of a blend as the shader reads it.
 pub(crate) struct Under {
     color: [u8; 3],
@@ -751,7 +770,19 @@ impl Library {
             matches!(p.spec.shape, Shape::Card) && self.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == CUTOUT)))
     }
 
-    pub fn has_bark_mesh(&self, tile: &Tile) -> bool { tile.meshes.iter().any(|m| self.is_bark(&m.material)) }
+    /// The rare surfaces among the meshes of a tile.
+    pub fn rare(&self, tile: &Tile) -> Rare {
+        let finish = |id: &str| self.effects.surfaces.get(id).copied().unwrap_or_default();
+        let mut rare = Rare::default();
+        for m in &tile.meshes {
+            rare.bark |= self.is_bark(&m.material);
+            let Some(blend) = &m.blend else { continue };
+            let (a, b) = (finish(&m.material), finish(&blend.material));
+            rare.rock |= a >> 3 == ROCK || b >> 3 == ROCK;
+            rare.weather |= (a ^ b) & 6 != 0;
+        }
+        rare
+    }
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 

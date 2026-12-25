@@ -12,9 +12,10 @@ fn scene(meshes: Value, instances: Value) -> Scene {
     let post = |bottom: f32| json!({ "parts": [{ "shape": "box", "material": "earth", "center": [0, 0, bottom + 1.5], "size": [0.6, 0.6, 3], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 }] });
     let pack = json!({
         "format": 1, "id": "land", "version": "1",
-        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
-        "finishes": { "earth": "soil", "turf": "grass" },
+        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "stone": material([0.2, 0.2, 0.2]), "pale": material([0.7, 0.7, 0.7]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
+        "finishes": { "earth": "soil", "turf": "grass", "stone": "rock", "pale": "rock" },
         "models": { "post": post(0.), "beam": post(3.) },
+        "weather": { "wet": ["earth"], "snow": ["turf"] },
     }).to_string();
     serde_json::from_value(json!({
         "format": 1, "generator": 1, "seed": 1, "models": {}, "materials": {},
@@ -35,16 +36,21 @@ fn stand(model: &str, at: [f32; 3]) -> Value {
 }
 
 /// Looks down on a place from a height, with north at the top. One pixel covers `2 * high * tan(0.2) / SIZE` metres.
-fn above(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value) -> Image {
+fn above(scene: Scene, at: [f32; 2], high: f32, effects: Value) -> Image {
+    weathered(scene, at, high, effects, json!({}))
+}
+
+fn weathered(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
         "camera": { "eye": [x, y, high], "target": [x, y, 0], "up": [0, 1, 0], "fovY": 0.4, "near": 0.1, "far": 2000, "focus": high, "blur": 0 },
     })).unwrap();
     let mut all = json!({ "srgbInput": true });
     all.as_object_mut().unwrap().extend(effects.as_object().unwrap().clone());
+    let mut environment = json!({ "sunAzimuth": 3.9, "sunElevation": 0.9, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0 });
+    environment.as_object_mut().unwrap().extend(weather.as_object().unwrap().clone());
     let dynamics: FrameDynamics = serde_json::from_value(json!({
-        "version": 1, "signals": {}, "effects": all,
-        "environment": { "sunAzimuth": 3.9, "sunElevation": 0.9, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0 },
+        "version": 1, "signals": {}, "effects": all, "environment": environment,
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene, &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png).unwrap();
@@ -57,6 +63,21 @@ fn above(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value) -> Image {
 fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
     let (sum, count) = v.into_iter().fold((0., 0.), |(s, n), x| (s + x, n + 1.));
     sum / count
+}
+
+/// A square of one material that turns into another towards the east.
+fn meeting(first: &str, second: &str) -> Value {
+    let mut meshes = ground(WEST_TO_EAST, LEVEL);
+    meshes[0]["material"] = json!(first);
+    meshes[0]["blend"]["material"] = json!(second);
+    meshes
+}
+
+/// Eight strips from the west to the east edge of the square, or of the picture.
+fn strips(image: &Image, high: f32) -> Vec<f32> {
+    let half = (20. * SIZE as f32 / (2. * high * 0.2f32.tan())).min(SIZE as f32 / 2.) as usize;
+    let x = |i: usize| SIZE / 2 - half + 2 * half * i / 8;
+    (0..8).map(|i| part(image, [x(i) + 1, x(i + 1) - 1], [SIZE / 2 - half + 2, SIZE / 2 + half - 2])).collect()
 }
 
 /// The mean of a rectangle of pixels.
@@ -88,18 +109,47 @@ fn two_materials_meet_in_a_gradient() {
         for high in [60., 300.] {
             let effects = || json!({ "surfaceDetail": detail, "groundVariation": 1 });
             let blended = above(scene(ground(WEST_TO_EAST, LEVEL), json!([])), [0., 0.], high, effects());
-            // Eight strips from the west to the east edge of the square, or of the picture.
-            let half = (20. * SIZE as f32 / (2. * high * 0.2f32.tan())).min(SIZE as f32 / 2.) as usize;
-            let strips: Vec<_> = (0..8).map(|i| {
-                let x = |i: usize| SIZE / 2 - half + 2 * half * i / 8;
-                part(&blended, [x(i) + 1, x(i + 1) - 1], [SIZE / 2 - half + 2, SIZE / 2 + half - 2])
-            }).collect();
+            let strips = strips(&blended, high);
             let whole = strips[0] - strips[7];
             let largest = strips.windows(2).map(|p| p[0] - p[1]).fold(0., f32::max);
             assert!(whole > 40., "{detail} {high}: {strips:?}");
             assert!(largest < 0.45 * whole, "{detail} {high}: {strips:?}");
             assert!(strips.windows(2).all(|p| p[1] < p[0] + 0.06 * whole), "{detail} {high}: {strips:?}");
         }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn rock_blends_on_either_side() {
+    let plain = |id: &str, high, detail| {
+        let mut meshes = ground(None, LEVEL);
+        meshes[0]["material"] = json!(id);
+        strips(&above(scene(meshes, json!([])), [0., 0.], high, json!({ "surfaceDetail": detail })), high)
+    };
+    for (high, detail) in [(60., false), (60., true), (300., false)] {
+        let [turf, earth, stone, pale] = ["turf", "earth", "stone", "pale"].map(|id| (id, plain(id, high, detail)));
+        for [(first, from), (second, to)] in [[&turf, &stone], [&pale, &earth], [&stone, &turf], [&pale, &stone]] {
+            let place = format!("{first} to {second}, {detail} {high}");
+            let blended = strips(&above(scene(meeting(first, second), json!([])), [0., 0.], high, json!({ "surfaceDetail": detail })), high);
+            // How far each strip has come from the first material alone to the second.
+            let come: Vec<_> = (0..8).map(|i| (blended[i] - from[i]) / (to[i] - from[i])).collect();
+            assert!(come[0] < 0.15 && come[7] > 0.85, "{place}: {come:?}");
+            assert!(come.windows(2).all(|p| p[1] - p[0] > -0.06 && p[1] - p[0] < 0.45), "{place}: {come:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn weather_fades_across_a_blend() {
+    // Only earth gets wet and only turf keeps snow.
+    for (second, weather) in [("earth", json!({ "wetness": 1 })), ("pale", json!({ "atmosphere": { "fog": 0, "wind": 0, "sunScale": 1, "snowCover": 1 } }))] {
+        let look = |weather| strips(&weathered(scene(meeting("turf", second), json!([])), [0., 0.], 300., json!({}), weather), 300.);
+        let change: Vec<_> = look(json!({})).iter().zip(look(weather.clone())).map(|(dry, wet)| (wet / dry).ln()).collect();
+        let whole = (change[0] - change[7]).abs();
+        let largest = change.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0., f32::max);
+        assert!(whole > 0.06 && largest < 0.45 * whole, "{weather}: {change:?}");
     }
 }
 
@@ -158,6 +208,18 @@ fn shade_lies_on_slopes_and_not_under_what_hangs_or_far_away() {
     let steep = shade(ground(None, slope), stand("post", [5., 0., 2.]), [5., 0.], 14., false);
     let near = ring(&steep, 12., 0.45, 0.6);
     assert!(near > 0.06, "{near}");
+    // Another post uphill leaves the shade alone where its own does not reach.
+    let slope = LEVEL.map(|[x, y, _]| [x, y, 0.4 * (x + y)]);
+    let mut posts = stand("post", [0.; 3]);
+    let corner = |posts: &Value| {
+        let pixel = |metres: f32| SIZE as f32 / 2. + metres * SIZE as f32 / (2. * 12. * 0.2f32.tan());
+        let [a, b] = [0.36, 0.5].map(|m| pixel(m) as usize);
+        part(&shade(ground(None, slope), posts.clone(), [0., 0.], 12., false), [a, b], [SIZE - b, SIZE - a])
+    };
+    let alone = corner(&posts);
+    posts.as_array_mut().unwrap().push(json!({ "id": "other", "model": "post", "at": [1.7, 1.7, 1.36], "yaw": 0, "scale": [1, 1, 1], "variation": 0 }));
+    let both = corner(&posts);
+    assert!(alone > 0.05 && both > 0.95 * alone, "{alone} {both}");
     let hanging = shade(ground(None, LEVEL), stand("beam", [0.; 3]), [0., 0.], 12., false);
     assert!(ring(&hanging, 12., 0.45, 1.).abs() < 0.005);
     // From the air the shade is gone, so it leaves no rings around trees.

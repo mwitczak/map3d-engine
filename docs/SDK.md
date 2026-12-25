@@ -1106,9 +1106,14 @@ a weight, from 0 for the material of the mesh to 1 for the second one:
 Up close the two grow into each other in tufts, with the finish, roughness and
 weather of each. From afar they fade evenly. Neither material may be metal,
 water, glass, bark, a wire or a light. Two meshes meet without a step where
-their weights agree, so give shared corners the same mix. `layCell`, `cutLayers`
-and `Shapes.polygon` of the kit do so. Blended pixels cost more than plain ones,
-so blend narrow bands along edges and leave the rest of the ground plain.
+their weights agree, so give shared corners the same mix. In the kit `layCell`
+does so for cells of ground, `cutLayers` for bands along an edge, and
+`Shapes.polygon` takes weights of your own. A mesh has one second material, so a
+small step stays where three kinds of ground meet in one cell. Blended pixels
+cost more than plain ones, so blend narrow bands along edges and leave the rest
+of the ground plain. A scene that blends `rock`, or that gets wet or snowy where
+only one side of a blend takes that weather, uses slightly slower shaders. They
+are built once, when a tile or the weather first needs them.
 `bake` keeps the colour of the first material.
 
 For large meshes, call `packTile(tile)` in a worker. It needs no GPU or WASM

@@ -1,4 +1,4 @@
-use crate::geometry::{Bounds, GpuVertex, instances::{Draw, Instances, Pose}};
+use crate::geometry::{Bounds, GpuVertex, Rare, instances::{Draw, Instances, Pose}};
 use crate::Result;
 use glam::Vec3;
 use std::{mem::size_of, ops::Range};
@@ -150,8 +150,8 @@ pub(super) struct Style {
     pub cutaway: bool,
     /// Leave out surfaces that a mirrored view sees from behind.
     pub hollow: bool,
-    /// Whether surfaces other than models with leaf cards can have bark. It costs time on every pixel.
-    pub bark: bool,
+    /// What surfaces other than models with leaf cards can have.
+    pub rare: Rare,
 }
 
 pub(super) struct Pipelines {
@@ -196,7 +196,7 @@ impl Pipelines {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), model: create("vsModel", &layouts(false, Kind::Model)),
             cutout: None, wire: None, shadow: false,
-            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, bark: true },
+            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, rock: true, weather: true } },
         }
     }
 
@@ -220,12 +220,15 @@ impl Pipelines {
         }
     }
 
-    /// Build the pipelines without leaf cards again, once a scene has bark on something that they draw.
-    pub fn support_bark(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
-        if self.style.bark || self.shadow { return; }
-        self.style.bark = true;
+    /// Build the pipelines without leaf cards again, once a scene has rare surfaces on something that they draw.
+    pub fn support_rare(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs, rare: Rare) {
+        let rare = self.style.rare.or(rare);
+        if self.style.rare == rare || self.shadow { return; }
+        let bark = rare.bark != self.style.rare.bark;
+        self.style.rare = rare;
         self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh);
-        self.model = Self::create(device, shader, inputs, self.style, Kind::Model);
+        // Models cannot blend.
+        if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model); }
     }
 
     /// Drop the leaf cards from what this set draws.
@@ -235,7 +238,7 @@ impl Pipelines {
 
     pub fn has_wires(&self) -> bool { self.wire.is_some() }
 
-    pub fn has_bark(&self) -> bool { self.style.bark }
+    pub fn rare(&self) -> Rare { self.style.rare }
 
     /// Point the shaders at new textures.
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {

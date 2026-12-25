@@ -266,7 +266,8 @@ export function flattenLakes(height: Field, lakes: Lake[], options?: { cell?: nu
 export function slopeMeshes(mesh: Mesh, rock: string, minGrade?: number): Mesh[];
 /**
  * Lay one cell of ground whose material `kindAt(x, y)` names. It takes the kind at its middle and fades towards
- * corners of another kind. Kinds in `solid`, such as water, keep a sharp edge.
+ * corners of another kind, the one at most corners if there are several, so a small step stays where three
+ * kinds meet. Kinds in `solid`, such as water, keep a sharp edge.
  */
 export function layCell(out: Shapes, points: number[][], kindAt: (x: number, y: number) => string, solid?: string[]): void;
 /** Traverse `[minX, maxX) × [minY, maxY)` in cells of `step`, subdividing while `split` returns true. */
