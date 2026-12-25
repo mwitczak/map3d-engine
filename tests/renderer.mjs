@@ -933,6 +933,10 @@ const paving = await packSource(JSON.stringify({
   materials: Object.fromEntries(strips.map(id => [id, { color: [0.5, 0.45, 0.4], roughness: 0.9, metallic: 0 }])),
   finishes: Object.fromEntries(strips.slice(0, -1).map(id => [id, id])), weather: { wet: strips, snow: strips },
 }));
+const grove = await packSource(JSON.stringify({
+  format: 1, id: 'grove', version: '1', models: {},
+  materials: { log: { color: [0.31, 0.27, 0.23], roughness: 0.9, metallic: 0 } }, finishes: { log: 'bark' },
+}));
 const street = {
   format: 1, generator: 1, seed: 1, packs: [paving], materials: {}, models: {},
   tiles: [{ id: 'street', instances: [], meshes: strips.map((id, i) => ({
@@ -978,6 +982,15 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     show({ surfaceDetail: true, wetMirror: 0, mirror: -1, giProbes: true, volumetrics: {}, weatherShelter: 20, nearShadowRange: 8 }, { ...wet, decals });
     floor.load(street);
     check(show({ surfaceDetail: true }) === detail && made === 2, 'The textures are made once at ' + name);
+    // No model here has bark, so the first tile with some must bring its shader along.
+    const logs = { id: 'logs', instances: [], meshes: [{ id: 'log', material: 'log', indices: [0, 1, 2, 0, 2, 3],
+      vertices: [[-2, -2, 0.5], [2, -2, 0.5], [2, 2, 0.5], [-2, 2, 0.5]] }] };
+    const wooded = { ...street, packs: [paving, grove] };
+    floor.load(wooded);
+    await floor.addTile(logs);
+    const streamed = show({});
+    floor.load({ ...wooded, tiles: [...street.tiles, logs] });
+    check(streamed !== plain && show({}) === streamed, 'Bark arrives with a later tile at ' + name);
     const error = await device.popErrorScope();
     check(!error, `Surface detail passes validation at ${name}: ${error?.message}`);
   } finally {

@@ -21,14 +21,14 @@ const HOLLOW: f32 = 4.;
 impl Mirror {
     #[allow(clippy::too_many_arguments)]
     pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, shelter: &TextureView,
-               cutouts: bool, wires: bool, hollow: bool) -> Self {
+               [cutouts, wires, bark]: [bool; 3], hollow: bool) -> Self {
         let half = Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size };
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("mirror"), size: size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
         let inputs = Inputs { camera: &camera, ..world };
-        let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, indirect: false, cutaway: false, hollow });
+        let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, indirect: false, cutaway: false, hollow, bark });
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
         if wires { pipeline.support_wires(device, shader, inputs); }
         // A mirrored view draws the sky and leaves out rain and snow.
@@ -47,6 +47,11 @@ impl Mirror {
     pub fn support_wires(&mut self, device: &Device, shader: &ShaderModule, world: Inputs) {
         let inputs = Inputs { camera: &self.camera, ..world };
         self.pipeline.support_wires(device, shader, inputs);
+    }
+
+    pub fn support_bark(&mut self, device: &Device, shader: &ShaderModule, world: Inputs) {
+        let inputs = Inputs { camera: &self.camera, ..world };
+        self.pipeline.support_bark(device, shader, inputs);
     }
 
     pub fn bind(&mut self, device: &Device, world: Inputs) {

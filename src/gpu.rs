@@ -53,6 +53,8 @@ pub(crate) struct Engine {
     grids: Buffer,
     mirror: Option<Mirror>,
     wet_mirror: Option<Mirror>,
+    /// Whether a mesh of any tile so far has bark.
+    bark_tile: Cell<bool>,
     /// What the shelter map holds, until the tiles change.
     sheltered: Option<Shelter>,
     lens: Lens,
@@ -399,7 +401,7 @@ fn lens_pass(device: &Device, samples: u32, entry: &str, format: TextureFormat, 
 fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
                   vertex: &str, fragment: Option<&str>, cutout: bool, wire: bool,
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
-    let Style { samples, indirect, hollow, .. } = style;
+    let Style { samples, indirect, hollow, bark, .. } = style;
     let hdr = ColorTargetState {
         format: HDR,
         blend: wire.then_some(BlendState::ALPHA_BLENDING),
@@ -414,6 +416,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
     let targets = if shadow { &[] } else { &targets[..1 + usize::from(indirect)] };
     // Several samples turn the soft edge of a leaf into partial coverage.
     let soft = cutout && !shadow && samples > 1;
+    let constants = [("barkSurfaces".into(), f64::from(cutout || bark && !wire))].into();
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(if shadow { "sun" } else if wire { "wire" } else { "world" }), layout: None,
         vertex: VertexState {
@@ -422,7 +425,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
         },
         fragment: fragment.map(|entry| FragmentState {
             module: shader, entry_point: Some(entry), targets,
-            compilation_options: Default::default(),
+            compilation_options: PipelineCompilationOptions { constants: &constants, ..Default::default() },
         }),
         // A mirrored view turns every triangle over, so its front is the inside of an object.
         primitive: PrimitiveState { cull_mode: (hollow && !cutout && !wire).then_some(Face::Front), ..Default::default() },
@@ -515,17 +518,17 @@ impl Engine {
             camera: &camera, shadows: Some(shadows.maps()), mirrors: [&blank; 2],
             cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail,
         };
-        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false });
+        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false, bark: false });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
         let shadow = Pipelines::new(&device, &shader, Inputs { shadows: None, ..inputs },
-            Style { samples: 1, indirect: false, cutaway: false, hollow: false });
+            Style { samples: 1, indirect: false, cutaway: false, hollow: false, bark: false });
         let split = indirect;
         let indirect = split.then(|| Indirect::new(&device, samples));
         let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split);
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
+            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, bark_tile: Cell::new(false), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
@@ -551,8 +554,9 @@ impl Engine {
             };
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
+            let bark = self.pipeline.has_bark();
             let pipelines = |cutaway| {
-                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway, hollow: false });
+                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway, hollow: false, bark });
                 if leaves { set.support_cutouts(&self.device, &shader, inputs); }
                 if wires { set.support_wires(&self.device, &shader, inputs); }
                 set
@@ -605,6 +609,43 @@ impl Engine {
         Ok(TileBuffer { streams, wires, instances, live_bytes: self.tile_bytes.clone() })
     }
 
+    /// Build the shaders that a scene needs and the pipelines still lack.
+    fn support(&mut self, cutouts: bool, wires: bool, bark: bool) {
+        let need_cutouts = cutouts && !self.pipeline.has_cutouts();
+        let need_wires = wires && !self.pipeline.has_wires();
+        let need_bark = bark && !self.pipeline.has_bark();
+        if !(need_cutouts || need_wires || need_bark) { return; }
+        let shader = world_shader(&self.device);
+        let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
+        let inputs = Inputs {
+            camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+        };
+        if need_cutouts {
+            self.pipeline.support_cutouts(&self.device, &shader, inputs);
+            self.cutaway.support_cutouts(&self.device, &shader, inputs);
+            self.shadow.support_cutouts(&self.device, &shader, Inputs { shadows: None, ..inputs });
+        }
+        if need_wires {
+            self.pipeline.support_wires(&self.device, &shader, inputs);
+            self.cutaway.support_wires(&self.device, &shader, inputs);
+        }
+        if need_bark {
+            self.pipeline.support_bark(&self.device, &shader, inputs);
+            self.cutaway.support_bark(&self.device, &shader, inputs);
+        }
+        for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
+            let mirror_inputs = Inputs {
+                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+            };
+            if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
+            if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
+            if need_bark { m.support_bark(&self.device, &shader, mirror_inputs); }
+        }
+        self.shadows.follow(&self.device, &self.shadow, &self.cards);
+    }
+
     pub fn load(&mut self, scene: Scene) -> Result<()> {
         let (mut library, tiles) = Library::build(scene)?;
         library.vertex_limit = self.vertex_limit;
@@ -614,6 +655,7 @@ impl Engine {
         shared.write(&self.queue, &vertices, &[])?;
         drop(vertices);
         for tile in tiles {
+            if store.library.has_bark_mesh(&tile) { self.bark_tile.set(true); }
             let mut pending = crate::tiles::Pending::new(vec![tile.id.clone()], crate::tiles::Edit::Add)?;
             let mut build = TileBuild::begin(&store.library, &tile, Some(&models))?;
             build.expand(&store.library, &tile, usize::MAX, Some(&models))?;
@@ -624,34 +666,8 @@ impl Engine {
             })?;
             store.commit(pending)?;
         }
-        let need_cutouts = models.any_cutout() && !self.pipeline.has_cutouts();
-        let need_wires = store.library.has_wires() && !self.pipeline.has_wires();
-        if need_cutouts || need_wires {
-            let shader = world_shader(&self.device);
-            let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
-            let inputs = Inputs {
-                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
-            };
-            if need_cutouts {
-                self.pipeline.support_cutouts(&self.device, &shader, inputs);
-                self.cutaway.support_cutouts(&self.device, &shader, inputs);
-                self.shadow.support_cutouts(&self.device, &shader, Inputs { shadows: None, ..inputs });
-            }
-            if need_wires {
-                self.pipeline.support_wires(&self.device, &shader, inputs);
-                self.cutaway.support_wires(&self.device, &shader, inputs);
-            }
-            for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
-                let mirror_inputs = Inputs {
-                    camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
-                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
-                };
-                if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
-                if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
-            }
-            self.shadows.follow(&self.device, &self.shadow, &self.cards);
-        }
+        let bark = store.library.has_bare_bark() || self.bark_tile.get();
+        self.support(models.any_cutout(), store.library.has_wires(), bark);
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
         let styles = store.library.grid_styles();
@@ -677,11 +693,12 @@ impl Engine {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn stage_tile(&self, pending: &mut crate::tiles::Pending<TileBuffer>, id: String,
+    pub fn stage_tile(&self, pending: &mut crate::tiles::Pending<TileBuffer>, tile: crate::Tile,
                       geometry: crate::geometry::TileGeometry<GpuVertex>) -> Result<VertexUpload> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
+        if scene.library.has_bark_mesh(&tile) { self.bark_tile.set(true); }
         let mut upload = None;
-        scene.stage_baked(pending, id, geometry, |v, w, instances| {
+        scene.stage_baked(pending, tile.id, geometry, |v, w, instances| {
             let mut buffer = self.tile_buffer(v.len(), w.len(), instances)?;
             upload = Some(VertexUpload::new(v, w, &mut buffer.instances));
             Ok(buffer)
@@ -693,6 +710,7 @@ impl Engine {
     pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
         self.sheltered = None;
         self.gi.touch();
+        self.support(false, false, self.bark_tile.get());
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
 
@@ -852,7 +870,7 @@ impl Engine {
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
             *slot = Some(Mirror::new(&self.device, &shader, self.size, inputs, maps[3],
-                self.pipeline.has_cutouts(), self.pipeline.has_wires(), hollow));
+                [self.pipeline.has_cutouts(), self.pipeline.has_wires(), self.pipeline.has_bark()], hollow));
             rebind = true;
         }
         let mut sky = lighting::sky(environment);

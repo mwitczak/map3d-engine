@@ -288,12 +288,17 @@ impl Face<'_> {
         Ok(())
     }
 
-    /// Stems are lit as if they were perfectly round.
+    /// Stems are lit as if they were perfectly round, unless their finish needs flat sides.
     fn stem<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
         let mut flat = Vec::<Vertex>::with_capacity(3);
         triangle(&mut flat, self.points(), mat, tint, effect)?;
         if flat.is_empty() { return Ok(()); }
         if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+        if V::DRAWN && !self.bark && follows_faces(effect[3] >> 3) {
+            let Ok(corners) = <[Vertex; 3]>::try_from(flat) else { return Ok(()) };
+            out.extend(V::flat(corners));
+            return Ok(());
+        }
         let p = self.part;
         let sides = stem_sides(p);
         let normals = self.transform.inverse().transpose();
@@ -319,15 +324,24 @@ impl Face<'_> {
     }
 }
 
+/// Whether the shader lays the pattern of a finish out along the normal of its face, from the origin of the world.
+/// A normal that turns within a face would squeeze such a pattern together.
+fn follows_faces(tag: u8) -> bool { matches!(tag, 1..=7 | 9..=11) }
+
 fn stem_sides(p: &Part) -> usize { p.sides.unwrap_or(8) as usize }
 
-/// Heights along a stem, 0 to 1, with its radius in the unit cube. A flare ends one and a half widths above the foot.
+/// Heights along a stem, 0 to 1, with its radius in the unit cube. A flare has its full width at the foot, or on
+/// the ground if an upright stem starts below it, and ends one and a half widths higher.
 fn stem_rows(p: &Part) -> Vec<(f32, f32)> {
     let radius = |h: f32| 0.5 * (1. + (p.taper - 1.) * h);
     let flare = p.flare.unwrap_or(0.);
     if flare == 0. { return vec![(0., radius(0.)), (1., radius(1.))]; }
-    let bend = (1.5 * p.size[0].max(p.size[1]) / p.size[2]).min(0.5);
-    vec![(0., 0.5 * (1. + flare)), (bend, radius(bend)), (1., radius(1.))]
+    let buried = if p.tilt == 0. { (0.5 - p.center[2] / p.size[2]).clamp(0., 0.5) } else { 0. };
+    let high = (1.5 * p.size[0].max(p.size[1]) / p.size[2]).min(0.5 * (1. - buried));
+    let bend = buried + high;
+    // The roots go on spreading below the ground.
+    let spread = (0.5 * (1. + flare) - radius(bend)) / high;
+    vec![(0., 0.5 * (1. + flare) + buried * spread), (bend, radius(bend)), (1., radius(1.))]
 }
 
 /// The side and the row of the three corners of a face, in the order of `unit_triangles`.
@@ -670,6 +684,14 @@ impl Library {
     pub fn is_wire(&self, material: &str) -> bool { self.effects.wires.contains(material) }
 
     pub fn is_bark(&self, material: &str) -> bool { self.effects.barks.contains(material) }
+
+    /// Whether a model without leaf cards has bark. Models with them have shaders of their own.
+    pub fn has_bare_bark(&self) -> bool {
+        self.models.values().any(|parts| parts.iter().any(|p| self.is_bark(&p.spec.material)) && !parts.iter().any(|p|
+            matches!(p.spec.shape, Shape::Card) && self.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == CUTOUT)))
+    }
+
+    pub fn has_bark_mesh(&self, tile: &Tile) -> bool { tile.meshes.iter().any(|m| self.is_bark(&m.material)) }
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
@@ -1022,7 +1044,26 @@ mod tests {
         assert_eq!([0, 2].map(|i| drawn.iter().map(|v| v.effect[i]).max()), [Some(255), Some(40)]);
         for face in drawn.chunks(3) { assert!(face.iter().map(|v| v.effect[0]).max().unwrap() - face.iter().map(|v| v.effect[0]).min().unwrap() <= 22); }
         let (_, shared) = instances::Models::build(&library);
-        assert!(shared.iter().any(|v| v.color[3] & 128 != 0));
+        assert!(shared.iter().any(|v| v.color[3] & 128 != 0) && library.has_bare_bark());
+
+        // Boards need flat sides to lie on, but only where they are drawn.
+        library.effects.barks.clear();
+        assert!(!library.has_bare_bark());
+        baked.clear();
+        library.append(&mut baked, state(), None, 0., None).unwrap();
+        assert!(baked.iter().zip(&plain).all(|(a, b)| a.canonical() == b.canonical()));
+        drawn.clear();
+        library.append(&mut drawn, state(), None, 0., None).unwrap();
+        assert!(drawn.chunks(3).all(|f| f[0].normal == f[1].normal && f[0].normal == f[2].normal));
+
+        // A stem from below the ground has its flare on the ground.
+        let radius = |tilt| {
+            let rows = stem_rows(&Part { center: [0., 0., 1.], tilt, ..stem.clone() });
+            let ((low, wide), (high, thin)) = (rows[0], rows[1]);
+            (high * 4., wide + (thin - wide) * (0.25 - low) / (high - low))
+        };
+        assert!((radius(0.).0 - 2.5).abs() < 1e-5 && (radius(0.).1 - 0.7).abs() < 1e-5, "{:?}", radius(0.));
+        assert!((radius(0.1).0 - 1.5).abs() < 1e-5);
 
         for (shape, sides, flare) in [(Shape::Stem, Some(2), None), (Shape::Stem, Some(33), None), (Shape::Stem, None, Some(-0.1)),
             (Shape::Frustum, Some(8), None), (Shape::Box, None, Some(0.))] {

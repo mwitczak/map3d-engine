@@ -9,12 +9,17 @@ const WHITE: [f32; 3] = [0.82, 0.81, 0.77];
 type Image = Vec<[f32; 3]>;
 
 fn scene(color: [f32; 3], finish: Option<&str>, shape: &str, ground: f32, more: Value) -> Scene {
+    placed(color, finish, json!({ "shape": shape }), [0., 0., ground], more)
+}
+
+fn placed(color: [f32; 3], finish: Option<&str>, look: Value, at: [f32; 3], more: Value) -> Scene {
+    let mut part = json!({ "material": "wood", "center": [0, 0, 6], "size": [1, 1, 12], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 });
+    part.as_object_mut().unwrap().extend(look.as_object().unwrap().clone());
     let mut pack = json!({
         "format": 1, "id": "trees", "version": "1",
         "materials": { "wood": { "color": color, "roughness": 0.9, "metallic": 0 } },
         "finishes": finish.map_or(json!({}), |f| json!({ "wood": f })),
-        "models": { "trunk": { "parts": [{ "shape": shape, "material": "wood", "center": [0, 0, 6], "size": [1, 1, 12],
-            "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 }] } },
+        "models": { "trunk": { "parts": [part] } },
     });
     pack.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     let pack = pack.to_string();
@@ -22,15 +27,19 @@ fn scene(color: [f32; 3], finish: Option<&str>, shape: &str, ground: f32, more: 
         "format": 1, "generator": 1, "seed": 1, "models": {}, "materials": {},
         "packs": [{ "sha256": content_hash(&pack), "text": pack, "priority": 0 }],
         "tiles": [{ "id": "a", "meshes": [], "instances": [
-            { "id": "tree", "model": "trunk", "at": [0, 0, ground], "yaw": 0, "scale": [1, 1, 1], "variation": 0 }] }],
+            { "id": "tree", "model": "trunk", "at": at, "yaw": 0, "scale": [1, 1, 1], "variation": 0 }] }],
     })).unwrap()
 }
 
 /// The trunk from a distance, looking north at a height above its foot. The sun stands in the south-west.
 fn draw(scene: Scene, away: f32, high: f32, shift: f32, detail: bool) -> Result<Image, String> {
+    view(scene, [0., 0.], away, high, shift, detail)
+}
+
+fn view(scene: Scene, [x, y]: [f32; 2], away: f32, high: f32, shift: f32, detail: bool) -> Result<Image, String> {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
-        "camera": { "eye": [shift, -away, high], "target": [shift, 0, high], "up": [0, 0, 1], "fovY": 0.35, "near": 0.1, "far": 2000, "focus": away, "blur": 0 },
+        "camera": { "eye": [x + shift, y - away, high], "target": [x + shift, y, high], "up": [0, 0, 1], "fovY": 0.35, "near": 0.1, "far": 2000, "focus": away, "blur": 0 },
     })).unwrap();
     let dynamics: FrameDynamics = serde_json::from_value(json!({
         "version": 1, "signals": {}, "effects": { "relief": 0.5, "srgbInput": true, "surfaceDetail": detail },
@@ -83,6 +92,76 @@ fn bark_has_furrows_up_close_and_calms_down_in_the_distance() {
         let [a, b] = [0., 0.09].map(|shift| middle(Some("bark"), shift) / middle(None, shift));
         assert!((a / b - 1.).abs() < 0.04, "{detail}: {a} {b}");
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn bark_does_not_flicker_at_middle_distance() {
+    for detail in [false, true] {
+        for away in [27., 34.] {
+            // The camera moves by half a pixel. Plain wood takes the round shading out of the comparison.
+            let step = away * 0.175f32.tan() / SIZE as f32;
+            let [a, b] = [0., step].map(|shift| {
+                let [bark, plain] = [Some("bark"), None].map(|finish|
+                    draw(scene(DARK, finish, "stem", 0., json!({})), away, 6., shift, detail).unwrap());
+                let half = (0.3 / (2. * step)) as usize;
+                (SIZE * 2 / 5..SIZE * 3 / 5).flat_map(|y| (SIZE / 2 - half..SIZE / 2 + half).map(move |x| y * SIZE + x))
+                    .map(|i| bark[i][1] / plain[i][1]).collect::<Vec<_>>()
+            });
+            let change = mean(&a.iter().zip(&b).map(|(a, b)| (a - b).powi(2)).collect::<Vec<_>>()).sqrt() / mean(&a);
+            // Furrows from a texture stay visible for longer, since it has smaller versions for the distance.
+            assert!(change < if detail { 0.2 } else { 0.05 }, "{detail}, {away} m: {change}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_stem_without_a_finish_has_no_bands() {
+    let row = |sides: u32| {
+        let image = draw(placed(DARK, None, json!({ "shape": "stem", "sides": sides }), [0.; 3], json!({})), 6., 5., 0., false).unwrap();
+        // Where the wood faces the sun, small differences in its angle hardly change the light.
+        image[SIZE * SIZE / 2 + SIZE * 3 / 10..SIZE * SIZE / 2 + SIZE * 2 / 5].iter().map(|p| p[1]).collect::<Vec<_>>()
+    };
+    let round = row(32);
+    for sides in [6, 8] {
+        let most = row(sides).iter().zip(&round).map(|(a, b)| (a - b).abs() / b).fold(0., f32::max);
+        assert!(most < 0.06, "{sides} sides: {most}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn other_finishes_look_the_same_on_a_stem_and_a_frustum() {
+    for finish in ["timber", "concrete", "plaster", "brick", "asphalt"] {
+        for detail in [false, true] {
+            // Far from the origin of the world, from where patterns are measured.
+            let [stem, frustum] = ["stem", "frustum"].map(|shape| {
+                let scene = placed(DARK, Some(finish), json!({ "shape": shape }), [300., 200., 0.], json!({}));
+                view(scene, [300., 200.], 6., 5., 0., detail).unwrap()
+            });
+            let most = stem.iter().zip(&frustum).map(|(a, b)| (a[1] - b[1]).abs()).fold(0., f32::max);
+            assert!(most <= 1., "{finish}, {detail}: {most}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn meshes_have_bark_even_if_no_model_does() {
+    let across = |finish: Option<&str>| {
+        let mut scene = serde_json::to_value(scene(DARK, finish, "stem", 0., json!({}))).unwrap();
+        let mut pack: Value = serde_json::from_str(scene["packs"][0]["text"].as_str().unwrap()).unwrap();
+        pack["models"] = json!({});
+        let pack = pack.to_string();
+        scene["packs"] = json!([{ "sha256": content_hash(&pack), "text": pack, "priority": 0 }]);
+        scene["tiles"] = json!([{ "id": "a", "instances": [], "meshes": [{ "id": "log", "material": "wood",
+            "vertices": [[-2, 0, 0], [2, 0, 0], [2, 0, 12], [-2, 0, 12]], "indices": [0, 1, 2, 0, 2, 3] }] }]);
+        let image = draw(serde_json::from_value(scene).unwrap(), 6., 5., 0., false).unwrap();
+        mean(&(0..SIZE - 1).map(|x| (image[SIZE * SIZE / 2 + x][1] - image[SIZE * SIZE / 2 + x + 1][1]).abs()).collect::<Vec<_>>())
+    };
+    let (plain, bark) = (across(None), across(Some("bark")));
+    assert!(bark > 1.5 && bark > 5. * plain, "{plain} {bark}");
 }
 
 #[test]

@@ -150,6 +150,8 @@ pub(super) struct Style {
     pub cutaway: bool,
     /// Leave out surfaces that a mirrored view sees from behind.
     pub hollow: bool,
+    /// Whether surfaces other than models with leaf cards can have bark. It costs time on every pixel.
+    pub bark: bool,
 }
 
 pub(super) struct Pipelines {
@@ -194,7 +196,7 @@ impl Pipelines {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), model: create("vsModel", &layouts(false, Kind::Model)),
             cutout: None, wire: None, shadow: false,
-            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false },
+            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, bark: true },
         }
     }
 
@@ -218,12 +220,22 @@ impl Pipelines {
         }
     }
 
+    /// Build the pipelines without leaf cards again, once a scene has bark on something that they draw.
+    pub fn support_bark(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
+        if self.style.bark || self.shadow { return; }
+        self.style.bark = true;
+        self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh);
+        self.model = Self::create(device, shader, inputs, self.style, Kind::Model);
+    }
+
     /// Drop the leaf cards from what this set draws.
     pub fn without_cutouts(self) -> Self { Self { cutout: None, ..self } }
 
     pub fn has_cutouts(&self) -> bool { self.cutout.is_some() }
 
     pub fn has_wires(&self) -> bool { self.wire.is_some() }
+
+    pub fn has_bark(&self) -> bool { self.style.bark }
 
     /// Point the shaders at new textures.
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {

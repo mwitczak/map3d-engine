@@ -120,7 +120,8 @@ fn ringNoise(p: vec2f, round: f32) -> vec3f {
 
 /// Tall plates with furrows between them, without textures: brightness around 1 and the slope around and along the wood.
 fn plainBark(at: vec2f, pixel: f32) -> vec3f {
-    let near = 1.0 - smoothstep(0.02, 0.075, pixel);
+    // The plates are 7 cm wide and the lines on them 1 cm. Both end before they get smaller than two pixels.
+    let near = 1.0 - smoothstep(0.01, 0.035, pixel);
     if (near <= 0.0) { return vec3f(1, 0, 0); }
     let around = 18.0;
     let p = at * vec2f(around / BARK_TILE, 3.4);
@@ -140,7 +141,7 @@ fn plainBark(at: vec2f, pixel: f32) -> vec3f {
     let side = normalize(second.xy - first.xy);
     // Joints across the trunk are shallow.
     let edge = mix(clamp(dot(0.5 * (first.xy + second.xy), side) / 0.27, 0.0, 1.0), 1.0, 0.75 * side.y * side.y);
-    let split = mottling(p * vec2f(5.0, 1.6)) * edge;
+    let split = mottling(p * vec2f(5.0, 1.6)) * edge * (1.0 - smoothstep(0.004, 0.012, pixel));
     return vec3f(1.0 + near * (1.05 * edge * (0.8 + 0.4 * own) - 0.77 + 0.5 * split), near * 0.85 * (1.0 - edge) * side * vec2f(-1.0, -0.3));
 }
 

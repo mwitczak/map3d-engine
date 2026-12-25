@@ -8,7 +8,8 @@ export interface Material {
 export interface Part {
   /**
    * A `card` is one flat rectangle in X and Y. A pack can cut it into leaves with `cards`.
-   * A `stem` is a tapered tube without lids that is lit as if it were perfectly round.
+   * A `stem` is a tapered tube without lids that is lit as if it were perfectly round,
+   * unless its finish lays out bricks, boards or grain. Then its sides are flat like those of a `frustum`.
    */
   shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem';
   material: string;
@@ -22,7 +23,10 @@ export interface Part {
   fixedColor?: boolean;
   /** Sides of a `stem`, 3 to 32. Default 8. */
   sides?: number;
-  /** How much wider the foot of a `stem` is than its size, 0..2. Default 0. */
+  /**
+   * How much wider the foot of a `stem` is than its size, 0..2. Default 0. An upright stem that
+   * starts below the ground of its model has this width on the ground.
+   */
   flare?: number;
 }
 export interface Model {
@@ -445,7 +449,7 @@ export interface RenderEffects {
    * `true` takes the defaults of `GiProbes`. Default off, without any cost. */
   giProbes?: boolean | GiProbes;
   /** Grain, stains and pores from textures on masonry, roofs and ground with a finish, which stay visible at low angles.
-   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 5.3 MiB. Default off. */
+   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 6 MiB. Default off. */
   surfaceDetail?: boolean;
 }
 /** An empty object uses the defaults. */

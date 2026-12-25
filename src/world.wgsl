@@ -80,7 +80,9 @@ const GRID: u32 = 256u;
 const BARK: u32 = 512u;
 /// Bark repeats after this many metres, and a whole number of times around a stem.
 const BARK_TILE: f32 = 1.2;
-fn isBark(s: Surface) -> bool { return s.effect.x == BARK; }
+/// Pipelines that never draw bark leave its code out.
+override barkSurfaces: bool = true;
+fn isBark(s: Surface) -> bool { return barkSurfaces && s.effect.x == BARK; }
 fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK; }
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
 @group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
@@ -991,7 +993,10 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         normal = look.normal;
         material.color = look.color;
         material.params.x = clamp(s.params.x + look.rough, 0.16, 1.0);
-    } else { normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel); }
+    } else {
+        // Between the corners of a stem the normal gets shorter.
+        normal = normalize(detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel));
+    }
     let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
     let water = sea || ((s.effect.w >> 3u) == 12u && front && s.n.z > 0.0);
     var swell = vec3f(0);
@@ -1729,7 +1734,8 @@ fn jitter(value: u32) -> f32 { return f32(scrambled(value) >> 8u) / 16777216.0; 
     let i = index % count;
     let copy = (index / count) % copies;
     let slot = vec3u(i % side, (i / side) % side, i / (side * side));
-    let stepSize = vec3f(3, 3, 5);
+    // As a `let`, native wgpu 24 rejects it in a module with overrides.
+    const stepSize = vec3f(3, 3, 5);
     let forward = vec3f(view.vp[0].w, view.vp[1].w, view.vp[2].w);
     let origin = view.eye.xyz + forward * view.lens.x;
     let cell = vec3i(floor(origin / stepSize)) + vec3i(slot)

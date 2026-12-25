@@ -27,9 +27,12 @@ function limb(bark, a, b, thick) {
   return part('stem', bark, [mx * c + my * s, my * c - mx * s, mz], [thick, thick, Math.hypot(across, z)], { yaw, tilt: Math.atan2(across, z), taper: 0.25, sides: 6 });
 }
 
-/** A trunk from under the ground up to `top`. Its foot spreads out, so that it does not stand on the ground like a post. */
-const trunk = (bark, thick, top, taper) =>
-  part('stem', bark, [0, 0, (top - 0.4) / 2], [thick, thick, top + 0.4], { taper, sides: 12, flare: 0.5 });
+/**
+ * A trunk that ends in a point at `top`. Its foot spreads out, so that it does not stand on the ground like a
+ * post, and goes deep enough for a slope.
+ */
+const trunk = (bark, thick, top) =>
+  part('stem', bark, [0, 0, (top - 0.8) / 2], [thick, thick, top + 0.8], { taper: 0, sides: 12, flare: 0.4 });
 
 /** The place on the nearest of several `[from, to, first, last]` lines, which only count between two shares of their length. */
 function nearest(lines, at) {
@@ -57,7 +60,7 @@ export function broadleafTree(seed, { bark, leaves, height = 20, width, low, spr
     const yaw = i * 2.4 + next() * 0.8, out = i === 0 ? 0 : radius * (0.4 + 0.2 * next());
     return [Math.cos(yaw) * out, Math.sin(yaw) * out, i === 0 ? tall * 0.42 : tall * (0.75 * next() - 0.5), radius * (0.48 + 0.14 * next())];
   });
-  const parts = [trunk(bark, thick, 0.72 * height + 0.4, 0.3)];
+  const parts = [trunk(bark, thick, 0.72 * height)];
   const limbs = [];
   steep.forEach(([reach, rise], i) => {
     const [x, y, z, r] = globes[1 + i % 6], far = 1.1 + 0.2 * reach, top = middle + z + 0.15 * r;
@@ -122,7 +125,7 @@ export function withDistance(trees, steps) {
 /** Whorls of drooping branches. A `round` crown suits a pine, which keeps its branches near the top. */
 export function coniferTree(seed, { bark, needles, height = 20, width, low, whorls, each, thick = 0.45, round = false }) {
   const next = random(seed);
-  const parts = [trunk(bark, thick, height * 0.96, 0.15)];
+  const parts = [trunk(bark, thick, height * 0.96)];
   for (let i = 0; i < whorls; i++) {
     const t = whorls > 1 ? i / (whorls - 1) : 0;
     const shape = round ? Math.sqrt(Math.max(0.1, 1 - (t * 1.5 - 0.55) ** 2)) : 1 - t * 0.9;

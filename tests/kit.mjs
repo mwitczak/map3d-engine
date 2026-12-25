@@ -28,7 +28,9 @@ test('branches lead into the crown and twigs grow away from the trunk', () => {
   for (let seed = 0; seed < 20; seed++) for (const branches of [0, 4, 8]) {
     const { parts } = kit.broadleafTree(seed, { ...oak, branches }), [trunk, ...limbs] = parts.filter(p => p.shape === 'stem');
     assert.equal(limbs.length, branches);
-    assert.ok(trunk.sides > 8 && trunk.flare > 0 && trunk.center[2] < trunk.size[2] / 2, 'a round trunk that spreads out into the ground');
+    assert.ok(trunk.sides > 8 && trunk.flare > 0 && trunk.center[2] - trunk.size[2] / 2 < -0.7, 'a round trunk that spreads out deep into the ground');
+    const top = trunk.center[2] + trunk.size[2] / 2;
+    assert.ok(trunk.taper === 0 && parts.some(p => p.shape === 'card' && p.center[2] > top), 'a trunk that ends in a point inside the crown');
     for (const p of limbs) {
       const [foot, tip] = [-0.5, 0.5].map(k => place(p, 0, k * p.size[2]));
       assert.ok(off(foot) < 1e-9 && off(tip) > 1 && off(tip) < 6 && foot[2] > 1 && tip[2] > foot[2] && tip[2] < 20, `${foot} to ${tip}`);

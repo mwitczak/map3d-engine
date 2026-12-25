@@ -90,7 +90,7 @@ impl CanvasRenderer {
     fn write(&self, upload: &mut TileUpload, sliced: bool) -> crate::Result<()> {
         let mut writing = match upload.step.take().ok_or("missing tile upload")? {
             TileStep::Building(tile, build) =>
-                self.engine.stage_tile(&mut upload.pending, tile.id, build.finish()?)?,
+                self.engine.stage_tile(&mut upload.pending, tile, build.finish()?)?,
             TileStep::Writing(writing) => writing,
         };
         let buffer = upload.pending.last_buffer().ok_or("missing tile buffer")?;

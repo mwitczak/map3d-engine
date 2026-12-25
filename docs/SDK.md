@@ -36,8 +36,12 @@ for their top radii. Plain boxes and crowns ignore `taper`. A `card` is
 one flat rectangle in local X and Y. It ignores its Z size. A `stem` is a
 round tube for trunks, branches and poles, tapered like a frustum but without
 lids. Its normals follow a perfect cone, so that no edges show between its
-`sides` (3 to 32, default 8). A `flare` from 0 to 2 widens its foot by that
-share of its size and ends one and a half widths higher. Positive size
+`sides` (3 to 32, default 8). This holds without a finish and with `bark`,
+`foliage`, `evergreen`, `rock`, `water` and `sea`. The other finishes lay their
+pattern out on flat faces, so with them the sides look like those of a frustum.
+A `flare` from 0 to 2 widens the foot by that share of its size and ends one and
+a half widths higher. If an upright stem starts below Z 0 of its model, it has
+that width at Z 0 and spreads on below. A `taper` of 0 closes the top. Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
 yaw and translation last. Tile instances and actors share model geometry
