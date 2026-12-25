@@ -186,12 +186,17 @@ fn shadowTaps(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f) -> f32 {
         textureSampleCompareLevel(map, comparison, uv + b, z + db));
 }
 
+/// Gradient noise from 0 to 1. Neighbouring pixels differ, and a pixel keeps its value while the camera turns.
+fn grain(pixel: vec2f) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+}
+
 /// Shadows that widen with the distance between an object and its shadow, up to
 /// `widest` texels. `scale` is the number of texels as long as the whole depth.
 /// Fewer `taps` leave more grain in a wide edge.
 fn softShadow(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f, scale: f32, widest: f32, taps: i32) -> f32 {
     let size = vec2f(textureDimensions(map));
-    let turn = 6.2831853 * fract(52.9829189 * fract(dot(uv * size * 3.7, vec2f(0.06711056, 0.00583715))));
+    let turn = 6.2831853 * grain(uv * size * 3.7);
     var depth = 0.0;
     var blockers = 0.0;
     let probes = taps * 3 / 5;
@@ -622,12 +627,12 @@ fn cloudBody(at: vec2f, up: f32, octaves: i32) -> f32 {
 }
 
 /// Colour of heaped clouds along a ray, with their cover in A. Fewer steps are enough for reflections.
-fn heapedClouds(ray: vec3f, steps: i32) -> vec4f {
+/// `start` places the samples within their steps, from 0 to 1.
+fn heapedClouds(ray: vec3f, steps: i32, start: f32) -> vec4f {
     let l = view.sun.xyz;
     let toward = max(0.0, dot(ray, l));
     let air = view.weather.fog.rgb;
     let depth = 620.0 * view.air.x;
-    let start = jitter(bitcast<u32>(ray.x) ^ (bitcast<u32>(ray.y) * 0xd8163841u));
     var light = vec3f(0);
     var open = 1.0;
     for (var i = 0; i < steps; i++) {
@@ -670,14 +675,14 @@ fn flatClouds(ray: vec3f) -> vec4f {
 }
 
 /// Clouds as a thin layer, as heaps, or in between while the depth grows from zero.
-fn cloudsAlong(ray: vec3f, steps: i32) -> vec4f {
+fn cloudsAlong(ray: vec3f, steps: i32, start: f32) -> vec4f {
     let heaped = smoothstep(0.0, 0.2, view.air.x);
     if (heaped == 0.0) { return flatClouds(ray); }
-    if (heaped == 1.0) { return heapedClouds(ray, steps); }
-    return mix(flatClouds(ray), heapedClouds(ray, steps), heaped);
+    if (heaped == 1.0) { return heapedClouds(ray, steps, start); }
+    return mix(flatClouds(ray), heapedClouds(ray, steps, start), heaped);
 }
 
-fn skyLight(ray: vec3f, height: f32, steps: i32) -> vec3f {
+fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec3f {
     let visible = skyVisibility(ray, height);
     var clear = plainSky(ray, visible);
     if (view.extra.y == 0.0 || ray.z <= 0.004) { return clear; }
@@ -695,7 +700,7 @@ fn skyLight(ray: vec3f, height: f32, steps: i32) -> vec3f {
     }
     // Thick air hides the clouds, so there is nothing to look for.
     if (steps == 0 || (view.air.x > 0.0 && near * visible < 0.004)) { return sky; }
-    let cloud = cloudsAlong(ray, steps);
+    let cloud = cloudsAlong(ray, steps, start);
     return mix(sky, mix(airColor(ray), cloud.rgb, visible), cloud.a * near * 0.96);
 }
 
@@ -1037,7 +1042,7 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
                 ground = wetLight(s.clip.xy, s.p, reflect(-eye, film), rough);
             }
             var sky = vec3f(0);
-            if (ground.a < 1.0) { sky = skyLight(reflect(-eye, n), s.p.z, 12); }
+            if (ground.a < 1.0) { sky = skyLight(reflect(-eye, n), s.p.z, 12, grain(s.clip.xy)); }
             reflected = amount * mix(sky, ground.rgb, ground.a);
         }
         material.color *= 1.0 - amount;
@@ -1500,7 +1505,7 @@ fn background(p: vec4f) -> vec4f {
     let ray = normalize(viewRay(p.xy));
     // A later pass may add the clouds.
     let steps = select(40, 0, view.air.z > 0.0);
-    return vec4f(mix(airColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps), view.display.w), 1);
+    return vec4f(mix(airColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy)), view.display.w), 1);
 }
 
 @fragment fn skyColor(@builtin(position) p: vec4f) -> @location(0) vec4f {
