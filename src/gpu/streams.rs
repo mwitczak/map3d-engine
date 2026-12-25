@@ -13,6 +13,12 @@ pub(super) fn size(vertices: usize, poses: usize) -> u64 {
     (vertices * STRIDE + poses * size_of::<Pose>()).max(4) as u64
 }
 
+/// Bytes to reserve for a stream that keeps growing. Steps of powers of two keep new buffers rare.
+/// `bytes` must fit into `limit`.
+pub(super) fn capacity(bytes: u64, limit: u64) -> u64 {
+    bytes.checked_next_power_of_two().map_or(limit, |size| size.min(limit))
+}
+
 pub(super) struct Streams {
     pub buffer: Buffer,
     vertices: usize,
@@ -27,11 +33,18 @@ impl Drop for Streams {
 
 impl Streams {
     pub fn new(device: &Device, label: &'static str, vertices: usize, count: usize) -> Self {
+        let mut streams = Self::reserve(device, label, size(vertices, count));
+        streams.vertices = vertices;
+        streams
+    }
+
+    /// An empty stream with room for some bytes. `write` sets its layout.
+    pub fn reserve(device: &Device, label: &'static str, bytes: u64) -> Self {
         let buffer = device.create_buffer(&BufferDescriptor {
-            label: Some(label), size: size(vertices, count), mapped_at_creation: false,
+            label: Some(label), size: bytes, mapped_at_creation: false,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
         });
-        Self { buffer, vertices }
+        Self { buffer, vertices: 0 }
     }
 
     fn bind(&self, pass: &mut RenderPass, shadow: bool) {
@@ -327,5 +340,35 @@ impl Pipelines {
                 Draw::Model(vertices, poses) | Draw::Cutout(vertices, poses) => pass.draw(vertices, poses),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_growing_stream_gets_a_new_buffer_only_at_each_power_of_two() {
+        let limit = 256 << 20;
+        let (mut room, mut buffers) = (0, 0);
+        for actors in 0..=500 {
+            let bytes = size(400 * actors, actors);
+            if bytes > room {
+                room = capacity(bytes, limit);
+                buffers += 1;
+            }
+            assert!(bytes <= room && room < 2 * bytes.max(4), "{actors} actors");
+        }
+        assert!(buffers <= 16, "{buffers} buffers");
+    }
+
+    #[test]
+    fn capacity_never_exceeds_the_limit_of_the_device() {
+        // The limit itself may lie between two powers of two.
+        for limit in [256 << 20, (256 << 20) + 4096, u64::MAX] {
+            assert_eq!(capacity(limit, limit), limit);
+            assert_eq!(capacity(limit - 1, limit), limit);
+        }
+        assert_eq!([4, 5, 1024, 1025].map(|bytes| capacity(bytes, 1 << 20)), [4, 8, 1024, 2048]);
     }
 }

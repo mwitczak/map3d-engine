@@ -941,7 +941,7 @@ impl Engine {
         let limit = self.device.limits().max_buffer_size;
         if bytes > limit { return Err("actors exceed GPU buffer limit".into()); }
         if bytes > self.moving.buffer.size() {
-            self.moving = Streams::new(&self.device, "actors", self.actors.len(), self.poses.poses.len());
+            self.moving = Streams::reserve(&self.device, "actors", streams::capacity(bytes, limit));
         }
         self.moving.write(&self.queue, &self.actors, &self.poses.poses)?;
         let content = self.overlay.prepare(&self.device, &self.queue, c, dynamics,
