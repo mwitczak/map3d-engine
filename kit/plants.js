@@ -20,39 +20,44 @@ export const reeds = (straw = [[0.46, 0.34, 0.16], [0.6, 0.48, 0.27]], plumes = 
   shape: 'blades', accent: plumes, turned: straw, turning: year(0.7, 0, 0.85, 1), variation: 1,
 });
 
-/** A trunk and a few rising branches, so that the tree still reads without leaves. */
-function wood(bark, height, thick, top, branches, reach, next) {
-  const parts = [part('frustum', bark, [0, 0, top * height / 2 - 0.4], [thick, thick, top * height + 0.8], { taper: 0.3 })];
-  for (let i = 0; i < branches; i++) {
-    const length = height * reach * (0.75 + 0.5 * next()), lean = 0.45 + 0.4 * next();
-    const from = height * mix(0.28, 0.68, i / branches);
-    parts.push(part('taperedBox', bark, [Math.sin(lean) * length / 2, 0, from + Math.cos(lean) * length / 2],
-      [thick * 0.36, thick * 0.36, length], { yaw: i * 2.4 + next(), tilt: lean, taper: 0.25 }));
-  }
-  return parts;
+/** A branch between two places. It gets thinner towards its end. */
+function limb(bark, a, b, thick) {
+  const [x, y, z] = b.map((v, i) => v - a[i]), [mx, my, mz] = b.map((v, i) => (v + a[i]) / 2);
+  const across = Math.hypot(x, y), yaw = Math.atan2(y, x), c = Math.cos(yaw), s = Math.sin(yaw);
+  return part('taperedBox', bark, [mx * c + my * s, my * c - mx * s, mz], [thick, thick, Math.hypot(across, z)], { yaw, tilt: Math.atan2(across, z), taper: 0.25 });
 }
 
 /**
  * A deciduous tree. Its leaf sprays spread over a few overlapping globes, which
  * gives an uneven outline. `low` is the share of the height below the crown.
+ * Branches lead from the trunk into the globes, so the tree still reads without leaves.
  */
 export function broadleafTree(seed, { bark, leaves, height = 20, width, low, sprays, size, thick = 0.5, branches = 4 }) {
   const next = random(seed);
   const radius = width / 2, middle = height * (1 + low) / 2, tall = height * (1 - low) / 2;
-  const parts = wood(bark, height, thick, 0.72, branches, 0.23, next);
+  const steep = Array.from({ length: branches }, () => [next(), next()]);
   const globes = Array.from({ length: 7 }, (_, i) => {
     const yaw = i * 2.4 + next() * 0.8, out = i === 0 ? 0 : radius * (0.4 + 0.2 * next());
     return [Math.cos(yaw) * out, Math.sin(yaw) * out, i === 0 ? tall * 0.42 : tall * (0.75 * next() - 0.5), radius * (0.48 + 0.14 * next())];
   });
+  const parts = [part('frustum', bark, [0, 0, 0.36 * height - 0.4], [thick, thick, 0.72 * height + 0.8], { taper: 0.3 })];
+  steep.forEach(([reach, rise], i) => {
+    const [x, y, z, r] = globes[1 + i % 6], far = 1 + 0.2 * reach, top = middle + z + 0.15 * r;
+    const start = Math.min(0.62 * height, Math.max(0.75 * low * height, 0.12 * height, top - (1.1 + 0.8 * rise) * far * Math.hypot(x, y)));
+    parts.push(limb(bark, [0, 0, start], [x * far, y * far, top], thick * 0.3));
+  });
   for (let i = 0; i < sprays; i++) {
     const [gx, gy, gz, r] = globes[i % globes.length];
     const up = 1 - 2 * ((i * 0.618 + 0.2 * next()) % 1) * 0.86, turn = i * 2.4 + next(), flat = Math.sqrt(1 - up * up);
-    const x = gx + Math.cos(turn) * flat * r, y = gy + Math.sin(turn) * flat * r;
-    const z = middle + gz + up * r * 0.9;
+    // One spray in four fills the middle of its globe, the others close the crown around it.
+    const out = i % 8 < 2 ? 0.45 * r : 0.9 * r, x = gx + Math.cos(turn) * flat * out, y = gy + Math.sin(turn) * flat * out;
+    const z = middle + gz + up * out - 0.08 * r;
     const yaw = Math.atan2(y, x) + (next() - 0.5) * 1.3, c = Math.cos(yaw), s = Math.sin(yaw);
-    const spread = size * (0.8 + 0.5 * next());
+    const spread = size * (0.8 + 0.5 * next()), lean = next() - 0.5;
+    // The twigs of a card start at its inner edge. They rise at the sides of the crown and lie flatter over and under it.
+    const tilt = up > 0.75 ? 0.4 * lean + 0.3 : up < -0.45 ? 0.7 * lean - 0.55 : -0.95 - 0.8 * lean;
     parts.push(part('card', leaves, [x * c + y * s, y * c - x * s, Math.min(z, height - spread * 0.3)], [spread, spread, 1],
-      { yaw, tilt: Math.acos(Math.max(-1, Math.min(1, up))) * 0.75 + (next() - 0.5) * 0.9 }));
+      { yaw, tilt }));
   }
   return { parts };
 }
@@ -124,8 +129,8 @@ export function grove(seed, { leaves, count, spread, height = 20, light = false 
     const turn = i * 2.4, out = spread * Math.sqrt((i + 0.4) / count), wide = 9 + 4 * next(), tall = height * (0.68 + 0.36 * next());
     const yaw = next() * TURN, at = [Math.cos(turn) * out, Math.sin(turn) * out];
     const c = Math.cos(yaw), s = Math.sin(yaw), x = at[0] * c + at[1] * s, y = at[1] * c - at[0] * s;
-    parts.push(part('card', leaves, [x, y, tall * 0.55], [tall * 0.95, wide, 1], { yaw, tilt: TURN / 4 }));
-    if (!light) parts.push(part('card', leaves, [y, -x, tall * 0.55], [tall * 0.95, wide, 1], { yaw: yaw + TURN / 4, tilt: TURN / 4 }));
+    parts.push(part('card', leaves, [x, y, tall * 0.55], [tall * 0.95, wide, 1], { yaw, tilt: -TURN / 4 }));
+    if (!light) parts.push(part('card', leaves, [y, -x, tall * 0.55], [tall * 0.95, wide, 1], { yaw: yaw + TURN / 4, tilt: -TURN / 4 }));
     parts.push(part('card', leaves, [x, y, tall * 0.76], [wide * 1.1, wide * 1.1, 1], { yaw, tilt: 0.25 }));
   }
   return { parts };

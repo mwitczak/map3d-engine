@@ -59,11 +59,11 @@ export const FAR_CROPS = {
 const stalks = { wheat: ['wheatStalk', 1.02], barley: ['barleyStalk', 0.86], wheatYoung: ['youngStalk', 0.62], corn: ['cornStalk', 2.7], beet: ['beetLeaf', 0.6], rape: ['rapeStalk', 1.4], meadowSpring: ['springGrass', 0.42], meadowSummer: ['poppyGrass', 0.6] };
 Object.assign(colors, { wheatStalk: [0.82, 0.62, 0.3], barleyStalk: [0.80, 0.70, 0.45], youngStalk: [0.35, 0.47, 0.2], cornStalk: [0.33, 0.43, 0.19], beetLeaf: [0.3, 0.42, 0.19], rapeStalk: [0.45, 0.52, 0.17], springGrass: [0.40, 0.5, 0.22], poppyGrass: [0.5, 0.54, 0.27] });
 
-const linden = { bark: 'bark', leaves: 'linden', width: 13, low: 0.14, sprays: 120, size: 3.1, thick: 0.75 };
-const maple = { bark: 'bark', leaves: 'maple', width: 12.5, low: 0.17, sprays: 116, size: 3, thick: 0.65 };
-const birch = { bark: 'birchBark', leaves: 'birch', width: 7, low: 0.22, sprays: 48, size: 2.7, thick: 0.34, branches: 3 };
-const willow = { bark: 'bark', leaves: 'willow', width: 15, low: 0.1, sprays: 96, size: 3.6, thick: 1.1 };
-const fruit = { bark: 'bark', leaves: 'fruit', width: 15, low: 0.2, sprays: 60, size: 4.4, thick: 0.9 };
+const linden = { bark: 'bark', leaves: 'linden', width: 13, low: 0.14, sprays: 128, size: 3.1, thick: 0.75, branches: 6 };
+const maple = { bark: 'bark', leaves: 'maple', width: 12.5, low: 0.17, sprays: 124, size: 3, thick: 0.65, branches: 6 };
+const birch = { bark: 'birchBark', leaves: 'birch', width: 7, low: 0.22, sprays: 48, size: 2.7, thick: 0.34, branches: 6 };
+const willow = { bark: 'bark', leaves: 'willow', width: 15, low: 0.1, sprays: 96, size: 3.6, thick: 1.1, branches: 6 };
+const fruit = { bark: 'bark', leaves: 'fruit', width: 15, low: 0.2, sprays: 60, size: 4.4, thick: 0.9, branches: 6 };
 const pine = { bark: 'pineBark', needles: 'pine', width: 8, low: 0.56, whorls: 6, each: 5, thick: 0.45, round: true };
 const spruce = { bark: 'bark', needles: 'spruce', width: 7.4, low: 0.08, whorls: 11, each: 5, thick: 0.45 };
 const models = {

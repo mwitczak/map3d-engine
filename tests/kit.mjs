@@ -18,6 +18,26 @@ test('trees keep to their height', () => {
   }
 });
 
+test('branches lead into the crown and twigs grow away from the trunk', () => {
+  // The middle of a part, and one end of its X or Z axis.
+  const place = ({ center: [x, y, z], yaw, tilt }, along, up) => {
+    const out = x + Math.cos(tilt) * along + Math.sin(tilt) * up;
+    return [out * Math.cos(yaw) - y * Math.sin(yaw), out * Math.sin(yaw) + y * Math.cos(yaw), z - Math.sin(tilt) * along + Math.cos(tilt) * up];
+  };
+  const off = ([x, y]) => Math.hypot(x, y);
+  for (let seed = 0; seed < 20; seed++) for (const branches of [0, 4, 8]) {
+    const { parts } = kit.broadleafTree(seed, { ...oak, branches }), limbs = parts.filter(p => p.shape === 'taperedBox');
+    assert.equal(limbs.length, branches);
+    for (const p of limbs) {
+      const [foot, tip] = [-0.5, 0.5].map(k => place(p, 0, k * p.size[2]));
+      assert.ok(off(foot) < 1e-9 && off(tip) > 1 && off(tip) < 6 && foot[2] > 1 && tip[2] > foot[2] && tip[2] < 20, `${foot} to ${tip}`);
+    }
+    const sprays = parts.filter(p => p.shape === 'card');
+    const outward = sprays.filter(p => off(place(p, p.size[0] / 2, 0)) > off(place(p, -p.size[0] / 2, 0)));
+    assert.ok(outward.length > 0.85 * sprays.length, `${outward.length} of ${sprays.length}`);
+  }
+});
+
 test('stand-ins get lighter and link to each other', () => {
   const trees = kit.withDistance({ oak: kit.broadleafTree(1, oak) }, [{ from: 100, every: 2, grow: 1.3, trunk: true }, { from: 400, every: 4, grow: 1.6 }]);
   assert.deepEqual(Object.keys(trees), ['oak', 'oak/1', 'oak/2']);
