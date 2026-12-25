@@ -33,6 +33,16 @@ test('branches lead into the crown and twigs grow away from the trunk', () => {
       assert.ok(off(foot) < 1e-9 && off(tip) > 1 && off(tip) < 6 && foot[2] > 1 && tip[2] > foot[2] && tip[2] < 20, `${foot} to ${tip}`);
     }
     const sprays = parts.filter(p => p.shape === 'card');
+    // Without leaves a spray that starts beside the wood would hang in the air.
+    const lines = [[[0, 0, 0], [0, 0, 0.72 * 20]], ...limbs.map(p => [-0.5, 0.5].map(k => place(p, 0, k * p.size[2])))];
+    const gap = ([a, b], at) => {
+      const along = b.map((v, i) => v - a[i]), t = along.reduce((s, v, i) => s + v * (at[i] - a[i]), 0) / along.reduce((s, v) => s + v * v, 0);
+      return Math.hypot(...a.map((v, i) => v + along[i] * Math.min(1, Math.max(0, t)) - at[i]));
+    };
+    if (branches) for (const p of sprays) {
+      const foot = place(p, -p.size[0] / 2, 0), away = Math.min(...lines.map(l => gap(l, foot)));
+      assert.ok(away < 0.05, `a spray starts ${away} m beside the wood`);
+    }
     const outward = sprays.filter(p => off(place(p, p.size[0] / 2, 0)) > off(place(p, -p.size[0] / 2, 0)));
     assert.ok(outward.length > 0.85 * sprays.length, `${outward.length} of ${sprays.length}`);
   }

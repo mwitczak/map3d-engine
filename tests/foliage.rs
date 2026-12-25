@@ -30,11 +30,13 @@ fn scene(parts: &[Value], wall: bool) -> Scene {
     })).unwrap()
 }
 
-/// The plant from 14 m away, looking along X. The sun stands behind it.
-fn draw(parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
+/// The plant from 14 m or another distance, looking along X with one sample per pixel. The sun stands behind it.
+fn draw(parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_from(14., parts, wall, season, effects) }
+
+fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
-        "camera": { "eye": [-14, 0, 2], "target": [0, 0, 2], "up": [0, 0, 1], "fovY": 0.5, "near": 0.1, "far": 2000, "focus": 14, "blur": 0 },
+        "camera": { "eye": [-away, 0, 2], "target": [0, 0, 2], "up": [0, 0, 1], "fovY": 0.5, "near": 0.1, "far": 2000, "focus": away, "blur": 0 },
     })).unwrap();
     let mut seasons = json!({ "spring": 0, "summer": 0, "autumn": 0, "winter": 0 });
     seasons[season] = json!(1);
@@ -112,4 +114,22 @@ fn surface_detail_makes_a_near_spray_denser() {
     let [off, on] = [false, true].map(|on| leaves(&draw(&[card([0., 0.01, 2.], 0.)], false, "summer", json!({ "surfaceDetail": on }))));
     let [before, after] = [&off, &on].map(|m| share(m.iter().copied()));
     assert!(after > 1.1 * before, "{before} {after}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn far_sprays_keep_their_wood_and_lose_their_leaves_bit_by_bit() {
+    // Many plants of one kind, since a single one covers only a few pixels.
+    let sprays: Vec<_> = (0..40).map(|i| card([0., 4. * (i % 8) as f32 - 14., 4. * (i / 8) as f32 - 6.], 0.)).collect();
+    // One card is 20 and 8 pixels wide.
+    for away in [94., 235.] {
+        let empty = draw_from(away, &[card([0., 0., 900.], 0.)], false, "summer", json!({}));
+        let changed = |season| share(draw_from(away, &sprays, false, season, json!({})).iter().zip(&empty).map(|(a, b)| a[1] < 0.75 * b[1]));
+        let green = |season| share(leaves(&draw_from(away, &sprays, false, season, json!({}))));
+        let area = 40. * (SIZE as f32 * 3. / (2. * away * 0.25f32.tan())).powi(2) / (SIZE * SIZE) as f32;
+        let wood = changed("winter") / area;
+        assert!(wood > 0.05 && wood < 0.6, "wood at {away} m: {wood}");
+        let [full, half] = ["summer", "autumn"].map(|s| green(s) / area);
+        assert!(full > 0.2 && half > 0.1 * full && half < 0.9 * full, "leaves at {away} m: {full} {half}");
+    }
 }

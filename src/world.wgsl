@@ -1489,7 +1489,9 @@ fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
     }
     let blend = smoothstep(0.1, 0.24, width);
     if (blend > 0.0) {
-        let mass = 0.75 * (1.0 - smoothstep(0.55, 0.95, r)) * full * facing;
+        // Uneven, so that a crown that loses its leaves thins out and does not vanish at once.
+        let uneven = 0.75 * full + 0.9 * mottling(c * 4.0 + spread.zy * 37.0) * smoothstep(0.0, 0.3, full);
+        let mass = clamp(uneven, 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, r)) * facing;
         best = Cover(mix(best.alpha, mass, blend), 1, mix(best.shade, 0.5, blend), mix(best.hue, vec2f(0.5), blend), best.tilt * (1.0 - blend));
     }
     return best;
@@ -1506,7 +1508,8 @@ fn twigCover(c: vec2f, seed: u32, width: f32) -> f32 {
     let own = unpack4x8unorm(scrambled(seed ^ 0x98b361c1u));
     let t = 0.5 - c.y;
     let s = c.x + (own.x - 0.5) * 0.55 * t * (1.0 - t) + 0.012 * sin(t * 17.0 + own.y * 6.0);
-    let least = mix(0.55, 0.42, smoothstep(0.02, 0.08, width));
+    // Without several samples only a cover of one half or more is drawn, so lines never get fainter than that.
+    let least = mix(0.55, 0.52, smoothstep(0.02, 0.08, width));
     var best = stroke(abs(s), 0.011 * (1.1 - t), width, least) * step(t, 0.93);
     let side = select(0.0, 1.0, s > 0.0);
     let v = abs(s);
@@ -1516,7 +1519,9 @@ fn twigCover(c: vec2f, seed: u32, width: f32) -> f32 {
     let a = unpack4x8unorm(scrambled(seed + (u32(i32(cell) + 16) * 2u + u32(side)) * 0x9e3779b9u));
     let start = (cell + 0.5 - 0.5 * side - own.w) / 6.5;
     let long = (0.44 - 0.3 * max(start, 0.0)) * (0.55 + 0.45 * a.x);
-    if (start < 0.04 || start > 0.92 || v > long) { return best; }
+    // From afar fewer twigs are drawn instead, or they would close to a solid shape.
+    let rare = a.w < 0.75 * smoothstep(0.05, 0.22, width);
+    if (rare || start < 0.04 || start > 0.92 || v > long) { return best; }
     let e = (u - cell - 0.32 - 0.36 * a.y) * 0.72 / 6.5;
     best = max(best, stroke(abs(e), 0.0055 * (1.15 - v / long), width, least));
     let w = abs(e);

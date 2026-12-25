@@ -109,7 +109,7 @@ export function broadleafTree(seed: number, options: {
   size: number;
   /** Trunk at the ground. Default 0.5. */
   thick?: number;
-  /** Large branches. Default 4. */
+  /** Large branches, which carry the leaf cards. Default 4. */
   branches?: number;
 }): Model;
 /** A tree with whorls of branches around its trunk. All sizes are in metres. */

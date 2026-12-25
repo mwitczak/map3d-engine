@@ -27,10 +27,23 @@ function limb(bark, a, b, thick) {
   return part('taperedBox', bark, [mx * c + my * s, my * c - mx * s, mz], [thick, thick, Math.hypot(across, z)], { yaw, tilt: Math.atan2(across, z), taper: 0.25 });
 }
 
+/** The place on the nearest of several `[from, to, first, last]` lines, which only count between two shares of their length. */
+function nearest(lines, at) {
+  let best, least = Infinity;
+  for (const [a, b, first, last] of lines) {
+    const along = b.map((v, i) => v - a[i]), square = along.reduce((s, v) => s + v * v, 0);
+    const share = Math.min(last, Math.max(first, along.reduce((s, v, i) => s + v * (at[i] - a[i]), 0) / square));
+    const place = a.map((v, i) => v + along[i] * share), away = Math.hypot(...place.map((v, i) => v - at[i]));
+    if (away < least) { least = away; best = place; }
+  }
+  return best;
+}
+
 /**
  * A deciduous tree. Its leaf sprays spread over a few overlapping globes, which
  * gives an uneven outline. `low` is the share of the height below the crown.
- * Branches lead from the trunk into the globes, so the tree still reads without leaves.
+ * Branches lead from the trunk into the globes and every spray grows out of the wood,
+ * so the tree still reads without leaves. With no `branches` the sprays stay free.
  */
 export function broadleafTree(seed, { bark, leaves, height = 20, width, low, sprays, size, thick = 0.5, branches = 4 }) {
   const next = random(seed);
@@ -41,21 +54,31 @@ export function broadleafTree(seed, { bark, leaves, height = 20, width, low, spr
     return [Math.cos(yaw) * out, Math.sin(yaw) * out, i === 0 ? tall * 0.42 : tall * (0.75 * next() - 0.5), radius * (0.48 + 0.14 * next())];
   });
   const parts = [part('frustum', bark, [0, 0, 0.36 * height - 0.4], [thick, thick, 0.72 * height + 0.8], { taper: 0.3 })];
+  const limbs = [];
   steep.forEach(([reach, rise], i) => {
-    const [x, y, z, r] = globes[1 + i % 6], far = 1 + 0.2 * reach, top = middle + z + 0.15 * r;
+    const [x, y, z, r] = globes[1 + i % 6], far = 1.1 + 0.2 * reach, top = middle + z + 0.15 * r;
     const start = Math.min(0.62 * height, Math.max(0.75 * low * height, 0.12 * height, top - (1.1 + 0.8 * rise) * far * Math.hypot(x, y)));
-    parts.push(limb(bark, [0, 0, start], [x * far, y * far, top], thick * 0.3));
+    limbs.push([[0, 0, start], [x * far, y * far, top]]);
+    parts.push(limb(bark, ...limbs[i], thick * 0.3));
   });
   for (let i = 0; i < sprays; i++) {
     const [gx, gy, gz, r] = globes[i % globes.length];
     const up = 1 - 2 * ((i * 0.618 + 0.2 * next()) % 1) * 0.86, turn = i * 2.4 + next(), flat = Math.sqrt(1 - up * up);
     // One spray in four fills the middle of its globe, the others close the crown around it.
-    const out = i % 8 < 2 ? 0.45 * r : 0.9 * r, x = gx + Math.cos(turn) * flat * out, y = gy + Math.sin(turn) * flat * out;
-    const z = middle + gz + up * out - 0.08 * r;
+    const out = i % 8 < 2 ? 0.45 * r : 0.9 * r;
+    let x = gx + Math.cos(turn) * flat * out, y = gy + Math.sin(turn) * flat * out;
+    let z = middle + gz + up * out - 0.08 * r;
     const yaw = Math.atan2(y, x) + (next() - 0.5) * 1.3, c = Math.cos(yaw), s = Math.sin(yaw);
     const spread = size * (0.8 + 0.5 * next()), lean = next() - 0.5;
     // The twigs of a card start at its inner edge. They rise at the sides of the crown and lie flatter over and under it.
     const tilt = up > 0.75 ? 0.4 * lean + 0.3 : up < -0.45 ? 0.7 * lean - 0.55 : -0.95 - 0.8 * lean;
+    if (branches > 0) {
+      const level = Math.cos(tilt) * spread / 2, half = [c * level, s * level, -Math.sin(tilt) * spread / 2];
+      // Not every spray may sit on the very tip of its branch.
+      const last = 0.7 + 0.3 * ((i * 0.382) % 1);
+      const foot = nearest([[[0, 0, 0], [0, 0, 0.72 * height], 0.65, last], ...limbs.map(l => [...l, 0.3, last])], [x - half[0], y - half[1], z - half[2]]);
+      [x, y, z] = foot.map((v, k) => v + half[k]);
+    }
     parts.push(part('card', leaves, [x * c + y * s, y * c - x * s, Math.min(z, height - spread * 0.3)], [spread, spread, 1],
       { yaw, tilt }));
   }
