@@ -24,13 +24,17 @@ fn puffs(p: vec3f) -> f32 {
 }
 
 /// How far a place lies within a cloud. `up` runs from the base of the deck to its top.
+/// Outside the clouds only the sign is exact.
 fn deckBody(at: vec2f, up: f32, fine: bool) -> f32 {
     let storm = volume.storm.x;
     // Clouds narrow towards their tops. Those of a storm do it later and spread out at the top.
     let narrow = up * mix(0.42 + 0.16 * up, 0.3 + 0.12 * up, storm) - 0.2 * storm * smoothstep(0.7, 0.88, up);
     // Fair weather clouds are level below, and those of a storm hang down where they are thick.
     let base = mix(0.1, 0.62, storm) * (1.0 - smoothstep(0.0, mix(0.07, 0.3, storm), up)) + smoothstep(0.92, 1.0, up);
-    let body = billows(at, up, 3) - (0.42 - 0.92 * view.extra.y) - narrow - base;
+    let edge = 0.42 - 0.92 * view.extra.y;
+    // The fine shapes reach no further than this out of the coarse ones.
+    let enough = edge + narrow + base - select(0.0, 0.2, fine);
+    let body = billowsOver(at, up, 3, enough) - edge - narrow - base;
     if (!fine || body < -0.2) { return body; }
     let p = vec3f(at + 760.0 * view.extra.x * vec2f(1, 0.3), up * deckDepth());
     return body + 0.4 * puffs(p / 190.0) + 0.22 * puffs(p.yzx / 71.0);

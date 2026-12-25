@@ -585,18 +585,25 @@ fn plainSky(ray: vec3f, clear: f32) -> vec3f {
 const CLOUD_BASE = 900.0;
 
 /// The shapes that clouds are cut from. Small billows lean with height, which breaks up the walls.
-fn billows(at: vec2f, up: f32, octaves: i32) -> f32 {
+/// Below `enough` the sum may be too high, but never reaches it. That leaves out the small shapes of clear air.
+fn billowsOver(at: vec2f, up: f32, octaves: i32, enough: f32) -> f32 {
     let drift = view.extra.x;
     var p = at / 760.0 + vec2f(drift, 0.3 * drift);
     var sum = 0.0;
     var gain = 0.62;
+    let end = gain * pow(0.52, f32(octaves));
     for (var i = 0; i < octaves; i++) {
         sum += gain * mottling(p + vec2f(0.9, -0.7) * up * f32(i));
         p = vec2f(p.x * 1.64 - p.y * 1.27, p.x * 1.27 + p.y * 1.64) + vec2f(17.3, -9.1);
         gain *= 0.52;
+        // Each octave adds at most half of its gain. The margin covers rounding.
+        let most = sum + (gain - end) / 0.96;
+        if (most < enough - 0.001) { return most; }
     }
     return sum;
 }
+
+fn billows(at: vec2f, up: f32, octaves: i32) -> f32 { return billowsOver(at, up, octaves, -100.0); }
 
 /// Cover in X, and in Y how deep the cloud is behind its lower side.
 fn cloudAt(at: vec2f, octaves: i32) -> vec2f {
@@ -607,8 +614,11 @@ fn cloudAt(at: vec2f, octaves: i32) -> vec2f {
 
 /// How far a place inside the cloud layer lies within a cloud. Clouds narrow
 /// towards their tops, so the base is the widest part and small ones stay low.
+/// Outside the clouds only the sign is exact.
 fn cloudBody(at: vec2f, up: f32, octaves: i32) -> f32 {
-    return billows(at, up, octaves) - (0.42 - 0.92 * view.extra.y) - up * (0.42 + 0.16 * up);
+    let edge = 0.42 - 0.92 * view.extra.y;
+    let narrow = up * (0.42 + 0.16 * up);
+    return billowsOver(at, up, octaves, edge + narrow) - edge - narrow;
 }
 
 /// Colour of heaped clouds along a ray, with their cover in A. Fewer steps are enough for reflections.
