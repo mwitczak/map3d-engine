@@ -886,7 +886,9 @@ One frame holds up to 16,384 decals and 65,536 particles, which `OVERLAY_LIMITS`
 exports. More entries are an error. Decals and particles do not cast shadows and do
 not appear in the `mirror` reflection. Blur and contact shading use the depth of the
 surface behind a particle. The first frame that has any of them compiles their
-shaders. With both lists empty or omitted there is no extra pass and no cost.
+shaders. Decals are drawn with the scene. Particles need an extra pass, and so do
+decals in rain or snow with indirect light. With both lists empty or omitted there
+is no extra pass and no cost.
 
 ## Editing tiles
 

@@ -944,7 +944,7 @@ impl Engine {
             self.moving = Streams::new(&self.device, "actors", self.actors.len(), self.poses.poses.len());
         }
         self.moving.write(&self.queue, &self.actors, &self.poses.poses)?;
-        let overlay = self.overlay.prepare(&self.device, &self.queue, c, dynamics,
+        let content = self.overlay.prepare(&self.device, &self.queue, c, dynamics,
             overlay::Style { samples: self.samples, indirect: self.indirect.is_some() }, overlay::Inputs {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
                 mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank),
@@ -969,18 +969,19 @@ impl Engine {
                 }), store,
             },
         }), self.targets.indirect.as_ref().map(|t| t.surface(store))];
-        // The overlay continues the world, which then keeps its samples until the end.
+        // A later pass continues the world, which then keeps its samples until the end.
+        let overlay = content.follows_world(self.indirect.is_some(), uniforms.weather.falls());
         let mut continued = colors.clone();
         if overlay {
             for (world, over) in colors.iter_mut().flatten().zip(continued.iter_mut().flatten()) {
-                (world.resolve_target, world.ops.store) = (None, StoreOp::Store);
+                world.ops.store = StoreOp::Store;
                 over.ops.load = LoadOp::Load;
+                // The indirect light reads the world before the later pass.
+                if self.indirect.is_none() { world.resolve_target = None; }
             }
         }
         let count = 1 + usize::from(self.indirect.is_some());
-        let mut decorated = continued.clone();
-        for over in decorated.iter_mut().flatten() { over.ops.store = StoreOp::Store; }
-        let (colors, decorated, continued) = (&colors[..count], &decorated[..count], &continued[..count]);
+        let (colors, continued) = (&colors[..count], &continued[..count]);
         let eye = Vec3::from(c.eye);
         let everything = Casters::default();
         let view_clip = Frustum::new(vp);
@@ -1042,52 +1043,39 @@ impl Engine {
             self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, times);
             drawn[Part::Mirror as usize] = true;
         }
-        // Wires leave no depth, so what lies behind them has to be drawn first.
-        let wires = |pass: &mut RenderPass| world.draw_wires(pass, scene.visible_tiles(&view_clip)
-            .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
         {
             drawn[Part::Scene as usize] = true;
-            let times = timer.and_then(|t| t.pass(Part::Scene, true, !overlay));
+            let times = timer.and_then(|t| t.pass(Part::Scene, true, !overlay || self.indirect.is_some()));
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
             geometry(&mut pass, world, &self.pipeline, &view_clip, &everything, Some(eye));
             if fx.sky > 0. { self.air.draw_sky(&mut pass); }
-            if !overlay {
-                wires(&mut pass);
-                self.air.draw_precipitation(&mut pass, &uniforms.weather);
-            }
+            // Decals belong to the surfaces that reflect light.
+            self.overlay.draw_decals(&mut pass);
+            // Wires leave no depth, so what lies behind them has to be drawn first.
+            world.draw_wires(&mut pass, scene.visible_tiles(&view_clip)
+                .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
+            if !overlay { self.air.draw_precipitation(&mut pass, &uniforms.weather); }
         }
         // Particles read the depth that they are tested against, so it is read-only.
-        let over = |color_attachments, timestamp_writes| RenderPassDescriptor {
-            label: Some("overlay"), color_attachments,
-            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: &self.targets.depth, depth_ops: None, stencil_ops: None,
-            }), timestamp_writes, occlusion_query_set: None,
+        let draw_overlay = |encoder: &mut CommandEncoder, timestamp_writes| {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("overlay"), color_attachments: continued,
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth, depth_ops: None, stencil_ops: None,
+                }), timestamp_writes, occlusion_query_set: None,
+            });
+            self.overlay.draw_particles(&mut pass);
+            self.air.draw_precipitation(&mut pass, &uniforms.weather);
         };
-        let light = self.indirect.as_ref().zip(self.targets.indirect.as_ref());
         let light_timing = |first, last| timer.and_then(|t| t.pass(Part::Light, first, last));
-        let scene_timing = timer.filter(|_| overlay).and_then(|t| t.pass(Part::Scene, false, true));
-        // Decals belong to the surfaces that reflect light. Particles have no surface, and
-        // sparks would leave bright spots on the walls around them, so they come later.
-        if let Some((indirect, targets)) = light {
-            if overlay {
-                let mut pass = encoder.begin_render_pass(&over(decorated, scene_timing));
-                self.overlay.draw_decals(&mut pass);
-                wires(&mut pass);
-            }
+        if let Some((indirect, targets)) = self.indirect.as_ref().zip(self.targets.indirect.as_ref()) {
             indirect.draw(&mut encoder, targets, indirect::GATHER, self.gi.active(), light_timing);
-            if overlay {
-                let mut pass = encoder.begin_render_pass(&over(continued, None));
-                self.overlay.draw_particles(&mut pass);
-                self.air.draw_precipitation(&mut pass, &uniforms.weather);
-            }
+            // Particles have no surface, and sparks would leave bright spots on the walls around them, so they come later.
+            if overlay { draw_overlay(&mut encoder, None); }
             indirect.draw(&mut encoder, targets, indirect::COMPOSE, self.gi.active(), light_timing);
             drawn[Part::Light as usize] = true;
         } else if overlay {
-            let mut pass = encoder.begin_render_pass(&over(continued, scene_timing));
-            self.overlay.draw_decals(&mut pass);
-            wires(&mut pass);
-            self.overlay.draw_particles(&mut pass);
-            self.air.draw_precipitation(&mut pass, &uniforms.weather);
+            draw_overlay(&mut encoder, timer.and_then(|t| t.pass(Part::Scene, false, true)));
         }
         if let (Some(volume), Some(passes), Some(targets)) = (&volume, &self.volumetrics, &self.targets.volumetrics) {
             if volume.clouds() {

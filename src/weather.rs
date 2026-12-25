@@ -55,6 +55,9 @@ impl Weather {
         environment.map_or([0.; 2], |e| [e.puddles * (5. * e.wetness).min(1.), e.ice_cover])
     }
 
+    /// Whether rain or snow falls in the frame.
+    pub fn falls(&self) -> bool { !self.instances().is_empty() }
+
     fn instances(&self) -> Range<u32> {
         let rain = self.surface[2] > 0.;
         let snow = self.surface[3] > 0.;

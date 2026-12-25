@@ -129,7 +129,23 @@ impl Layer {
     }
 }
 
-/// Decals and particles over the finished world.
+/// What a frame lays over the world.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Content {
+    pub decals: bool,
+    pub particles: bool,
+}
+
+impl Content {
+    /// Whether part of the frame needs a pass of its own after the world. Particles read the depth of the
+    /// finished scene. Decals join the world, and then rain and snow have to wait until the indirect light
+    /// has gathered the light of the surfaces.
+    pub fn follows_world(self, indirect: bool, precipitation: bool) -> bool {
+        self.particles || (indirect && self.decals && precipitation)
+    }
+}
+
+/// Decals and particles over the world.
 #[derive(Default)]
 pub(super) struct Overlay {
     decals: Layer,
@@ -139,14 +155,14 @@ pub(super) struct Overlay {
 }
 
 impl Overlay {
-    /// Upload what the frame holds. False means that there is nothing to draw.
+    /// Upload what the frame holds.
     pub fn prepare(&mut self, device: &Device, queue: &Queue, camera: &Camera, dynamics: Option<&FrameDynamics>,
-                   style: Style, inputs: Inputs) -> bool {
+                   style: Style, inputs: Inputs) -> Content {
         decals::collect(dynamics.map_or(&[], |d| &d.decals), &mut self.marks);
         particles::collect(dynamics.map_or(&[], |d| &d.particles), camera, &mut self.puffs);
         self.decals.prepare(device, queue, &self.marks, style, inputs, decals::pipeline, decals::bind);
         self.particles.prepare(device, queue, &self.puffs, style, inputs, particles::pipeline, particles::bind);
-        !(self.marks.is_empty() && self.puffs.is_empty())
+        Content { decals: !self.marks.is_empty(), particles: !self.puffs.is_empty() }
     }
 
     pub fn draw_decals(&self, pass: &mut RenderPass) { self.decals.draw(pass); }
@@ -162,6 +178,15 @@ mod tests {
     fn buffers_grow_in_steps_and_hold_every_instance() {
         assert_eq!([1, 64, 65, 1000].map(capacity), [64, 64, 128, 1024]);
         assert_eq!(capacity(crate::MAX_PARTICLES), crate::MAX_PARTICLES);
+    }
+
+    #[test]
+    fn only_particles_and_rain_over_decals_in_indirect_light_follow_the_world() {
+        for i in 0..16 {
+            let [decals, particles, indirect, rain] = [1, 2, 4, 8].map(|bit| i & bit != 0);
+            let expected = particles || (decals && indirect && rain);
+            assert_eq!(Content { decals, particles }.follows_world(indirect, rain), expected, "{i:04b}");
+        }
     }
 
     #[test]
