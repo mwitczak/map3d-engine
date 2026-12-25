@@ -220,3 +220,33 @@ test('tiles keep the variation of a plant', () => {
   assert.deepEqual(instance, plant);
   assert.equal(tiles.list('wood')[1].instances[0].variation, 0);
 });
+
+test('undergrowth is made of blades that rise from the ground and end at a reach', () => {
+  for (const [name, make] of Object.entries({ turf: kit.turf, tallGrass: kit.tallGrass, weeds: kit.weeds, fern: kit.fern, bramble: kit.bramble })) {
+    const plant = make(3, 'green');
+    assert.deepEqual(make(3, 'green'), plant, name);
+    assert.notDeepEqual(make(4, 'green'), plant, name);
+    assert.deepEqual([plant.reach, make(3, 'green', { reach: 12 }).reach], [35, 12], name);
+    assert.ok(plant.parts.length > 20 && plant.parts.length < 500, `${name} has ${plant.parts.length} blades`);
+    for (const { shape, material, center, size, taper } of plant.parts) {
+      assert.deepEqual([shape, material], ['blade', 'green'], name);
+      assert.ok([...center, ...size, taper].every(Number.isFinite) && size.every(v => v > 0) && taper >= 0, name);
+      assert.ok(center[2] >= -0.05 && center[2] + size[2] < 1.2, `${name} from ${center[2]} by ${size[2]}`);
+    }
+    assert.ok(Math.min(...plant.parts.map(p => p.center[2])) < 0.1, `${name} touches the ground`);
+  }
+  assert.equal(kit.tallGrass(1, 'green', { ears: 'straw' }).parts.filter(p => p.material === 'straw').length, 9);
+});
+
+test('leaning lays a plant on the slope for every yaw', () => {
+  for (const [a, b] of [[0, 0], [0.5, 0], [0, -0.7], [0.3, 0.6]]) for (let yaw = 0; yaw < 6; yaw += 0.7) {
+    const [x, y] = kit.leaning((px, py) => a * px + b * py + 4, 3, 5, yaw);
+    // The upright of the plant after the turns about X, Y and Z.
+    const up = [Math.sin(y) * Math.cos(x), -Math.sin(x), Math.cos(y) * Math.cos(x)], long = Math.hypot(a, b, 1);
+    const turned = [up[0] * Math.cos(yaw) - up[1] * Math.sin(yaw), up[0] * Math.sin(yaw) + up[1] * Math.cos(yaw), up[2]];
+    [-a / long, -b / long, 1 / long].forEach((v, k) => near(turned[k], v));
+  }
+  const tiles = new kit.Tiles(50);
+  tiles.plant('turf', [1, 2, 3], 0, [1, 1, 1], 0, [0.1, 0.2]);
+  assert.deepEqual(tiles.list('wood')[0].instances[0].tilt, [0.1, 0.2]);
+});

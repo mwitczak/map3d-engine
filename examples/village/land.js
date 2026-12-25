@@ -1,4 +1,4 @@
-import { Tiles, clamp, cutLayers, frame, house, levelled, mix, noise, random, step } from '@map3d/kit';
+import { Tiles, clamp, cutLayers, frame, house, leaning, levelled, mix, noise, random, step } from '@map3d/kit';
 import { church } from './buildings.js';
 import { CROPS, FAR_CROPS, TREE } from './pack.js';
 
@@ -230,8 +230,9 @@ export function createLand(season) {
   }
 
   plantTrees({ next, tiles, wide, fields, point });
-  settle({ next, tiles });
+  const free = settle({ next, tiles });
   plantCrops({ next, tiles, fields, point });
+  plantVerges(tiles, free);
   return { tiles: [...tiles.list('near'), ...wide.list('far')], fields };
 }
 
@@ -335,6 +336,52 @@ function settle({ next, tiles }) {
   tiles.plant('bench', [CHURCH[0] - 11, CHURCH[1] - 14, height(CHURCH[0] - 11, CHURCH[1] - 14)], -0.4, [1, 1, 1]);
   tiles.plant('bench', [CHURCH[0] + 12, CHURCH[1] - 12, height(CHURCH[0] + 12, CHURCH[1] - 12)], 0.5, [1, 1, 1]);
   for (let i = 0; i < 11; i++) { const a = i / 11 * 6.28 + 0.3; put(i % 3 ? 'linden1' : 'maple1', CHURCH[0] + Math.cos(a) * 25, CHURCH[1] + Math.sin(a) * 21, 13 + 5 * next()); }
+  return free;
+}
+
+/** Every road as a line with the half of its width, which `road` measures from. */
+const ROADS = [
+  { at: t => [t, street(t)], from: -420, to: 400, half: 2.7 },
+  { at: t => [avenue(t), t], from: street(-60) + 4, to: NEAR.north - 40, half: 2.5 },
+  { at: t => [track(t), t], from: -260, to: street(90) - 4, half: 1.7 },
+];
+
+/** Grass and herbs on the verges, close to where a camera travels. They have random numbers of their own. */
+function plantVerges(tiles, free) {
+  const next = random(977), one = (name, count) => name + (1 + Math.floor(next() * count));
+  const put = (model, x, y, size, tall = size) => {
+    const yaw = next() * 6.28;
+    tiles.plant(model, [x, y, height(x, y)], yaw, [size, size, tall], 0, leaning(height, x, y, yaw));
+  };
+  const trees = [...tiles.plants.values()].flat().filter(p => /^(linden|maple|birch|willow|fruit|shrub)\d$/.test(p.model));
+  const bare = (x, y) => Math.abs(y - stream(x)) < 3 + pond(x);
+  for (const line of ROADS) for (const side of [-1, 1]) for (let t = line.from; t < line.to; t += 1.5) {
+    const [x, y] = line.at(t), [a, b] = [line.at(t - 1), line.at(t + 1)], long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const [nx, ny] = [-(b[1] - a[1]) / long * side, (b[0] - a[0]) / long * side];
+    // The strip beside the road is mown, and the grass gets taller away from it.
+    for (const [out, tall] of [[1.2, 0.8], [2.35, 1.2]]) {
+      const away = line.half + out + 0.5 * (next() - 0.5), along = 1.1 * (next() - 0.5);
+      const px = x + nx * away - ny * along, py = y + ny * away + nx * along, patchy = 0.5 + worn(px / 9, py / 9);
+      if (road(px, py) < 0.95 || roadside(px, py) > -0.45 && settled(px, py) < 0 || bare(px, py) || !free(px, py, 0) || next() > 0.75 + patchy) continue;
+      put(one('turf', 3), px, py, 0.85 + 0.3 * next(), tall * (0.75 + 0.6 * next()));
+      if (out > 2 && settled(px, py) < 4 && next() < 0.25 + 0.5 * patchy) put(next() < 0.5 ? one('tallGrass', 2) : one('weeds', 2), px + next() - 0.5, py + next() - 0.5, 0.7 + 0.5 * next());
+    }
+  }
+  // Nobody mows close to a trunk, so the wild grass, weeds and ferns stay there.
+  for (const { model, at: [x, y] } of trees) {
+    if (road(x, y) > 40) continue;
+    const wild = settled(x, y) < 0, start = next() * 6.28;
+    for (let i = 0; i < 7; i++) {
+      const turn = start + i * 0.898 + 0.5 * next(), out = 0.42 + 0.4 * next(), px = x + Math.cos(turn) * out, py = y + Math.sin(turn) * out;
+      if (road(px, py) < 0.8) continue;
+      const kind = next();
+      if (model.startsWith('shrub')) {
+        if (i < 4) put(kind < 0.6 ? one('bramble', 2) : kind < 0.8 ? one('fern', 2) : one('tallGrass', 2), x + Math.cos(turn) * out * 3, y + Math.sin(turn) * out * 3, 0.8 + 0.5 * next());
+        continue;
+      }
+      put(!wild || kind < 0.45 ? one('rough', 2) : kind < 0.72 ? one('weeds', 2) : kind < 0.9 ? one('tallGrass', 2) : one('fern', 2), px, py, 0.7 + 0.5 * next(), wild ? 0.7 + 0.5 * next() : 0.55);
+    }
+  }
 }
 
 /** Bales on the stubble and single stalks close to the camera. */

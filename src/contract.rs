@@ -16,7 +16,7 @@ macro_rules! contract {
 contract!(Material { color: Point, roughness: f32, metallic: f32 });
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card, Stem }
+pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card, Stem, Blade }
 
 contract!(Part {
     shape: Shape, material: String, center: Point, size: Point,
@@ -35,6 +35,9 @@ contract!(Model {
     parts: Vec<Part>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     distant: Option<Distant>,
+    /// How far from the camera blades stand, in metres. Before that they sink into the ground one by one.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    reach: Option<f32>,
 });
 contract!(Pack {
     format: u32, id: String, version: String,
@@ -52,6 +55,9 @@ contract!(Mesh {
 contract!(Instance {
     id: String, model: String, at: Point, yaw: f32, scale: Point,
     variation: f32,
+    /// Angles about X and then Y before the yaw, for a model that leans with the ground.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    tilt: Option<[f32; 2]>,
 });
 contract!(Tile { id: String, meshes: Vec<Mesh>, instances: Vec<Instance> });
 contract!(Scene {
@@ -507,6 +513,8 @@ named_record!(RenderEffects {
     #[serde(default)] crown_shading: f32,
     /// How dark the ground gets around what stands on it.
     #[serde(default)] ground_contact: f32,
+    /// How much of their reach blades of grass keep.
+    #[serde(default = "neutral")] ground_cover: f32,
     #[serde(default)] fog_glow: f32,
     #[serde(default = "neutral")] precipitation: f32,
     #[serde(default = "neutral")] waves: f32,
@@ -534,7 +542,7 @@ impl Default for RenderEffects {
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
-            soft_shadows: 0., ground_variation: 0., crown_shading: 0., ground_contact: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., ground_contact: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
             lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None,
         }
     }
@@ -551,7 +559,7 @@ impl RenderEffects {
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
-                self.crown_shading, self.ground_contact, self.fog_glow, self.lut].into_iter()
+                self.crown_shading, self.ground_contact, self.ground_cover, self.fog_glow, self.lut].into_iter()
                 .all(|v| (0.0..=1.0).contains(&v))
             && self.depth_of_field.as_ref().is_none_or(DepthOfField::valid)
             && self.auto_exposure.as_ref().is_none_or(AutoExposure::valid)

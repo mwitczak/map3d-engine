@@ -33,7 +33,9 @@ fn scene(parts: &[Value], wall: bool) -> Scene {
 /// The plant from 14 m or another distance, looking along X with one sample per pixel. The sun stands behind it.
 fn draw(parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_from(14., parts, wall, season, effects) }
 
-fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
+fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_under([1.5707964, 0.3], away, parts, wall, season, effects) }
+
+fn draw_under([azimuth, elevation]: [f32; 2], away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
         "camera": { "eye": [-away, 0, 2], "target": [0, 0, 2], "up": [0, 0, 1], "fovY": 0.5, "near": 0.1, "far": 2000, "focus": away, "blur": 0 },
@@ -44,7 +46,7 @@ fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Valu
     all.as_object_mut().unwrap().extend(effects.as_object().unwrap().clone());
     let dynamics: FrameDynamics = serde_json::from_value(json!({
         "version": 1, "signals": {}, "effects": all,
-        "environment": { "sunAzimuth": 1.5707964, "sunElevation": 0.3, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0, "seasons": seasons },
+        "environment": { "sunAzimuth": azimuth, "sunElevation": elevation, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0, "seasons": seasons },
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene(parts, wall), &frame, Some(&dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light: false }, &mut png).unwrap();
@@ -132,4 +134,34 @@ fn far_sprays_keep_their_wood_and_lose_their_leaves_bit_by_bit() {
         let [full, half] = ["summer", "autumn"].map(|s| green(s) / area);
         assert!(full > 0.2 && half > 0.1 * full && half < 0.9 * full, "leaves at {away} m: {full} {half}");
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_crown_has_bright_edges_and_a_dark_underside_but_bare_trees_keep_their_light() {
+    let crown: Vec<Value> = (0..70).map(|i| {
+        let (up, turn) = (1. - 2. * (i as f32 + 0.5) / 70., i as f32 * 2.4);
+        let out = if i % 4 == 0 { 0.7 } else { 1.9 };
+        json!({ "shape": "card", "material": "leaf", "center": [(1. - up * up).sqrt() * out, 0, 3. + up * out], "size": [1.6, 1.6, 1],
+            "yaw": turn, "tilt": -1.2 * up, "repeat": 1, "taper": 1 })
+    }).collect();
+    // The sun stands high behind the camera.
+    let show = |season, shading: f32| {
+        let look = |parts: &[Value], effects| draw_under([4.712389, 0.9], 14., parts, false, season, effects);
+        let image = look(&crown, json!({ "crownShading": shading, "shadowRange": 40 }));
+        let empty = look(&[card([0., 0., 500.], 0.)], json!({}));
+        let plant: Vec<(usize, f32)> = image.iter().zip(&empty).enumerate().filter(|(_, (a, b))| (a[1] - b[1]).abs() > 12.).map(|(i, (a, _))| (i / SIZE as usize, a[1])).collect();
+        let (top, bottom) = (plant[0].0, plant[plant.len() - 1].0);
+        let band = |from: f32, to: f32| {
+            let rows = top as f32 + from * (bottom - top) as f32..top as f32 + to * (bottom - top) as f32;
+            let all: Vec<f32> = plant.iter().filter(|(y, _)| rows.contains(&(*y as f32))).map(|(_, v)| *v).collect();
+            all.iter().sum::<f32>() / all.len() as f32
+        };
+        [band(0., 0.25), band(0.7, 1.)]
+    };
+    let [[top, under], [plain_top, plain_under]] = [1., 0.].map(|shading| show("summer", shading));
+    assert!(top > 1.25 * under && top / under > 1.1 * plain_top / plain_under, "{top} {under} {plain_top} {plain_under}");
+    assert!(under > 8., "{under}");
+    let [[bare, low], [plain, plain_low]] = [1., 0.].map(|shading| show("winter", shading));
+    assert!(bare > 0.75 * plain && low > 0.65 * plain_low, "{bare} {low} {plain} {plain_low}");
 }

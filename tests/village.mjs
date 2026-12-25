@@ -113,3 +113,28 @@ test('seasons replace the same tiles with materials and models of the pack', () 
     }
   }
 });
+
+const herb = ({ model }) => pack.models[model].reach > 0;
+
+test('grass grows on verges beside the roads and follows the slope', () => {
+  const plants = lands.summer.tiles.flatMap(t => t.instances).filter(herb), turf = plants.filter(p => p.model.startsWith('turf'));
+  assert.ok(turf.length > 1500, `${turf.length} patches`);
+  assert.deepEqual(new Set(plants.map(p => p.model.replace(/\d+$/, ''))), new Set(['turf', 'rough', 'tallGrass', 'weeds', 'fern', 'bramble']));
+  for (const { at: [x, y, z], tilt, model } of plants) {
+    assert.ok(road(x, y) > 0.5, `${model} ${road(x, y)} m from a road`);
+    assert.ok(tilt.every(a => Math.abs(a) < 0.9), `${model} leans ${tilt}`);
+    // Brambles at a hedge can stand under the top of the crop beside it.
+    if (!model.startsWith('turf')) continue;
+    const below = top(x, y);
+    assert.ok(below && z > below.z - 0.35 && z < below.z + 0.35, `${model} at ${z} over ${below?.material} at ${below?.z}`);
+  }
+});
+
+test('every season stays within the vertices of the page', () => {
+  const corners = p => ({ box: 48, taperedBox: 48, frustum: 96, crown: 192, card: 6, blade: p.taper ? 9 : 3 })[p.shape] ?? 6 * (p.sides ?? 8) * (p.flare ? 2 : 1);
+  const size = Object.fromEntries(Object.entries(pack.models).map(([id, m]) => [id, m.parts.reduce((sum, p) => sum + corners(p) * p.repeat, 0)]));
+  for (const [season, { tiles }] of Object.entries(lands)) {
+    const all = tiles.reduce((sum, t) => sum + t.meshes.reduce((n, m) => n + m.indices.length, 0) + t.instances.reduce((n, i) => n + size[i.model], 0), 0);
+    assert.ok(all < 30_000_000, `${all} vertices in ${season}`);
+  }
+});

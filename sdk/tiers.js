@@ -15,7 +15,7 @@ const PROFILES = {
       shadowRange: 120, nearShadowRange: 0, softShadows: false, indirectLight: false,
       reflections: false, mirror: false, wetMirror: false, weatherShelter: 0,
       bokeh: false, depthOfField: false, autoExposure: false, bloom: false,
-      volumetrics: false, giProbes: false, surfaceDetail: false, wireAa: false, maxLights: 32,
+      volumetrics: false, giProbes: false, surfaceDetail: false, wireAa: false, groundCover: 0, maxLights: 32,
     },
     streaming: {
       radius: 1, levels: [['near', 48], ['middle', 160], ['far', Infinity]], hysteresis: 24,
@@ -32,7 +32,7 @@ const PROFILES = {
       shadowRange: 180, nearShadowRange: 30, softShadows: true, indirectLight: false,
       reflections: true, mirror: false, wetMirror: false, weatherShelter: 60,
       bokeh: true, depthOfField: false, autoExposure: true, bloom: true,
-      volumetrics: false, giProbes: false, surfaceDetail: true, wireAa: true, maxLights: 128,
+      volumetrics: false, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 0.7, maxLights: 128,
     },
     streaming: {
       radius: 1, levels: [['near', 96], ['middle', 320], ['far', Infinity]], hysteresis: 16,
@@ -49,7 +49,7 @@ const PROFILES = {
       shadowRange: 250, nearShadowRange: 40, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 100,
       bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
-      volumetrics: true, giProbes: false, surfaceDetail: true, wireAa: true, maxLights: 512,
+      volumetrics: true, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 512,
     },
     streaming: {
       radius: 2, levels: [['near', 160], ['middle', 480], ['far', Infinity]], hysteresis: 12,
@@ -66,7 +66,7 @@ const PROFILES = {
       shadowRange: 500, nearShadowRange: 60, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 200,
       bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
-      volumetrics: true, giProbes: true, surfaceDetail: true, wireAa: true, maxLights: 2048,
+      volumetrics: true, giProbes: true, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 2048,
     },
     streaming: {
       radius: 3, levels: [['near', 320], ['middle', 800], ['far', Infinity]], hysteresis: 8,
@@ -106,7 +106,7 @@ const FIELDS = {
     nearShadowRange: rangeOrNone, softShadows: flag, indirectLight: flag,
     reflections: flag, mirror: flag, wetMirror: flag, weatherShelter: rangeOrNone,
     bokeh: flag, depthOfField: flag, autoExposure: flag, bloom: flag,
-    volumetrics: flag, giProbes: flag, surfaceDetail: flag, wireAa: flag, maxLights: integer(0, 2048),
+    volumetrics: flag, giProbes: flag, surfaceDetail: flag, wireAa: flag, groundCover: number(0, 1), maxLights: integer(0, 2048),
   },
   streaming: {
     radius: integer(0, 16),
@@ -358,6 +358,8 @@ function limitEffects(allowed, effects) {
   }
   // The renderer steadies wires unless a frame says otherwise.
   if (!allowed.wireAa) result.wireAa = false;
+  // Grass grows to its full reach by default.
+  if (allowed.groundCover < 1) result.groundCover = Math.min(result.groundCover ?? 1, allowed.groundCover);
   return result;
 }
 

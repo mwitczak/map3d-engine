@@ -1,4 +1,4 @@
-import { broadleafTree, clump, coniferTree, deciduous, evergreen, grove, lighter, mix, part, reeds, shrub, withDistance } from '@map3d/kit';
+import { bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, grove, lighter, mix, part, reeds, shrub, tallGrass, turf, weeds, withDistance } from '@map3d/kit';
 
 /** Tree models are this tall in metres. Each measured tree scales one of them. */
 export const TREE = 20;
@@ -9,6 +9,7 @@ const colors = {
   bark: [0.33, 0.29, 0.25], beechBark: [0.50, 0.49, 0.46], birchBark: [0.82, 0.81, 0.77], pineBark: [0.55, 0.36, 0.24],
   beech: [0.29, 0.40, 0.15], oak: [0.34, 0.41, 0.19], alder: [0.25, 0.36, 0.17], birch: [0.42, 0.49, 0.23],
   pine: [0.24, 0.34, 0.22], spruce: [0.16, 0.27, 0.17], reed: [0.47, 0.52, 0.27], sedge: [0.38, 0.47, 0.20],
+  weed: [0.30, 0.39, 0.19], fern: [0.33, 0.43, 0.18], bramble: [0.24, 0.32, 0.16], ears: [0.56, 0.49, 0.30],
   plank: [0.50, 0.45, 0.38], wall: [0.82, 0.78, 0.69], timber: [0.43, 0.32, 0.23], roof: [0.48, 0.25, 0.19], slate: [0.31, 0.32, 0.33],
   lit: [0.24, 0.26, 0.27], hull: [0.90, 0.90, 0.88], deck: [0.62, 0.50, 0.36], sail: [0.94, 0.93, 0.89], mast: [0.70, 0.70, 0.70],
   kayak: [0.78, 0.28, 0.13], person: [0.24, 0.29, 0.36], skin: [0.72, 0.54, 0.43], swan: [0.95, 0.95, 0.93], beak: [0.82, 0.42, 0.12],
@@ -46,6 +47,10 @@ const models = {
   })),
   reeds: { ...clump('reed', 1.9, 2.5), distant: { model: 'reedsFar', from: 260 } }, reedsFar: clump('reed', 2.3, 2.4, 2),
   sedge: { ...clump('sedge', 1.5, 0.8), distant: { model: 'sedgeFar', from: 200 } }, sedgeFar: clump('sedge', 1.8, 0.8, 1),
+  ...Object.fromEntries(['meadow', 'grass'].flatMap((ground, i) => [
+    ['turf/' + ground, turf(101 + i, ground, { blades: 260, tall: [0.12, 0.36], wide: 0.019 })], ['tallGrass/' + ground, tallGrass(121 + i, ground, { ears: 'ears' })],
+  ])),
+  ...Object.fromEntries([1, 2].flatMap(i => [['fern' + i, fern(140 + i, 'fern')], ['bramble' + i, bramble(150 + i, 'bramble')]])), weeds: weeds(131, 'weed'),
   pile: { parts: [part('frustum', 'plank', [0, 0, 0], [0.2, 0.2, 2.6])] },
   yacht: { parts: [
     part('taperedBox', 'hull', [0, 0, 0.3], [1.7, 6.4, 0.8], { taper: 1.2 }), part('taperedBox', 'deck', [0, -0.4, 0.74], [1.7, 5.6, 0.1]),
@@ -68,12 +73,12 @@ WATER.forEach((id, i) => {
   materials[id] = { color: shallow.map((v, k) => mix(v, deep[k], t)), roughness: 0.18, metallic: 0 };
 });
 const finish = (kind, ids) => ids.map(id => [id, kind]);
-const leaves = ['beech', 'oak', 'alder', 'birch'], needles = ['pine', 'spruce'], ground = ['forestFloor', 'grass', 'meadow', 'marsh', 'shore', 'sand', 'path'];
+const leaves = ['beech', 'oak', 'alder', 'birch'], needles = ['pine', 'spruce'], herbs = ['weed', 'fern', 'bramble', 'ears'], ground = ['forestFloor', 'grass', 'meadow', 'marsh', 'shore', 'sand', 'path'];
 
 export const pack = {
   id: 'example.bielawa', version: '1.0.0', format: 1, minEngine: '0.4.0', materials, models,
   finishes: Object.fromEntries([
-    ...finish('grass', ['grass', 'meadow', 'marsh']), ...finish('grain', ['forestFloor', 'shore', 'sand', 'path']),
+    ...finish('grass', ['grass', 'meadow', 'marsh', ...herbs]), ...finish('grain', ['forestFloor', 'shore', 'sand', 'path']),
     ...finish('sea', WATER), ...finish('timber', ['plank', 'timber']), ...finish('bark', ['bark', 'beechBark', 'birchBark', 'pineBark']), ...finish('tiles', ['roof', 'slate']), ...finish('plaster', ['wall']),
     ...finish('window', ['lit']),
   ]),
@@ -84,6 +89,6 @@ export const pack = {
     ['alder', deciduous([[0.24, 0.25, 0.09]], { turning: 0.4, shed: 0.35 })],
     ...finish(evergreen(), needles), ...finish(reeds(), ['reed', 'sedge']),
   ]),
-  weather: { wet: ['shore', 'sand', 'path', 'plank', 'roof', 'slate', 'forestFloor'], snow: [...ground, ...leaves, ...needles, 'reed', 'sedge', 'roof', 'slate', 'plank'] },
+  weather: { wet: ['shore', 'sand', 'path', 'plank', 'roof', 'slate', 'forestFloor'], snow: [...ground, ...leaves, ...needles, ...herbs, 'reed', 'sedge', 'roof', 'slate', 'plank'] },
   lighting: { fixtures: {}, emitters: { lit: { trigger: 'night', radiance: [4.2, 2.4, 0.9], reach: 0 } } },
 };

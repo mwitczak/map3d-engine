@@ -1,5 +1,5 @@
 import { Buildings, Furniture, Land, Streets, Tracks } from '@map3d/city';
-import { Tiles, clamp, field, frame, inside, layCell } from '@map3d/kit';
+import { Tiles, clamp, field, frame, inside, insideArea, layCell, leaning, random, scatter, toSegment } from '@map3d/kit';
 import { TREE, furnitureStyle, land as landStyle, pack, streetDetails } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -40,6 +40,18 @@ function distToLines(x, y, list) {
     }
   }
   return best;
+}
+
+/** Metres from a place to the nearest edge of a carriageway, sidewalk or path. Negative on it. */
+function pavedDistance(lists) {
+  const pieces = lists.flat().flatMap(({ line, width, walks }) => line.slice(1).map((b, i) => {
+    const half = width / 2 + Math.max(walks?.left ?? 0, walks?.right ?? 0), a = line[i];
+    return { a, b, half, left: Math.min(a[0], b[0]) - half, right: Math.max(a[0], b[0]) + half, low: Math.min(a[1], b[1]) - half, high: Math.max(a[1], b[1]) + half };
+  }));
+  return (x, y) => pieces.reduce((best, { a, b, half, left, right, low, high }) => {
+    if (left - x >= best || x - right >= best || low - y >= best || y - high >= best) return best;
+    return Math.min(best, toSegment(x, y, a, b) - half);
+  }, 40);
 }
 
 const FAR_WALLS = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'paleGrey', 'brick'];
@@ -178,6 +190,20 @@ export function createCity(data) {
   const furnitureFree = ([x, y]) =>
     !inBuilding(x, y, 0.7) && distToLines(x, y, data.rails) > 3.5 && distToLines(x, y, data.trams) > 2.2;
 
+  const paved = pavedDistance([data.streets, data.paths]);
+  const greens = data.areas.filter(a => ['park', 'meadow', 'forest'].includes(a.kind)).map(a => [a.outer, ...(a.holes ?? [])]);
+  const hard = data.areas.filter(a => ['parking', 'yard', 'pavement'].includes(a.kind)).map(a => [a.outer, ...(a.holes ?? [])]);
+  const within = areas => {
+    const boxes = areas.map(rings => [0, 1].map(k => [Math.min(...rings[0].map(p => p[k])), Math.max(...rings[0].map(p => p[k]))]));
+    return (x, y) => areas.some((rings, i) => {
+      const [[left, right], [low, high]] = boxes[i];
+      return x > left && x < right && y > low && y < high && insideArea(rings, x, y);
+    });
+  };
+  const onGreen = within(greens), onHard = within(hard);
+  const lawn = ([x, y], room) => onGreen(x, y) && !onHard(x, y) && paved(x, y) > room && !inBuilding(x, y, room)
+    && distToLines(x, y, data.rails) > 5 && distToLines(x, y, data.trams) > 2.4;
+
   // Build the 2x2 core tiles covering [-nx, nx] x [-ny, ny] at 10 m grid resolution.
   const step = data.near.cell;
   const tiles = [];
@@ -291,6 +317,27 @@ export function createCity(data) {
         });
       }
 
+      // Grass along the paths and streets through the parks. Steep ground has its own colour.
+      let plants = 0;
+      const grow = (model, x, y, yaw, size, tall = size) => instances.push({
+        id: `${id}/green/${plants++}`, model, at: [x, y, ground(x, y) - 0.02], yaw, scale: [size, size, tall], variation: 0, tilt: leaning(ground, x, y, yaw, 2),
+      });
+      const steep = (x, y) => Math.hypot(ground(x + 2, y) - ground(x - 2, y), ground(x, y + 2) - ground(x, y - 2)) / 4 > 0.2;
+      const verge = ([x, y], room) => paved(x, y) < 9 && !steep(x, y) && lawn([x, y], room);
+      for (const { model, at: [x, y], yaw, scale: [size] } of scatter({
+        box: [x0, y0, x1, y1], spacing: 1.75, jitter: 0.6, seed: 31, free: verge,
+        kinds: [1, 2].map(i => ({ model: `turf${i}`, scale: [0.9, 1.2], room: 0.75 })),
+      })) grow(model, x, y, yaw, size, size * (paved(x, y) < 1.6 ? 0.7 : 1));
+      // Mowers leave a ring around the trunks, where weeds and wild grass stay.
+      const wild = random(41 + tiles.length);
+      for (const { model, at: [x, y] } of instances.filter(i => i.id.startsWith(`${id}/tree/`))) {
+        if (!lawn([x, y], 0.8) || steep(x, y)) continue;
+        for (let k = 0; k < 4; k++) {
+          const turn = wild() + k * 1.57, out = 0.45 + 0.4 * wild(), kind = wild();
+          grow(kind < 0.6 ? 'rough1' : kind < 0.85 ? 'weeds1' : /pine|spruce/.test(model) ? 'fern1' : 'weeds1', x + Math.cos(turn) * out, y + Math.sin(turn) * out, wild() * 6.28, 0.7 + 0.4 * wild());
+        }
+      }
+
       // Embankment shrubs along grassy railway slopes.
       let shrubIdx = 0;
       for (let sy = y0 + 5; sy < y1; sy += 9) {
@@ -311,6 +358,11 @@ export function createCity(data) {
             scale: [sc * 1.15, sc * 1.15, sc],
             variation: h,
           });
+          // Brambles and tall grass close the gaps under them.
+          for (let k = 0; k < 3; k++) {
+            const turn = h * 40 + k * 2.1, px = jitterX + Math.cos(turn) * 1.5 * sc, py = jitterY + Math.sin(turn) * 1.5 * sc;
+            if (paved(px, py) > 0.8 && !inBuilding(px, py, 0.8)) grow(k ? 'bramble1' : 'tallGrass1', px, py, turn, 0.8 + h);
+          }
         }
       }
 

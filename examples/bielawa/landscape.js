@@ -1,4 +1,4 @@
-import { Tiles, clamp, field, frame, house, inside, layCell, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
+import { Tiles, clamp, field, frame, house, inside, layCell, leaning, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
 import { TREE, WATER } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -147,6 +147,25 @@ export function createLandscape(data) {
       const beside = cover(...p[0]), rim = 0.4, out = tiles.at(...p[0]);
       for (const [from, to, blend] of [[-1.15, -rim, [1, 1, 0, 0]], [-rim, rim], [rim, 1.15, [0, 0, 1, 1]]])
         out.polygon('path', [point(p[0], from), point(p[1], from), point(p[1], to), point(p[0], to)], blend && [beside, blend]);
+    }
+  }
+  // Grass grows beside the paths through the meadows, ferns and brambles in the wood. They have their own random numbers.
+  const wild = random(77);
+  const grow = (model, x, y, size) => {
+    const yaw = wild() * 6.28;
+    tiles.plant(model, [x, y, ground(x, y) - 0.03], yaw, [size, size, size], 0, leaning(ground, x, y, yaw));
+  };
+  const onPath = (x, y, room) => data.paths.some(path => path.some((p, i) => i && toSegment(x, y, path[i - 1], p) < room));
+  for (const path of data.paths) for (let i = 1; i < path.length; i++) {
+    const [a, b] = [path[i - 1], path[i]], length = Math.hypot(b[0] - a[0], b[1] - a[1]), c = (b[0] - a[0]) / length, s = (b[1] - a[1]) / length;
+    for (let along = 0; along < length; along += 1.5) for (const out of [-3.2, -1.9, 1.9, 3.2]) {
+      const t = along + wild() - 0.5, k = out + 0.6 * (wild() - 0.5), x = a[0] + c * t - s * k, y = a[1] + s * t + c * k, pick = wild();
+      if (!isNear(x, y) || nearShore(x, y) < 2 || onPath(x, y, 1.6) || roofs.some(r => inside(r, x, y))) continue;
+      const kind = cover(x, y);
+      if (kind === 'meadow' || kind === 'grass') {
+        grow('turf/' + kind, x, y, 0.85 + 0.35 * wild());
+        if (Math.abs(out) > 3 && pick < 0.45) grow(pick < 0.3 ? 'tallGrass/' + kind : 'weeds', x, y, 0.8 + 0.5 * wild());
+      } else if (kind === 'forestFloor' && pick < 0.24 + 0.4 * vary(x / 14, y / 14)) grow((pick < 0.16 ? 'fern' : 'bramble') + (1 + Math.floor(wild() * 2)), x, y, 0.7 + 0.6 * wild());
     }
   }
   for (const pier of data.piers) for (let i = 1; i < pier.length; i++) {

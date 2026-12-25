@@ -1487,10 +1487,15 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
             let place = (p - vec3f(0, 0, size.x)) / size.yyz;
             let sun = rotated(vec4f(-q.xyz, q.w), view.sun.xyz) / (size.yyz * scale);
             let leaves = 0.15 + 0.85 * fullness(tag - CARDS, s.uv);
-            let light = crownLight(place, normalize(sun), leaves);
+            var light = crownLight(place, normalize(sun), leaves);
+            // The outermost leaves catch the sun in several layers, which sets the lit side off from the depth.
+            // Each spray is darker towards its twig, where its own leaves and the next sprays cover it.
+            light.x *= 1.0 + 0.6 * leaves * light.x * light.x;
+            light.y *= 1.0 + leaves * mix(-0.38, 0.16, params.x);
             open = vec3f(mix(vec2f(1), light.xy, view.volume.z), light.z / length(sun));
-            let outward = normalize(rotated(q, place / (size.yyz * scale)) + vec3f(0, 0, 0.0001));
-            s.n = normalize(mix(s.n, outward, 0.8 * view.volume.z));
+            // A crown is lit as one round body. In its middle the cards still face their own way.
+            let outward = rotated(q, place / (size.yyz * scale)) * size.y * scale.x;
+            s.n = normalize(mix(s.n, 0.35 * s.n + outward, view.volume.z) + vec3f(0, 0, 0.0001));
         }
     }
     return Leaf(s.clip, s.p, s.n, s.color, s.params, s.effect, s.uv, open, cardSeed(n));
@@ -1517,7 +1522,9 @@ fn crownLight(place: vec3f, sun: vec3f, leaves: f32) -> vec3f {
     let through = sqrt(along * along + 1.0 - inside) - along;
     let above = sqrt(place.z * place.z + 1.0 - inside) - place.z;
     let around = 1.0 - sqrt(inside);
-    return vec3f(exp(-1.5 * leaves * through), 0.6 * exp(-1.5 * leaves * around) + 0.75 * exp(-1.2 * leaves * above), through);
+    // The sky reaches a leaf from above and from the side. Lower boughs lie below all the others.
+    let sky = 0.3 + 0.8 * exp(-3.0 * leaves * around) + 0.7 * exp(-1.6 * leaves * above);
+    return vec3f(exp(-1.7 * leaves * through), sky, through);
 }
 
 /// Two stable random numbers for the plant that stands at a place.
@@ -1825,7 +1832,8 @@ fn shadedLeaves(s: Surface, cover: Cover, crown: vec3f) -> Shaded {
         // Leaves deep in a crown still get some light from their neighbours.
         let sun = sunlight(s.p, n, n, false);
         let clouds = cloudShade(s.p);
-        let open = min(sun, mix(0.14, 1.0, crown.x)) * clouds;
+        let most = mix(0.17, 1.0, crown.x);
+        let open = min(sun * max(most, 1.0), most) * clouds;
         var behind = sun;
         // The leaves of the own crown let light through, but nothing beyond it does.
         if (crown.z > 0.0 && toward4 > 0.04 && sun < 1.0) { behind = max(sun, 0.6 * sunlight(s.p + l * (crown.z + 0.6), n, n, false)); }
@@ -1885,6 +1893,94 @@ fn leafSplit(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec3
 
 @fragment fn shadeSplitSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> Split {
     return leafSplit(s, front, footprint(s), leafWidth(s), crown, seed, true);
+}
+
+struct Blade {
+    @builtin(position) clip: vec4f,
+    @location(0) color: vec3f,
+    @location(1) p: vec3f,
+    /// The colour without light, then which way it faces. Only indirect light reads them.
+    @location(2) surface: vec4f,
+}
+
+/// Blades of grass and weeds. They are lit at their vertices, since a blade is only a few pixels wide.
+/// `n` points across the blade, `params` holds the share of its height and the edge, and `effect` its reach,
+/// a random number and half its width.
+@vertex fn vsBlades(@location(0) p: vec3f, @location(1) n: vec2f,
+                    @location(2) color: vec4f, @location(3) params: vec2f,
+                    @location(4) effect: vec4u, @location(5) at: vec3f,
+                    @location(6) scale: vec3f, @location(7) q: vec4f,
+                    @location(8) tint: vec4u) -> Blade {
+    let own = f32(effect.y) / 255.0;
+    let away = distance(view.eye.xyz, at);
+    // Every blade sinks into the ground at a distance of its own.
+    let reach = f32(effect.x) * view.shelter.y * (0.62 + 0.38 * own);
+    let snow = select(0.0, view.weather.surface.y, (effect.w & 4u) != 0u);
+    let grown = 1.0 - smoothstep(0.7 * reach, reach, away);
+    if (grown <= 0.0) { return Blade(vec4f(0, 0, 2, 1), vec3f(0), at, vec4f(0)); }
+    let high = max(p.z * scale.z, 0.0) * grown * (1.0 - 0.45 * snow);
+    let up = rotated(q, vec3f(0, 0, 1));
+    let across = direction(n);
+    var place = rotated(q, vec3f(p.xy * scale.xy, min(p.z * scale.z, 0.0) + high - 0.06 * (1.0 - grown))) + at;
+    // Far blades get a little wider instead of thinner than a pixel.
+    let half = f32(effect.z) * 0.001;
+    let least = 0.45 * away / view.eye.w * smoothstep(0.0, 0.004, half);
+    place += rotated(q, across) * (sign(params.y - 0.5) * max(0.0, least - half));
+    let wind = view.weather.drift.w;
+    if (wind > 0.0) {
+        let lean = wind * (0.35 + 0.9 * gust(at.xy) + 0.12 * sin(view.extra.z * 3.7 + own * 21.0 + at.x)) * high * params.x;
+        place += vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.05));
+    }
+    let random = unpack4x8unorm(scrambled((effect.y * 0x9e3779b9u) ^ bitcast<u32>(at.x) ^ (bitcast<u32>(at.y) << 7u)));
+    let tag = effect.w >> 3u;
+    // The foot has the colour of the ground below it, with the same patches and season.
+    var ground = linearColor(color.rgb * (vec3f(tint.xyz) / 65535.0));
+    if (tag == 7u && view.look.y > 0.0) { ground *= groundPatches(tag, place.xy, 0.05).rgb; }
+    if (tag == 7u || tag == 8u) { ground = seasonal(tag, place.xyz, ground); }
+    let tip = params.x;
+    var shade = ground * mix(vec3f(0.8), mix(vec3f(0.95, 1.05, 0.8), vec3f(1.75, 1.62, 1.25), random.x), tip);
+    // Some blades are dry, more of them towards the winter.
+    let dry = 0.1 + dot(view.weather.seasons, vec4f(0, 0.06, 0.26, 0.4));
+    let grey = dot(ground, vec3f(0.3, 0.6, 0.1));
+    shade = mix(shade, grey * vec3f(2.1, 1.55, 0.72), (0.25 + 0.6 * tip) * smoothstep(random.y - 0.08, random.y + 0.08, dry));
+    shade *= 1.0 - 0.25 * view.weather.surface.x;
+    shade = mix(shade, vec3f(0.8, 0.86, 0.94), snow * smoothstep(0.1, 0.75, tip + 0.5 * (random.z - 0.5)));
+    // Blades shade each other near the ground. Sunk ones leave the ground as it is.
+    let open = mix(1.0, mix(0.34, 1.0, smoothstep(0.0, 0.8, tip)), grown);
+    // The ground tells which way they are lit, so that no blade shows a dark back.
+    let normal = normalize(up + 0.45 * rotated(q, cross(across, vec3f(0, 0, 1))));
+    let l = view.sun.xyz;
+    let ray = normalize(place - view.eye.xyz);
+    var direct = vec3f(0);
+    if (any(view.direct.xyz > vec3f(0))) {
+        let toward = clamp(dot(ray, l), 0.0, 1.0);
+        let through = 0.55 * tip * toward * toward * toward * toward;
+        direct = shade / 3.141593 * view.direct.xyz * ((max(0.0, (dot(normal, l) + 0.2) / 1.2) + through) * open * sunlight(place, up, up, false) * cloudShade(place));
+    }
+    let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), normal.z * 0.5 + 0.5);
+    let fill = probeFill(place, normal, ambient * view.ambient.xyz) * shade * open;
+    let s = Surface(vec4f(0), place, normal, shade, vec2f(0.9, 0), vec4u(0), vec2f(0));
+    let clear = visibilityThroughAir(place);
+    let air = airColor(ray);
+    let split = view.shelter.z > 0.0;
+    let light = direct + localLight(s, normal, 0.0, 0.0) + select(fill, vec3f(0), split);
+    return Blade(view.vp * vec4f(place, 1), mix(air, light, clear), place, vec4f(shade * open * clear, normal.z * 0.5 + 0.5));
+}
+
+@fragment fn shadeBlades(b: Blade) -> @location(0) vec4f { return vec4f(b.color, 1); }
+
+@fragment fn shadeSplitBlades(b: Blade) -> Split { return Split(vec4f(b.color, 1), b.surface); }
+
+fn cutBlade(b: Blade) { cutout(Surface(b.clip, b.p, vec3f(0), vec3f(0), vec2f(0), vec4u(0), vec2f(0))); }
+
+@fragment fn shadeBladesCut(b: Blade) -> @location(0) vec4f {
+    cutBlade(b);
+    return vec4f(b.color, 1);
+}
+
+@fragment fn shadeSplitBladesCut(b: Blade) -> Split {
+    cutBlade(b);
+    return Split(vec4f(b.color, 1), b.surface);
 }
 
 @vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {

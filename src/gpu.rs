@@ -447,7 +447,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], [mirror, ground]: [&TextureView; 2],
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>, blades: bool) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -470,7 +470,9 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
             BindGroupEntry { binding: 12, resource: BindingResource::TextureView(ground) },
-        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra).collect::<Vec<_>>(),
+        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra)
+            // Blades have neither glass, water nor detail of their own.
+            .filter(|e| !blades || !matches!(e.binding, 3 | 4 | 6 | 11 | 12 | 32..)).collect::<Vec<_>>(),
     })
 }
 
@@ -559,10 +561,12 @@ impl Engine {
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
             let rare = self.pipeline.rare();
+            let blades = self.pipeline.has_blades();
             let pipelines = |cutaway| {
                 let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway, hollow: false, rare });
                 if leaves { set.support_cutouts(&self.device, &shader, inputs); }
                 if wires { set.support_wires(&self.device, &shader, inputs); }
+                if blades { set.support_blades(&self.device, &shader, inputs); }
                 set
             };
             self.pipeline = pipelines(false);
@@ -614,11 +618,12 @@ impl Engine {
     }
 
     /// Build the shaders that a scene needs and the pipelines still lack.
-    fn support(&mut self, cutouts: bool, wires: bool, rare: Rare) {
+    fn support(&mut self, [cutouts, wires, blades]: [bool; 3], rare: Rare) {
         let need_cutouts = cutouts && !self.pipeline.has_cutouts();
         let need_wires = wires && !self.pipeline.has_wires();
         let need_rare = self.pipeline.rare().or(rare) != self.pipeline.rare();
-        if !(need_cutouts || need_wires || need_rare) { return; }
+        let need_blades = blades && !self.pipeline.has_blades();
+        if !(need_cutouts || need_wires || need_rare || need_blades) { return; }
         let shader = world_shader(&self.device);
         let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
         let inputs = Inputs {
@@ -633,6 +638,10 @@ impl Engine {
         if need_wires {
             self.pipeline.support_wires(&self.device, &shader, inputs);
             self.cutaway.support_wires(&self.device, &shader, inputs);
+        }
+        if need_blades {
+            self.pipeline.support_blades(&self.device, &shader, inputs);
+            self.cutaway.support_blades(&self.device, &shader, inputs);
         }
         if need_rare {
             self.pipeline.support_rare(&self.device, &shader, inputs, rare);
@@ -671,7 +680,7 @@ impl Engine {
             store.commit(pending)?;
         }
         let rare = self.rare_tiles.get().or(Rare { bark: store.library.has_bare_bark(), ..Rare::default() }).dry();
-        self.support(models.any_cutout(), store.library.has_wires(), rare);
+        self.support([models.any_cutout(), store.library.has_wires(), models.any_blades()], rare);
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
         let styles = store.library.grid_styles();
@@ -716,7 +725,7 @@ impl Engine {
         self.sheltered = None;
         self.detail.roots.forget();
         self.gi.touch();
-        self.support(false, false, self.rare_tiles.get().dry());
+        self.support([false; 3], self.rare_tiles.get().dry());
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
 
@@ -852,10 +861,11 @@ impl Engine {
             self.targets.bind_lens(&self.device, &self.lens, &self.camera);
         }
         let bokeh = focus::uniform(fx.depth_of_field.as_ref(), c);
-        if self.rare_tiles.get().weather && environment.is_some_and(Weather::settles) { self.support(false, false, self.rare_tiles.get()); }
+        if self.rare_tiles.get().weather && environment.is_some_and(Weather::settles) { self.support([false; 3], self.rare_tiles.get()); }
         let table = self.lut.as_ref().filter(|_| fx.lut > 0.).map_or(0, |l| l.size);
         let finish = Finish { graded: table > 0 || fx.auto_exposure.is_some(), focused: bokeh.is_some() };
         self.prepare_finish(finish, fx.auto_exposure.is_some());
+        (self.pipeline.cover, self.cutaway.cover) = (fx.ground_cover, fx.ground_cover);
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         if let Some(meter) = &mut self.meter {
             match &fx.auto_exposure {
@@ -947,7 +957,7 @@ impl Engine {
             shelter_vp: shelter.map_or(Mat4::ZERO, |s| s.view).to_cols_array(),
             ground_vp: wet_view.unwrap_or(Mat4::ZERO).to_cols_array(),
             ground: [puddles, ice, f32::from(u8::from(wet_level.is_some())), wet_level.unwrap_or(0.)],
-            shelter: [shelter.map_or(0., |s| s.filter), 0., 0., 0.],
+            shelter: [shelter.map_or(0., |s| s.filter), fx.ground_cover, f32::from(u8::from(self.indirect.is_some())), 0.],
             bokeh: bokeh.unwrap_or_default(),
             grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), 0.],
             roots: roots.map_or([0.; 4], |at| at.extend(fx.ground_contact).to_array()),

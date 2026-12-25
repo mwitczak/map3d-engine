@@ -169,3 +169,99 @@ export function grove(seed, { leaves, count, spread, height = 20, light = false 
 /** Crossed upright cards for reeds, tall grass or crops. */
 export const clump = (material, wide, tall, count = 3) => ({ parts: Array.from({ length: count }, (_, i) =>
   part('card', material, [0, (i - (count - 1) / 2) * 0.25 * wide, tall / 2], [tall, wide, 1], { yaw: i * TURN / 6 + 0.3, tilt: TURN / 4 })) });
+
+/** How far from the camera low plants stand, in metres. */
+const REACH = 35;
+
+/** One blade or narrow leaf. It grows from `at`, leans `over` metres towards `yaw` and is widest at `taper` times its foot. */
+const blade = (material, at, yaw, over, wide, tall, taper = 0.8) => {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  return part('blade', material, [at[0] * c + at[1] * s, at[1] * c - at[0] * s, at[2]], [Math.max(over, 0.001), wide, tall], { yaw, taper });
+};
+
+/**
+ * A patch of grass, for the ground close to the camera. Give it the `material` of the ground with the finish `grass`,
+ * so that it grows out of it in the same colour. Tufts of several blades stand over the whole patch, and between
+ * them single ones. The blades sink into the ground towards `reach` metres from the camera, so patches need no other
+ * model for the distance.
+ */
+export function turf(seed, material, { radius = 0.95, blades = 420, tall = [0.09, 0.27], wide = 0.017, reach = REACH } = {}) {
+  const next = random(seed), parts = [], tufts = Math.max(1, Math.round(blades / 12));
+  for (let i = 0; i < blades; i++) {
+    const own = i % 12 < 9, k = own ? i % tufts : i;
+    // Tufts lie on a spiral, which fills a disc evenly without rows.
+    const out = radius * Math.sqrt((k + 0.5) / (own ? tufts : blades)), turn = k * 2.4 + seed, yaw = next() * TURN;
+    const near = own ? 0.09 * next() : 0, high = mix(tall[0], tall[1], next() * (own ? 1 : 0.6));
+    parts.push(blade(material, [Math.cos(turn) * out + Math.cos(yaw) * near, Math.sin(turn) * out + Math.sin(yaw) * near, -0.03], yaw,
+      high * (0.15 + 0.7 * next()), wide * (0.7 + 0.6 * next()), high + 0.03, 0));
+  }
+  return { parts, reach };
+}
+
+/** A clump of uncut grass with ears that stand above it. `ears` is their material. */
+export function tallGrass(seed, material, { ears = material, tall = 0.75, wide = 0.45, stems = 9, blades = 34, reach = REACH } = {}) {
+  const next = random(seed), parts = [];
+  for (let i = 0; i < blades; i++) {
+    const yaw = i * 2.4 + next(), out = 0.3 * wide * Math.sqrt(next()), high = tall * (0.4 + 0.45 * next());
+    parts.push(blade(material, [Math.cos(yaw) * out, Math.sin(yaw) * out, -0.05], yaw, high * (0.3 + 0.6 * next()), 0.014, high + 0.05));
+  }
+  for (let i = 0; i < stems; i++) {
+    const yaw = i * 2.4 + 2 * next(), out = 0.22 * wide * Math.sqrt(next()), high = tall * (0.75 + 0.35 * next()), over = high * (0.08 + 0.16 * next());
+    const [x, y] = [Math.cos(yaw) * out, Math.sin(yaw) * out];
+    parts.push(blade(material, [x, y, -0.05], yaw, over, 0.007, high + 0.05, 1));
+    parts.push(blade(ears, [x + Math.cos(yaw) * over * 0.8, y + Math.sin(yaw) * over * 0.8, high * 0.9], yaw, 0.05, 0.007, 0.2 * tall, 3.2));
+  }
+  return { parts, reach };
+}
+
+/** Broad leaves around a few stalks, like dock and nettles by the roadside. */
+export function weeds(seed, material, { tall = 0.5, wide = 0.5, stalks = 4, leaves = 9, reach = REACH } = {}) {
+  const next = random(seed), parts = [];
+  for (let i = 0; i < stalks; i++) {
+    const turn = i * 2.4 + next(), out = 0.32 * wide * Math.sqrt((i + 0.2) / stalks), high = tall * (0.65 + 0.45 * next());
+    const [x, y] = [Math.cos(turn) * out, Math.sin(turn) * out], lean = 0.12 * high;
+    parts.push(blade(material, [x, y, -0.05], turn, lean, 0.014, high + 0.05, 0.9));
+    for (let k = 0; k < leaves; k++) {
+      // Leaves go round the stalk. The lowest are the longest and hang the most.
+      const up = (k + 0.3) / leaves, long = 0.42 * wide * (1.1 - 0.75 * up) * (0.8 + 0.4 * next());
+      parts.push(blade(material, [x + Math.cos(turn) * lean * up * up, y + Math.sin(turn) * lean * up * up, high * up], turn + k * 2.4 + 0.5 * next(), long, 0.2 * long, long * (0.25 + 0.5 * up), 2.1));
+    }
+  }
+  return { parts, reach };
+}
+
+/** Fronds that rise from one root and hang over, each with leaflets on both sides. */
+export function fern(seed, material, { tall = 0.55, wide = 1.1, fronds = 8, leaflets = 7, reach = REACH } = {}) {
+  const next = random(seed), parts = [];
+  for (let i = 0; i < fronds; i++) {
+    const yaw = i * TURN / fronds + 0.5 * next(), c = Math.cos(yaw), s = Math.sin(yaw), far = 0.5 * wide * (0.75 + 0.35 * next()), high = tall * (0.75 + 0.35 * next());
+    // The stalk of a frond climbs and then bends down to its tip.
+    const along = t => [c * far * t, s * far * t, high * (1.9 * t - 1.25 * t * t)];
+    parts.push(blade(material, [0, 0, -0.05], yaw, far * 0.5, 0.012, high * 0.66 + 0.05, 0.9));
+    for (let k = 0; k < leaflets; k++) for (const side of [-1, 1]) {
+      const t = 0.25 + 0.75 * k / leaflets, long = 0.34 * far * (1.12 - t) + 0.03;
+      parts.push(blade(material, along(t), yaw + side * (1.25 - 0.45 * t), long, 0.34 * long, 0.12 * long + 0.004, 1.5));
+    }
+    parts.push(blade(material, along(0.95), yaw, 0.12 * far, 0.05 * far, 0.004, 1.4));
+  }
+  return { parts, reach };
+}
+
+/** A low tangle of leaves, for brambles and ivy at the foot of trees and hedges. */
+export function bramble(seed, material, { tall = 0.45, wide = 1.5, leaves = 84, reach = REACH } = {}) {
+  const next = random(seed), parts = [];
+  for (let i = 0; i < leaves; i++) {
+    const turn = i * 2.4, out = Math.sqrt((i + 0.5) / leaves), yaw = turn + (next() - 0.5) * 2.4, long = 0.1 + 0.07 * next();
+    const up = tall * Math.sqrt(1 - 0.94 * out * out) * (i % 3 ? 0.75 + 0.35 * next() : 0.5 * next());
+    parts.push(blade(material, [Math.cos(turn) * out * wide / 2, Math.sin(turn) * out * wide / 2, up], yaw, long, 0.42 * long, long * (0.7 * next() - 0.05) + 0.01, 1.9));
+  }
+  return { parts, reach };
+}
+
+/** Angles that lean a plant with the ground, for the `tilt` of an instance. `ground` gives the height of a place. */
+export function leaning(ground, x, y, yaw, step = 0.5) {
+  const c = Math.cos(yaw) * step, s = Math.sin(yaw) * step;
+  const ahead = (ground(x + c, y + s) - ground(x - c, y - s)) / (2 * step), left = (ground(x - s, y + c) - ground(x + s, y - c)) / (2 * step);
+  const over = Math.atan(ahead);
+  return [Math.atan(left * Math.cos(over)), -over];
+}

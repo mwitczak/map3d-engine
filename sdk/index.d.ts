@@ -11,7 +11,7 @@ export interface Part {
    * A `stem` is a tapered tube without lids that is lit as if it were perfectly round,
    * unless its finish lays out bricks, boards or grain. Then its sides are flat like those of a `frustum`.
    */
-  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem';
+  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem' | 'blade';
   material: string;
   center: Point;
   size: Point;
@@ -33,6 +33,11 @@ export interface Model {
   parts: Part[];
   /** A lighter model that stands in from a distance in metres. It can name a further one. */
   distant?: { model: string; from: number };
+  /**
+   * How far from the camera a model of `blade` parts stands, 1..255 metres. Such a model needs it and holds no other shape.
+   * Towards that distance the blades sink into the ground one by one, and beyond it they cost nothing.
+   */
+  reach?: number;
 }
 /** Material IDs in this pack and street dimensions in metres. */
 export interface StreetStyle {
@@ -284,6 +289,8 @@ export interface Instance {
   yaw: number;
   scale: Point;
   variation: number;
+  /** Angles about X and then Y before the yaw, for example to lean grass with a slope. Default none. */
+  tilt?: [number, number];
 }
 export interface Tile {
   id: string;
@@ -412,6 +419,8 @@ export interface RenderEffects {
   sky?: number;
   /** Shade a tree crown as a volume with a sunny side and a dark inside, 0..1. For `spray` and `branch` cards. */
   crownShading?: number;
+  /** How much of their `reach` models of blades keep, 0..1. Zero draws none. Default 1. */
+  groundCover?: number;
   /** Sunlight that fog scatters towards the camera, 0..1. */
   fogGlow?: number;
   /** Clouds in the sky and their shadows on the ground, 0..1. Clear nights show stars. */
@@ -953,6 +962,8 @@ export interface QualityTier {
     readonly surfaceDetail: boolean;
     /** Steady thin wires. The renderer has them on, so `limitFrame` writes `wireAa: false` without this. */
     readonly wireAa: boolean;
+    /** Upper limit for `groundCover` of a frame, which `limitFrame` also writes where a frame has none. */
+    readonly groundCover: number;
     /** Most entries in `dynamics.lights`, 0..2048. Lights of tiles and actors do not count. */
     readonly maxLights: number;
   };

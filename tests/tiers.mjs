@@ -316,13 +316,13 @@ test('limitFrame removes costs and keeps the look', () => {
   const low = limitFrame('low', frame);
   assert.deepEqual(frame, copy);
   assert.equal(low.camera.blur, 0);
-  assert.deepEqual(low.dynamics.effects, { shadowRange: 120, clouds: 0.5, saturation: 1.1, lut: 0.5, wireAa: false });
+  assert.deepEqual(low.dynamics.effects, { shadowRange: 120, clouds: 0.5, saturation: 1.1, lut: 0.5, wireAa: false, groundCover: 0 });
   assert.deepEqual(low.dynamics.lights, frame.dynamics.lights.slice(-32), 'the closest lights in their order');
   assert.equal(low.dynamics.environment, frame.dynamics.environment);
   const medium = limitFrame('medium', frame);
   assert.deepEqual(medium.dynamics.effects, {
     shadowRange: 180, softShadows: 0.5, reflections: 0.6, bloom: 0.2, clouds: 0.5, saturation: 1.1,
-    nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, surfaceDetail: true, wireAa: true,
+    nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, surfaceDetail: true, wireAa: true, groundCover: 0.7,
   });
   const { giProbes, ...rest } = frame.dynamics.effects;
   assert.deepEqual(limitFrame('high', frame).dynamics.effects, { ...rest, shadowRange: 250, nearShadowRange: 40, weatherShelter: 100 });
@@ -336,10 +336,11 @@ test('limitFrame adds nothing and limits close shadows where a frame has them', 
   assert.deepEqual(limitFrame('high', still), still);
   const bare = { ...still, dynamics: { version: 1, signals: {} } };
   assert.deepEqual(limitFrame('ultra', bare), bare);
-  assert.deepEqual(limitFrame('low', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, { wireAa: false });
-  assert.deepEqual(limitFrame('medium', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, {});
+  assert.deepEqual(limitFrame('low', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, { wireAa: false, groundCover: 0 });
+  assert.deepEqual(limitFrame('medium', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, { groundCover: 0.7 });
+  assert.deepEqual(limitFrame('medium', { ...bare, dynamics: { ...bare.dynamics, effects: { groundCover: 0.2 } } }).dynamics.effects, { groundCover: 0.2 });
   const near = range => ({ ...bare, dynamics: { ...dynamics, lights: [], effects: { nearShadowRange: range } } });
-  assert.deepEqual(limitFrame('low', near(50)).dynamics.effects, { wireAa: false });
+  assert.deepEqual(limitFrame('low', near(50)).dynamics.effects, { wireAa: false, groundCover: 0 });
   assert.deepEqual(limitFrame('high', near(50)).dynamics.effects, { nearShadowRange: 40 });
   assert.deepEqual(limitFrame('high', near(20)).dynamics.effects, { nearShadowRange: 20 });
   const tied = { ...bare, dynamics: { ...bare.dynamics, lights: [[1, 0, 0], [0, 1, 0], [-1, 0, 0]].map(at => ({ at, radiance: [1, 1, 1], reach: 5 })) } };

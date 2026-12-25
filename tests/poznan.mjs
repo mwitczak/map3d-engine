@@ -119,3 +119,22 @@ test('all film scenes produce valid frames across seasons and weather', () => {
     assert.ok(out.frame.actors.some(a => a.model === 'tram'));
   }
 });
+
+test('grass grows in the parks and on no street, path or building', () => {
+  const away = (x, y, [ax, ay], [bx, by]) => {
+    const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+  };
+  const within = (ring, x, y) => ring.reduce((odd, a, i) => {
+    const b = ring[(i + 1) % ring.length];
+    return a[1] > y !== b[1] > y && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) ? !odd : odd;
+  }, false);
+  const turf = city.tiles.flatMap(t => t.instances).filter(i => i.model.startsWith('turf'));
+  assert.ok(turf.length > 1000, `${turf.length} patches`);
+  for (const { id, at: [x, y], tilt } of turf) {
+    for (const { line, width } of [...data.streets, ...data.paths]) for (let i = 1; i < line.length; i++) assert.ok(away(x, y, line[i - 1], line[i]) > width / 2, id);
+    assert.ok(!data.buildings.some(b => within(b.outer, x, y)), id);
+    assert.ok(data.areas.some(a => ['park', 'meadow', 'forest'].includes(a.kind) && within(a.outer, x, y)), id);
+    assert.ok(tilt.every(a => Math.abs(a) < 0.35), id);
+  }
+});

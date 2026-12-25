@@ -94,6 +94,9 @@ pub(crate) trait TileVertex: From<Vertex> {
     /// Draw this vertex of a mesh as ploughed earth instead of grain.
     fn soil(&mut self) {}
 
+    /// Stand this vertex on a blade. Baked vertices are plain triangles.
+    fn blade(&mut self, _place: BladePlace) {}
+
     /// Let another material show through. Baked vertices keep the first one.
     fn blend(&mut self, _weight: f32, _under: &Under) {}
 }
@@ -129,6 +132,11 @@ impl TileVertex for GpuVertex {
 
     fn soil(&mut self) { self.color[3] = SOIL; }
 
+    fn blade(&mut self, place: BladePlace) {
+        self.surface = [place.up, place.side].map(|v| (v * 65535.).round() as u16);
+        self.effect[..3].copy_from_slice(&[place.reach, place.own, place.half]);
+    }
+
     fn blend(&mut self, weight: f32, under: &Under) {
         self.color[3] = if self.color[3] == SOIL { SOIL_BLEND } else { BLEND };
         self.surface = [
@@ -137,6 +145,18 @@ impl TileVertex for GpuVertex {
         ];
         self.effect[..3].copy_from_slice(&under.color);
     }
+}
+
+/// Where a vertex sits on its blade.
+#[derive(Clone, Copy)]
+pub(crate) struct BladePlace {
+    /// The share of the height, and 0 or 1 for the two edges.
+    up: f32,
+    side: f32,
+    /// How far the model reaches in metres, a random number of the blade and half its width here in millimetres.
+    reach: u8,
+    own: u8,
+    half: u8,
 }
 
 /// The tag of the finish `rock`.
@@ -234,7 +254,7 @@ impl<'a> InstanceState<'a> {
         };
         let factor = 1. + i.variation * (draw("scale")-0.5);
         Ok(Self {
-            model: &i.model, at: i.at, tint: [1.; 3], tilt: None,
+            model: &i.model, at: i.at, tint: [1.; 3], tilt: i.tilt,
             scale: i.scale.map(|x| x * factor),
             yaw: i.yaw + i.variation * TAU * draw("yaw"),
         })
@@ -243,7 +263,7 @@ impl<'a> InstanceState<'a> {
     pub fn validate(&self) -> Result<()> {
         if self.model.is_empty() { return Err("unknown model".into()); }
         if !positive(self.scale) || !self.tint.into_iter().all(unit)
-            || !self.yaw.is_finite() || !Vec3::from(self.at).is_finite() {
+            || !self.yaw.is_finite() || !Vec3::from(self.at).is_finite() || !self.tilt.unwrap_or_default().iter().all(|v| v.is_finite()) {
             return Err("invalid transform or tint".into());
         }
         Ok(())
@@ -320,6 +340,8 @@ struct Face<'a> {
     index: usize,
     outward: Vec3,
     bark: bool,
+    /// How far a model of blades reaches.
+    reach: f32,
 }
 
 impl Face<'_> {
@@ -330,9 +352,30 @@ impl Face<'_> {
         match self.part.shape {
             Shape::Card => card(out, self.points(), self.index, self.outward, mat, tint, effect)?,
             Shape::Stem => return self.stem(out, mat, tint, effect),
+            Shape::Blade => return self.blade(out, mat, tint, effect),
             _ => triangle(out, self.points(), mat, tint, effect)?,
         }
         if self.bark { for v in &mut out[before..] { v.bark([0; 3]); } }
+        Ok(())
+    }
+
+    /// A blade is lit like the ground that it grows from. The renderer finds its flat side from the way across it.
+    fn blade<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+        let mut flat = Vec::<Vertex>::with_capacity(3);
+        triangle(&mut flat, self.points(), mat, tint, effect)?;
+        if out.len() + flat.len() > MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+        let normal = self.transform.transform_vector3(if V::DRAWN { Vec3::Y } else { Vec3::Z }).normalize_or(Vec3::Z).to_array();
+        let foot = self.transform.transform_point3(Vec3::ZERO);
+        let own = (foot.x * 127.1 + foot.y * 311.7).sin().abs() * 437.585;
+        for (mut v, at) in flat.into_iter().zip(self.corners) {
+            (v.normal, v.effect) = (normal, effect);
+            let mut v = V::from(v);
+            v.blade(BladePlace {
+                up: at.z, side: at.y + 0.5, reach: self.reach.round() as u8, own: (own.fract() * 255.) as u8,
+                half: (at.y.abs() * self.part.size[1] * 1000.).round().min(255.) as u8,
+            });
+            out.push(v);
+        }
         Ok(())
     }
 
@@ -492,6 +535,8 @@ pub(crate) struct Library {
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
     distant: BTreeMap<String, (String, f32)>,
+    /// How far models of blades reach.
+    reach: BTreeMap<String, f32>,
     /// The most vertices all tiles may hold, with every instance expanded.
     pub vertex_limit: usize,
     effects: crate::packs::Effects,
@@ -707,6 +752,20 @@ impl Library {
                 return Err(format!("invalid distant model in {id}"));
             }
         }
+        let plain = |id: &str| effects.surfaces.get(id).is_none_or(|s| s >> 3 < 16) && !effects.emitters.contains_key(id)
+            && !effects.wires.contains(id) && !effects.barks.contains(id);
+        let mut reach = BTreeMap::new();
+        for (id, model) in &scene.models {
+            let blades = model.parts.iter().filter(|p| matches!(p.shape, Shape::Blade)).count();
+            if blades == 0 && model.reach.is_none() { continue; }
+            // Blades have shaders of their own, which draw nothing else.
+            let Some(far) = model.reach.filter(|r| (1.0..=255.0).contains(r) && blades == model.parts.len()
+                && model.distant.is_none() && model.parts.iter().all(|p| plain(&p.material))) else {
+                return Err(format!("invalid blades in {id}"));
+            };
+            reach.insert(id.clone(), far);
+        }
+        if distant.values().any(|(model, _)| reach.contains_key(model)) { return Err("blades cannot stand in for a model".into()); }
         let mut models = BTreeMap::new();
         for (id, model) in scene.models {
             if id.is_empty() || model.parts.is_empty() { return Err("empty model".into()); }
@@ -723,7 +782,7 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, materials: scene.materials, models, distant, effects, vertex_limit: MAX_VERTICES };
+        let lib = Self { seed: scene.seed, materials: scene.materials, models, distant, reach, effects, vertex_limit: MAX_VERTICES };
         Ok((lib, scene.tiles))
     }
 
@@ -816,6 +875,7 @@ impl Library {
                 Shape::Frustum => 96,
                 Shape::Crown => 192,
                 Shape::Card => 6,
+                Shape::Blade => if part.spec.taper == 0. { 3 } else { 9 },
                 // Without lids, which grow into other wood or lie in the ground.
                 Shape::Stem => 6 * stem_sides(&part.spec) * (stem_rows(&part.spec).len() - 1),
             };
@@ -863,12 +923,12 @@ impl Library {
             let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             let before = out.len();
-            if matches!(p.shape, Shape::Card) && V::DRAWN && effect[3] & CUTOUT == CUTOUT {
-                return Err(format!("model {} has cut-out cards, which need even scales, no windows and room in the shared models", state.model));
+            if V::DRAWN && (matches!(p.shape, Shape::Blade) || matches!(p.shape, Shape::Card) && effect[3] & CUTOUT == CUTOUT) {
+                return Err(format!("model {} has cut-out cards or blades, which need even scales, no windows and room in the shared models", state.model));
             }
             let (mat, bark) = (&self.materials[&p.material], self.is_bark(&p.material));
             for (index, &corners) in triangles.iter().enumerate() {
-                Face { part: p, transform, corners, index, outward, bark }.add(out, mat, color, effect)?;
+                Face { part: p, transform, corners, index, outward, bark, reach: 0. }.add(out, mat, color, effect)?;
             }
             if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
                 if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
@@ -906,6 +966,13 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
         let [a, b, c, d] = [(0.5, -0.5), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5)].map(|(x, y)| Vec3::new(x, y, 0.));
         return vec![[a, b, c], [a, c, d]];
     }
+    if matches!(p.shape, Shape::Blade) {
+        // From the foot to the tip, which leans over along X. Without a width in the middle one triangle is enough.
+        if p.taper == 0. { return vec![[Vec3::new(0., -0.5, 0.), Vec3::new(0., 0.5, 0.), Vec3::new(1., 0., 1.)]]; }
+        let half = 0.5 * p.taper;
+        let [a, b, c, d, tip] = [(0., -0.5, 0.), (0., 0.5, 0.), (0.25, half, 0.5), (0.25, -half, 0.5), (1., 0., 1.)].map(|(x, y, z)| Vec3::new(x, y, z));
+        return vec![[a, b, c], [a, c, d], [d, c, tip]];
+    }
     let mut triangles = Vec::new();
     let sides = match p.shape {
         Shape::Box | Shape::TaperedBox => 4,
@@ -933,7 +1000,7 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
                 let (z,r) = (PI*(h-0.5)).sin_cos();
                 Vec3::new(c*r,s*r,z) * 0.5
             }
-            Shape::Card => Vec3::ZERO,
+            Shape::Card | Shape::Blade => Vec3::ZERO,
         }
     };
     for i in 0..sides {
@@ -1097,6 +1164,41 @@ mod tests {
         let mut plain = library.models["tower"][1].spec.clone();
         plain.shape = Shape::Box;
         assert_eq!(unit_triangles(&plain)[0][2], Vec3::new(-0.5, 0.5, 0.5));
+    }
+
+    #[test]
+    fn blades_stand_across_their_foot_and_models_of_them_need_a_reach() {
+        let fixture = |taper: f32| {
+            let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+            let blade: Part = serde_json::from_value(serde_json::json!({
+                "shape": "blade", "material": "clay", "center": [0.2, 0, -0.1], "size": [0.3, 0.04, 0.8], "yaw": 0, "tilt": 0, "repeat": 2, "taper": taper
+            })).unwrap();
+            let tower = scene.models.get_mut("tower").unwrap();
+            (tower.parts, tower.reach) = (vec![blade], Some(40.));
+            scene
+        };
+        for (taper, corners) in [(0., 3), (0.8, 9)] {
+            let (library, _) = Library::build(fixture(taper)).unwrap();
+            assert_eq!(library.corners("tower"), 2 * corners);
+            let state = || InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
+            let mut baked = Vec::<Vertex>::new();
+            library.append(&mut baked, state(), None, 0., None).unwrap();
+            // The renderer has shaders for blades only in shared models.
+            assert!(library.append(&mut Vec::<GpuVertex>::new(), state(), None, 0., None).is_err());
+            let (_, drawn) = instances::Models::build(&library);
+            assert_eq!((baked.len(), drawn.len()), (2 * corners, 2 * corners));
+            let tip = baked[..corners].iter().map(|v| Vec3::from(v.position)).max_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
+            assert!(tip.abs_diff_eq(Vec3::new(0.5, 0., 0.7), 1e-5), "{tip}");
+            assert!(baked.iter().all(|v| v.normal[2] > 0.99));
+            assert!(drawn.iter().all(|v| v.effect[0] == 40 && v.effect[2] <= 20));
+            assert_eq!([0, 65535].map(|up| drawn.iter().filter(|v| v.surface[0] == up).count()), [if taper == 0. { 4 } else { 6 }, 2]);
+        }
+        let refused = |change: &dyn Fn(&mut Scene)| { let mut scene = fixture(0.); change(&mut scene); Library::build(scene).is_err() };
+        assert!(!refused(&|_| ()));
+        for reach in [None, Some(0.), Some(256.), Some(f32::NAN)] { assert!(refused(&|s| s.models.get_mut("tower").unwrap().reach = reach), "{reach:?}"); }
+        assert!(refused(&|s| { let m = s.models.get_mut("tower").unwrap(); let mut p = m.parts[0].clone(); p.shape = Shape::Box; m.parts.push(p); }));
+        assert!(refused(&|s| s.models.get_mut("tower").unwrap().parts[0].shape = Shape::Card));
+        assert!(refused(&|s| { let lawn = s.models["tower"].clone(); s.models.insert("lawn".into(), lawn); s.models.get_mut("tower").unwrap().distant = Some(Distant { model: "lawn".into(), from: 9. }); }));
     }
 
     #[test]

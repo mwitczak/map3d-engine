@@ -79,10 +79,11 @@ export class Tiles {
     if (!this.shapes.has(k)) this.shapes.set(k, new Shapes());
     return this.shapes.get(k);
   }
-  plant(model, at, yaw, scale, variation = 0) {
+  /** `tilt` leans a plant with its ground, as `leaning` finds it. */
+  plant(model, at, yaw, scale, variation = 0, tilt) {
     const k = key(at[0], at[1], this.size);
     if (!this.plants.has(k)) this.plants.set(k, []);
-    this.plants.get(k).push({ model, at: [...at], yaw, scale: [...scale], variation });
+    this.plants.get(k).push({ model, at: [...at], yaw, scale: [...scale], variation, ...(tilt && { tilt: [...tilt] }) });
   }
   list(name) {
     return [...new Set([...this.shapes.keys(), ...this.plants.keys()])].map(k => {

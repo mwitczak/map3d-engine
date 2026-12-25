@@ -137,6 +137,36 @@ export function shrub(seed: number, leaves: string): Model;
 export function grove(seed: number, options: { leaves: string; count: number; spread: number; height?: number; light?: boolean }): Model;
 /** Crossed upright cards for reeds, tall grass or crops. Sizes in metres. */
 export function clump(material: string, wide: number, tall: number, count?: number): Model;
+/** Sizes in metres. `reach` is how far from the camera the plant stands, 1 to 255, 35 by default. */
+export interface Herb {
+  tall?: number;
+  wide?: number;
+  reach?: number;
+}
+/**
+ * A round patch of grass for the ground near the camera. Give it the material of the ground with the finish `grass`,
+ * so that it grows out of it in the same colour.
+ */
+export function turf(seed: number, material: string, options?: {
+  /** Default 0.95. */
+  radius?: number;
+  /** Default 420. */
+  blades?: number;
+  /** Lowest and highest blade. Default 0.09 and 0.27. */
+  tall?: [number, number];
+  /** Width of a blade at its foot. Default 0.017. */
+  wide?: number;
+  reach?: number;
+}): Model;
+/** A clump of uncut grass. `ears` is the material of the ears that stand above it. */
+export function tallGrass(seed: number, material: string, options?: Herb & { ears?: string; stems?: number; blades?: number }): Model;
+/** Broad leaves around a few stalks, as they grow by the roadside. */
+export function weeds(seed: number, material: string, options?: Herb & { stalks?: number; leaves?: number }): Model;
+export function fern(seed: number, material: string, options?: Herb & { fronds?: number; leaflets?: number }): Model;
+/** A low tangle of leaves for the foot of trees and hedges. */
+export function bramble(seed: number, material: string, options?: Herb & { leaves?: number }): Model;
+/** The `tilt` of an instance with this yaw that lies on the slope of `ground`, measured `step` metres to each side. Default 0.5. */
+export function leaning(ground: Field, x: number, y: number, yaw: number, step?: number): [number, number];
 export interface Thinning {
   /** Keep every nth card. */
   every: number;
@@ -242,7 +272,7 @@ export function shoreField(options: { land: Ground[][]; lake: Ground[][]; half: 
 export class Tiles {
   constructor(size: number);
   at(x: number, y: number): Shapes;
-  plant(model: string, at: Point, yaw: number, scale: Point, variation?: number): void;
+  plant(model: string, at: Point, yaw: number, scale: Point, variation?: number, tilt?: [number, number]): void;
   list(name: string): Tile[];
 }
 

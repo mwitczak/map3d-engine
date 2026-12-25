@@ -2,17 +2,22 @@ import {
   bench,
   bicycleRack,
   bollard,
+  bramble,
   broadleafTree,
   coniferTree,
   deciduous,
   evergreen,
+  fern,
   grove,
   part,
   shrub,
   streetLamp,
+  tallGrass,
   trafficSign,
   trafficSignal,
   transitShelter,
+  turf,
+  weeds,
   withDistance,
 } from '@map3d/kit';
 
@@ -44,6 +49,7 @@ const colors = {
   bark: [0.32, 0.28, 0.24], birchBark: [0.82, 0.81, 0.77], pineBark: [0.55, 0.36, 0.24],
   linden: [0.33, 0.45, 0.18], maple: [0.36, 0.47, 0.19], oak: [0.32, 0.41, 0.18],
   birch: [0.42, 0.50, 0.22], pine: [0.23, 0.33, 0.20], spruce: [0.16, 0.27, 0.17],
+  weed: [0.29, 0.39, 0.18], fern: [0.32, 0.42, 0.17], bramble: [0.24, 0.32, 0.16], ears: [0.52, 0.46, 0.27],
   // Trams & birds
   tramGreen: [0.12, 0.42, 0.24], tramYellow: [0.88, 0.72, 0.14], tramWhite: [0.90, 0.90, 0.88],
   tramRoof: [0.34, 0.36, 0.37], tramGlass: [0.12, 0.15, 0.19],
@@ -88,6 +94,8 @@ const models = {
   }, STEPS),
   ...Object.fromEntries([['groveBroad', 71, 'linden'], ['grovePine', 72, 'pine']].map(([id, seed, leaves]) => [id, grove(seed, { leaves, count: 5, spread: 9, light: true })])),
   shrub1: shrub(81, 'linden'), shrub2: shrub(82, 'maple'),
+  turf1: turf(101, 'park', { radius: 1.05 }), turf2: turf(102, 'park', { radius: 1.05 }), rough1: turf(111, 'park', { radius: 0.6, blades: 220, tall: [0.14, 0.42] }),
+  tallGrass1: tallGrass(121, 'park', { ears: 'ears' }), weeds1: weeds(131, 'weed'), fern1: fern(141, 'fern'), bramble1: bramble(151, 'bramble'),
   // Unit-sized catenary mast with its cantilever arm reaching along +X.
   mast: {
     parts: [
@@ -140,6 +148,7 @@ const walls = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'pal
 const roofs = ['clayRoof', 'slateRoof', 'copperRoof', 'flatRoof'];
 const leaves = ['linden', 'maple', 'oak', 'birch'];
 const needles = ['pine', 'spruce'];
+const herbs = ['weed', 'fern', 'bramble', 'ears'];
 
 export const streetDetails = {
   manhole: 'manhole',
@@ -319,7 +328,7 @@ export const pack = {
     ...finish('paving', ['sidewalk', 'kerb', 'cycleway']),
     ...finish('concrete', ['slab', 'manhole', 'drain', 'lampPole', 'lampHousing', 'fenceMetal', 'railing', 'hvac']),
     ...finish('grain', ['ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast']),
-    ...finish('soil', ['soil']), ...finish('grass', ['park', 'meadow', 'forest', 'embankment', 'hedge', 'hedgeTop']),
+    ...finish('soil', ['soil']), ...finish('grass', ['park', 'meadow', 'forest', 'embankment', 'hedge', 'hedgeTop', ...herbs]),
     ...finish('water', ['water']),
     ...finish('plaster', [...walls, 'stone', 'sandstone', 'planterStone', 'cornice', 'awningGreen', 'awningRed', 'awningTrim']),
     ...finish('timber', ['wood']),
@@ -340,7 +349,7 @@ export const pack = {
   ]),
   weather: {
     wet: ['asphalt', 'sidewalk', 'kerb', 'cycleway', 'ground', 'urban', 'courtyard', 'parking', 'yard', 'ballast', 'manhole', 'drain', 'slab', 'planterStone', ...roofs],
-    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'manhole', 'drain', 'slab', 'planterStone', 'soil', 'hedge', 'hedgeTop', ...roofs, ...leaves, ...needles],
+    snow: ['ground', 'urban', 'courtyard', 'parking', 'yard', 'embankment', 'park', 'forest', 'meadow', 'asphalt', 'sidewalk', 'kerb', 'cycleway', 'ballast', 'manhole', 'drain', 'slab', 'planterStone', 'soil', 'hedge', 'hedgeTop', ...herbs, ...roofs, ...leaves, ...needles],
   },
   lighting: {
     fixtures: {

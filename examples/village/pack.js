@@ -1,4 +1,4 @@
-import { bench, broadleafTree, clump, coniferTree, deciduous, evergreen, grove, part, shrub, withDistance, year } from '@map3d/kit';
+import { bench, bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, grove, part, shrub, tallGrass, turf, weeds, withDistance, year } from '@map3d/kit';
 
 /** Tree models are this tall in metres. */
 export const TREE = 20;
@@ -7,6 +7,7 @@ const colors = {
   road: [0.43, 0.41, 0.37], worn: [0.405, 0.386, 0.348], shoulder: [0.43, 0.40, 0.33], verge: [0.40, 0.46, 0.22], yard: [0.41, 0.47, 0.24], forestFloor: [0.31, 0.29, 0.18], bank: [0.36, 0.42, 0.2], bed: [0.16, 0.17, 0.13],
   water: [0.09, 0.13, 0.12], bark: [0.31, 0.27, 0.23], birchBark: [0.82, 0.81, 0.77], pineBark: [0.55, 0.36, 0.24],
   linden: [0.34, 0.45, 0.18], maple: [0.37, 0.47, 0.19], birch: [0.42, 0.49, 0.22], willow: [0.42, 0.50, 0.27], fruit: [0.34, 0.43, 0.18], pine: [0.23, 0.33, 0.2], spruce: [0.16, 0.27, 0.17],
+  weed: [0.30, 0.40, 0.19], fern: [0.35, 0.44, 0.18], bramble: [0.25, 0.33, 0.17], ears: [0.55, 0.47, 0.28],
   white: [0.88, 0.86, 0.80], cream: [0.85, 0.77, 0.60], ochre: [0.80, 0.63, 0.38], brick: [0.55, 0.29, 0.21], timber: [0.36, 0.28, 0.21], plinth: [0.48, 0.45, 0.42], trim: [0.42, 0.33, 0.26],
   tiles: [0.58, 0.25, 0.16], slate: [0.31, 0.31, 0.33], copper: [0.36, 0.52, 0.45], gold: [0.85, 0.65, 0.22], window: [0.2, 0.23, 0.26], arch: [0.2, 0.23, 0.26], straw: [0.80, 0.68, 0.40],
 };
@@ -74,6 +75,12 @@ const models = {
   }, [{ from: 150, every: 2, grow: 1.3, trunk: true }, { from: 520, every: 4, grow: 1.62 }]),
   ...Object.fromEntries([['groveLinden', 81, 'linden'], ['groveMaple', 82, 'maple'], ['grovePine', 83, 'pine']].map(([id, seed, leaves]) => [id, grove(seed, { leaves, count: 5, spread: 9, light: true })])),
   ...Object.fromEntries(Object.entries(stalks).map(([id, [material, tall]]) => [id, clump(material, 1.7, tall, 2)])),
+  ...Object.fromEntries([1, 2, 3].map(i => ['turf' + i, turf(100 + i, 'verge')])),
+  ...Object.fromEntries([1, 2].flatMap(i => [
+    ['rough' + i, turf(110 + i, 'verge', { radius: 0.6, blades: 260, tall: [0.16, 0.5], wide: 0.018 })],
+    ['tallGrass' + i, tallGrass(120 + i, 'verge', { ears: 'ears' })], ['weeds' + i, weeds(130 + i, 'weed')],
+    ['fern' + i, fern(140 + i, 'fern')], ['bramble' + i, bramble(150 + i, 'bramble')],
+  ])),
   shrub1: shrub(91, 'fruit'), shrub2: shrub(92, 'linden'),
   post: { parts: [part('box', 'timber', [0, 0, 0.55], [0.12, 0.12, 1.1])] },
   bench: bench({ wood: 'timber', frame: 'slate' }),
@@ -85,8 +92,9 @@ const models = {
 for (const [id, color] of Object.entries(colors)) materials[id] = { color, roughness: { water: 0.15, window: 0.12, arch: 0.12, gold: 0.35 }[id] ?? 0.9, metallic: id === 'gold' ? 0.8 : 0 };
 const finish = (kind, ids) => ids.map(id => [id, kind]);
 /** Rows of bare earth and rows of green. The ripe crops keep a fine grain. */
-const earth = /^(soil|ploughed)/, turf = /^(meadow\w+|sprouting|beet|corn|wheatGreen|barleyGreen)[12S]/;
+const earth = /^(soil|ploughed)/, green = /^(meadow\w+|sprouting|beet|corn|wheatGreen|barleyGreen)[12S]/;
 const roofs = ['tiles', 'slate', 'copper'], ground = ['verge', 'yard', 'bank', 'forestFloor'], crowns = ['linden', 'maple', 'birch', 'willow', 'fruit', 'pine', 'spruce'];
+const herbs = ['weed', 'fern', 'bramble', 'ears'];
 const blades = accent => ({ shape: 'blades', accent, even: 1, variation: 0.6 });
 const gold = [[0.70, 0.52, 0.09], [0.62, 0.42, 0.07], [0.46, 0.3, 0.07]];
 /** Fruit trees turn white in spring. In autumn a tint makes their green orange. */
@@ -96,8 +104,8 @@ const blossom = { shape: 'spray', staggered: 0.4, variation: 0.6, accent: [0.13,
 export const pack = {
   id: 'example.village', version: '1.0.0', format: 1, minEngine: '0.4.0', materials, models,
   finishes: Object.fromEntries([
-    ...finish('grass', ['verge', 'yard', 'bank']), ...finish('asphalt', ['road', 'worn']), ...finish('grain', ['shoulder', 'forestFloor', ...snowy.filter(id => !earth.test(id) && !turf.test(id))]),
-    ...finish('soil', ['tracks', ...snowy.filter(id => earth.test(id))]), ...finish('grass', snowy.filter(id => turf.test(id))), ...finish('sea', ['water']),
+    ...finish('grass', ['verge', 'yard', 'bank', ...herbs]), ...finish('asphalt', ['road', 'worn']), ...finish('grain', ['shoulder', 'forestFloor', ...snowy.filter(id => !earth.test(id) && !green.test(id))]),
+    ...finish('soil', ['tracks', ...snowy.filter(id => earth.test(id))]), ...finish('grass', snowy.filter(id => green.test(id))), ...finish('sea', ['water']),
     ...finish('tiles', ['tiles', 'slate']), ...finish('plaster', ['white', 'cream', 'ochre']), ...finish('brick', ['brick']), ...finish('timber', ['timber', 'trim']),
     ...finish('bark', ['bark', 'birchBark', 'pineBark']),
     ...finish('window', ['window']), ...finish('archedWindow', ['arch']),
@@ -109,6 +117,6 @@ export const pack = {
     ['fruit', blossom],
     ...finish(blades([0.9, 0.68, 0.32]), ['wheatStalk', 'barleyStalk', 'youngStalk', 'cornStalk', 'beetLeaf']), ...finish(blades([0.92, 0.78, 0.08]), ['rapeStalk', 'springGrass']), ['poppyGrass', blades([0.78, 0.07, 0.03])], ...finish(evergreen(), ['pine', 'spruce']),
   ]),
-  weather: { wet: ['road', 'worn', 'shoulder', 'tracks', 'forestFloor', ...roofs], snow: ['timber', ...ground, ...snowy, ...crowns, ...roofs, 'road', 'worn', 'shoulder', 'straw', 'trim'] },
+  weather: { wet: ['road', 'worn', 'shoulder', 'tracks', 'forestFloor', ...roofs], snow: ['timber', ...ground, ...herbs, ...snowy, ...crowns, ...roofs, 'road', 'worn', 'shoulder', 'straw', 'trim'] },
   lighting: { fixtures: {}, emitters: { window: { trigger: 'night', radiance: [1.7, 0.66, 0.15], reach: 0 }, arch: { trigger: 'night', radiance: [1.3, 0.5, 0.12], reach: 0 } } },
 };

@@ -493,6 +493,27 @@ try {
   check(needles !== summer && lake({}, autumn) === needles, 'Leaf cards without seasons keep their look');
   await plant({ shape: 'branch', bare: season(0, 0, 0, 1) });
   check(lake() === needles && lake({}, winter) !== needles, 'A branch can shed its needles');
+  // Solid blades have a pipeline of their own. They vanish beyond their reach and on request.
+  const lawn = async (reach, tilt, target = renderer) => {
+    const blade = { shape: 'blade', material: 'turf', center: [0.3, 0, 0], size: [0.3, 0.1, 1.2], yaw: 0, tilt: 0, repeat: 24, taper: 0.7 };
+    const source = await packSource(JSON.stringify({
+      id: 'lawn', version: '1', format: 1, finishes: { turf: 'grass' }, weather: { wet: [], snow: ['turf'] },
+      materials: { turf: { color: [0.3, 0.45, 0.2], roughness: 0.9, metallic: 0 } }, models: { tuft: { parts: [blade, { ...blade, center: [0.9, 0, 0], taper: 0 }], reach } },
+    }));
+    target.load({ ...outside, packs: [...outside.packs, source], tiles: [{
+      id: 'lawn', instances: [-2, 0, 2].map(x => ({ id: 'tuft' + x, model: 'tuft', at: [x, 0, 0], yaw: 0, scale: [1, 1, 1], variation: 0, ...(tilt && { tilt }) })),
+      meshes: [{ id: 'ground', material: 'turf', vertices: [[-40, -40, 0], [40, -40, 0], [40, 40, 0], [-40, 40, 0]], indices: [0, 1, 2, 0, 2, 3] }],
+    }] });
+  };
+  await lawn(40);
+  const grown = lake(), mown = lake({ groundCover: 0 });
+  check(grown !== mown && lake({ groundCover: 1 }) === grown, 'Grass is cut on request');
+  check(lake({}, autumn) !== grown && lake({}, { atmosphere: { ...air, snowCover: 1 } }) !== grown, 'Grass follows season and snow');
+  check(lake({ mirror: 0 }) !== '' && lake({ giProbes: true }) !== lake({ giProbes: true, groundCover: 0 }), 'Grass is drawn with indirect light');
+  await lawn(40, [0.3, 0.2]);
+  check(lake() !== grown && lake({ groundCover: 0 }) === mown, 'Grass leans with its ground');
+  await lawn(8);
+  check(lake() === mown, 'Grass beyond its reach is not drawn');
   await plant({ shape: 'blades', turned: [[0.6, 0.5, 0.3]], turning: season(0, 0, 0, 1) });
   check(lake() !== needles && lake({}, winter) !== lake(), 'Blades dry out');
   const reedy = lake(), windy = (wind, seconds) => weather({ atmosphere: { ...air, wind } }, seconds, low, { sky: 1, reflections: 1 });

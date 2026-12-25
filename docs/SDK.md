@@ -41,7 +41,8 @@ lids. Its normals follow a perfect cone, so that no edges show between its
 pattern out on flat faces, so with them the sides look like those of a frustum.
 A `flare` from 0 to 2 widens the foot by that share of its size and ends one and
 a half widths higher. If an upright stem starts below Z 0 of its model, it has
-that width at Z 0 and spreads on below. A `taper` of 0 closes the top. Positive size
+that width at Z 0 and spreads on below. A `taper` of 0 closes the top. A `blade`
+is one leaf of grass, described under [Grass and undergrowth](#grass-and-undergrowth). Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
 yaw and translation last. Tile instances and actors share model geometry
@@ -284,6 +285,39 @@ trunk and 40 to 60 cards, and use `samples: 4` for soft edges. The optional
 [kit](#kit) builds such trees. Loading or drawing fails for a model with leaf
 cards that also has window materials, is stretched more than 64 times along
 one axis, or no longer fits into the 8 MB of shared models.
+
+### Grass and undergrowth
+
+A `blade` is a flat leaf with a tip and no cut-out. It starts across the origin
+of its part, `size[1]` wide, rises by `size[2]` and leans over by `size[0]`
+along X. `taper` is its width halfway up in relation to the foot. At 0 it is a
+single triangle, and a whole patch of grass stays cheap.
+
+```json
+{ "tuft": { "reach": 35, "parts": [
+  { "shape": "blade", "material": "verge", "center": [0, 0, -0.03], "size": [0.1, 0.017, 0.25], "yaw": 0.6, "tilt": 0, "repeat": 5, "taper": 0 }
+] } }
+```
+
+A model with blades holds nothing else, has no `distant` model and needs `reach`, 1 to 255
+metres. The renderer skips patches that are farther away. Before that
+every blade sinks into the ground at a distance of its own, so nothing pops.
+Blades cast no shadows and are not in mirrors, but they receive both sunlight
+and shadows. They are lit at their corners and face up like the ground they
+stand on. Use the material of that ground with the finish `grass`,
+and they share its patches, its season and its snow. Some blades are dry, more
+of them in autumn and winter, rain darkens them and snow presses them down.
+
+`tilt` of an instance leans it with a slope, first about X and then about Y,
+before its yaw. `groundCover` from 0 to 1 in the effects of a frame shortens
+every `reach`, and 0 draws no blades. `limitFrame` sets it for slower tiers.
+
+The [kit](#kit) builds `turf`, `tallGrass`, `weeds`, `fern` and `bramble`, and
+`leaning` finds the tilt. Patches of `turf` overlap best at 1.5 to 1.8 metres
+apart. Each has 420 blades or 1,260 vertices, which all count towards
+`vertexLimit`, so plant where cameras come close.
+
+### Models for the distance
 
 A model can name a lighter one for the distance:
 
@@ -557,7 +591,8 @@ the camera, which brightens it around the sun.
 `crownShading` from 0 to 1 lights the `spray` and `branch` cards of a model
 as one crown around its vertical axis, with a sunny side, a shaded side and a
 dark inside. Fewer leaves let more light through. Give each tree its own
-model; several trees in one model share one wide crown.
+model; several trees in one model share one wide crown. Lower boughs and the
+twig end of each spray are darker, and the outermost leaves on the sunny side brighter.
 
 Leaves glow in their own colour where the sun stands behind them, most of all
 at the thin edge of a crown. With `crownShading` they also do so in the shade of
@@ -747,6 +782,7 @@ the whole image sharp.
 | `vignette` | 0 to 1, 0 | Darkening toward image corners |
 | `bloom` | 0 to 1, 0 | Spread bright highlights in linear light |
 | `groundContact` | 0 to 1, 0 | Darker ground close around trunks, posts and shrubs |
+| `groundCover` | 0 to 1, 1 | How much of their `reach` blades of grass keep |
 | `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
 | `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
@@ -1243,6 +1279,7 @@ what your application knows about the device.
 | `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `surfaceDetail`, `wireAa` | No | Yes | Yes | Yes |
 | `indirectLight`, `mirror`, `wetMirror`, `depthOfField`, `volumetrics` | No | No | Yes | Yes |
 | `giProbes` | No | No | No | Yes |
+| Most `groundCover` | None | 0.7 | 1 | 1 |
 | `maxLights` | 32 | 128 | 512 | 2048 |
 | Tiles, `radius` | 3 × 3, 1 | 3 × 3, 1 | 5 × 5, 2 | 7 × 7, 3 |
 | `near` and `middle` up to | 48, 160 m | 96, 320 m | 160, 480 m | 320, 800 m |
@@ -1359,7 +1396,8 @@ tiles.plant('maple', [12, 40, 3], 0.7, [1, 1, 1.1]);
 for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, packed: packTile(tile) });
 ```
 
-- Plants: `broadleafTree`, `coniferTree`, `shrub`, `grove`, `clump`,
+- Plants: `broadleafTree`, `coniferTree`, `shrub`, `grove`, `clump`, `turf`,
+  `tallGrass`, `weeds`, `fern`, `bramble`, `leaning`,
   `lighter`, `withDistance` and the card styles `deciduous`, `evergreen`, `reeds`.
 - Planting: `scatter` fills an area and `alley` follows a line. See
   [Planting](#planting).

@@ -49,15 +49,24 @@ impl Foot {
 const FOOT: f32 = 0.2;
 /// Leaves that start below this height hide some of the sky from the ground below them.
 const LOW: f32 = 0.5;
+/// Grass hides this much of the sky from the ground between its blades.
+const SWARD: f32 = 0.2;
 /// A model with many legs keeps its widest ones.
 const FEET: usize = 8;
 
 /// The feet of a model.
 fn feet(lib: &Library, name: &str) -> Vec<Foot> {
     let mut feet = Vec::<Foot>::new();
-    let mut leaves = Bounds::EMPTY;
+    let (mut leaves, mut sward) = (Bounds::EMPTY, Bounds::EMPTY);
     let _ = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, _| {
         let faces = triangles.iter().map(|t| t.map(|v| transform.transform_point3(v)));
+        if matches!(p.shape, Shape::Blade) {
+            for v in triangles.iter().flatten().filter(|v| v.z == 0.) {
+                let v = transform.transform_point3(*v);
+                sward.include(Bounds { min: v, max: v });
+            }
+            return Ok(());
+        }
         if matches!(p.shape, Shape::Card) {
             let crown = lib.effects.surfaces.get(&p.material).and_then(|s| (s >> 3).checked_sub(crate::cards::FIRST))
                 .and_then(|i| lib.effects.cards.get(usize::from(i))).is_some_and(crate::cards::Style::has_crown);
@@ -96,6 +105,10 @@ fn feet(lib: &Library, name: &str) -> Vec<Foot> {
         let (middle, half) = (0.5 * (leaves.min + leaves.max), 0.5 * (leaves.max - leaves.min));
         feet.push(Foot { at: [middle.x, middle.y, 0.], half: [0.; 2], radius: 0.35 * (half.x + half.y), turn: [1., 0.], strength: 0.45 });
     }
+    if sward.min.x <= sward.max.x {
+        let (middle, half) = (0.5 * (sward.min + sward.max), 0.5 * (sward.max - sward.min));
+        feet.push(Foot { at: [middle.x, middle.y, 0.], half: [0.; 2], radius: 0.35 * (half.x + half.y), turn: [1., 0.], strength: SWARD });
+    }
     feet
 }
 
@@ -116,6 +129,8 @@ struct Level {
     from: f32,
     range: Range<u32>,
     cutout: bool,
+    /// How far blades reach. Everything else has no end.
+    reach: Option<f32>,
 }
 
 #[derive(Default)]
@@ -139,6 +154,7 @@ impl Models {
             let start = vertices.len();
             let mut lamps = Vec::new();
             let mut min_height = f32::INFINITY;
+            let reach = lib.reach.get(name).copied();
             let result = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, outward| {
                 let (mut effect, emitter) = lib.effect(&p.material, None, 0.);
                 let mut code = u8::from(p.fixed_color);
@@ -158,12 +174,13 @@ impl Models {
                 code |= u8::from(bark) << 7;
                 for (index, &face) in triangles.iter().enumerate() {
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
-                    let face = Face { part: p, transform, corners: face, index, outward, bark };
+                    let face = Face { part: p, transform, corners: face, index, outward, bark, reach: reach.unwrap_or_default() };
                     let [a, b, c] = face.points();
                     let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
                     let height = (b-a).cross(c-a).length() / longest;
                     if !height.is_finite() || height == 0. { return Err("degenerate model".into()); }
-                    min_height = min_height.min(height);
+                    // Whether single blades keep their exact shape far from the origin does not matter.
+                    if reach.is_none() { min_height = min_height.min(height); }
                     face.add(&mut vertices, mat, Vec3::ONE, effect)?;
                 }
                 for v in &mut vertices[begin..] { v.color[3] = code; }
@@ -190,6 +207,7 @@ impl Models {
                 levels: [Level {
                     from: 0., range: start as u32..vertices.len() as u32,
                     cutout: vertices[start..].iter().any(|v| v.effect[3] & CUTOUT == CUTOUT),
+                    reach,
                 }].into(),
             });
         }
@@ -215,6 +233,8 @@ impl Models {
             if let Some(model) = self.0.get_mut(&name) { (model.levels, model.bounds) = (levels.into(), bounds); }
         }
     }
+
+    pub fn any_blades(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.reach.is_some())) }
 
     pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.cutout)) }
 
@@ -278,7 +298,12 @@ pub(crate) enum Draw {
     Model(Range<u32>, Range<u32>),
     /// A model with leaf cards, whose shape is cut out by the shader.
     Cutout(Range<u32>, Range<u32>),
+    /// Blades of grass, which the shader sinks into the ground far from the camera.
+    Blades(Range<u32>, Range<u32>),
 }
+
+/// Blades show only close to the camera, so they are drawn in patches of about this many metres.
+const PATCH: f32 = 14.;
 
 impl Instances {
     pub(super) fn stand(&mut self, model: &Prototype, state: &InstanceState) {
@@ -322,7 +347,11 @@ impl Instances {
         self.poses.push(Pose { at: state.at, scale: state.scale, rotation: rotation.to_array(),
             tint: state.tint.map(|c| (c * 65535.).round() as u16), flags });
         if let Some(last) = self.batches.last_mut().filter(|last|
-            last.logical.end == start as u32 && last.model == model.range) {
+            last.logical.end == start as u32 && last.model == model.range && (model.levels[0].reach.is_none() || {
+                let mut both = last.bounds;
+                both.include(bounds);
+                (both.max - both.min).max_element() < PATCH
+            })) {
             last.logical.end = end as u32;
             last.bounds.include(bounds);
         } else {
@@ -336,8 +365,9 @@ impl Instances {
     // Tile ownership and culling use expanded vertex offsets. Every block
     // touched by an instance contains its entire box. Draw it at its first
     // logical vertex, including when a visible span ends inside the model.
+    // Blades keep the share `cover` of their reach.
     pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
-                     eye: Option<Vec3>)
+                     eye: Option<Vec3>, cover: f32)
         -> impl Iterator<Item = Draw> + 'a {
         let mut at = range.start;
         let mut i = self.batches.partition_point(|b| b.logical.end <= at);
@@ -362,6 +392,10 @@ impl Instances {
                 if start < end && visible(&batch.bounds) {
                     let away = eye.map_or(0., |e| e.distance(e.clamp(batch.bounds.min, batch.bounds.max)));
                     let level = batch.levels.iter().rfind(|l| l.from <= away).unwrap_or(&batch.levels[0]);
+                    if let Some(reach) = level.reach {
+                        if away >= reach * cover { continue; }
+                        return Some(Draw::Blades(level.range.clone(), start..end));
+                    }
                     let draw = if level.cutout { Draw::Cutout } else { Draw::Model };
                     return Some(draw(level.range.clone(), start..end));
                 }
@@ -407,13 +441,13 @@ mod tests {
         assert_eq!(gpu.instances.poses.len(), 17);
         let model = 0..vertices.len() as u32;
         let end = gpu.count() as u32;
-        assert_eq!(gpu.instances.draws(0..end, |_| true, None).collect::<Vec<_>>(), [
+        assert_eq!(gpu.instances.draws(0..end, |_| true, None, 1.).collect::<Vec<_>>(), [
             Draw::Model(model.clone(), 0..1), Draw::Mesh(0..6), Draw::Model(model.clone(), 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20., None).collect::<Vec<_>>(), [
+        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20., None, 1.).collect::<Vec<_>>(), [
             Draw::Mesh(0..6), Draw::Model(model, 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |_| false, None).collect::<Vec<_>>(), [Draw::Mesh(0..6)]);
+        assert_eq!(gpu.instances.draws(0..end, |_| false, None, 1.).collect::<Vec<_>>(), [Draw::Mesh(0..6)]);
         let mut indices = Vec::new();
         for (i, block) in cpu.vertices.chunks(BLOCK as usize).enumerate() {
             let b = gpu.blocks[i];
@@ -423,11 +457,38 @@ mod tests {
                 assert!(p.cmple(b.max + Vec3::splat(1e-5)).all());
             }
             let start = i as u32 * BLOCK;
-            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true, None) {
+            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true, None, 1.) {
                 if let Draw::Model(_, poses) = draw { indices.extend(poses); }
             }
         }
         assert_eq!(indices, (0..17).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn blades_are_drawn_in_patches_within_their_reach() {
+        let mut scene = fixture();
+        let tower = scene.models.get_mut("tower").unwrap();
+        tower.parts.truncate(1);
+        (tower.parts[0].shape, tower.reach) = (Shape::Blade, Some(20.));
+        let (lib, mut tiles) = Library::build(scene).unwrap();
+        let tile = &mut tiles[0];
+        tile.meshes.clear();
+        tile.instances.retain(|i| i.model == "tower");
+        let one = tile.instances[0].clone();
+        tile.instances = (0..200).map(|i| Instance { id: format!("g{i:03}"), at: [i as f32, 0., 0.], ..one.clone() }).collect();
+        let (models, _) = Models::build(&lib);
+        assert!(models.any_blades());
+        let gpu = sliced(&lib, tile, &models).unwrap();
+        let end = gpu.count() as u32;
+        let drawn = |eye, cover| gpu.instances.draws(0..end, |_| true, Some(eye), cover).map(|draw| match draw {
+            Draw::Blades(_, poses) => poses.len(),
+            other => panic!("{other:?}"),
+        }).sum::<usize>();
+        // All blades within reach are there, and of the others only the rest of a patch.
+        let near = drawn(Vec3::ZERO, 1.);
+        assert!((20..=20 + 2 * PATCH as usize).contains(&near), "{near}");
+        assert!(drawn(Vec3::ZERO, 0.5) < near);
+        assert_eq!([drawn(Vec3::ZERO, 0.), drawn(Vec3::new(0., 0., 60.), 1.), drawn(Vec3::new(-50., 0., 0.), 1.)], [0; 3]);
     }
 
     #[test]
@@ -443,7 +504,7 @@ mod tests {
         tile.instances.retain(|i| i.model == "tower");
         let (models, _) = Models::build(&lib);
         let gpu = sliced(&lib, tile, &models).unwrap();
-        let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, eye).map(|d| match d {
+        let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, eye, 1.).map(|d| match d {
             Draw::Model(vertices, _) => vertices.len(), _ => 0,
         }).max().unwrap();
         let (full, light) = (models.0["tower"].range.len(), models.0["block"].range.len());
@@ -481,7 +542,7 @@ mod tests {
             let mut parts = scene.models["tower"].parts.clone();
             let material = parts[0].material.clone();
             parts.push(Part { shape: Shape::Card, material: "leaf".into(), ..parts[0].clone() });
-            scene.models.insert("tree".into(), Model { parts, distant: None });
+            scene.models.insert("tree".into(), Model { parts, distant: None, reach: None });
             scene.materials.insert("leaf".into(), scene.materials[&material].clone());
             scene.tiles[0].instances.truncate(1);
             scene.tiles[0].instances[0].model = "tree".into();
@@ -493,7 +554,7 @@ mod tests {
         };
         assert_eq!(build([1.; 3], false), Ok(()));
         for error in [build([100., 1., 1.], false), build([1.; 3], true)] {
-            assert!(error.unwrap_err().starts_with("model tree has cut-out cards"));
+            assert!(error.unwrap_err().starts_with("model tree has cut-out cards or blades"));
         }
     }
 
