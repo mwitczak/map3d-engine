@@ -450,7 +450,7 @@ mod tests {
 
     fn piece(id: &str, keys: &[&str]) -> Tile {
         let meshes = keys.iter().map(|&name| crate::Mesh {
-            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2],
+            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2], blend: None,
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
         }).collect();
         Tile { id: id.into(), meshes, instances: vec![] }
@@ -811,7 +811,7 @@ mod tests {
     }
 
     fn row(count: u32) -> [Tile; 2] {
-        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![] };
+        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![], blend: None };
         let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![] };
         for i in 0..count {
             let x = i as f32;
@@ -819,7 +819,7 @@ mod tests {
             mesh.indices.extend([0, 1, 2].map(|k| mesh.vertices.len() as u32 + k));
             mesh.vertices.extend(points);
             parts.meshes.push(Mesh {
-                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2],
+                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2], blend: None,
             });
         }
         [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![] }, parts]

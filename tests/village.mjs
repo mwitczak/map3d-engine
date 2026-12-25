@@ -68,6 +68,32 @@ test('furrows differ in width and height, and crops meet the grass without a gap
   }
 });
 
+test('the ground fades across every edge between two natural materials', () => {
+  const plain = m => m.replace(/(Side|[12])$/, '');
+  for (const [season, { tiles }] of Object.entries(lands)) {
+    // What each corner shows, as a share per material. A corner may lie on both sides of a blend.
+    const shown = new Map(), pairs = new Set();
+    for (const { meshes } of tiles) for (const m of meshes) {
+      if (m.blend) {
+        pairs.add(plain(m.material) + '>' + plain(m.blend.material));
+        assert.equal(m.blend.weights.length, m.vertices.length);
+        assert.ok(m.blend.weights.every(w => w >= 0 && w <= 1), m.id);
+        assert.ok(pack.materials[m.blend.material], m.blend.material);
+      }
+      if (!/^(road|worn|shoulder|verge)/.test(m.material)) continue;
+      m.vertices.forEach((p, i) => {
+        const key = p.map(v => v.toFixed(2)).join(' '), w = m.blend?.weights[i] ?? 0;
+        if (!shown.has(key)) shown.set(key, []);
+        shown.get(key).push(w > 0.999 ? m.blend.material : w < 0.001 ? m.material : 'mix');
+      });
+    }
+    for (const pair of ['road>worn', 'worn>road', 'road>shoulder', 'shoulder>verge']) assert.ok(pairs.has(pair), `${season} ${pair}`);
+    assert.ok([...pairs].some(p => /^verge>(ploughed|sprouting|stubble|rape|wheat|beet)/.test(p)), season);
+    const steps = [...shown.values()].filter(v => new Set(v.map(plain)).size > 1).length;
+    assert.ok(steps < 0.12 * shown.size, `${season}: ${steps} of ${shown.size} corners step`);
+  }
+});
+
 test('the film passes through rapeseed and wheat', () => {
   const crop = (u, v) => lands.spring.fields.find(f => u > f.from && u < f.to && v > f.v0 && v < f.v1).crop;
   assert.deepEqual([crop(60, 315), crop(64, 345), crop(145, 340), crop(149, 372)], ['rape', 'rape', 'wheat', 'wheat']);

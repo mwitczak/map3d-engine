@@ -1,5 +1,6 @@
 //! Textures for surfaces seen up close, computed on the GPU when a frame first asks for them.
 
+use super::roots::Roots;
 use wgpu::*;
 
 const SIZE: u32 = 256;
@@ -15,6 +16,8 @@ pub(super) struct Detail {
     views: [TextureView; 2],
     sampler: Sampler,
     baked: bool,
+    /// Where things stand on the ground.
+    pub roots: Roots,
 }
 
 fn texture(device: &Device, size: u32, layers: u32, levels: u32, usage: TextureUsages) -> Texture {
@@ -44,6 +47,7 @@ impl Detail {
                 anisotropy_clamp: ANISOTROPY, ..Default::default()
             }),
             baked: false,
+            roots: Roots::new(device),
         }
     }
 
@@ -86,14 +90,13 @@ impl Detail {
         true
     }
 
-    /// Stands for all textures where a bind group has to notice new ones.
-    pub fn color(&self) -> &TextureView { &self.views[0] }
+    /// Stand for all textures where a bind group has to notice new ones.
+    pub fn changing(&self) -> [&TextureView; 2] { [&self.views[0], self.roots.view()] }
 
-    pub fn entries(&self) -> [BindGroupEntry<'_>; 3] {
-        std::array::from_fn(|i| BindGroupEntry {
-            binding: 32 + i as u32,
-            resource: self.views.get(i).map_or(BindingResource::Sampler(&self.sampler), BindingResource::TextureView),
-        })
+    pub fn entries(&self) -> [BindGroupEntry<'_>; 4] {
+        let [color, shape] = self.views.each_ref().map(BindingResource::TextureView);
+        let mut resources = [color, shape, BindingResource::Sampler(&self.sampler), BindingResource::TextureView(self.roots.view())].into_iter();
+        std::array::from_fn(|i| BindGroupEntry { binding: 32 + i as u32, resource: resources.next().unwrap() })
     }
 }
 

@@ -1,4 +1,4 @@
-import { Tiles, clamp, field, frame, house, inside, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
+import { Tiles, clamp, field, frame, house, inside, layCell, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
 import { TREE, WATER } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -26,7 +26,24 @@ export function createLandscape(data) {
   const area = (x, y, kinds) => boxes.find(a => kinds.includes(a.kind) && x > a.box[0][0] && x < a.box[0][1] && y > a.box[1][0] && y < a.box[1][1] && inside(a.points, x, y));
 
   const tiles = new Tiles(170), wide = new Tiles(1000);
-  const quad = (out, material, x, y, size, height) => out.polygon(material, [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([a, b]) => [a, b, height(a, b)]));
+  const square = (x, y, size, height) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([a, b]) => [a, b, height(a, b)]);
+  const quad = (out, material, x, y, size, height) => out.polygon(material, square(x, y, size, height));
+  /** Remembers what covers a place, since cells share their corners. */
+  const known = kind => {
+    const places = new Map();
+    return (x, y) => {
+      const key = x + ':' + y;
+      if (!places.has(key)) places.set(key, kind(x, y));
+      return places.get(key);
+    };
+  };
+  const cover = known((x, y) => {
+    const d = nearShore(x, y);
+    return d < -3 ? 'bed' : d < 0.5 ? 'shore' : d < 1.5 + 3 * vary(x / 22, y / 22) && vary(x / 70, y / 70) > 0.12 ? 'sand'
+      : area(x, y, ['reedbed', 'wet_meadow']) ? 'marsh'
+        : area(x, y, ['wood']) && !area(x, y, ['grassland']) ? 'forestFloor'
+          : area(x, y, ['grassland', 'residential', 'farmyard']) ? (vary(x / 60, y / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
+  });
 
   // The island and its shallows in five metre cells, the other shores in twenty metre cells.
   refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: 5 },
@@ -35,22 +52,18 @@ export function createLandscape(data) {
       return d >= -24 && size > 1.5 && Math.abs(d) < size * 1.1;
     },
     (x, y, size) => {
-      const cx = x + size / 2, cy = y + size / 2, d = nearShore(cx, cy);
-      if (d < -24) return;
-      const kind = d < -3 ? 'bed' : d < 0.5 ? 'shore' : d < 1.5 + 3 * vary(cx / 22, cy / 22) && vary(cx / 70, cy / 70) > 0.12 ? 'sand'
-        : area(cx, cy, ['reedbed', 'wet_meadow']) ? 'marsh'
-          : area(cx, cy, ['wood']) && !area(cx, cy, ['grassland']) ? 'forestFloor'
-            : area(cx, cy, ['grassland', 'residential', 'farmyard']) ? (vary(cx / 60, cy / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
-      quad(tiles.at(cx, cy), kind, x, y, size, ground);
+      const cx = x + size / 2, cy = y + size / 2;
+      if (nearShore(cx, cy) < -24) return;
+      layCell(tiles.at(cx, cy), square(x, y, size, ground), cover);
     });
   const canopy = bytes(data.far.canopy), cell = data.far.cell;
   const wooded = (x, y) => canopy[clamp(Math.round((y + fy) / cell), 0, data.far.rows - 1) * data.far.columns + clamp(Math.round((x + fx) / cell), 0, data.far.columns - 1)];
+  const farCover = known((x, y) => farShore(x, y) < -4 ? 'bed' : wooded(x, y) > 5 ? 'forestFloor' : vary(x / 240, y / 240) > 0 ? 'meadow' : 'grass');
   for (let y = -fy; y < fy; y += cell) for (let x = -fx; x < fx; x += cell) {
     const cx = x + cell / 2, cy = y + cell / 2;
     if (Math.abs(cx) < nx && Math.abs(cy) < ny) continue;
     if (farShore(cx, cy) < -40) continue;
-    const tall = wooded(cx, cy);
-    quad(wide.at(cx, cy), farShore(cx, cy) < -4 ? 'bed' : tall > 5 ? 'forestFloor' : vary(cx / 240, cy / 240) > 0 ? 'meadow' : 'grass', x, y, cell, ground);
+    layCell(wide.at(cx, cy), square(x, y, cell, ground), farCover);
   }
 
   // Water: fine cells near a shore, one colour step at a time, and large squares elsewhere.
@@ -130,7 +143,10 @@ export function createLandscape(data) {
       const p = [s, Math.min(length, s + 4)].map(t => [mix(a[0], b[0], t / length), mix(a[1], b[1], t / length)]);
       if (!isNear(...p[0]) || nearShore(...p[0]) < 4) continue;
       const point = ([x, y], k) => [x + side[0] * k, y + side[1] * k, ground(x + side[0] * k, y + side[1] * k) + 0.12];
-      tiles.at(...p[0]).polygon('path', [point(p[0], -1), point(p[1], -1), point(p[1], 1), point(p[0], 1)]);
+      // Feet wear the middle bare. The ground beside it grows back in from both sides.
+      const beside = cover(...p[0]), rim = 0.4, out = tiles.at(...p[0]);
+      for (const [from, to, blend] of [[-1.15, -rim, [1, 1, 0, 0]], [-rim, rim], [rim, 1.15, [0, 0, 1, 1]]])
+        out.polygon('path', [point(p[0], from), point(p[1], from), point(p[1], to), point(p[0], to)], blend && [beside, blend]);
     }
   }
   for (const pier of data.piers) for (let i = 1; i < pier.length; i++) {

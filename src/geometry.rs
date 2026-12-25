@@ -93,6 +93,9 @@ pub(crate) trait TileVertex: From<Vertex> {
 
     /// Draw this vertex of a mesh as ploughed earth instead of grain.
     fn soil(&mut self) {}
+
+    /// Let another material show through. Baked vertices keep the first one.
+    fn blend(&mut self, _weight: f32, _under: &Under) {}
 }
 
 impl TileVertex for Vertex {
@@ -125,11 +128,31 @@ impl TileVertex for GpuVertex {
     }
 
     fn soil(&mut self) { self.color[3] = SOIL; }
+
+    fn blend(&mut self, weight: f32, under: &Under) {
+        self.color[3] = if self.color[3] == SOIL { SOIL_BLEND } else { BLEND };
+        self.surface = [
+            u16::from_be_bytes([(self.surface[0] / 257) as u8, under.roughness]),
+            u16::from_be_bytes([(weight * 255.).round() as u8, under.finish]),
+        ];
+        self.effect[..3].copy_from_slice(&under.color);
+    }
+}
+
+/// The second material of a blend as the shader reads it.
+pub(crate) struct Under {
+    color: [u8; 3],
+    roughness: u8,
+    /// The tag and the weather bits as in `effect[3]`. The lowest bit marks soil.
+    finish: u8,
 }
 
 /// The alpha of bark and of soil, which the shader tells apart from that of other tile vertices.
 const BARK: u8 = 254;
 const SOIL: u8 = 253;
+/// The same for a blend, and for one whose first material is soil.
+const BLEND: u8 = 252;
+const SOIL_BLEND: u8 = 251;
 
 /// Material tags from 24 have both bits. Windows have only the higher one.
 const CUTOUT: u8 = 192;
@@ -563,11 +586,12 @@ impl<V: TileVertex> TileBuild<V> {
                         return Err("invalid triangle indices".into());
                     }
                     let is_wire = V::DRAWN && mat.is_some() && lib.is_wire(&m.material);
-                    let bark = lib.is_bark(&m.material);
-                    let first = vertices.len();
+                    let (bark, soil) = (lib.is_bark(&m.material), lib.is_soil(&m.material));
+                    let under = m.blend.as_ref().map(|b| lib.under(m, b)).transpose()?;
                     let (effect, _) = lib.effect(&m.material, None, 0.);
                     let count = (m.indices.len() - self.offset).min(quota - quota % 3);
                     for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
+                        let first = vertices.len();
                         if face.iter().any(|&i| i as usize >= m.vertices.len()) {
                             return Err("invalid triangle indices".into());
                         }
@@ -581,9 +605,15 @@ impl<V: TileVertex> TileBuild<V> {
                         } else if let Some((grid, wall, flags)) = panels {
                             pane_face(vertices, &m.vertices, face, wall, flags, grid, lib.seed)?;
                         }
+                        if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
+                        if soil { for v in &mut vertices[first..] { v.soil(); } }
+                        if let Some((weights, under)) = &under {
+                            let weights = [0, 1, 2].map(|j| weights[face[j] as usize]);
+                            // Where nothing shows through, the plain surface is the same and faster.
+                            if weights == [0.; 3] { continue; }
+                            for (v, weight) in vertices[first..].iter_mut().zip(weights) { v.blend(weight, under); }
+                        }
                     }
-                    if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
-                    if lib.is_soil(&m.material) { for v in &mut vertices[first..] { v.soil(); } }
                     quota -= count;
                     self.offset += count;
                     if self.offset == m.indices.len() {
@@ -602,6 +632,7 @@ impl<V: TileVertex> TileBuild<V> {
                     if let Some(model) = models.and_then(|m| m.for_pose(&state)) {
                         quota = quota.saturating_sub(model.input_corners);
                         let bounds = instances.push(model, &state, before, lib.vertex_limit, None, 0., Some(lights))?;
+                        instances.stand(model, &state);
                         let end = before + instances.corners;
                         extend_blocks(blocks, start as usize, end, |_, _| bounds);
                     } else {
@@ -693,6 +724,26 @@ impl Library {
     pub fn is_bark(&self, material: &str) -> bool { self.effects.barks.contains(material) }
 
     fn is_soil(&self, material: &str) -> bool { self.effects.soils.contains(material) }
+
+    /// The second material of a blend. Both have to be plain ground without light, glass, water or metal.
+    fn under<'a>(&self, mesh: &Mesh, blend: &'a crate::MeshBlend) -> Result<(&'a [f32], Under)> {
+        let plain = |id: &str| {
+            let material = self.materials.get(id)?;
+            let flags = self.effects.surfaces.get(id).copied().unwrap_or_default();
+            let ground = flags >> 3 < 16 && !matches!(flags >> 3, 12 | 15) && material.metallic == 0.
+                && !self.effects.emitters.contains_key(id) && !self.is_wire(id) && !self.is_bark(id);
+            ground.then_some((material, flags))
+        };
+        if blend.weights.len() != mesh.vertices.len() || !blend.weights.iter().copied().all(unit) || plain(&mesh.material).is_none() {
+            return Err(format!("invalid blend in {}", mesh.id));
+        }
+        let (material, flags) = plain(&blend.material).ok_or_else(|| format!("invalid blend in {}", mesh.id))?;
+        Ok((&blend.weights, Under {
+            color: material.color.map(|c| (c * 255.).round() as u8),
+            roughness: (material.roughness * 255.).round() as u8,
+            finish: flags | u8::from(self.is_soil(&blend.material)),
+        }))
+    }
 
     /// Whether a model without leaf cards has bark. Models with them have shaders of their own.
     pub fn has_bare_bark(&self) -> bool {
@@ -1241,7 +1292,7 @@ mod tests {
             "windowGrids": {"w": {"glazing": "glass", "occupied": {"glazing": "warm", "fraction": 0.25}}}}).to_string();
         scene.packs = vec![Source { sha256: content_hash(&text), text, priority: 0 }];
         let panel = |id: &str| Mesh {
-            id: id.into(), material: "w/plaster".into(), indices: vec![0, 1, 2, 0, 2, 3],
+            id: id.into(), material: "w/plaster".into(), indices: vec![0, 1, 2, 0, 2, 3], blend: None,
             vertices: vec![[1., -0.045, 1.], [11., -0.045, 1.], [11., -0.045, 5.5], [1., -0.045, 5.5],
                            [3., -0.045, 2.5], [5., -0.045, 4.]],
         };
@@ -1446,6 +1497,7 @@ mod tests {
             material: "cable".into(),
             vertices: vec![[0., -0.025, 5.5], [12., -0.025, 5.5], [12., 0.025, 5.5], [0., 0.025, 5.5]],
             indices: vec![0, 1, 2, 0, 2, 3],
+            blend: None,
         });
         let baked = library_and_count(&scene);
         assert_eq!(baked, 0);

@@ -594,7 +594,17 @@ without `nearShadowRange` look and cost the same as before.
 metres across, so that large areas do not look the same everywhere. `grass` and
 `grain` turn dry or lush, `soil` dark and moist or pale, and `asphalt` bleaches,
 with thin tar seams that show from nearby. Moist, lush and bleached places are
-also smoother. The patches are the same with and without `surfaceDetail`. `precipitation` from 1 to 8 multiplies the number of
+also smoother. The patches are the same with and without `surfaceDetail`.
+
+`groundContact` from 0 to 1 darkens the ground close around whatever a model
+stands on it with: trunks, posts, the legs of a bench and, more faintly, low
+shrubs. The engine reads the feet from the parts of each model that cross the
+height of its origin, so nothing has to be marked. Only meshes take the shade,
+at the height where the model stands, also on slopes. It follows the camera up
+to 34 m, fades until 52 m and costs one small map that is drawn again when the
+camera moves on. Actors and buildings made of meshes have no feet.
+
+`precipitation` from 1 to 8 multiplies the number of
 rain drops and snow flakes near the camera. `agx: true` replaces the default
 tone curve with AgX, which fades bright saturated colours towards white and
 lowers the contrast.
@@ -736,6 +746,7 @@ the whole image sharp.
 | `warmth` | −1 to 1, 0 | Blue to amber balance |
 | `vignette` | 0 to 1, 0 | Darkening toward image corners |
 | `bloom` | 0 to 1, 0 | Spread bright highlights in linear light |
+| `groundContact` | 0 to 1, 0 | Darker ground close around trunks, posts and shrubs |
 | `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
 | `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
@@ -1085,6 +1096,21 @@ await renderer.replaceTiles(ids, async id => {
 }, { signal });
 ```
 
+A mesh can fade into a second material. `blend` names it and gives each vertex
+a weight, from 0 for the material of the mesh to 1 for the second one:
+
+```js
+{ id: 'edge', material: 'grass', vertices, indices, blend: { material: 'soil', weights: [0, 1, 1, 0] } }
+```
+
+Up close the two grow into each other in tufts, with the finish, roughness and
+weather of each. From afar they fade evenly. Neither material may be metal,
+water, glass, bark, a wire or a light. Two meshes meet without a step where
+their weights agree, so give shared corners the same mix. `layCell`, `cutLayers`
+and `Shapes.polygon` of the kit do so. Blended pixels cost more than plain ones,
+so blend narrow bands along edges and leave the rest of the ground plain.
+`bake` keeps the colour of the first material.
+
 For large meshes, call `packTile(tile)` in a worker. It needs no GPU or WASM
 initialization. Transfer the resulting buffer with
 `postMessage({ id: tile.id, packed }, [packed])` and pass the message data to
@@ -1099,9 +1125,10 @@ adding it to a tile set. Fields appear in this order, all little-endian.
 |---|---|
 | Tag | The four bytes `M3T1` |
 | Header length | `u32`, in bytes |
-| Header | UTF-8 JSON `{ id, meshes, instances }`. Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays |
+| Header | UTF-8 JSON `{ id, meshes, instances }`. Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. A blended mesh adds `blend` with the ID of its second material |
 | Positions | `f32` x, y, z of every vertex, mesh by mesh |
 | Indices | `u32` per index, mesh by mesh, relative to the mesh |
+| Weights | `f32` per vertex of every mesh with `blend`, mesh by mesh |
 
 Pad the header with spaces to a multiple of four bytes and include padding in
 the header length. The tile set checks geometry, IDs and materials on insertion.

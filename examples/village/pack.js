@@ -75,6 +75,7 @@ const models = {
   ...Object.fromEntries([['groveLinden', 81, 'linden'], ['groveMaple', 82, 'maple'], ['grovePine', 83, 'pine']].map(([id, seed, leaves]) => [id, grove(seed, { leaves, count: 5, spread: 9, light: true })])),
   ...Object.fromEntries(Object.entries(stalks).map(([id, [material, tall]]) => [id, clump(material, 1.7, tall, 2)])),
   shrub1: shrub(91, 'fruit'), shrub2: shrub(92, 'linden'),
+  post: { parts: [part('box', 'timber', [0, 0, 0.55], [0.12, 0.12, 1.1])] },
   bench: bench({ wood: 'timber', frame: 'slate' }),
   bale: { parts: [part('frustum', 'straw', [0, 0, 0.75], [1.5, 1.5, 1.25], { tilt: Math.PI / 2 })] },
   bird: { parts: [part('crown', 'slate', [0, 0, 0], [0.26, 0.9, 0.24]),

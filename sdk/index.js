@@ -17,7 +17,8 @@ export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 
 let ready;
 const canvases = new WeakSet();
 const TILE = new Set(['id', 'meshes', 'instances']);
-const MESH = new Set(['id', 'material', 'vertices', 'indices']);
+const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend']);
+const BLEND = new Set(['material', 'weights']);
 const FRAME = new Set(['tick', 'seconds', 'camera', 'actors', 'dynamics']);
 const CAMERA = new Set(['eye', 'target', 'up', 'fovY', 'near', 'far', 'focus', 'blur', 'cutaway']);
 const ACTOR = new Set(['id', 'model', 'at', 'yaw', 'scale', 'tint']);
@@ -88,23 +89,27 @@ export function packTile(tile) {
 
 function encodeTile({ id, meshes, instances }, plain) {
   checkTileId(id);
-  let points = 0, count = 0;
-  const entries = meshes.map(({ id, material, vertices, indices }) => {
+  let points = 0, count = 0, weights = 0;
+  const entries = meshes.map(({ id, material, vertices, indices, blend }) => {
     points += vertices.length;
     count += indices.length;
-    return { id, material, vertices: vertices.length, indices: indices.length };
+    if (blend) {
+      if (blend.weights.length !== vertices.length) throw new TypeError('Expected one weight per vertex in ' + id);
+      weights += vertices.length;
+    }
+    return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material };
   });
   const header = new TextEncoder().encode(JSON.stringify({ id, meshes: entries, instances }));
   const length = Math.ceil(header.length / 4) * 4;
   if (length > 0xffffffff) throw new RangeError('Packed tile header too large');
-  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * count);
+  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * (count + weights));
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   bytes.set([0x4d, 0x33, 0x54, 0x31]);
   view.setUint32(4, length, true);
   bytes.set(header, 8);
   bytes.fill(0x20, 8 + header.length, 8 + length);
-  let p = 8 + length, i = p + 12 * points;
+  let p = 8 + length, i = p + 12 * points, w = i + 4 * count;
   for (const mesh of meshes) {
     for (let j = 0; j < mesh.vertices.length; j++) {
       let point = mesh.vertices[j];
@@ -127,6 +132,11 @@ function encodeTile({ id, meshes, instances }, plain) {
         throw new RangeError('Invalid index in ' + mesh.id);
       view.setUint32(i, index, true);
       i += 4;
+    }
+    for (const weight of mesh.blend?.weights ?? []) {
+      if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw new RangeError('Invalid weight in ' + mesh.id);
+      view.setFloat32(w, weight, true);
+      w += 4;
     }
   }
   return buffer;
@@ -153,7 +163,8 @@ function tileData(id, value) {
   if (record(value, TILE) && value.id === id && array(value.instances) &&
       array(value.meshes) && value.meshes.length) {
     const meshes = value.meshes.slice();
-    if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices))) {
+    if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices)
+        && (m.blend === undefined || (record(m.blend, BLEND) && array(m.blend.weights))))) {
       return new Uint8Array(encodeTile({ id, meshes, instances: value.instances }, true));
     }
   }

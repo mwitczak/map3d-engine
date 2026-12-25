@@ -18,7 +18,7 @@ fn source(pack: &Value, priority: i32) -> Source {
 }
 
 fn panel(material: &str) -> Mesh {
-    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3] }
+    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], blend: None }
 }
 
 fn scene(packs: Vec<Source>, mesh: Mesh) -> Scene {

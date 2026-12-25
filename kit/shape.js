@@ -85,11 +85,15 @@ export const part = (shape, material, center, size, extra = {}) => ({
 export class Shapes {
   groups = new Map();
 
-  polygon(material, points) {
+  /** Points may fade into a second material: `blend` is `[material, weights]` with a weight from 0 to 1 per point. */
+  polygon(material, points, blend) {
     if (points.length < 3) return;
-    let group = this.groups.get(material);
-    if (!group) this.groups.set(material, group = { vertices: [], indices: [] });
+    const [under, weights] = blend && blend[0] !== material && blend[1].some(w => w > 0) ? blend : [];
+    const key = under === undefined ? material : material + '>' + under;
+    let group = this.groups.get(key);
+    if (!group) this.groups.set(key, group = { material, vertices: [], indices: [], ...under !== undefined && { blend: { material: under, weights: [] } } });
     const first = group.vertices.length;
+    if (weights) group.blend.weights.push(...weights);
     for (const p of points) group.vertices.push([p[0], p[1], p[2]]);
     for (let i = 2; i < points.length; i++) group.indices.push(first, first + i - 1, first + i);
   }
@@ -114,7 +118,7 @@ export class Shapes {
   }
 
   meshes(name) {
-    return [...this.groups].map(([material, mesh]) => ({ id: name + '/' + material, material, ...mesh }));
+    return [...this.groups].map(([key, mesh]) => ({ id: name + '/' + key, ...mesh }));
   }
 }
 

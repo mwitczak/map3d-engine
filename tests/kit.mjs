@@ -175,6 +175,36 @@ test('refine subdivides boundary cells and cutLayers cuts convex polygons in ord
   assert.ok(rest.length >= 3);
 });
 
+test('layers and cells fade into their neighbours and rock does not', () => {
+  const out = new kit.Shapes();
+  kit.cutLayers(out, [[0, -10, 0], [6, -10, 0], [6, 10, 0], [0, 10, 0]], [
+    ['road', p => 3 - p[0], undefined, ['verge', 0.5]],
+    ['verge', () => 1],
+  ]);
+  const [plain, edge, verge] = out.meshes('t');
+  assert.deepEqual([plain, edge, verge].map(m => [m.id, m.material, m.blend?.material]),
+    [['t/road', 'road', undefined], ['t/road>verge', 'road', 'verge'], ['t/verge', 'verge', undefined]]);
+  assert.equal(edge.blend.weights.length, edge.vertices.length);
+  edge.vertices.forEach((p, i) => assert.ok(Math.abs(edge.blend.weights[i] - (p[0] - 2.5) / 0.5) < 1e-9, `${p}`));
+
+  // Two cells with different kinds show the same mix at their shared corners.
+  const cells = new kit.Shapes(), kind = x => x < 0 ? 'grass' : x < 20 ? 'soil' : 'water';
+  for (const x of [-10, 0, 10, 20]) kit.layCell(cells, [[x, 0, 0], [x + 10, 0, 0], [x + 10, 10, 0], [x, 10, 0]], kind, ['water']);
+  const share = new Map();
+  for (const m of cells.meshes('c')) m.vertices.forEach((p, i) => {
+    const soil = m.material === 'water' ? undefined : m.material === 'soil' ? 1 - (m.blend?.weights[i] ?? 0) : m.blend?.weights[i] ?? 0;
+    if (soil === undefined) return;
+    assert.equal(share.get(p[0]) ?? soil, soil, `${p}`);
+    share.set(p[0], soil);
+  });
+  assert.deepEqual([...share].sort((a, b) => a[0] - b[0]), [[-10, 0], [0, 1], [10, 1], [20, 1]]);
+
+  const [flat, rock] = kit.slopeMeshes({ id: 'm', material: 'grass', vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 5]], indices: [0, 1, 2, 0, 1, 3],
+    blend: { material: 'soil', weights: [0, 0.5, 1, 0.25] } }, 'rock');
+  assert.deepEqual(flat.blend, { material: 'soil', weights: [0, 0.5, 1] });
+  assert.ok(!('blend' in rock));
+});
+
 test('parametric furniture builders produce finite grounded parts with caller materials', () => {
   const models = [
     kit.streetLamp({ style: 'road', pole: 'pole', housing: 'head', bulb: 'bulb' }),

@@ -21,7 +21,7 @@ impl Inputs<'_> {
     fn keep(&self) -> Bound {
         Bound {
             buffers: [self.camera, self.grids, self.lights, self.light_cells].map(Clone::clone),
-            views: self.shadows.into_iter().chain(self.mirrors).chain([self.depth, self.detail.color()]).cloned().collect(),
+            views: self.shadows.into_iter().chain(self.mirrors).chain([self.depth]).chain(self.detail.changing()).cloned().collect(),
         }
     }
 }

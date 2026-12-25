@@ -77,7 +77,8 @@ const roadside = (x, y) => road(x, y) - 3.2 - 0.8 * worn(x / 6, y / 6, 1);
 /** Sown rows from one side of a strip to the other, broken by the tracks of the sprayer. Each has its own width, height and shade. */
 function rows(strip, crop) {
   const own = random(Math.round(strip.from * 10) + 40000), list = [], start = strip.from + strip.margin, end = strip.to - strip.margin, lean = Math.min(0.5, crop.tall * 0.35 + 0.1);
-  list.push([strip.from, start, 'verge', 0, 0], [start, start + lean, crop.low, 0, 1]);
+  const side = flank(crop.rows[0], crop.tall);
+  list.push([strip.from, start - FRINGE, 'verge', 0, 0], [start - FRINGE, start, 'verge', 0, 0], [start, start + lean, side, 0, 1]);
   let u = start + lean, n = 0, next = u + 9, last = 1;
   while (u < end - lean - 0.01) {
     const stop = end - lean;
@@ -91,9 +92,14 @@ function rows(strip, crop) {
       last = top; u = to;
     }
   }
-  list.push([end - lean, end, crop.low, last, 0], [end, strip.to, 'verge', 0, 0]);
+  list.push([end - lean, end, side, last, 0], [end, end + FRINGE, 'verge', 0, 0], [end + FRINGE, strip.to, 'verge', 0, 0]);
   return list;
 }
+
+/** The material on the sides of a crop. Those of a tall one lie in the shade. */
+const flank = (material, tall) => tall > 0.3 ? material.replace(/[12]$/, 'Side') : material;
+/** Grass and crop grow into each other over this many metres. */
+const FRINGE = 0.75, LANE = 1.8;
 
 const steps = (from, to, size) => {
   const list = [from];
@@ -110,38 +116,53 @@ export function createLand(season) {
   const rise = levelled((u, v) => height(...across(u + drift(u, v), v)), 10);
   // Furrows are deeper in some places than in others.
   const depth = levelled((u, v) => 1 + 0.45 * sway(u / 14 + 40, v / 23, 2), 10);
-  const point = (u, v, k) => [east(u, v), north(u, v), rise(u, v), k];
+  const point = (u, v, k, w = 0) => [east(u, v), north(u, v), rise(u, v), k, w];
   const crops = CROPS[season];
 
-  /** Lay one cell of a field and cut out what covers it: woods, the village and roads. Wheel tracks show only `near` the village. */
-  const lay = (out, polygon, material, tall, near = true) => {
+  /**
+   * Lay one cell of a field and cut out what covers it: woods, the village and roads. Each cover fades into what lies
+   * beside it. Wheel tracks show only `near` the village. The field itself fades into `into` by the weights of its corners.
+   */
+  const lay = (out, polygon, material, tall, near = true, into = material) => {
     const flat = ([x, y, z]) => [x, y, z];
     // From the middle of a road outwards: the crown, a wheel track, the outer lane and a gritty edge.
+    // Traffic wanders a little, and frost and roots nibble at the edge.
     const inside = p => -road(p[0], p[1]) - 0.16 * worn(p[0] / 2.3, p[1] / 2.3, 2);
+    const wander = p => inside(p) - 0.3 * worn(p[0] / 13 + 7, p[1] / 13);
+    const middle = [0, 1].map(k => polygon.reduce((sum, p) => sum + p[k], 0) / polygon.length);
+    // The sides of a tall crop stand in the shade, so that is what the grass in front of them fades into.
+    const field = flank(material, tall);
+    const beside = settled(...middle) > 0 ? 'yard' : forest(...middle) > 0 ? 'forestFloor' : field;
     const rest = cutLayers(out, polygon, [
-      ...near ? [['road', p => inside(p) - 1.6, flat], ['worn', p => inside(p) - 0.85, flat]] : [],
-      ['road', p => inside(p) - 0.3, flat],
-      ['shoulder', p => inside(p) + 0.2, flat],
-      ['verge', p => -roadside(p[0], p[1]), flat],
-      ['yard', p => settled(p[0], p[1]), flat],
-      ['forestFloor', p => forest(p[0], p[1]), flat],
+      ...near ? [['road', p => wander(p) - 1.45, flat, ['worn', 0.5]], ['worn', p => wander(p) - 0.7, flat, ['road', 0.4]]] : [],
+      ['road', p => inside(p) - 0.25, flat, ['shoulder', 0.4]],
+      ['shoulder', p => inside(p) + 0.35, flat, ['verge', 0.5]],
+      ['verge', p => -roadside(p[0], p[1]), flat, [beside, 1]],
+      ['yard', p => settled(p[0], p[1]), flat, [forest(...middle) > 0 ? 'forestFloor' : material, 3]],
+      ['forestFloor', p => forest(p[0], p[1]), flat, [material, 2.5]],
     ]);
     if (rest.length < 3) return;
     // Single stalks need room to stand out of the crop.
     const full = (x, y) => mix(0.55, 1, step(NEARBY - 25, NEARBY, Math.min(...CLOSE.map(([a, b]) => Math.hypot(x - a, y - b)))));
     // A cut runs straight between the corners of a cell, so the crop only starts to rise a little behind it.
     const lift = ([x, y, z, k]) => [x, y, z + full(x, y) * tall * k * clamp((Math.min(roadside(x, y), -settled(x, y), -forest(x, y)) - 0.3) / 1.5)];
-    out.polygon(material, rest.map(lift));
+    out.polygon(material, rest.map(lift), [into, rest.map(p => p[4])]);
   };
-  const cell = (u0, u1, v0, v1, k, material, tall) => {
+  const cell = (u0, u1, v0, v1, k, material, tall, into) => {
     const middle = [east((u0 + u1) / 2, (v0 + v1) / 2), north((u0 + u1) / 2, (v0 + v1) / 2)];
-    // Roads are narrow, so the ground near them needs small cells.
-    const near = Math.abs(road(...middle)) < 14, parts = near ? Math.ceil((v1 - v0) / 2) : 1, columns = near ? Math.ceil((u1 - u0) / 2) : 1;
-    for (let n = 0; n < columns; n++) for (let i = 0; i < parts; i++) {
+    /** Whether nothing covers a place and the crop has its full height. */
+    const open = (u, v) => { const x = east(u, v), y = north(u, v); return road(x, y) > 6.5 && settled(x, y) < -2.5 && forest(x, y) < -2.5; };
+    // Roads are narrow, so the ground near them needs small cells. Those of open field join again.
+    const near = Math.abs(road(...middle)) < 14 && !(open(u0, v0) && open(u1, v0) && open(u0, v1) && open(u1, v1));
+    const parts = near ? Math.ceil((v1 - v0) / 2) : 1, columns = near ? Math.ceil((u1 - u0) / 2) : 1;
+    for (let n = 0; n < columns; n++) for (let i = 0, next; i < parts; i = next) {
       const s = n / columns, t = (n + 1) / columns, [c, d] = [mix(u0, u1, s), mix(u0, u1, t)], [left, right] = [mix(k.left, k.right, s), mix(k.left, k.right, t)];
-      const a = mix(v0, v1, i / parts), b = mix(v0, v1, (i + 1) / parts);
-      const ends = [a, b].map(v => clamp(Math.min(v - k.v0, k.v1 - v) / 0.6)), at = (u, v, tall) => point(u, v, tall && tall * depth(u, v));
-      lay(tiles.at(...middle), [at(c, a, left * ends[0]), at(d, a, right * ends[0]), at(d, b, right * ends[1]), at(c, b, left * ends[1])], material, tall);
+      const free = i => open(c, mix(v0, v1, i / parts)) && open(d, mix(v0, v1, i / parts));
+      next = i + 1;
+      if (parts > 1 && free(i)) while (next < parts && free(next) && free(next + 1)) next++;
+      const a = mix(v0, v1, i / parts), b = mix(v0, v1, next / parts);
+      const ends = [a, b].map(v => clamp(Math.min(v - k.v0, k.v1 - v) / 0.6)), at = (u, v, tall) => point(u, v, tall && tall * depth(u, v), into && into.weight(u, v));
+      lay(tiles.at(...middle), [at(c, a, left * ends[0]), at(d, a, right * ends[0]), at(d, b, right * ends[1]), at(c, b, left * ends[1])], material, tall, true, into?.material);
     }
   };
 
@@ -152,13 +173,16 @@ export function createLand(season) {
     for (const strip of strips(next, v0, v1, Math.abs(v0 + v1) > 1300 ? 62 : 46)) {
       const crop = crops[strip.crop];
       fields.push({ ...strip, plan: crop });
-      const v = [v0, v0 + 1.8, v0 + 2.4, ...steps(v0 + 2.4, v1 - 2.4, 10).slice(1), v1 - 1.8, v1];
+      const v = [v0, v0 + LANE - FRINGE, v0 + LANE, v0 + LANE + 0.6, ...steps(v0 + LANE + 0.6, v1 - LANE - 0.6, 10).slice(1), v1 - LANE, v1 - LANE + FRINGE, v1];
+      const edges = [strip.from + strip.margin, strip.to - strip.margin, v0 + LANE, v1 - LANE];
+      const fringe = (u, w) => clamp(1 - Math.max(edges[0] - u, u - edges[1], edges[2] - w, w - edges[3]) / FRINGE);
       for (const [a, b, material, left, right] of rows(strip, crop)) {
         for (const [u0, u1] of steps(a, b, 10).slice(1).map((to, n, all) => [n ? all[n - 1] : a, to])) {
           const at = u => b === a ? left : mix(left, right, (u - a) / (b - a));
           for (let j = 1; j < v.length; j++) {
-            const lane = j === 1 || j === v.length - 1;
-            cell(u0, u1, v[j - 1], v[j], { left: lane ? 0 : at(u0), right: lane ? 0 : at(u1), v0: v0 + 1.8, v1: v1 - 1.8 }, lane ? 'verge' : material, crop.tall);
+            const lane = j < 3 || j > v.length - 3, grass = lane || material === 'verge';
+            const into = grass && { material: flank(material === 'verge' ? crop.rows[0] : material, crop.tall), weight: fringe };
+            cell(u0, u1, v[j - 1], v[j], { left: lane ? 0 : at(u0), right: lane ? 0 : at(u1), v0: v0 + LANE, v1: v1 - LANE }, lane ? 'verge' : material, crop.tall, into);
           }
         }
       }
@@ -172,7 +196,7 @@ export function createLand(season) {
     const profile = at => {
       const w = 1.9 + 0.5 * Math.sin(at / 23) + pond(at);
       const bank = [[-w - 6, 0.9], [-w - 1.6, 0.55], [-w, -0.02], [-w * 0.55, -0.9], [w * 0.55, -0.9], [w, -0.02], [w + 1.6, 0.55], [w + 6, 0.9]];
-      return [point(at, -30, 0), ...bank.map(([v, z]) => [...across(at, v), z, 0]), point(at, 30, 0)];
+      return [point(at, -30, 0), ...bank.map(([v, z]) => [...across(at, v), z, 0, 0]), point(at, 30, 0)];
     };
     const [a, b] = [profile(u), profile(u + 5)], between = (p, q, t) => p.map((v, i) => mix(v, q[i], t));
     for (let j = 1; j < a.length; j++) {
@@ -299,7 +323,7 @@ function settle({ next, tiles }) {
       const fPlace = frame([x, y - 6.2, fBase], yaw), fOut = tiles.at(x, y - 6.2);
       fOut.box('timber', fPlace, [0, 0, 0.88], [11.5, 0.08, 0.1]);
       fOut.box('timber', fPlace, [0, 0, 0.48], [11.5, 0.08, 0.1]);
-      for (let p = -5.4; p <= 5.4; p += 2.7) fOut.box('timber', fPlace, [p, 0, 0.55], [0.12, 0.12, 1.1]);
+      for (let p = -5.4; p <= 5.4; p += 2.7) tiles.plant('post', fPlace(p, 0, 0), yaw, [1, 1, 1]);
     }
     if (side < 0 && next() < 0.35) {
       const bx = x + 6 * (next() - 0.5), by = street(bx) - 5.2;

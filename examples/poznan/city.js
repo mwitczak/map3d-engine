@@ -1,5 +1,5 @@
 import { Buildings, Furniture, Land, Streets, Tracks } from '@map3d/city';
-import { Tiles, clamp, field, frame, inside } from '@map3d/kit';
+import { Tiles, clamp, field, frame, inside, layCell } from '@map3d/kit';
 import { TREE, furnitureStyle, land as landStyle, pack, streetDetails } from './pack.js';
 
 const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -331,9 +331,11 @@ export function createCity(data) {
   const emitFarCell = (x, y, cellSize) => {
     const cx = x + cellSize / 2, cy = y + cellSize / 2;
     const code = coverAt(cx, cy);
-    wide.at(cx, cy).polygon(
-      coverMat[code] ?? 'urban',
-      [[x, y], [x + cellSize, y], [x + cellSize, y + cellSize], [x, y + cellSize]].map(([a, b]) => [a, b, ground(a, b)])
+    layCell(
+      wide.at(cx, cy),
+      [[x, y], [x + cellSize, y], [x + cellSize, y + cellSize], [x, y + cellSize]].map(([a, b]) => [a, b, ground(a, b)]),
+      (px, py) => coverMat[coverAt(px, py)] ?? 'urban',
+      ['water']
     );
     if (code === 1 || (code === 0 && Math.sin(cx * 0.041 + cy * 0.037) > 0.65)) {
       if (distToLines(cx, cy, data.farRoads) > 7) {

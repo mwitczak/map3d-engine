@@ -26,7 +26,8 @@ export function frame(at: Point, yaw: number): (x: number, y: number, z: number)
 export function part(shape: Part['shape'], material: string, center: Point, size: Point, extra?: Partial<Part>): Part;
 /** Collects triangles by material and turns them into engine meshes. */
 export class Shapes {
-  polygon(material: string, points: number[][]): void;
+  /** Points may fade into a second material, with a weight from 0 to 1 for each of them. */
+  polygon(material: string, points: number[][], blend?: [material: string, weights: number[]]): void;
   /** Turns a flat polygon so that its front looks away from a point behind it. */
   facing(material: string, points: Point[], behind: Point): void;
   box(material: string, frame: (x: number, y: number, z: number) => Point, center: Point, size: Point): void;
@@ -263,10 +264,18 @@ export function bankHeight(banks: LakeBank[], x: number, y: number, z: number, d
 export function flattenLakes(height: Field, lakes: Lake[], options?: { cell?: number; diagonal?: number; blend?: number }): Field;
 /** Separate triangles whose slope is at least `minGrade` into `<mesh.id>/rock`. */
 export function slopeMeshes(mesh: Mesh, rock: string, minGrade?: number): Mesh[];
+/**
+ * Lay one cell of ground whose material `kindAt(x, y)` names. It takes the kind at its middle and fades towards
+ * corners of another kind. Kinds in `solid`, such as water, keep a sharp edge.
+ */
+export function layCell(out: Shapes, points: number[][], kindAt: (x: number, y: number) => string, solid?: string[]): void;
 /** Traverse `[minX, maxX) × [minY, maxY)` in cells of `step`, subdividing while `split` returns true. */
 export function refine(area: { minX: number; minY: number; maxX: number; maxY: number; step: number }, split: (x: number, y: number, size: number) => boolean, emit: (x: number, y: number, size: number) => void): void;
-/** Cut a convex polygon across ordered `[material, field, map?]` layers and return the uncovered remainder. */
-export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers: [material: string, field: (point: P) => number, map?: (point: P) => number[]][]): P[];
+/**
+ * Cut a convex polygon across ordered `[material, field, map?, edge?]` layers and return the uncovered remainder.
+ * `edge` is `[material, width]`: where the field falls from `width` to zero, the layer fades into that material.
+ */
+export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers: [material: string, field: (point: P) => number, map?: (point: P) => number[], edge?: [material: string, width: number]][]): P[];
 
 /** Tilt of the sun over the equator in radians on a day of the year, 1 to 365. */
 export function declination(day: number): number;

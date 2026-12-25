@@ -5,6 +5,8 @@
 /// Slope along both axes, roughness and pores, each around 0.5.
 @group(0) @binding(33) var detailShape: texture_2d_array<f32>;
 @group(0) @binding(34) var detailWrap: sampler;
+/// What stands on the ground around the camera, from straight above: how much sky it hides and the height of its foot.
+@group(0) @binding(35) var rootMap: texture_2d<f32>;
 
 struct Detail {
     color: vec3f,

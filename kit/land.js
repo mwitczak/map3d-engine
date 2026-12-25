@@ -206,17 +206,34 @@ export function slopeMeshes(mesh, rock, minGrade = 0.65) {
     } else flat?.push(i0, i1, i2);
   }
   if (!flat) return [mesh];
-  if (!flat.length) return [{ ...mesh, id: mesh.id + '/rock', material: rock }];
+  if (!flat.length) {
+    const { blend, ...solid } = mesh;
+    return [{ ...solid, id: mesh.id + '/rock', material: rock }];
+  }
   const subset = (id, material, indices) => {
-    const remap = new Uint32Array(mesh.vertices.length), vertices = [];
+    const remap = new Uint32Array(mesh.vertices.length), vertices = [], weights = [];
     for (let i = 0; i < indices.length; i++) {
       const orig = indices[i];
-      if (!remap[orig]) remap[orig] = vertices.push(mesh.vertices[orig]);
+      if (!remap[orig]) {
+        remap[orig] = vertices.push(mesh.vertices[orig]);
+        if (mesh.blend) weights.push(mesh.blend.weights[orig]);
+      }
       indices[i] = remap[orig] - 1;
     }
-    return { id, material, vertices, indices };
+    return { id, material, vertices, indices, ...mesh.blend && material === mesh.material && { blend: { ...mesh.blend, weights } } };
   };
   return [subset(mesh.id, mesh.material, flat), subset(mesh.id + '/rock', rock, steep)];
+}
+
+/**
+ * Lay one cell of ground whose material `kindAt(x, y)` names. The cell takes the kind at its middle and fades towards
+ * corners of another kind, so that neighbours meet without a step. Kinds in `solid`, such as water, keep a sharp edge.
+ */
+export function layCell(out, points, kindAt, solid = []) {
+  const middle = [0, 1].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
+  const own = kindAt(...middle), kinds = solid.includes(own) ? [] : points.map(p => kindAt(p[0], p[1]));
+  const other = kinds.find(k => k !== own && !solid.includes(k));
+  out.polygon(own, points, other && [other, kinds.map(k => k === own || solid.includes(k) ? 0 : 1)]);
 }
 
 /** Recursively subdivide square grid cells while `split(x, y, size)` returns true, then call `emit(x, y, size)`. */
@@ -230,14 +247,27 @@ export function refine({ minX, minY, maxX, maxY, step: size }, split, emit) {
   for (let y = minY; y < maxY; y += size) for (let x = minX; x < maxX; x += size) visit(x, y, size);
 }
 
-/** Cut a convex polygon across ordered `[material, field, map?]` layers and return the uncovered remainder. */
+/**
+ * Cut a convex polygon across ordered `[material, field, map?, edge?]` layers and return the uncovered remainder.
+ * `edge` is `[material, width]`: where the field falls from `width` to zero, the layer fades into that material.
+ */
 export function cutLayers(out, polygon, layers) {
   let rest = polygon;
-  for (const [material, field, map] of layers) {
+  for (const [material, field, map, edge] of layers) {
     if (rest.length < 3) break;
     if (!rest.some(p => field(p) > 0)) continue;
     const [match, other] = cut(rest, field);
-    if (match.length >= 3) out.polygon(material, map ? match.map(map) : match);
+    if (match.length >= 3) {
+      const lay = (points, blend) => { if (points.length >= 3) out.polygon(material, map ? points.map(map) : points, blend); };
+      if (edge && edge[0] !== material) {
+        // The field is bent inside a cell, but the cut runs straight. Reading it as zero there keeps the border clean.
+        const reach = new Map(match.map(p => [p, rest.includes(p) ? field(p) : 0]));
+        const [whole, fading] = cut(match.map(p => [...p, reach.get(p)]), p => p.at(-1) - edge[1]);
+        const bare = list => list.map(p => p.slice(0, -1));
+        lay(bare(whole));
+        lay(bare(fading), [edge[0], fading.map(p => clamp(1 - p.at(-1) / edge[1]))]);
+      } else lay(match);
+    }
     rest = other;
   }
   return rest;

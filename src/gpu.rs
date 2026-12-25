@@ -31,6 +31,7 @@ mod volumetrics;
 use volumetrics::Volumetrics;
 mod decals;
 mod detail;
+mod roots;
 use detail::Detail;
 mod gi_probes;
 use gi_probes::{GiProbes, Probes};
@@ -141,6 +142,8 @@ struct View {
     bokeh: [f32; 4],
     /// Strength and size of the colour table and a switch for the measured exposure.
     grade: [f32; 4],
+    /// The middle of the map of what stands on the ground, then how dark the ground around it gets.
+    roots: [f32; 4],
 }
 
 /// The pictures in level water and in wet ground, or a blank for each that is missing.
@@ -156,7 +159,7 @@ impl View {
             effects: [0.; 4], cutaway: [0.; 4], air: [0.; 4],
             near_vp: [0.; 16], near_sun: [0.; 4], spot_vp: [0.; 16], spot_shadow: [0.; 4],
             shelter_vp: [0.; 16], shelter: [0.; 4], ground_vp: [0.; 16], ground: [0.; 4],
-            bokeh: [0.; 4], grade: [0.; 4], ..*self
+            bokeh: [0.; 4], grade: [0.; 4], roots: [0.; 4], ..*self
         }
     }
 
@@ -399,7 +402,7 @@ fn lens_pass(device: &Device, samples: u32, entry: &str, format: TextureFormat, 
 
 #[allow(clippy::too_many_arguments)]
 fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
-                  vertex: &str, fragment: Option<&str>, cutout: bool, wire: bool,
+                  vertex: &str, fragment: Option<&str>, [cutout, wire, blend]: [bool; 3],
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
     let Style { samples, indirect, hollow, bark, .. } = style;
     let hdr = ColorTargetState {
@@ -416,7 +419,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
     let targets = if shadow { &[] } else { &targets[..1 + usize::from(indirect)] };
     // Several samples turn the soft edge of a leaf into partial coverage.
     let soft = cutout && !shadow && samples > 1;
-    let constants = [("barkSurfaces".into(), f64::from(cutout || bark && !wire))].into();
+    let constants = [("barkSurfaces".into(), f64::from(cutout || bark && !wire)), ("blendSurfaces".into(), f64::from(blend))].into();
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(if shadow { "sun" } else if wire { "wire" } else { "world" }), layout: None,
         vertex: VertexState {
@@ -677,6 +680,7 @@ impl Engine {
         if let Some(meter) = &mut self.meter { meter.restart(); }
         self.shared = shared;
         self.scene = Some(store);
+        self.detail.roots.forget();
         self.gi.restart();
         Ok(())
     }
@@ -709,6 +713,7 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
         self.sheltered = None;
+        self.detail.roots.forget();
         self.gi.touch();
         self.support(false, false, self.bark_tile.get());
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
@@ -717,6 +722,7 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
         self.sheltered = None;
+        self.detail.roots.forget();
         self.gi.touch();
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
@@ -856,6 +862,7 @@ impl Engine {
             }
         }
         let mut rebind = fx.surface_detail && self.detail.bake(&self.device, &self.queue);
+        rebind |= fx.ground_contact > 0. && self.detail.roots.provide(&self.device);
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         let [puddles, ice] = Weather::ground(environment);
         // Dry ground reflects nothing, so it needs no picture.
@@ -911,6 +918,7 @@ impl Engine {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let light = sun_projection(center, sun, radius, radius, sizes.far);
         let beam = beam.map(|source| spot_projection(&source, sizes.spot));
+        let roots = (fx.ground_contact > 0.).then(|| roots::middle(c));
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let reflected = level.map(|level| mirror::view(vp, level));
         let wet_view = wet_level.map(|level| mirror::ground_view(vp, level, c.eye[2]));
@@ -940,6 +948,7 @@ impl Engine {
             shelter: [shelter.map_or(0., |s| s.filter), 0., 0., 0.],
             bokeh: bokeh.unwrap_or_default(),
             grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), 0.],
+            roots: roots.map_or([0.; 4], |at| at.extend(fx.ground_contact).to_array()),
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
@@ -956,7 +965,7 @@ impl Engine {
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
                 vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, 0.5 * focal], cutaway: [0.; 4], weather,
                 extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
-                volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], ..uniforms
+                volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], roots: [0.; 4], ..uniforms
             }));
         }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
@@ -974,6 +983,9 @@ impl Engine {
                 probes: &self.gi.probes, detail: &self.detail,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(at) = roots {
+            self.detail.roots.draw(&self.device, &self.queue, &mut encoder, at, scene.visible_tiles(&roots::pillar(at)));
+        }
         let timer = self.timer.as_ref().filter(|t| t.start());
         let mut drawn = [false; PARTS];
         self.gi.plan(&self.queue, fx.gi_probes.as_ref(), c, &uniforms, if count > 0 { &self.light_grid.lights } else { &[] });
@@ -1187,7 +1199,7 @@ mod tests {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!(used.into_iter().eq(0..35));
+        assert!(used.into_iter().eq(0..36));
     }
 
     #[test]
@@ -1197,7 +1209,7 @@ mod tests {
         let bare = view.unlit(Mat4::IDENTITY);
         assert!(bare.near_vp.iter().chain(&bare.spot_vp).chain(&bare.shelter_vp).chain(&bare.ground_vp).all(|v| *v == 0.));
         for field in [bare.ambient, bare.light_grid, bare.effects, bare.cutaway, bare.air, bare.near_sun, bare.spot_shadow,
-            bare.shelter, bare.ground, bare.bokeh, bare.grade] { assert_eq!(field, [0.; 4]); }
+            bare.shelter, bare.ground, bare.bokeh, bare.grade, bare.roots] { assert_eq!(field, [0.; 4]); }
         assert_eq!((bare.direct, bare.display, bare.look), ([0., 0., 0., 1.], view.display, view.look));
     }
 

@@ -34,6 +34,7 @@ struct View {
     shelter: vec4f,
     bokeh: vec4f,
     grade: vec4f,
+    roots: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

@@ -39,6 +39,7 @@ struct View {
     shelter: vec4f,
     bokeh: vec4f,
     grade: vec4f,
+    roots: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -78,6 +79,9 @@ const GRID: u32 = 256u;
 /// Marks bark in `effect.x`. Then `effect.y` holds the height of its foot as a float and `effect.z` a number
 /// of the tree above 8 bits for the girth of the stem. `uv` holds metres around and along the wood.
 const BARK: u32 = 512u;
+/// Marks a blend of two materials in `effect.x`. Then `effect.y` holds the colour of the second one and `effect.z`
+/// its roughness, with its finish above 8 bits. `uv.x` grows from 0 to 1 towards it.
+const MIXED: u32 = 1024u;
 /// The tag of ploughed earth: that of grain with a sixth bit. Vertices hold only five, so they carry a mark.
 const SOIL: u32 = 38u;
 /// Bark repeats after this many metres, and a whole number of times around a stem.
@@ -85,6 +89,9 @@ const BARK_TILE: f32 = 1.2;
 /// Pipelines that never draw bark leave its code out.
 override barkSurfaces: bool = true;
 fn isBark(s: Surface) -> bool { return barkSurfaces && s.effect.x == BARK; }
+/// Only meshes can blend two materials.
+override blendSurfaces: bool = true;
+fn isBlend(s: Surface) -> bool { return blendSurfaces && s.effect.x == MIXED; }
 fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK; }
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
 @group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
@@ -130,6 +137,13 @@ fn direction(e: vec2f) -> vec3f {
     }
     // Meshes have no foot, so nothing on them is close to the ground.
     if (code == 253u) { s.effect.w |= (SOIL - 6u) << 3u; }
+    if (code == 251u || code == 252u) {
+        let packed = vec2u(round(params * 65535.0));
+        s.params = vec2f(f32(packed.x >> 8u) / 255.0, 0);
+        s.uv = vec2f(f32(packed.y >> 8u) / 255.0, 0);
+        s.effect = vec4u(MIXED, effect.x | (effect.y << 8u) | (effect.z << 16u), (packed.x & 255u) | ((packed.y & 255u) << 8u),
+            effect.w | select(0u, (SOIL - 6u) << 3u, code == 251u));
+    }
     if (code == 254u) { return barked(s, effect.xyz, vec2f(1), courses(p, s.n), -1e6, 0u); }
     return s;
 }
@@ -197,8 +211,12 @@ fn placed(p: vec3f, n: vec2f,
         }
         if (mode >= 2u) { material.w |= 1u; }
     }
-    let s = surfaceAt(position, normal, rgb, params, material);
-    if (code < 128u) { return s; }
+    var s = surfaceAt(position, normal, rgb, params, material);
+    // Only windows read the corner that `uv` holds. Elsewhere this tells a model from the ground that it stands on.
+    if (code < 128u) {
+        if (effect.w < 128u) { s.uv = vec2f(-1); }
+        return s;
+    }
     let k = bitcast<vec2u>(vec2i(floor(at.xy * 16.0)));
     return barked(s, effect.xyz, scale.xz, courses(p * scale, direction(n)), at.z, scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u)));
 }
@@ -1015,12 +1033,88 @@ fn footprint(s: Surface) -> Footprint {
                  length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), dx, dy, x, y);
 }
 
+/// A material with everything that its finish adds to it.
+struct Look {
+    color: vec3f,
+    rough: f32,
+    normal: vec3f,
+    /// How far the ground stands out of water, what it soaks up and what its grain adds to a film of water.
+    high: f32,
+    soak: f32,
+    coarse: f32,
+    /// Whether the finish changes the roughness.
+    uneven: bool,
+}
+
+/// Windows, rock and the sea get their colour elsewhere.
+fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> Look {
+    let pixel = area.size.x;
+    let fine = isDetailed(tag);
+    var look = Look(color, rough, s.n, 0.0, 0.38, 0.0, fine);
+    if (fine) {
+        let detail = detailed(tag, s.p, s.n, area);
+        look.normal = detail.normal;
+        look.color *= detail.color;
+        look.rough = clamp(rough + detail.rough, 0.16, 1.0);
+        look.high = 0.3 * (detail.high - 0.5);
+        look.soak = 0.2 + 0.36 * detail.pores;
+        look.coarse = 0.08 * detail.rough;
+    } else {
+        // Between the corners of a stem the normal gets shorter.
+        look.normal = normalize(detailedNormal(tag, s.p, s.n, pixel));
+    }
+    if (tag == 0u || (tag >= 14u && tag < 24u)) { return look; }
+    if (!fine) { look.color *= pattern(tag, s.p, s.n, pixel); }
+    if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
+        let patches = groundPatches(tag, s.p.xy, pixel);
+        look.color *= patches.rgb;
+        look.rough = clamp(look.rough + patches.w, 0.16, 1.0);
+        look.uneven = true;
+    }
+    if (tag == 7u || tag == 8u || tag == 13u) { look.color = seasonal(tag, s.p, look.color); }
+    return look;
+}
+
+/// The second material of a blend.
+struct Under { color: vec3f, rough: f32, flags: u32 }
+
+fn underneath(s: Surface) -> Under {
+    let finish = s.effect.z >> 8u;
+    return Under(linearColor(unpack4x8unorm(s.effect.y).rgb), f32(s.effect.z & 255u) / 255.0,
+        (finish & 0xfeu) | ((finish & 1u) * ((SOIL - 6u) << 3u)));
+}
+
+/// How much of a blend its second material covers. Up close the two grow into each other in tufts, and
+/// `lead` lets the one that stands higher win. Pixels too wide for the tufts see their average, a plain gradient.
+fn blendCover(weight: f32, p: vec2f, pixel: f32, lead: f32) -> f32 {
+    let w = clamp(weight, 0.0, 1.0);
+    let broad = 1.0 - smoothstep(0.1, 0.45, pixel);
+    let fine = 1.0 - smoothstep(0.02, 0.09, pixel);
+    var tufts = lead * fine;
+    if (broad > 0.0) { tufts += broad * 0.9 * mottling(p * 1.9 + 5.0); }
+    if (fine > 0.0) { tufts += fine * (0.7 * mottling(p * 6.7 - 2.0) + 0.45 * mottling(p * 21.0)); }
+    let soft = mix(0.5, 0.22, broad);
+    return smoothstep(0.5 - soft, 0.5 + soft, w + 2.4 * w * (1.0 - w) * tufts);
+}
+
+/// Width of the root map in metres.
+const ROOTS_SPAN: f32 = 96.0;
+
+/// How much of the sky a trunk, a post or a shrub hides from the ground beside it.
+fn rootShade(p: vec3f) -> f32 {
+    let near = 1.0 - smoothstep(34.0, 52.0, distance(p, view.eye.xyz));
+    let away = (p.xy - view.roots.xy) / ROOTS_SPAN;
+    if (near <= 0.0 || any(abs(away) >= vec2f(0.495))) { return 0.0; }
+    let foot = textureSampleLevel(rootMap, smoothly, vec2f(0.5) + away * vec2f(1, -1), 0.0).rg;
+    // A bridge above a trunk or a path below one stays as it is.
+    return near * view.roots.w * foot.r * (1.0 - smoothstep(0.5, 1.3, abs(p.z - view.roots.z - foot.g)));
+}
+
 fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     let size = area.size;
     let pixel = size.x;
     let panelPixel = size.y;
     let bark = isBark(s);
-    let fine = isDetailed(s.effect.w >> 3u);
     var normal = s.n;
     var material = s;
     // How far the ground stands out of water, what it soaks up and what its grain adds to a film of water.
@@ -1028,23 +1122,38 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     var soak = 0.38;
     var coarse = 0.0;
     // Whether the finish changes the roughness.
-    var uneven = fine || bark || isPanel(s);
-    if (fine) {
-        let detail = detailed(s.effect.w >> 3u, s.p, s.n, area);
-        normal = detail.normal;
-        material.color *= detail.color;
-        material.params.x = clamp(s.params.x + detail.rough, 0.16, 1.0);
-        high = 0.3 * (detail.high - 0.5);
-        soak = 0.2 + 0.36 * detail.pores;
-        coarse = 0.08 * detail.rough;
-    } else if (bark) {
+    var uneven = bark || isPanel(s);
+    var flags = s.effect.w;
+    if (bark) {
         let look = barkLook(s, area);
         normal = look.normal;
         material.color = look.color;
         material.params.x = clamp(s.params.x + look.rough, 0.16, 1.0);
     } else {
-        // Between the corners of a stem the normal gets shorter.
-        normal = normalize(detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel));
+        var look = dressed(flags >> 3u, s.color, s.params.x, s, area);
+        if (isBlend(s) && s.uv.x > 0.0) {
+            let under = underneath(s);
+            if ((under.flags >> 3u) == (flags >> 3u)) {
+                // Two shades of the same finish differ only in what it was laid on.
+                let cover = blendCover(s.uv.x, s.p.xy, pixel, 0.0);
+                look.color *= mix(vec3f(1), under.color / max(s.color, vec3f(0.001)), cover);
+                look.rough = clamp(look.rough + cover * (under.rough - s.params.x), 0.16, 1.0);
+                if (cover > 0.5) { flags = under.flags; }
+            } else {
+                let other = dressed(under.flags >> 3u, under.color, under.rough, s, area);
+                let cover = blendCover(s.uv.x, s.p.xy, pixel, 2.0 * (other.high - look.high));
+                look = Look(mix(look.color, other.color, cover), mix(look.rough, other.rough, cover), normalize(mix(look.normal, other.normal, cover)),
+                    mix(look.high, other.high, cover), mix(look.soak, other.soak, cover), mix(look.coarse, other.coarse, cover), true);
+                if (cover > 0.5) { flags = under.flags; }
+            }
+        }
+        normal = look.normal;
+        material.color = look.color;
+        material.params.x = look.rough;
+        high = look.high;
+        soak = look.soak;
+        coarse = look.coarse;
+        uneven = uneven || look.uneven;
     }
     let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
     let water = sea || ((s.effect.w >> 3u) == 12u && front && s.n.z > 0.0);
@@ -1057,7 +1166,6 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
             normal = waterNormal(s.p, normal, pixel);
         }
     }
-    let flags = s.effect.w;
     var lit = 1.0;
     let tag = flags >> 3u;
     if (tag >= 16u && tag < 24u) {
@@ -1069,17 +1177,6 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         material.color = rockColor(s.p, s.n, pixel, s.color);
     } else if (tag == 15u) {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
-    } else if (tag != 0u && !bark) {
-        if (!fine) { material.color *= pattern(tag, s.p, s.n, pixel); }
-        if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
-            let patches = groundPatches(tag, s.p.xy, pixel);
-            material.color *= patches.rgb;
-            material.params.x = clamp(material.params.x + patches.w, 0.16, 1.0);
-            uneven = true;
-        }
-        if (tag == 7u || tag == 8u || tag == 13u) {
-            material.color = seasonal(tag, s.p, material.color);
-        }
     }
     var cover = 0.0;
     var windowGlow = vec3f(0);
@@ -1091,6 +1188,16 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         // The relief of the wall ends at the glass.
         normal = normalize(mix(normal, s.n, cover));
         windowGlow = cover * pane.glow;
+    }
+    var shade = 0.0;
+    if (view.roots.w > 0.0 && front && s.n.z > 0.5 && s.uv.x > -0.5 && !bark && !water && !isPanel(s)) {
+        shade = rootShade(s.p);
+        if (shade > 0.0) {
+            // Little grows in the dry shade of a trunk. Litter gathers there, and moss and roots hold the damp.
+            let litter = smoothstep(0.16, 0.62, shade * (1.0 + 0.9 * mottling(s.p.xy * 5.3)));
+            let dull = dot(material.color, vec3f(0.3, 0.6, 0.1));
+            material.color = mix(material.color, mix(vec3f(dull), material.color, 0.45) * vec3f(0.72, 0.62, 0.5), 0.75 * litter);
+        }
     }
     var n = select(-normal, normal, front);
     var wet = 0.0;
@@ -1169,15 +1276,16 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
             material.params.x = mix(material.params.x, 0.22, view.effects.w);
         }
     }
-    let direct = directional(material, n) + reflected;
+    // The body hides much of the sky, and some of the light that comes from a lamp or a low sun.
+    let direct = directional(material, n) * (1.0 - 0.3 * shade) + reflected;
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
     if (isPanel(s)) { glow = windowGlow; }
-    if (bark) { glow = vec3f(0); }
-    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color;
+    if (bark || isBlend(s)) { glow = vec3f(0); }
+    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color * (1.0 - 0.75 * shade);
     let transmission = visibilityThroughAir(s.p);
-    return Shaded(direct, fill, localLight(material, n, wet, slick), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
+    return Shaded(direct, fill, localLight(material, n, wet, slick) * (1.0 - 0.3 * shade), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
 }
 
 fn litColor(light: Shaded) -> vec4f {

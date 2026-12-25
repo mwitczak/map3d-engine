@@ -271,6 +271,11 @@ export interface Mesh {
   material: string;
   vertices: Point[];
   indices: number[];
+  /**
+   * A second material that shows through, from not at all at weight 0 to alone at 1. Up close the two grow into
+   * each other in tufts, and from afar they fade evenly. Neither may be metal, water, glass, bark, a wire or a light.
+   */
+  blend?: { material: string; weights: number[] };
 }
 export interface Instance {
   id: string;
@@ -431,6 +436,8 @@ export interface RenderEffects {
   softShadows?: number;
   /** Large dry, moist and worn patches on `grass`, `grain`, `soil` and `asphalt`, and tar seams on `asphalt`, 0..1. */
   groundVariation?: number;
+  /** Darker, littered ground close around trunks, posts and shrubs that models stand on it with, 0..1. */
+  groundContact?: number;
   /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
   waves?: number;
   /** Rain and snow density, 1..8. Default 1. */

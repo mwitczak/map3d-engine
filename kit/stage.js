@@ -65,6 +65,7 @@ export function stageFrame({
         groundVariation: 1,
         precipitation: 8,
         crownShading: 1,
+        groundContact: 1,
         fogGlow: now.glow,
       }
     : {};

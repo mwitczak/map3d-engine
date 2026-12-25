@@ -13,7 +13,94 @@ pub(crate) struct Pose {
     flags: u16,
 }
 
+/// Where a part of a model meets the ground: a box with half its sides, or a round shape without sides.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Foot {
+    at: Point,
+    half: [f32; 2],
+    radius: f32,
+    turn: [f32; 2],
+    /// How much of the sky it hides, from 0 to 1.
+    strength: f32,
+}
+
+impl Foot {
+    /// Whether it may darken the ground within `half` metres of a place.
+    pub fn near(&self, at: Vec3, half: f32) -> bool {
+        let wide = self.half[0].hypot(self.half[1]) + self.radius + 2.5;
+        (self.at[0] - at.x).abs() < half + wide && (self.at[1] - at.y).abs() < half + wide
+    }
+
+    fn placed(&self, state: &InstanceState) -> Self {
+        let (s, c) = state.yaw.sin_cos();
+        let [x, y] = [self.at[0] * state.scale[0], self.at[1] * state.scale[1]];
+        let [a, b] = self.turn;
+        let wide = 0.5 * (state.scale[0] + state.scale[1]);
+        Self {
+            at: [state.at[0] + x * c - y * s, state.at[1] + x * s + y * c, state.at[2]],
+            half: self.half.map(|v| v * wide), radius: self.radius * wide,
+            turn: [a * c - b * s, a * s + b * c], strength: self.strength,
+        }
+    }
+}
+
+/// Solid parts leave a foot where they cross this height above the origin of their model.
+const FOOT: f32 = 0.2;
+/// Leaves that start below this height hide some of the sky from the ground below them.
+const LOW: f32 = 0.5;
+/// A model with many legs keeps its widest ones.
+const FEET: usize = 8;
+
+/// The feet of a model.
+fn feet(lib: &Library, name: &str) -> Vec<Foot> {
+    let mut feet = Vec::<Foot>::new();
+    let mut leaves = Bounds::EMPTY;
+    let _ = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, _| {
+        let faces = triangles.iter().map(|t| t.map(|v| transform.transform_point3(v)));
+        if matches!(p.shape, Shape::Card) {
+            let crown = lib.effects.surfaces.get(&p.material).and_then(|s| (s >> 3).checked_sub(crate::cards::FIRST))
+                .and_then(|i| lib.effects.cards.get(usize::from(i))).is_some_and(crate::cards::Style::has_crown);
+            let points: Vec<_> = faces.flatten().collect();
+            if crown && points.iter().any(|v| v.z < LOW) {
+                for v in points { leaves.include(Bounds { min: v, max: v }); }
+            }
+            return Ok(());
+        }
+        // Tilting keeps the Y axis of a part level, so it tells which way the part looks.
+        let y = transform.transform_vector3(Vec3::Y).normalize_or_zero();
+        let turn = [y.y, -y.x];
+        let mut section = Bounds::EMPTY;
+        for [a, b, c] in faces {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if (p.z > FOOT) == (q.z > FOOT) { continue; }
+                let v = p + (q - p) * ((FOOT - p.z) / (q.z - p.z));
+                let v = Vec3::new(v.x * turn[0] + v.y * turn[1], v.y * turn[0] - v.x * turn[1], 0.);
+                section.include(Bounds { min: v, max: v });
+            }
+        }
+        if section.min.x > section.max.x { return Ok(()); }
+        let (middle, half) = (0.5 * (section.min + section.max), 0.5 * (section.max - section.min));
+        let round = !matches!(p.shape, Shape::Box | Shape::TaperedBox) && half.x < 1.3 * half.y && half.y < 1.3 * half.x;
+        feet.push(Foot {
+            at: [middle.x * turn[0] - middle.y * turn[1], middle.x * turn[1] + middle.y * turn[0], 0.],
+            half: if round { [0.; 2] } else { [half.x, half.y] },
+            radius: if round { 0.5 * (half.x + half.y) } else { 0. },
+            turn, strength: 1.,
+        });
+        Ok(())
+    });
+    feet.sort_by(|a, b| (b.half[0].max(b.half[1]) + b.radius).total_cmp(&(a.half[0].max(a.half[1]) + a.radius)));
+    feet.truncate(FEET);
+    if leaves.min.x <= leaves.max.x {
+        let (middle, half) = (0.5 * (leaves.min + leaves.max), 0.5 * (leaves.max - leaves.min));
+        feet.push(Foot { at: [middle.x, middle.y, 0.], half: [0.; 2], radius: 0.35 * (half.x + half.y), turn: [1., 0.], strength: 0.45 });
+    }
+    feet
+}
+
 pub(super) struct Prototype {
+    feet: Vec<Foot>,
     range: Range<u32>,
     pub(super) input_corners: usize,
     bounds: Bounds,
@@ -93,6 +180,7 @@ impl Models {
             }
             crown(&mut vertices[start..], &lib.card_styles());
             models.0.insert(name.clone(), Prototype {
+                feet: feet(lib, name),
                 bounds: Bounds::new(&vertices[start..]),
                 range: start as u32..vertices.len() as u32,
                 input_corners: corners,
@@ -176,6 +264,8 @@ pub(crate) struct Instances {
     batches: Vec<Batch>,
     pub corners: usize,
     pub bounds: Bounds,
+    /// Where what stands still meets the ground.
+    pub feet: Vec<Foot>,
 }
 
 impl Default for Bounds {
@@ -191,6 +281,10 @@ pub(crate) enum Draw {
 }
 
 impl Instances {
+    pub(super) fn stand(&mut self, model: &Prototype, state: &InstanceState) {
+        self.feet.extend(model.feet.iter().map(|f| f.placed(state)));
+    }
+
     pub(super) fn clear(&mut self) {
         self.poses.clear();
         self.batches.clear();

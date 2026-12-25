@@ -296,7 +296,7 @@ impl Pipelines {
             (_, true, false) => Some("shadeSplit"), (_, true, true) => Some("shadeSplitCut"),
         };
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
-            kind == Kind::Cutout, kind == Kind::Wire, &layouts(shadow, kind));
+            [kind == Kind::Cutout, kind == Kind::Wire, kind == Kind::Mesh], &layouts(shadow, kind));
         let group = Self::group(device, &pipeline, inputs, kind);
         (pipeline, group)
     }

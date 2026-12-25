@@ -97,3 +97,24 @@ fn descriptors_are_aligned_named_objects() {
     bytes[4] -= 1;
     assert_eq!(unpack_tile(&bytes).unwrap_err(), "unaligned packed header");
 }
+
+#[test]
+fn weights_of_a_blend_follow_the_indices() {
+    let mut bytes = envelope(r#"{"id":"a","meshes":[
+        {"id":"a/plain","material":"felt","vertices":3,"indices":3},
+        {"id":"a/edge","material":"felt","vertices":3,"indices":3,"blend":"clay"}
+    ],"instances":[]}"#);
+    let corners = [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    for _ in 0..2 { bytes.extend(corners.as_flattened().iter().flat_map(|x| x.to_le_bytes())); }
+    for _ in 0..2 { bytes.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes())); }
+    bytes.extend([0f32, 0.5, 1.].iter().flat_map(|w| w.to_le_bytes()));
+    let tile = unpack_tile(&bytes).unwrap();
+    let json = serde_json::json!({ "id": "a", "instances": [], "meshes": [
+        { "id": "a/plain", "material": "felt", "vertices": corners, "indices": [0, 1, 2] },
+        { "id": "a/edge", "material": "felt", "vertices": corners, "indices": [0, 1, 2], "blend": { "material": "clay", "weights": [0., 0.5, 1.] } },
+    ] });
+    let plain: Tile = serde_json::from_value(json).unwrap();
+    assert_eq!(serde_json::to_string(&tile).unwrap(), serde_json::to_string(&plain).unwrap());
+    assert!(!serde_json::to_string(&plain.meshes[0]).unwrap().contains("blend"));
+    assert_eq!(unpack_tile(&bytes[..bytes.len() - 4]).unwrap_err(), "truncated packed tile");
+}

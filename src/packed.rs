@@ -1,11 +1,16 @@
-use crate::{Instance, Mesh, Tile};
+use crate::{Instance, Mesh, MeshBlend, Tile};
 use crate::contract::named_record;
 use serde::{Deserialize, Serialize};
 
 const TAG: &[u8] = b"M3T1";
 
 named_record!(Header { id: String, meshes: Vec<Entry>, instances: Vec<Instance> });
-named_record!(Entry { id: String, material: String, vertices: usize, indices: usize });
+named_record!(Entry {
+    id: String, material: String, vertices: usize, indices: usize,
+    /// The second material of a blend. Its weights follow the indices of all meshes.
+    #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
+    blend: Option<String>,
+});
 
 fn take<'a>(rest: &mut &'a [u8], count: usize, size: usize) -> crate::Result<&'a [u8]> {
     let (head, tail) = count.checked_mul(size).and_then(|n| rest.split_at_checked(n))
@@ -33,12 +38,18 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         if vertices.as_flattened().iter().any(|v| !v.is_finite()) {
             return Err("invalid packed position".into());
         }
-        meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new() });
+        meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new(),
+            blend: entry.blend.map(|material| MeshBlend { material, weights: Vec::new() }) });
         counts.push(entry.indices);
     }
     for (mesh, count) in meshes.iter_mut().zip(counts) {
         mesh.indices = take(&mut rest, count, 4)?.chunks_exact(4)
             .map(|i| u32::from_le_bytes(word(i))).collect();
+    }
+    for mesh in &mut meshes {
+        let Some(blend) = &mut mesh.blend else { continue };
+        blend.weights = take(&mut rest, mesh.vertices.len(), 4)?.chunks_exact(4)
+            .map(|w| f32::from_le_bytes(word(w))).collect();
     }
     if !rest.is_empty() { return Err("trailing packed data".into()); }
     Ok(Tile { id: header.id, meshes, instances: header.instances })

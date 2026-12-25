@@ -214,7 +214,7 @@ export function estimateTileBytes(tile) {
     for (const mesh of tile.meshes) {
       const verts = Array.isArray(mesh?.vertices) ? mesh.vertices.length : 0;
       const idx = Array.isArray(mesh?.indices) ? mesh.indices.length : 0;
-      bytes += verts * 32 + idx * 4;
+      bytes += verts * (mesh?.blend ? 36 : 32) + idx * 4;
     }
   }
   if (Array.isArray(tile.instances)) {
