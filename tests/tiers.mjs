@@ -56,11 +56,11 @@ test('no cost falls from one tier to the next, and every step costs more', () =>
 
 test('the lowest tier has no pass that draws the scene again or marches through it', () => {
   const { effects } = getTier('low');
-  for (const name of ['indirectLight', 'reflections', 'mirror', 'wetMirror', 'depthOfField', 'autoExposure', 'bloom', 'volumetrics', 'giProbes', 'wireAa'])
+  for (const name of ['indirectLight', 'reflections', 'mirror', 'wetMirror', 'depthOfField', 'autoExposure', 'bloom', 'volumetrics', 'giProbes', 'surfaceDetail', 'wireAa'])
     assert.equal(effects[name], false, name);
   assert.deepEqual([effects.nearShadowRange, effects.weatherShelter], [0, 0]);
   const allowed = name => NAMES.filter(tier => getTier(tier).effects[name]);
-  assert.deepEqual(allowed('autoExposure'), ['medium', 'high', 'ultra']);
+  for (const name of ['autoExposure', 'surfaceDetail']) assert.deepEqual(allowed(name), ['medium', 'high', 'ultra'], name);
   for (const name of ['wetMirror', 'depthOfField', 'volumetrics']) assert.deepEqual(allowed(name), ['high', 'ultra'], name);
   assert.deepEqual(allowed('giProbes'), ['ultra']);
 });
@@ -113,7 +113,7 @@ test('resolveTier rejects wrong types, ranges and names', () => {
     ['renderer', 'maxPixels', Infinity, RangeError], ['renderer', 'msaa', 4, TypeError],
     ['effects', 'bloom', 0.5, TypeError], ['effects', 'indirectLight', 1, TypeError],
     ['effects', 'shadowRange', 0, RangeError], ['effects', 'nearShadowRange', 0.5, RangeError],
-    ['effects', 'weatherShelter', 0.5, RangeError], ['effects', 'giProbes', {}, TypeError],
+    ['effects', 'weatherShelter', 0.5, RangeError], ['effects', 'giProbes', {}, TypeError], ['effects', 'surfaceDetail', 1, TypeError],
     ['effects', 'wetMirror', 0, TypeError], ['effects', 'wireAA', true, TypeError],
     ['effects', 'maxLights', 2049, RangeError], ['effects', 'maxLights', null, TypeError],
     ['streaming', 'radius', 1.5, RangeError], ['streaming', 'radius', -1, RangeError],
@@ -304,7 +304,7 @@ const everything = () => {
   frame.dynamics.effects = {
     shadowRange: 400, softShadows: 0.5, reflections: 0.6, mirror: 0, bloom: 0.2,
     clouds: 0.5, cloudDepth: 0.8, saturation: 1.1, nearShadowRange: 55, wetMirror: 0, weatherShelter: 150,
-    depthOfField: { radius: 6 }, autoExposure: {}, lut: 0.5, volumetrics: { density: 0.002 }, giProbes: true, wireAa: true,
+    depthOfField: { radius: 6 }, autoExposure: {}, lut: 0.5, volumetrics: { density: 0.002 }, giProbes: true, surfaceDetail: true, wireAa: true,
   };
   frame.dynamics.lights = Array.from({ length: 200 }, (_, i) => ({ at: [200 - i, 0, 0], radiance: [1, 1, 1], reach: 5 }));
   frame.camera.target = [0, 0, 0];
@@ -322,7 +322,7 @@ test('limitFrame removes costs and keeps the look', () => {
   const medium = limitFrame('medium', frame);
   assert.deepEqual(medium.dynamics.effects, {
     shadowRange: 180, softShadows: 0.5, reflections: 0.6, bloom: 0.2, clouds: 0.5, saturation: 1.1,
-    nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, wireAa: true,
+    nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, surfaceDetail: true, wireAa: true,
   });
   const { giProbes, ...rest } = frame.dynamics.effects;
   assert.deepEqual(limitFrame('high', frame).dynamics.effects, { ...rest, shadowRange: 250, nearShadowRange: 40, weatherShelter: 100 });

@@ -137,6 +137,26 @@ one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
 waves need `reflections` and repeat every four seconds.
 
+### Baked surface detail
+
+By default finishes are simple patterns that fade out with distance. Set
+`surfaceDetail: true` in the `effects` of a frame to draw `plaster`, `brick`,
+`tiles`, `standingSeam`, `paving`, `grain`, `grass`, `asphalt` and `concrete`
+with fine grain, stains and varied units from textures. The grain stays visible on streets
+seen at a low angle, and joints no longer flicker in the distance. Other
+finishes, and materials without one, look the same with and without it.
+
+- `relief` still sets the strength of all surface normals. At 0 only colour
+  and roughness change.
+- Porous surfaces darken more in the rain than dense ones, and puddles and ice
+  leave out the high spots of the ground.
+- From afar a surface keeps the mean colour that it has without the detail.
+  Reflections in `mirror` and `wetMirror` and the light of `giProbes` use the simple patterns.
+
+The first frame that asks for the detail makes the textures on the GPU. They
+take 5.33 MiB and stay until the renderer is disposed. Without such a frame the
+renderer holds 8 bytes in their place.
+
 ### Window grids
 
 A window grid draws a rectangle of equal windows, up to 16 across and 16 up,
@@ -687,6 +707,7 @@ the whole image sharp.
 | `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
 | `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
 | `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |
+| `surfaceDetail` | Boolean, false | Grain, stains and pores on tagged surfaces, described under [Baked surface detail](#baked-surface-detail) |
 | `volumetrics` | Object, absent | Sunlight and lamps in the air, described under [Weather](#light-in-the-air) |
 
 Bloom allocates two quarter-width, quarter-height floating point images on the
@@ -1151,7 +1172,7 @@ what your application knows about the device.
 | `nearShadowSize`, most `nearShadowRange` | None | 1024, 30 m | 2048, 40 m | 3072, 60 m |
 | `spotShadowSize` | 512 | 512 | 1024 | 2048 |
 | Most `weatherShelter` | None | 60 m | 100 m | 200 m |
-| `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `wireAa` | No | Yes | Yes | Yes |
+| `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `surfaceDetail`, `wireAa` | No | Yes | Yes | Yes |
 | `indirectLight`, `mirror`, `wetMirror`, `depthOfField`, `volumetrics` | No | No | Yes | Yes |
 | `giProbes` | No | No | No | Yes |
 | `maxLights` | 32 | 128 | 512 | 2048 |
