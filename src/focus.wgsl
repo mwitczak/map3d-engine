@@ -176,11 +176,14 @@ fn tapAt(i: i32) -> vec2f {
         let along = mix(vec2f(1) - part, part, vec2f(side));
         let weight = along.x * along.y;
         front += weight * textureLoad(frontLayer, q, 0);
+        // A sharp pixel shows nothing of the blurred background.
+        if (share <= 0.0) { continue; }
         let s = textureLoad(backLayer, q, 0);
         // A blurred background takes nothing from a sharp edge next to it.
         let similar = select(1.0, 0.001 + clamp(2.0 * s.a / max(radius, 0.5), 0.0, 1.0), radius > 0.5);
         back += vec4f(s.rgb, 1) * (weight + 1e-4) * similar;
     }
-    let behind = mix(sharp, back.rgb / back.a, share);
+    var behind = sharp;
+    if (share > 0.0) { behind = mix(sharp, back.rgb / back.a, share); }
     return vec4f(behind * (1.0 - front.a) + front.rgb, 1);
 }
