@@ -75,6 +75,13 @@ struct Glass {
 struct WindowGrid { dark: Glass, lit: Glass }
 /// Marks a window panel in `effect.x`. Other surfaces hold radiance there, at most 255.
 const GRID: u32 = 256u;
+/// Marks bark in `effect.x`. Then `effect.y` holds the height of its foot as a float and `effect.z` a number
+/// of the tree above 8 bits for the girth of the stem. `uv` holds metres around and along the wood.
+const BARK: u32 = 512u;
+/// Bark repeats after this many metres, and a whole number of times around a stem.
+const BARK_TILE: f32 = 1.2;
+fn isBark(s: Surface) -> bool { return s.effect.x == BARK; }
+fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK; }
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
 @group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
 @group(0) @binding(8) var<storage, read> lightCells: array<u32>;
@@ -117,7 +124,22 @@ fn direction(e: vec2f) -> vec3f {
         s.params.y = f32(packed >> 8u) / 255.0;
         s.effect = vec4u(GRID | (code >> 2u), effect.x | (effect.y << 8u) | (effect.z << 16u), packed & 255u, effect.w);
     }
+    // Meshes have no foot, so nothing on them is close to the ground.
+    if (code == 254u) { return barked(s, effect.xyz, vec2f(1), courses(p, s.n), -1e6, 0u); }
     return s;
+}
+
+/// `place` is the share of the way around a stem, its girth in steps of 2 cm and the way along it in decimetres.
+/// Other shapes leave it at zero and lay their bark out `flatly`.
+fn barked(s: Surface, place: vec3u, scale: vec2f, flatly: vec2f, foot: f32, tree: u32) -> Surface {
+    var b = s;
+    b.uv = flatly;
+    if (place.y > 0u) {
+        let turns = max(1.0, round(f32(place.y) * 0.02 * scale.x / BARK_TILE));
+        b.uv = vec2f(f32(place.x) / 255.0 * turns * BARK_TILE, f32(place.z) * 0.1 * scale.y);
+    }
+    b.effect = vec4u(BARK, bitcast<u32>(foot), (tree & 0xffffff00u) | place.y, s.effect.w);
+    return b;
 }
 
 fn surfaceAt(p: vec3f, n: vec3f, color: vec3f, params: vec2f, effect: vec4u) -> Surface {
@@ -170,7 +192,10 @@ fn placed(p: vec3f, n: vec2f,
         }
         if (mode >= 2u) { material.w |= 1u; }
     }
-    return surfaceAt(position, normal, rgb, params, material);
+    let s = surfaceAt(position, normal, rgb, params, material);
+    if (code < 128u) { return s; }
+    let k = bitcast<vec2u>(vec2i(floor(at.xy * 16.0)));
+    return barked(s, effect.xyz, scale.xz, courses(p * scale, direction(n)), at.z, scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u)));
 }
 
 /// Four samples around a place in a shadow map. `slope` is the depth of the lit surface per unit of `uv`.
@@ -926,6 +951,9 @@ struct Footprint {
     size: vec4f,
     dx: vec3f,
     dy: vec3f,
+    /// The same steps in `uv`.
+    across: vec2f,
+    down: vec2f,
 }
 
 /// The derivatives are taken here, before any branch.
@@ -935,13 +963,14 @@ fn footprint(s: Surface) -> Footprint {
     let dx = dpdx(s.p);
     let dy = dpdy(s.p);
     return Footprint(vec4f(max(length(dx), length(dy)), max(length(x), length(y)),
-                 length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), dx, dy);
+                 length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), dx, dy, x, y);
 }
 
 fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     let size = area.size;
     let pixel = size.x;
     let panelPixel = size.y;
+    let bark = isBark(s);
     let fine = isDetailed(s.effect.w >> 3u);
     var normal = s.n;
     var material = s;
@@ -957,6 +986,11 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         high = 0.3 * (detail.high - 0.5);
         soak = 0.2 + 0.36 * detail.pores;
         coarse = 0.08 * detail.rough;
+    } else if (bark) {
+        let look = barkLook(s, area);
+        normal = look.normal;
+        material.color = look.color;
+        material.params.x = clamp(s.params.x + look.rough, 0.16, 1.0);
     } else { normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel); }
     let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
     let water = sea || ((s.effect.w >> 3u) == 12u && front && s.n.z > 0.0);
@@ -981,7 +1015,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         material.color = rockColor(s.p, s.n, pixel, s.color);
     } else if (tag == 15u) {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
-    } else if (tag != 0u) {
+    } else if (tag != 0u && !bark) {
         if (!fine) { material.color *= pattern(tag, s.p, s.n, pixel); }
         if (view.look.y > 0.0 && (tag == 6u || tag == 7u)) { material.color *= groundPatches(s.p.xy, tag == 7u); }
         if (tag == 7u || tag == 8u || tag == 13u) {
@@ -990,7 +1024,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     }
     var cover = 0.0;
     var windowGlow = vec3f(0);
-    if (s.effect.x >= GRID) {
+    if (isPanel(s)) {
         let pane = panes(s, size);
         cover = pane.cover;
         material.color = mix(material.color, pane.color, cover);
@@ -1018,7 +1052,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         material.color = mix(material.color * (1.0 - soak * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
         // The panes of a window panel keep the smoothness of their glass.
-        let dry = select(s.params, material.params, fine || s.effect.x >= GRID);
+        let dry = select(s.params, material.params, fine || bark || isPanel(s));
         let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
         material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }
@@ -1080,7 +1114,8 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
-    if (s.effect.x >= GRID) { glow = windowGlow; }
+    if (isPanel(s)) { glow = windowGlow; }
+    if (bark) { glow = vec3f(0); }
     let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color;
     let transmission = visibilityThroughAir(s.p);
     return Shaded(direct, fill, localLight(material, n, wet, slick), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));

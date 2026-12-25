@@ -3,7 +3,7 @@
 use wgpu::*;
 
 const SIZE: u32 = 256;
-const LAYERS: u32 = 8;
+const LAYERS: u32 = 9;
 const LEVELS: u32 = SIZE.ilog2() + 1;
 /// Streets are mostly seen at a low angle, where a pixel is several times longer than wide.
 /// Devices without support for this use less.
@@ -125,14 +125,16 @@ mod tests {
     #[test]
     fn detail_never_takes_derivatives_inside_a_branch() {
         for call in ["textureSample(", "textureSampleBias(", "dpdx", "dpdy", "fwidth"] { assert!(!SAMPLE.contains(call), "{call}"); }
-        assert_eq!(SAMPLE.matches("textureSampleGrad(").count(), 3);
+        assert_eq!(SAMPLE.matches("textureSampleGrad(").count(), 5);
     }
 
     #[test]
     fn both_shaders_agree_on_the_layers_and_their_size() {
         let (looks, tiles) = (numbers(SAMPLE, "DETAIL"), numbers(BAKE, "TILE"));
         assert_eq!((looks.len(), tiles.len()), (12 * 4, LAYERS as usize));
-        let mut seen = [false; LAYERS as usize];
+        // Bark has its own function, which reads the last layer.
+        let mut seen: [bool; LAYERS as usize] = std::array::from_fn(|i| i == 8);
+        assert!(include_str!("../world.wgsl").contains(&format!("const BARK_TILE: f32 = {:.1};", tiles[8])));
         for look in looks.chunks_exact(4).filter(|l| l[1] > 0.) {
             let layer = look[0] as usize;
             assert_eq!(look[1], tiles[layer], "layer {layer}");
@@ -144,10 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn the_textures_take_five_mebibytes_and_the_placeholders_eight_bytes() {
+    fn the_textures_take_six_mebibytes_and_the_placeholders_eight_bytes() {
         let bytes = |size: u32, layers: u32, levels: u32| 2 * 4 * layers * (0..levels).map(|l| (size >> l).pow(2)).sum::<u32>();
         assert_eq!(LEVELS, 9);
-        assert_eq!(bytes(SIZE, LAYERS, LEVELS), 5_592_384);
+        assert_eq!(bytes(SIZE, LAYERS, LEVELS), 6_291_432);
         assert_eq!(bytes(1, 1, 1), 8);
     }
 }

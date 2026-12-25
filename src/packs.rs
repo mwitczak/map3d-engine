@@ -188,6 +188,11 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         }
         style.validate().map_err(|e| format!("card material {id}: {e}"))?;
     }
+    // Bark keeps its place on a stem where other surfaces keep their radiance.
+    if let Some((id, _)) = pack.finishes.iter().find(|(id, f)| **f == Finish::Bark
+        && pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(*id))) {
+        return Err(format!("bark material {id} has an emitter"));
+    }
     validate_regions(&pack)?;
     Ok(pack)
 }
@@ -254,6 +259,8 @@ pub(crate) struct Effects {
     pub emitters: BTreeMap<String, Emitter>,
     pub surfaces: BTreeMap<String, u8>,
     pub wires: BTreeSet<String>,
+    /// Materials with the finish `bark`, whose tag is that of timber.
+    pub barks: BTreeSet<String>,
     /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
     /// Window grids by name, in the order of their places in the shader.
@@ -275,13 +282,16 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut flags = BTreeMap::<String, u8>::new();
         let mut pack_wires = BTreeSet::new();
         let mut non_wire_finishes = BTreeSet::new();
+        let mut barks = BTreeSet::new();
         for (id, finish) in pack.finishes {
             if finish == Finish::Wire {
                 pack_wires.insert(id.clone());
                 flags.entry(id).or_default();
             } else {
                 non_wire_finishes.insert(id.clone());
-                flags.insert(id, (finish as u8) << 3);
+                if finish == Finish::Bark { barks.insert(id.clone()); }
+                let tag = if finish == Finish::Bark { Finish::Timber } else { finish };
+                flags.insert(id, (tag as u8) << 3);
             }
         }
         if let Some(rail) = &pack.rail {
@@ -296,7 +306,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut leaves = pack.cards;
         for (id, value) in pack.materials {
             let wire_flag = pack_wires.remove(&id);
-            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag);
+            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id));
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
@@ -320,7 +330,8 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((priority, id), (m, (emitter, flags, leaves, is_wire))) in materials {
+    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark))) in materials {
+        if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
         if let Some(e) = emitter {
             effects.emitters.insert(id.clone(), e);
         } else {

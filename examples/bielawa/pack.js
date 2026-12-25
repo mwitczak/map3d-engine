@@ -74,7 +74,7 @@ export const pack = {
   id: 'example.bielawa', version: '1.0.0', format: 1, minEngine: '0.4.0', materials, models,
   finishes: Object.fromEntries([
     ...finish('grass', ['grass', 'meadow', 'marsh']), ...finish('grain', ['forestFloor', 'shore', 'sand', 'path']),
-    ...finish('sea', WATER), ...finish('timber', ['plank', 'timber']), ...finish('tiles', ['roof', 'slate']), ...finish('plaster', ['wall']),
+    ...finish('sea', WATER), ...finish('timber', ['plank', 'timber']), ...finish('bark', ['bark', 'beechBark', 'birchBark', 'pineBark']), ...finish('tiles', ['roof', 'slate']), ...finish('plaster', ['wall']),
     ...finish('window', ['lit']),
   ]),
   cards: Object.fromEntries([

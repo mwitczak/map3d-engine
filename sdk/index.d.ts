@@ -6,8 +6,11 @@ export interface Material {
   metallic: number;
 }
 export interface Part {
-  /** A `card` is one flat rectangle in X and Y. A pack can cut it into leaves with `cards`. */
-  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card';
+  /**
+   * A `card` is one flat rectangle in X and Y. A pack can cut it into leaves with `cards`.
+   * A `stem` is a tapered tube without lids that is lit as if it were perfectly round.
+   */
+  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem';
   material: string;
   center: Point;
   size: Point;
@@ -17,6 +20,10 @@ export interface Part {
   taper: number;
   /** Preserve the material color when the actor is tinted. */
   fixedColor?: boolean;
+  /** Sides of a `stem`, 3 to 32. Default 8. */
+  sides?: number;
+  /** How much wider the foot of a `stem` is than its size, 0..2. Default 0. */
+  flare?: number;
 }
 export interface Model {
   parts: Part[];
@@ -162,6 +169,8 @@ export type Finish =
   | 'foliage'
   | 'asphalt'
   | 'timber'
+  /** For trunks and branches, best on `stem` parts. Not together with an emitter. */
+  | 'bark'
   | 'concrete'
   | 'water'
   | 'evergreen'

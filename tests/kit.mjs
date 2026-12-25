@@ -26,8 +26,9 @@ test('branches lead into the crown and twigs grow away from the trunk', () => {
   };
   const off = ([x, y]) => Math.hypot(x, y);
   for (let seed = 0; seed < 20; seed++) for (const branches of [0, 4, 8]) {
-    const { parts } = kit.broadleafTree(seed, { ...oak, branches }), limbs = parts.filter(p => p.shape === 'taperedBox');
+    const { parts } = kit.broadleafTree(seed, { ...oak, branches }), [trunk, ...limbs] = parts.filter(p => p.shape === 'stem');
     assert.equal(limbs.length, branches);
+    assert.ok(trunk.sides > 8 && trunk.flare > 0 && trunk.center[2] < trunk.size[2] / 2, 'a round trunk that spreads out into the ground');
     for (const p of limbs) {
       const [foot, tip] = [-0.5, 0.5].map(k => place(p, 0, k * p.size[2]));
       assert.ok(off(foot) < 1e-9 && off(tip) > 1 && off(tip) < 6 && foot[2] > 1 && tip[2] > foot[2] && tip[2] < 20, `${foot} to ${tip}`);
@@ -53,6 +54,8 @@ test('stand-ins get lighter and link to each other', () => {
   assert.deepEqual(Object.keys(trees), ['oak', 'oak/1', 'oak/2']);
   assert.deepEqual([trees.oak.distant, trees['oak/1'].distant, trees['oak/2'].distant],
     [{ model: 'oak/1', from: 100 }, { model: 'oak/2', from: 400 }, undefined]);
+  // Thin trunks need fewer sides, and only stems may name them.
+  assert.deepEqual([trees.oak, trees['oak/1']].map(t => [t.parts[0].shape, t.parts[0].sides]), [['stem', 12], ['stem', 6]]);
   assert.ok(trees.oak.parts.length > trees['oak/1'].parts.length && trees['oak/1'].parts.length > trees['oak/2'].parts.length);
 });
 
@@ -189,7 +192,7 @@ test('parametric furniture builders produce finite grounded parts with caller ma
   for (const model of models) {
     assert.ok(model.parts.length >= 2);
     for (const p of model.parts) {
-      assert.ok(['box', 'frustum', 'crown', 'taperedBox', 'card'].includes(p.shape), p.shape);
+      assert.ok(['box', 'frustum', 'crown', 'taperedBox', 'card', 'stem'].includes(p.shape), p.shape);
       assert.ok(p.center.every(Number.isFinite) && p.size.every(n => Number.isFinite(n) && n > 0));
       assert.ok(p.center[2] - p.size[2] / 2 >= -0.05, 'part sits grounded at z=0');
     }

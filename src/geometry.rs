@@ -86,6 +86,10 @@ pub(crate) trait TileVertex: From<Vertex> {
     fn flat(corners: [Vertex; 3]) -> [Self; 3] { corners.map(Self::from) }
 
     fn wire(v: Vertex) -> Self { v.into() }
+
+    /// Draw this vertex as bark. On a stem `place` holds the share of the way around it,
+    /// its girth and the way along it, and zero elsewhere. Baked vertices need neither.
+    fn bark(&mut self, _place: [u8; 3]) {}
 }
 
 impl TileVertex for Vertex {
@@ -111,7 +115,15 @@ impl TileVertex for GpuVertex {
         gpu.surface = v.surface.map(|s| (s * 65535.).round() as u16);
         gpu
     }
+
+    fn bark(&mut self, place: [u8; 3]) {
+        self.color[3] = BARK;
+        self.effect[..3].copy_from_slice(&place);
+    }
 }
+
+/// The alpha of bark, which the shader tells apart from that of other tile vertices.
+const BARK: u8 = 254;
 
 /// Material tags from 24 have both bits. Windows have only the higher one.
 const CUTOUT: u8 = 192;
@@ -250,6 +262,78 @@ fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward
     }
     out.extend(corners);
     Ok(())
+}
+
+/// One triangle of a part, given in the unit cube of the part.
+struct Face<'a> {
+    part: &'a Part,
+    transform: Mat4,
+    corners: [Vec3; 3],
+    index: usize,
+    outward: Vec3,
+    bark: bool,
+}
+
+impl Face<'_> {
+    fn points(&self) -> [Vec3; 3] { self.corners.map(|v| self.transform.transform_point3(v)) }
+
+    fn add<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+        let before = out.len();
+        match self.part.shape {
+            Shape::Card => card(out, self.points(), self.index, self.outward, mat, tint, effect)?,
+            Shape::Stem => return self.stem(out, mat, tint, effect),
+            _ => triangle(out, self.points(), mat, tint, effect)?,
+        }
+        if self.bark { for v in &mut out[before..] { v.bark([0; 3]); } }
+        Ok(())
+    }
+
+    /// Stems are lit as if they were perfectly round.
+    fn stem<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+        let mut flat = Vec::<Vertex>::with_capacity(3);
+        triangle(&mut flat, self.points(), mat, tint, effect)?;
+        if flat.is_empty() { return Ok(()); }
+        if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+        let p = self.part;
+        let sides = stem_sides(p);
+        let normals = self.transform.inverse().transpose();
+        // Decimetres of its length and steps of 2 cm around its foot.
+        let byte = |v: f32| v.round().clamp(1., 255.) as u8;
+        let girth = byte(0.5 * (p.size[0] + p.size[1]) * PI * 50.);
+        let rows = stem_rows(p);
+        // Where two rows meet the light turns smoothly from one into the other.
+        let lean = |j: usize| rows[j].1 - rows[j + 1].1;
+        for (mut v, (side, j)) in flat.into_iter().zip(stem_corners(self.index, rows.len() - 1)) {
+            let share = side as f32 / sides as f32;
+            let (s, c) = (TAU * share).sin_cos();
+            let steep = |j: usize| lean(j) / (rows[j + 1].0 - rows[j].0);
+            let last = rows.len() - 2;
+            let slope = 0.5 * (steep(j.saturating_sub(1)) + steep(j.min(last)));
+            let normal = normals.transform_vector3(Vec3::new(c, s, slope));
+            if let Some(n) = normal.try_normalize() { v.normal = n.to_array(); }
+            let mut v = V::from(v);
+            if self.bark { v.bark([(share * 255.).round() as u8, girth, (rows[j].0 * p.size[2] * 10.).round().min(255.) as u8]); }
+            out.push(v);
+        }
+        Ok(())
+    }
+}
+
+fn stem_sides(p: &Part) -> usize { p.sides.unwrap_or(8) as usize }
+
+/// Heights along a stem, 0 to 1, with its radius in the unit cube. A flare ends one and a half widths above the foot.
+fn stem_rows(p: &Part) -> Vec<(f32, f32)> {
+    let radius = |h: f32| 0.5 * (1. + (p.taper - 1.) * h);
+    let flare = p.flare.unwrap_or(0.);
+    if flare == 0. { return vec![(0., radius(0.)), (1., radius(1.))]; }
+    let bend = (1.5 * p.size[0].max(p.size[1]) / p.size[2]).min(0.5);
+    vec![(0., 0.5 * (1. + flare)), (bend, radius(bend)), (1., radius(1.))]
+}
+
+/// The side and the row of the three corners of a face, in the order of `unit_triangles`.
+fn stem_corners(face: usize, rows: usize) -> [(usize, usize); 3] {
+    let (i, j) = (face / 2 / rows, face / 2 % rows);
+    if face % 2 == 0 { [(i, j), (i + 1, j), (i + 1, j + 1)] } else { [(i, j), (i + 1, j + 1), (i, j + 1)] }
 }
 
 fn pack_oct_u8(dir: Vec3) -> [u8; 2] {
@@ -459,6 +543,8 @@ impl<V: TileVertex> TileBuild<V> {
                         return Err("invalid triangle indices".into());
                     }
                     let is_wire = V::DRAWN && mat.is_some() && lib.is_wire(&m.material);
+                    let bark = lib.is_bark(&m.material);
+                    let first = vertices.len();
                     let (effect, _) = lib.effect(&m.material, None, 0.);
                     let count = (m.indices.len() - self.offset).min(quota - quota % 3);
                     for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
@@ -476,6 +562,7 @@ impl<V: TileVertex> TileBuild<V> {
                             pane_face(vertices, &m.vertices, face, wall, flags, grid, lib.seed)?;
                         }
                     }
+                    if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
                     quota -= count;
                     self.offset += count;
                     if self.offset == m.indices.len() {
@@ -556,7 +643,9 @@ impl Library {
             for p in model.parts {
                 if !scene.materials.contains_key(&p.material) || !positive(p.size)
                     || !(1..=64).contains(&p.repeat) || !p.taper.is_finite() || p.taper < 0.
-                    || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite() {
+                    || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite()
+                    || p.sides.is_some_and(|n| !matches!(p.shape, Shape::Stem) || !(3..=32).contains(&n))
+                    || p.flare.is_some_and(|f| !matches!(p.shape, Shape::Stem) || !(0.0..=2.0).contains(&f)) {
                     return Err(format!("invalid part in {id}"));
                 }
                 parts.push(ModelPart { spec: p, triangles: OnceLock::new() });
@@ -579,6 +668,8 @@ impl Library {
     pub fn has_wires(&self) -> bool { !self.effects.wires.is_empty() }
 
     pub fn is_wire(&self, material: &str) -> bool { self.effects.wires.contains(material) }
+
+    pub fn is_bark(&self, material: &str) -> bool { self.effects.barks.contains(material) }
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
@@ -612,6 +703,8 @@ impl Library {
                 Shape::Frustum => 96,
                 Shape::Crown => 192,
                 Shape::Card => 6,
+                // Without lids, which grow into other wood or lie in the ground.
+                Shape::Stem => 6 * stem_sides(&part.spec) * (stem_rows(&part.spec).len() - 1),
             };
             count * part.spec.repeat as usize
         }).fold(0, usize::saturating_add)
@@ -657,16 +750,12 @@ impl Library {
             let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             let before = out.len();
-            for (i, &face) in triangles.iter().enumerate() {
-                let points = face.map(|v| transform.transform_point3(v));
-                let mat = &self.materials[&p.material];
-                if matches!(p.shape, Shape::Card) {
-                    if V::DRAWN && effect[3] & CUTOUT == CUTOUT {
-                        return Err(format!("model {} has cut-out cards, which need even scales, no windows and room in the shared models", state.model));
-                    }
-                    card(out, points, i, outward, mat, color, effect)?;
-                }
-                else { triangle(out, points, mat, color, effect)?; }
+            if matches!(p.shape, Shape::Card) && V::DRAWN && effect[3] & CUTOUT == CUTOUT {
+                return Err(format!("model {} has cut-out cards, which need even scales, no windows and room in the shared models", state.model));
+            }
+            let (mat, bark) = (&self.materials[&p.material], self.is_bark(&p.material));
+            for (index, &corners) in triangles.iter().enumerate() {
+                Face { part: p, transform, corners, index, outward, bark }.add(out, mat, color, effect)?;
             }
             if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
                 if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
@@ -705,8 +794,13 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
         return vec![[a, b, c], [a, c, d]];
     }
     let mut triangles = Vec::new();
-    let sides = if matches!(p.shape, Shape::Box | Shape::TaperedBox) { 4 } else { 8 };
-    let rows = if matches!(p.shape, Shape::Crown) { 4 } else { 1 };
+    let sides = match p.shape {
+        Shape::Box | Shape::TaperedBox => 4,
+        Shape::Stem => stem_sides(p),
+        _ => 8,
+    };
+    let stem = if matches!(p.shape, Shape::Stem) { stem_rows(p) } else { Vec::new() };
+    let rows = if matches!(p.shape, Shape::Crown) { 4 } else { stem.len().max(2) - 1 };
     let point = |i: usize, j: usize| {
         let angle = TAU * (i % sides) as f32 / sides as f32;
         let (s,c) = angle.sin_cos();
@@ -716,6 +810,7 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
                 let side = if j > 0 && matches!(p.shape, Shape::TaperedBox) { p.taper } else { 1. };
                 Vec3::new([side,-side,-side,side][i%4], [side,side,-side,-side][i%4], 2.*h-1.) * 0.5
             }
+            Shape::Stem => Vec3::new(c * stem[j].1, s * stem[j].1, stem[j].0 - 0.5),
             Shape::Frustum => {
                 let r = 0.5 * (1. + (p.taper-1.)*h);
                 Vec3::new(c*r,s*r,h-0.5)
@@ -734,7 +829,7 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
             triangles.push([a,b,c]);
             triangles.push([a,c,d]);
         }
-        if rows == 1 {
+        if rows == 1 && !matches!(p.shape, Shape::Stem) {
             triangles.push([Vec3::NEG_Z * 0.5, point(i+1,0), point(i,0)]);
             triangles.push([Vec3::Z * 0.5, point(i,1), point(i+1,1)]);
         }
@@ -892,11 +987,56 @@ mod tests {
     }
 
     #[test]
+    fn a_stem_is_smooth_and_open_and_carries_its_bark_only_to_the_renderer() {
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let stem: Part = serde_json::from_str(r#"{
+            "shape":"stem","material":"clay","center":[0,0,2],"size":[1,1,4],
+            "yaw":0,"tilt":0,"repeat":1,"taper":0.5,"sides":12,"flare":0.4
+        }"#).unwrap();
+        assert_eq!(serde_json::to_value(&stem).unwrap()["sides"], 12);
+        scene.models.get_mut("tower").unwrap().parts = vec![stem.clone()];
+        let (mut library, _) = Library::build(scene.clone()).unwrap();
+        let state = || InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
+        let mut plain = Vec::<Vertex>::new();
+        library.append(&mut plain, state(), None, 0., None).unwrap();
+        assert_eq!((plain.len(), library.corners("tower")), (12 * 2 * 6, 12 * 2 * 6));
+        for v in &plain {
+            let (p, n) = (Vec3::from(v.position), Vec3::from(v.normal));
+            // Out of the axis, a little up, and the same for every face at a place.
+            assert!((n.length() - 1.).abs() < 1e-5 && n.truncate().normalize().dot(p.truncate().normalize()) > 0.9999 && n.z > 0., "{p} {n}");
+            assert!(plain.iter().all(|w| w.position != v.position || Vec3::from(w.normal).distance(n) < 1e-5));
+        }
+        let widest = |low: f32, high: f32| plain.iter().filter(|v| (low..=high).contains(&v.position[2]))
+            .map(|v| Vec3::from(v.position).truncate().length()).fold(0., f32::max);
+        assert!((widest(0., 0.) - 0.7).abs() < 1e-5 && (widest(4., 4.) - 0.25).abs() < 1e-5 && widest(1., 2.) < 0.5);
+
+        library.effects.surfaces.insert("clay".into(), (Finish::Timber as u8) << 3);
+        library.effects.barks.insert("clay".into());
+        let (mut baked, mut drawn) = (Vec::<Vertex>::new(), Vec::<GpuVertex>::new());
+        library.append(&mut baked, state(), None, 0., None).unwrap();
+        library.append(&mut drawn, state(), None, 0., None).unwrap();
+        assert!(baked.iter().zip(&plain).all(|(a, b)| a.canonical() == b.canonical()));
+        // The way around ends at a full turn instead of jumping back, and the length is in decimetres.
+        assert!(drawn.iter().all(|v| v.color[3] == BARK && v.effect[1] == 157));
+        for i in [0, 2] { assert_eq!(drawn.iter().map(|v| v.effect[i]).min(), Some(0)); }
+        assert_eq!([0, 2].map(|i| drawn.iter().map(|v| v.effect[i]).max()), [Some(255), Some(40)]);
+        for face in drawn.chunks(3) { assert!(face.iter().map(|v| v.effect[0]).max().unwrap() - face.iter().map(|v| v.effect[0]).min().unwrap() <= 22); }
+        let (_, shared) = instances::Models::build(&library);
+        assert!(shared.iter().any(|v| v.color[3] & 128 != 0));
+
+        for (shape, sides, flare) in [(Shape::Stem, Some(2), None), (Shape::Stem, Some(33), None), (Shape::Stem, None, Some(-0.1)),
+            (Shape::Frustum, Some(8), None), (Shape::Box, None, Some(0.))] {
+            scene.models.get_mut("tower").unwrap().parts = vec![Part { shape, sides, flare, ..stem.clone() }];
+            assert!(Library::build(scene.clone()).is_err(), "{shape:?} {sides:?} {flare:?}");
+        }
+    }
+
+    #[test]
     fn repeated_parts_keep_the_original_transform_order_and_normals() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let part = Part {
             shape: Shape::Box, material: "clay".into(), center: [0.7, 0., 0.2],
-            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1., fixed_color: false,
+            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1., fixed_color: false, sides: None, flare: None,
         };
         scene.models.get_mut("tower").unwrap().parts = vec![part.clone()];
         let (library, _) = Library::build(scene).unwrap();

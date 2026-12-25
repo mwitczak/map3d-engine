@@ -323,6 +323,7 @@ export const pack = {
     ...finish('water', ['water']),
     ...finish('plaster', [...walls, 'stone', 'sandstone', 'planterStone', 'cornice', 'awningGreen', 'awningRed', 'awningTrim']),
     ...finish('timber', ['wood']),
+    ...finish('bark', ['bark', 'birchBark', 'pineBark']),
     ...finish('brick', ['brick']),
     ...finish('rock', ['trim']),
     ...finish('tiles', ['clayRoof', 'slateRoof']),

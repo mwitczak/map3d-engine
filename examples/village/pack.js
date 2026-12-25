@@ -95,6 +95,7 @@ export const pack = {
   finishes: Object.fromEntries([
     ...finish('grass', ['verge', 'yard', 'bank']), ...finish('grain', ['road', 'forestFloor', 'tracks', ...snowy]), ...finish('sea', ['water']),
     ...finish('tiles', ['tiles', 'slate']), ...finish('plaster', ['white', 'cream', 'ochre']), ...finish('brick', ['brick']), ...finish('timber', ['timber', 'trim']),
+    ...finish('bark', ['bark', 'birchBark', 'pineBark']),
     ...finish('window', ['window']), ...finish('archedWindow', ['arch']),
   ]),
   cards: Object.fromEntries([

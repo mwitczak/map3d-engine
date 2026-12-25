@@ -16,13 +16,19 @@ macro_rules! contract {
 contract!(Material { color: Point, roughness: f32, metallic: f32 });
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card }
+pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card, Stem }
 
 contract!(Part {
     shape: Shape, material: String, center: Point, size: Point,
     yaw: f32, tilt: f32, repeat: u32, taper: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fixed_color: bool,
+    /// Sides of a stem, eight if not given.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    sides: Option<u32>,
+    /// How much wider the foot of a stem is, as a share of its size.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    flare: Option<f32>,
 });
 contract!(Distant { model: String, from: f32 });
 contract!(Model {
@@ -188,6 +194,8 @@ pub enum Finish {
     Rock = 14, Sea = 15,
     Window = 16, ArchedWindow = 20,
     Wire = 32,
+    /// Shares the tag of timber. A mark on the vertices tells them apart.
+    Bark = 33,
 }
 
 /// How a card is cut into leaves. The discriminants match the shader.

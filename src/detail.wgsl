@@ -95,3 +95,133 @@ fn detailed(tag: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
     return Detail(look.w * 2.0 * color.rgb * max(0.0, 1.0 + tone), normalize(n - view.effects.z * (slope.x * u + slope.y * v)),
         rough + shape.z - 0.5, color.a, shape.w);
 }
+
+struct BarkLook {
+    color: vec3f,
+    normal: vec3f,
+    rough: f32,
+}
+
+/// Smooth noise that repeats after `round` cells along X, with its slope in cells in YZ.
+fn ringNoise(p: vec2f, round: f32) -> vec3f {
+    let c = floor(p);
+    let t = fract(p);
+    let f = t * t * (vec2f(3) - 2.0 * t);
+    let d = 6.0 * t * (vec2f(1) - t);
+    let x = c.x - round * floor(c.x / round);
+    let next = select(x + 1.0, 0.0, x + 1.5 > round);
+    let a = cellNoise(vec2f(x, c.y));
+    let b = cellNoise(vec2f(next, c.y));
+    let e = cellNoise(vec2f(x, c.y + 1.0));
+    let g = cellNoise(vec2f(next, c.y + 1.0));
+    let k = a - b - e + g;
+    return vec3f(a + (b - a) * f.x + (e - a) * f.y + k * f.x * f.y, d.x * (b - a + k * f.y), d.y * (e - a + k * f.x));
+}
+
+/// Tall plates with furrows between them, without textures: brightness around 1 and the slope around and along the wood.
+fn plainBark(at: vec2f, pixel: f32) -> vec3f {
+    let near = 1.0 - smoothstep(0.02, 0.075, pixel);
+    if (near <= 0.0) { return vec3f(1, 0, 0); }
+    let around = 18.0;
+    let p = at * vec2f(around / BARK_TILE, 3.4);
+    let c = floor(p);
+    var first = vec3f(9);
+    var second = vec3f(9);
+    var own = 0.0;
+    for (var i = 0; i < 9; i++) {
+        let o = c + vec2f(f32(i % 3 - 1), f32(i / 3 - 1));
+        let k = bitcast<vec2u>(vec2i(vec2f(o.x - around * floor(o.x / around), o.y)));
+        let r = unpack4x8unorm(scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u)));
+        let away = o + vec2f(0.1) + 0.8 * r.xy - p;
+        let d = dot(away, away);
+        if (d < first.z) { second = first; first = vec3f(away, d); own = r.z; }
+        else if (d < second.z) { second = vec3f(away, d); }
+    }
+    let side = normalize(second.xy - first.xy);
+    // Joints across the trunk are shallow.
+    let edge = mix(clamp(dot(0.5 * (first.xy + second.xy), side) / 0.27, 0.0, 1.0), 1.0, 0.75 * side.y * side.y);
+    let split = mottling(p * vec2f(5.0, 1.6)) * edge;
+    return vec3f(1.0 + near * (1.05 * edge * (0.8 + 0.4 * own) - 0.77 + 0.5 * split), near * 0.85 * (1.0 - edge) * side * vec2f(-1.0, -0.3));
+}
+
+/// The bark of a tree. Dark bark is furrowed, grey bark is smoother and white bark is that of a birch.
+fn barkLook(s: Surface, size: Footprint) -> BarkLook {
+    let at = s.uv + vec2f(0, f32((s.effect.z >> 8u) & 1023u) * 0.37);
+    let pixel = max(length(size.across), length(size.down));
+    let high = s.p.z - bitcast<f32>(s.effect.y);
+    let light = dot(s.color, vec3f(0.2126, 0.7152, 0.0722));
+    let tree = unpack4x8unorm(s.effect.z);
+    // Patches of two sizes, which fade before they get smaller than a pixel. They
+    // make each side and each height of a trunk look different.
+    var patches = 0.0;
+    var blots = 0.0;
+    if (pixel < 0.28) { patches = ringNoise(at * vec2f(3.0 / BARK_TILE, 0.8), 3.0).x * (1.0 - smoothstep(0.08, 0.28, pixel)); }
+    if (pixel < 0.11) { blots = ringNoise(at * vec2f(8.0 / BARK_TILE, 3.1) + vec2f(0, 17), 8.0).x * (1.0 - smoothstep(0.03, 0.11, pixel)); }
+    let birch = smoothstep(0.3, 0.45, light);
+    // The foot of an old birch is as dark and furrowed as other bark.
+    let old = 1.0 - smoothstep(0.5, 2.4, high + 2.2 * patches + 1.4 * blots);
+    // Branches are smoother than the trunk.
+    let thin = 1.0 - smoothstep(0.4, 1.6, 0.02 * f32(s.effect.z & 255u));
+    let furrowed = (1.0 - 0.45 * thin) * mix(mix(1.0, 0.4, smoothstep(0.13, 0.22, light)), mix(0.14, 1.0, old), birch);
+
+    var tone = 1.0;
+    var slope = vec2f(0);
+    var rough = 0.0;
+    if (view.air.w > 0.0) {
+        let scale = 1.0 / BARK_TILE;
+        let color = textureSampleGrad(detailColor, detailWrap, at * scale, 8, size.across * scale, size.down * scale);
+        let shape = textureSampleGrad(detailShape, detailWrap, at * scale, 8, size.across * scale, size.down * scale);
+        tone = 2.0 * color.g;
+        slope = 3.0 * (shape.xy - vec2f(0.5));
+        rough = shape.z - 0.5;
+    } else {
+        let plain = plainBark(at, pixel);
+        tone = plain.x;
+        slope = plain.yz;
+        rough = 0.3 * (1.0 - tone);
+    }
+    tone = mix(1.0, tone, furrowed);
+    slope *= furrowed;
+    rough *= furrowed;
+
+    var color = mix(s.color, vec3f(0.075, 0.066, 0.057), birch * old);
+    // The orange bark of a pine starts some metres up. Below it is old and grey.
+    let orange = smoothstep(1.7, 2.2, s.color.r / max(s.color.g, 0.001));
+    color = mix(color, mix(vec3f(light), s.color, 0.3) * 0.85, orange * (1.0 - smoothstep(1.5, 7.0, high + 4.0 * patches + 2.0 * blots)));
+    // Weathered ridges are warm and pale, furrows are cold and dark.
+    color *= tone * mix(vec3f(0.9, 1.0, 1.12), vec3f(1.05, 1.0, 0.92), clamp(tone - 0.4, 0.0, 1.0));
+    color *= 1.12 * (1.0 + 0.65 * patches + 0.35 * blots) * mix(0.85, 1.2, tree.y);
+    if (birch * (1.0 - old) > 0.0) {
+        // Short dark dashes across the white bark.
+        let q = at * vec2f(7.0 / BARK_TILE, 12.0);
+        let row = floor(q.y);
+        let x = q.x + 7.0 * jitter(bitcast<u32>(i32(row)) * 0x9e3779b9u);
+        let cell = floor(x) - 7.0 * floor(floor(x) / 7.0);
+        let own = vec2f(cellNoise(vec2f(cell, row)), cellNoise(vec2f(cell + 31.0, row))) + vec2f(0.5);
+        let wide = max(0.05, 12.0 * length(vec2f(size.across.y, size.down.y)));
+        let thick = 0.03 + 0.11 * own.y * own.y;
+        let across = 1.0 - smoothstep(0.15, 0.4, abs(fract(x) - 0.5) / (0.35 + 0.8 * own.y));
+        let dash = clamp((thick + 0.5 * wide - abs(fract(q.y) - 0.25 - 0.5 * fract(own.x * 7.0) + 0.3 * blots)) / wide, 0.0, 1.0) * min(1.0, 2.0 * thick / wide);
+        let scar = smoothstep(0.24, 0.32, ringNoise(at * vec2f(4.0 / BARK_TILE, 1.7) + vec2f(0, 71), 4.0).x + 0.3 * blots);
+        color *= 1.0 - birch * (1.0 - old) * max(0.8 * dash * across * step(own.x, 0.5), 0.7 * scar);
+    }
+    // North is where the bark stays damp.
+    let shade = s.n.y;
+    let lichen = smoothstep(0.1, 0.34, blots + 0.6 * patches + 0.1 * shade) * (1.0 - 0.7 * birch) * (1.0 - 0.5 * thin);
+    color = mix(color, vec3f(0.17, 0.19, 0.13) * min(tone, 1.3), 0.3 * lichen);
+    // Close to the ground bark is damp and dark, with moss on the shaded side.
+    let damp = 1.0 - smoothstep(0.15, 0.95, high + 0.5 * blots);
+    color *= 1.0 - 0.6 * damp;
+    let moss = (1.0 - smoothstep(0.4, 2.0, high + 1.6 * blots + 0.8 * patches)) * smoothstep(-0.75, 0.6, shade + 1.2 * patches);
+    color = mix(color, vec3f(0.085, 0.108, 0.026) * (0.45 + 0.55 * tone), 0.8 * moss);
+    rough += 0.08 * damp + 0.1 * moss;
+
+    // The directions around and along the wood follow from the steps between pixels.
+    let a = cross(size.dy, s.n);
+    let b = cross(s.n, size.dx);
+    let turned = select(-1.0, 1.0, dot(size.dx, a) >= 0.0);
+    let u = turned * (a * size.across.x + b * size.down.x);
+    let v = turned * (a * size.across.y + b * size.down.y);
+    let lean = slope.x * u / max(length(u), 1e-12) + slope.y * v / max(length(v), 1e-12);
+    return BarkLook(max(color, vec3f(0)), normalize(s.n - 1.6 * view.effects.z * lean), rough);
+}

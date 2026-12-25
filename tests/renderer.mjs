@@ -947,7 +947,7 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   const { createTexture } = device;
   let made = 0;
   device.createTexture = function (descriptor) {
-    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 8) made++;
+    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 9) made++;
     return createTexture.call(this, descriptor);
   };
   device.pushErrorScope('validation');

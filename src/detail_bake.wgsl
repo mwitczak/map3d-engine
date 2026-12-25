@@ -7,10 +7,10 @@
 @group(0) @binding(3) var coarser: texture_storage_2d_array<rgba8unorm, write>;
 
 /// Metres per tile, as in `DETAIL` of detail.wgsl.
-const TILE = array<f32, 8>(2.5, 1.0, 1.2, 1.5, 3.0, 3.0, 2.5, 2.4);
+const TILE = array<f32, 9>(2.5, 1.0, 1.2, 1.5, 3.0, 3.0, 2.5, 2.4, 1.2);
 /// Mean brightness of each recipe below, which is taken off, and how much is made of the rest.
-const MEAN = array<f32, 8>(0.0045, 0.0029, -0.0033, -0.0051, -0.0101, 0.0008, -0.0061, 0.0034);
-const GAIN = array<f32, 8>(1.7, 1.5, 1.3, 1.4, 1.3, 1.7, 1.6, 1.5);
+const MEAN = array<f32, 9>(0.0045, 0.0029, -0.0033, -0.0051, -0.0101, 0.0008, -0.0061, 0.0034, 0.1578);
+const GAIN = array<f32, 9>(1.7, 1.5, 1.3, 1.4, 1.3, 1.7, 1.6, 1.5, 1.3);
 /// Steepest slope that the texture holds.
 const STEEP = 0.5;
 
@@ -48,6 +48,25 @@ fn stones(uv: vec2f, cells: i32, seed: u32) -> vec2f {
     return best;
 }
 
+/// Distance to the edge between scattered plates in cells, the shade of the nearest plate
+/// and whether the edge lies across (1) or runs upwards (0).
+fn plates(uv: vec2f, cells: vec2i, seed: u32) -> vec3f {
+    let p = uv * vec2f(cells);
+    let c = vec2i(floor(p));
+    var near = vec3f(9);
+    var next = vec3f(9);
+    var shade = 0.0;
+    for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+        let o = c + vec2i(x, y);
+        let away = vec2f(o) + 0.5 + 0.8 * vec2f(at(o, cells, seed), at(o, cells, seed + 1u)) - p;
+        let d = dot(away, away);
+        if (d < near.z) { next = near; near = vec3f(away, d); shade = at(o, cells, seed + 2u); }
+        else if (d < next.z) { next = vec3f(away, d); }
+    } }
+    let side = normalize(next.xy - near.xy);
+    return vec3f(dot(0.5 * (near.xy + next.xy), side), shade, side.y * side.y);
+}
+
 /// Height in metres, brightness, roughness and pores, the last three around zero.
 fn substance(layer: u32, uv: vec2f) -> vec4f {
     let slow = noise(uv, vec2i(4), layer * 16u) + 0.6 * noise(uv, vec2i(9), layer * 16u + 1u);
@@ -80,6 +99,22 @@ fn substance(layer: u32, uv: vec2f) -> vec4f {
             let worn = smoothstep(-0.1, 0.4, slow);
             return vec4f(-0.004 * min(s.x, 0.7), 0.11 * slow + 0.08 * mid + (0.10 + 0.12 * worn) * s.y,
                 -0.14 * (worn - 0.15) + 0.08 * mid, 0.35 * mid - 0.2 * worn);
+        }
+        case 8u: { // bark: tall ragged plates with furrows between them and fine splits along them. X goes around the trunk.
+            let p = uv + vec2f(0.03 * noise(uv, vec2i(5, 4), 140u) + 0.014 * noise(uv, vec2i(17, 11), 141u), 0.06 * noise(uv, vec2i(23, 3), 142u));
+            let ragged = noise(uv, vec2i(41, 29), 143u);
+            let large = plates(p, vec2i(18, 4), 144u);
+            let small = plates(p, vec2i(43, 11), 148u);
+            // Here and there a furrow closes and two plates join.
+            let joined = max(0.0, noise(p, vec2i(13, 5), 146u));
+            // Joints across the trunk are shallow.
+            let plate = mix(smoothstep(0.03, 0.3, large.x + 0.13 * ragged + 0.5 * joined), 1.0, 0.8 * large.z);
+            let split = plate * (1.0 - smoothstep(0.0, 0.16, small.x + 0.08 * ragged)) * (1.0 - 0.7 * small.z);
+            let grain = noise(p, vec2i(89, 16), 152u) + 0.6 * noise(uv, vec2i(120, 60), 153u);
+            // Less than the true height, since the slopes would not fit otherwise.
+            return vec4f(0.0056 * plate * (1.0 + 0.5 * large.y) - 0.0013 * split + 0.0006 * grain,
+                0.85 * plate * (1.0 + 0.6 * large.y) - 0.3 * split + 0.16 * small.y * plate + 0.26 * grain * plate + 0.14 * slow - 0.42,
+                0.16 - 0.24 * plate, 0.3 - 0.4 * plate);
         }
         default: { // cast concrete with pinholes
             let hole = smoothstep(0.34, 0.44, noise(uv, vec2i(53), 130u));

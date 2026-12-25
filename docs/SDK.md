@@ -33,7 +33,11 @@ the scene. Use unique JSON keys. A model consists of boxes, elliptical
 frustums, tapered boxes and ellipsoid crowns. A `taperedBox` scales both
 top dimensions by `taper` relative to its base. Frustums use the same ratio
 for their top radii. Plain boxes and crowns ignore `taper`. A `card` is
-one flat rectangle in local X and Y. It ignores its Z size. Positive size
+one flat rectangle in local X and Y. It ignores its Z size. A `stem` is a
+round tube for trunks, branches and poles, tapered like a frustum but without
+lids. Its normals follow a perfect cone, so that no edges show between its
+`sides` (3 to 32, default 8). A `flare` from 0 to 2 widens its foot by that
+share of its size and ends one and a half widths higher. Positive size
 is full extent. Tilt around local Y, translate by center, then yaw the assembly
 about model Z, repeating at equal angular intervals. Apply instance scale,
 yaw and translation last. Tile instances and actors share model geometry
@@ -119,7 +123,7 @@ and the 11-float output of `bake` unchanged.
 { "finishes": { "sand": "grain", "leaf": "foliage", "porch": "paving" } }
 ```
 
-Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`,
+Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`, `bark`,
 `concrete`, `plaster`, `brick`, `paving`, `tiles` or
 `standingSeam` for repeating details in world metres. Use these on stationary
 geometry so the surface stays aligned with its pattern across tile boundaries.
@@ -132,6 +136,17 @@ them. The painted arch keeps the rectangular silhouette and shadow.
 continue across the facets of a cliff. Level parts carry some lichen. The
 `relief` effect adds the matching surface normals.
 
+`bark` is for trees. On the `stem` parts of a model the pattern follows the
+wood around and along each trunk and branch, and it moves with its instance.
+The colour of the material decides the kind: dark bark has deep furrows
+between tall plates, grey bark is smoother, white bark is that of a birch with
+short dashes and a dark foot, and orange bark is grey near the ground like that
+of a pine. Trees differ in tone and lichen. Within the lowest metre above the
+place of the instance the bark is damp and dark, with moss on its north side.
+`broadleafTree` and `coniferTree` of the kit use stems. On other shapes and on
+meshes the pattern lies flat on each face, and meshes have no damp foot. Bark
+cannot have an emitter.
+
 `sea` suits open water. It combines waves of several lengths and drops each
 one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
@@ -141,8 +156,8 @@ waves need `reflections` and repeat every four seconds.
 
 By default finishes are simple patterns that fade out with distance. Set
 `surfaceDetail: true` in the `effects` of a frame to draw `plaster`, `brick`,
-`tiles`, `standingSeam`, `paving`, `grain`, `grass`, `asphalt` and `concrete`
-with fine grain, stains and varied units from textures. The grain stays visible on streets
+`tiles`, `standingSeam`, `paving`, `grain`, `grass`, `asphalt`, `concrete`
+and `bark` with fine grain, stains and varied units from textures. The grain stays visible on streets
 seen at a low angle, and joints no longer flicker in the distance. Other
 finishes, and materials without one, look the same with and without it. `spray`
 cards close to the camera get a second layer of leaves behind the first.
@@ -155,7 +170,7 @@ cards close to the camera get a second layer of leaves behind the first.
   Reflections in `mirror` and `wetMirror` and the light of `giProbes` use the simple patterns.
 
 The first frame that asks for the detail makes the textures on the GPU. They
-take 5.33 MiB and stay until the renderer is disposed. Without such a frame the
+take 6 MiB and stay until the renderer is disposed. Without such a frame the
 renderer holds 8 bytes in their place.
 
 ### Window grids

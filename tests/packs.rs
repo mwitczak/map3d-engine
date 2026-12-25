@@ -63,7 +63,7 @@ fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     let styles = read_pack(&scene.packs[0]).unwrap().finishes;
     assert_eq!(styles["sand"], Finish::Grain);
     assert_eq!(styles["leaf"], Finish::Foliage);
-    for finish in ["concrete", "asphalt", "timber", "water", "evergreen", "rock", "sea"] {
+    for finish in ["concrete", "asphalt", "timber", "bark", "water", "evergreen", "rock", "sea"] {
         pack["finishes"]["sand"] = json!(finish);
         scene.packs[0] = source(&pack.to_string(), 1);
         assert!(read_pack(&scene.packs[0]).is_ok());

@@ -66,17 +66,18 @@ impl Models {
                     }
                 }
                 let begin = vertices.len();
-                let mat = &lib.materials[&p.material];
-                for (i, &face) in triangles.iter().enumerate() {
+                let (mat, bark) = (&lib.materials[&p.material], lib.is_bark(&p.material));
+                // The highest bit is free, since three bits each hold the channel and the rounding.
+                code |= u8::from(bark) << 7;
+                for (index, &face) in triangles.iter().enumerate() {
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
-                    let points = face.map(|v| transform.transform_point3(v));
-                    let [a, b, c] = points;
+                    let face = Face { part: p, transform, corners: face, index, outward, bark };
+                    let [a, b, c] = face.points();
                     let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
                     let height = (b-a).cross(c-a).length() / longest;
                     if !height.is_finite() || height == 0. { return Err("degenerate model".into()); }
                     min_height = min_height.min(height);
-                    if matches!(p.shape, Shape::Card) { card(&mut vertices, points, i, outward, mat, Vec3::ONE, effect)?; }
-                    else { triangle(&mut vertices, points, mat, Vec3::ONE, effect)?; }
+                    face.add(&mut vertices, mat, Vec3::ONE, effect)?;
                 }
                 for v in &mut vertices[begin..] { v.color[3] = code; }
                 if let Some(e) = emitter {
