@@ -56,6 +56,14 @@ impl Volume {
         self.voxel == other.voxel && (self.low - other.low).abs().cmplt(VOXELS).all()
     }
 
+    /// Whether a lamp can light a voxel. The margin covers the step off a surface.
+    fn meets(&self, light: &Light) -> bool {
+        let [x, y, z, reach] = light.position;
+        let (at, low) = (Vec3::new(x, y, z) / self.voxel, self.low.as_vec3());
+        let closest = at.clamp(low - Vec3::ONE, low + VOXELS.as_vec3() + Vec3::ONE);
+        at.distance(closest) * self.voxel <= reach
+    }
+
     /// The volume seen along an axis, and the pixels that it fills.
     fn view(&self, axis: usize) -> (Mat4, [u32; 2]) {
         let size = VOXELS.as_vec3() * self.voxel;
@@ -72,13 +80,20 @@ impl Volume {
     }
 }
 
-/// What the light depends on besides the scene.
+/// What the light depends on besides the scene and its lamps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sky {
-    sun: [f32; 4],
+    sun: Vec3,
     direct: [f32; 4],
-    ambient: [f32; 4],
+    ambient: Vec3,
     night_boost: f32,
+}
+
+impl Sky {
+    /// The shadow filter and the number of lamps share the vectors of the view. Probes use neither.
+    fn new(view: &View, night_boost: f32) -> Self {
+        Self { sun: Vec4::from(view.sun).truncate(), direct: view.direct, ambient: Vec4::from(view.ambient).truncate(), night_boost }
+    }
 }
 
 /// What a frame has to do.
@@ -98,6 +113,7 @@ struct Tracker {
     volume: Option<Volume>,
     sky: Option<Sky>,
     surfaces: [i32; 7],
+    /// The lamps that reach the volume.
     lights: Vec<Light>,
     stale: bool,
     since: u32,
@@ -112,13 +128,14 @@ impl Tracker {
         self.stale |= surfaces != self.surfaces;
         self.surfaces = surfaces;
         let voxelize = self.volume != Some(volume) || (self.stale && self.since >= PATIENCE);
+        let lights = lights.iter().filter(|l| volume.meets(l));
         let same = !voxelize && self.sky == Some(sky)
-            && bytemuck::cast_slice::<Light, u8>(&self.lights) == bytemuck::cast_slice::<Light, u8>(lights);
+            && self.lights.iter().map(bytemuck::bytes_of).eq(lights.clone().map(bytemuck::bytes_of));
         if voxelize { (self.stale, self.since) = (false, 0); }
         if !same {
             self.sky = Some(sky);
             self.lights.clear();
-            self.lights.extend_from_slice(lights);
+            self.lights.extend(lights);
         }
         self.still = if same { self.still.saturating_add(1) } else { 0 };
         self.volume = Some(volume);
@@ -322,7 +339,7 @@ impl GiProbes {
             return;
         };
         let middle = Volume::middle(camera, settings.radius);
-        let sky = Sky { sun: view.sun, direct: view.direct, ambient: view.ambient, night_boost: settings.night_boost };
+        let sky = Sky::new(view, settings.night_boost);
         let step = self.tracker.get_or_insert_with(Tracker::default)
             .advance(middle, settings.radius, sky, view.surfaces(), lights);
         self.frames = self.frames.wrapping_add(1);
@@ -393,7 +410,7 @@ impl GiProbes {
 mod tests {
     use super::*;
 
-    const SKY: Sky = Sky { sun: [0., 0., 1., 0.], direct: [1.; 4], ambient: [1.; 4], night_boost: 1. };
+    const SKY: Sky = Sky { sun: Vec3::Z, direct: [1.; 4], ambient: Vec3::ONE, night_boost: 1. };
 
     fn step(tracker: &mut Tracker, target: Vec3) -> Step { tracker.advance(target, 48., SKY, [0; 7], &[]) }
 
@@ -470,7 +487,7 @@ mod tests {
         let moved = step(&mut tracker, Vec3::X * 20.);
         assert!(moved.voxelize && moved.trace && moved.before == Some(first.volume));
         for _ in 0..=SETTLED { step(&mut tracker, Vec3::X * 20.); }
-        let lamp = [<Light as bytemuck::Zeroable>::zeroed()];
+        let lamp = [lamp([0.; 3], 5.)];
         let lit = tracker.advance(Vec3::X * 20., 48., SKY, [0; 7], &lamp);
         assert!(lit.trace && !lit.voxelize);
         for _ in 0..=SETTLED { tracker.advance(Vec3::X * 20., 48., SKY, [0; 7], &lamp); }
@@ -478,6 +495,52 @@ mod tests {
         assert!(tracker.advance(Vec3::X * 20., 48., Sky { night_boost: 2., ..SKY }, [0; 7], &lamp).trace);
         // Far away nothing of the old light is of use.
         assert_eq!(step(&mut tracker, Vec3::X * 500.).before, None);
+    }
+
+    fn lamp([x, y, z]: [f32; 3], reach: f32) -> Light {
+        Light { position: [x, y, z, reach], ..bytemuck::Zeroable::zeroed() }
+    }
+
+    /// Settles under some lamps, then tells whether others wake the probes.
+    fn wakes(before: &[Light], after: &[Light]) -> bool {
+        let mut tracker = Tracker::default();
+        let mut advance = |lights: &[Light]| tracker.advance(Vec3::ZERO, 48., SKY, [0; 7], lights);
+        for _ in 0..=SETTLED { advance(before); }
+        assert!(!advance(before).trace);
+        let step = advance(after);
+        assert!(!step.voxelize);
+        step.trace
+    }
+
+    #[test]
+    fn only_lamps_that_reach_the_volume_wake_the_probes() {
+        // The volume ends 64 metres from the middle, and its margin is one voxel of two metres.
+        let near = lamp([10., 0., 5.], 8.);
+        let far = |x| lamp([x, 0., 5.], 20.);
+        assert!(!wakes(&[near, far(90.)], &[near, far(95.)]), "a distant lamp moves");
+        assert!(!wakes(&[near], &[far(90.), near, far(-200.)]), "distant lamps appear");
+        assert!(wakes(&[near, far(90.)], &[lamp([10.5, 0., 5.], 8.), far(90.)]), "a near lamp moves");
+        assert!(wakes(&[near, far(90.)], &[far(90.)]), "a near lamp goes out");
+        assert!(wakes(&[far(90.)], &[far(85.)]), "the light of a lamp reaches the margin");
+        assert!(wakes(&[far(85.)], &[far(90.)]), "the light of a lamp leaves the margin");
+        let shadowed = Light { radiance: [0., 0., 0., 1.], ..near };
+        assert!(wakes(&[near], &[shadowed]), "a lamp gets a shadow");
+    }
+
+    #[test]
+    fn the_shadow_filter_and_the_number_of_lamps_do_not_wake_the_probes() {
+        let mut view: View = bytemuck::Zeroable::zeroed();
+        (view.sun, view.ambient, view.direct) = ([0., 0., 1., 0.01], [0.2, 0.3, 0.4, 3.], [1., 1., 1., 0.5]);
+        let sky = Sky::new(&view, 1.);
+        (view.sun[3], view.ambient[3]) = (0.02, 7.);
+        assert_eq!(Sky::new(&view, 1.), sky);
+        assert_ne!(Sky::new(&view, 2.), sky);
+        for change in [|v: &mut View| v.sun[0] = 0.1, |v: &mut View| v.ambient[2] = 0.5,
+            |v: &mut View| v.direct[0] = 0.9, |v: &mut View| v.direct[3] = 0.4] {
+            let mut view = view;
+            change(&mut view);
+            assert_ne!(Sky::new(&view, 1.), sky);
+        }
     }
 
     #[test]
