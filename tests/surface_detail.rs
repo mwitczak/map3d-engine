@@ -1,0 +1,175 @@
+#![cfg(not(target_arch = "wasm32"))]
+//! Those that draw images need a GPU: cargo test --test surface_detail -- --include-ignored
+use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, RenderEffects, Scene};
+use serde_json::{json, Value};
+
+const SIZE: u32 = 240;
+/// Finishes that use the textures, and some that do not.
+const DETAILED: [&str; 9] = ["plaster", "brick", "tiles", "standingSeam", "paving", "grain", "grass", "asphalt", "concrete"];
+const OTHERS: [Option<&str>; 4] = [None, Some("timber"), Some("rock"), Some("foliage")];
+/// Looking down from 7 m, along a street, and down from far above.
+const CLOSE: ([f32; 3], [f32; 3]) = ([1., -2., 7.], [0., 0., 0.]);
+const STREET: ([f32; 3], [f32; 3]) = ([0., -45., 4.], [0., 0., 0.]);
+/// High enough that the old patterns have faded out completely, which takes 2.3 m per pixel for long sheets.
+const HIGH: ([f32; 3], [f32; 3]) = ([0., -4., 1300.], [0., 0., 0.]);
+/// Ground of about 15 m, with room for several puddles.
+const YARD: ([f32; 3], [f32; 3]) = ([0., -20., 12.], [0., 0., 0.]);
+
+/// One large floor with the finish, tilted on request.
+fn scene(finish: Option<&str>, rise: f32) -> Scene {
+    let finishes = finish.map_or(json!({}), |f| json!({ "floor": f }));
+    let pack = json!({
+        "format": 1, "id": "floors", "version": "1", "models": {}, "finishes": finishes,
+        "materials": { "floor": { "color": [0.5, 0.45, 0.4], "roughness": 0.9, "metallic": 0 } },
+        "weather": { "wet": ["floor"], "snow": ["floor"] },
+    }).to_string();
+    let z = 600. * rise;
+    serde_json::from_value(json!({
+        "format": 1, "generator": 1, "seed": 1, "models": {}, "materials": {},
+        "packs": [{ "sha256": content_hash(&pack), "text": pack, "priority": 0 }],
+        "tiles": [{ "id": "a", "instances": [], "meshes": [{ "id": "floor", "material": "floor", "indices": [0, 1, 2, 0, 2, 3],
+            "vertices": [[-600, -600, -z], [600, -600, -z], [600, 600, z], [-600, 600, z]] }] }],
+    })).unwrap()
+}
+
+fn frame((eye, target): ([f32; 3], [f32; 3]), shift: f32) -> Frame {
+    let [[ex, ey, ez], [tx, ty, tz]] = [eye, target];
+    serde_json::from_value(json!({
+        "tick": 0, "seconds": 0, "actors": [],
+        "camera": { "eye": [ex + shift, ey, ez], "target": [tx + shift, ty, tz], "up": [0, 0, 1],
+            "fovY": 0.5, "near": 0.1, "far": 2000, "focus": 9, "blur": 0 },
+    })).unwrap()
+}
+
+/// Weather is wetness, puddles and ice.
+fn dynamics(detail: Option<bool>, [wetness, puddles, ice]: [f32; 3], more: Value) -> FrameDynamics {
+    let mut effects = json!({ "relief": 0.5, "srgbInput": true });
+    let fields = effects.as_object_mut().unwrap();
+    if let Some(on) = detail { fields.insert("surfaceDetail".into(), json!(on)); }
+    fields.extend(more["effects"].as_object().cloned().unwrap_or_default());
+    let decals = more.get("decals").cloned().unwrap_or(json!([]));
+    serde_json::from_value(json!({
+        "version": 1, "signals": {}, "effects": effects, "decals": decals,
+        "environment": { "sunAzimuth": 1.2, "sunElevation": 0.9, "daylight": 1, "night": 0,
+            "wetness": wetness, "puddles": puddles, "iceCover": ice, "rain": 0, "snow": 0 },
+    })).unwrap()
+}
+
+fn draw(scene: Scene, frame: &Frame, dynamics: &FrameDynamics, indirect_light: bool) -> Vec<[f32; 3]> {
+    let mut png = Vec::new();
+    save_image(scene, frame, Some(dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light }, &mut png).unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut data).unwrap();
+    data.chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
+}
+
+const DRY: [f32; 3] = [0.; 3];
+
+/// Pictures without and with the detail.
+fn pair(finish: Option<&str>, view: ([f32; 3], [f32; 3]), weather: [f32; 3], rise: f32, more: Value) -> [Vec<[f32; 3]>; 2] {
+    [false, true].map(|on| draw(scene(finish, rise), &frame(view, 0.), &dynamics(Some(on), weather, more.clone()), false))
+}
+
+fn mean(image: &[[f32; 3]]) -> [f32; 3] {
+    std::array::from_fn(|i| image.iter().map(|p| p[i]).sum::<f32>() / image.len() as f32)
+}
+
+/// Mean change of brightness between two pictures.
+fn change(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / a.len() as f32
+}
+
+/// Mean step between neighbours in the rows of a picture.
+fn grain(image: &[[f32; 3]], rows: std::ops::Range<usize>) -> f32 {
+    let size = SIZE as usize;
+    let steps = rows.clone().flat_map(|y| (1..size).map(move |x| (image[y * size + x][1] - image[y * size + x - 1][1]).abs()));
+    steps.sum::<f32>() / (rows.len() * (size - 1)) as f32
+}
+
+#[test]
+fn the_switch_is_off_by_default_and_takes_only_a_boolean() {
+    let read = |v: Value| serde_json::from_value::<RenderEffects>(v).map(|e| e.surface_detail);
+    assert!(!RenderEffects::default().surface_detail);
+    assert!(!read(json!({})).unwrap());
+    assert_eq!([true, false].map(|on| read(json!({ "surfaceDetail": on })).unwrap()), [true, false]);
+    for bad in [json!(1), json!(0.5), json!("true"), json!({}), Value::Null] { assert!(read(json!({ "surfaceDetail": bad })).is_err(), "{bad}"); }
+    assert_eq!(serde_json::to_value(RenderEffects::default()).unwrap()["surfaceDetail"], json!(false));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn frames_without_the_switch_and_surfaces_without_detail_keep_their_pixels() {
+    for finish in [Some("asphalt"), Some("brick")] {
+        let [plain, off] = [None, Some(false)]
+            .map(|on| draw(scene(finish, 0.), &frame(CLOSE, 0.), &dynamics(on, [0.8, 0.6, 0.2], json!({})), false));
+        assert!(plain == off, "{finish:?}");
+    }
+    for finish in OTHERS {
+        for weather in [DRY, [0.8, 0.6, 0.2]] {
+            let [off, on] = pair(finish, CLOSE, weather, 0., json!({}));
+            assert!(off == on, "{finish:?} {weather:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn every_detailed_finish_changes_up_close_and_keeps_its_tone_from_afar() {
+    for finish in DETAILED {
+        let [off, on] = pair(Some(finish), CLOSE, DRY, 0., json!({}));
+        assert!(change(&off, &on) > 1., "{finish}: {}", change(&off, &on));
+        let [off, on] = pair(Some(finish), HIGH, DRY, 0., json!({})).map(|i| mean(&i));
+        for i in 0..3 { assert!((off[i] - on[i]).abs() < 3., "{finish}: {off:?} {on:?}"); }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn streets_show_more_grain_at_a_low_angle_and_hold_it_steady() {
+    // A quarter of a pixel at the target.
+    let shift = 0.25 * 2. * 45. * (0.25f32).tan() / SIZE as f32;
+    for finish in ["asphalt", "paving"] {
+        let show = |on, shift| draw(scene(Some(finish), 0.), &frame(STREET, shift), &dynamics(Some(on), DRY, json!({})), false);
+        let [off, on] = [false, true].map(|on| (show(on, 0.), show(on, shift)));
+        // The middle rows, where a pixel is about 2 cm wide and 20 cm long.
+        let rows = SIZE as usize * 9 / 20..SIZE as usize * 11 / 20;
+        let (before, after) = (grain(&off.0, rows.clone()), grain(&on.0, rows));
+        assert!(after > before, "{finish}: grain {before} {after}");
+        let (before, after) = (change(&off.0, &off.1) / grain(&off.0, 0..SIZE as usize), change(&on.0, &on.1) / grain(&on.0, 0..SIZE as usize));
+        assert!(after < before, "{finish}: flicker {before} {after}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn water_follows_the_surface_and_stands_only_on_level_ground() {
+    let sky = json!({ "effects": { "reflections": 1, "sky": 1 } });
+    for finish in ["asphalt", "paving"] {
+        let [dry, wet, puddles] = [DRY, [0.9, 0., 0.], [0.9, 0.7, 0.]]
+            .map(|weather| pair(Some(finish), YARD, weather, 0., sky.clone())[1].clone());
+        assert!(mean(&wet)[1] < mean(&dry)[1], "{finish}");
+        assert!(change(&wet, &puddles) > 2., "{finish}: {}", change(&wet, &puddles));
+        let [wet, puddles] = [[0.9, 0., 0.], [0.9, 0.7, 0.]]
+            .map(|weather| pair(Some(finish), YARD, weather, 0.4, sky.clone())[1].clone());
+        assert!(change(&wet, &puddles) < 0.01, "{finish}: {}", change(&wet, &puddles));
+        // Ice, probes, a mirror in the ground and the light passes all accept the detail.
+        let all = json!({ "effects": { "reflections": 1, "sky": 1, "wetMirror": 0, "giProbes": true, "weatherShelter": 40, "nearShadowRange": 20 } });
+        for indirect in [false, true] {
+            let show = |on| draw(scene(Some(finish), 0.), &frame(CLOSE, 0.), &dynamics(Some(on), [0.9, 0.5, 0.4], all.clone()), indirect);
+            assert!(change(&show(false), &show(true)) > 0.5, "{finish} {indirect}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn decals_lie_on_a_detailed_floor() {
+    let mark = json!({ "decals": [{ "at": [0, 0, 0], "width": 1, "length": 1, "color": [0.9, 0.05, 0.05] }] });
+    let [_, plain] = pair(Some("asphalt"), CLOSE, DRY, 0., json!({}));
+    let [off, on] = pair(Some("asphalt"), CLOSE, DRY, 0., mark);
+    let middle = (SIZE * SIZE / 2 + SIZE / 2) as usize;
+    for image in [&off, &on] { assert!(image[middle][0] > 2. * image[middle][1], "{:?}", image[middle]); }
+    assert_eq!(on[0], plain[0]);
+    assert!(change(&plain, &on) > 0.1);
+}

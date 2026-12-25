@@ -30,6 +30,8 @@ use mirror::Mirror;
 mod volumetrics;
 use volumetrics::Volumetrics;
 mod decals;
+mod detail;
+use detail::Detail;
 mod gi_probes;
 use gi_probes::{GiProbes, Probes};
 mod overlay;
@@ -83,11 +85,12 @@ pub(crate) struct Engine {
     light_cells: Buffer,
     overlay: Overlay,
     gi: GiProbes,
+    detail: Detail,
 }
 
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
-/// The world shader with the light of the probes. Everything that lights a surface builds on it.
-const WORLD: &str = concat!(include_str!("world.wgsl"), include_str!("gi_probes.wgsl"));
+/// The world shader with the detail of its surfaces and the light of the probes. Everything that lights a surface builds on it.
+const WORLD: &str = concat!(include_str!("world.wgsl"), include_str!("detail.wgsl"), include_str!("gi_probes.wgsl"));
 
 fn world_shader(device: &Device) -> ShaderModule {
     device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(WORLD.into()) })
@@ -118,7 +121,7 @@ struct View {
     look: [f32; 4],
     /// Water mirror switch and its height, crown shading and sun glow in the fog.
     volume: [f32; 4],
-    /// How much body the clouds have, and a switch for clouds that a later pass draws. The rest is free.
+    /// How much body the clouds have, and switches for steady wires, for clouds that a later pass draws and for surface detail.
     air: [f32; 4],
     near_vp: [f32; 16],
     spot_vp: [f32; 16],
@@ -437,7 +440,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], [mirror, ground]: [&TextureView; 2],
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, extra: Option<BindGroupEntry>) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -460,7 +463,7 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
             BindGroupEntry { binding: 12, resource: BindingResource::TextureView(ground) },
-        ].into_iter().chain(probes.entries()).chain(extra).collect::<Vec<_>>(),
+        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra).collect::<Vec<_>>(),
     })
 }
 
@@ -506,10 +509,11 @@ impl Engine {
         let light_cells = storage_buffer(&device, "light cells", ((GRID_CELLS * 2 + 16_384) * size_of::<u32>()) as u64);
         let shadows = Shadows::new(&device, shadow_sizes)?;
         let gi = GiProbes::new(&device);
+        let detail = Detail::new(&device);
         let blank = attachment(&device, extent(1, 1)?, HDR, 1);
         let inputs = Inputs {
             camera: &camera, shadows: Some(shadows.maps()), mirrors: [&blank; 2],
-            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes,
+            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail,
         };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
@@ -525,7 +529,7 @@ impl Engine {
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
-            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi,
+            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
             vertex_limit: crate::geometry::MAX_VERTICES, timer: None,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
@@ -543,7 +547,7 @@ impl Engine {
             let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
@@ -627,7 +631,7 @@ impl Engine {
             let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
             if need_cutouts {
                 self.pipeline.support_cutouts(&self.device, &shader, inputs);
@@ -641,7 +645,7 @@ impl Engine {
             for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
                 let mirror_inputs = Inputs {
                     camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
-                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+                    cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
                 };
                 if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
                 if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
@@ -757,7 +761,7 @@ impl Engine {
     fn bind_world(&mut self) {
         let world = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
         };
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() { m.bind(&self.device, world); }
         let world = Inputs { mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank), ..world };
@@ -775,7 +779,7 @@ impl Engine {
         let maps = self.shadows.maps();
         let world = Inputs {
             camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
         };
         self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
     }
@@ -833,7 +837,7 @@ impl Engine {
                 None => meter.restart(),
             }
         }
-        let mut rebind = false;
+        let mut rebind = fx.surface_detail && self.detail.bake(&self.device, &self.queue);
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         let [puddles, ice] = Weather::ground(environment);
         // Dry ground reflects nothing, so it needs no picture.
@@ -845,7 +849,7 @@ impl Engine {
             let maps = self.shadows.maps();
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
             *slot = Some(Mirror::new(&self.device, &shader, self.size, inputs, maps[3],
                 self.pipeline.has_cutouts(), self.pipeline.has_wires(), hollow));
@@ -905,9 +909,9 @@ impl Engine {
                 deck.map_or(fx.clouds, |(_, cover)| cover), frame.seconds % 86_400., 0.],
             look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
             volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
-            // How thick the clouds are, steady wires, and clouds from a map of their own.
+            // How thick the clouds are, steady wires, clouds from a map of their own and surface detail.
             air: [if deck.is_some() { 1. } else { fx.cloud_depth }, f32::from(u8::from(fx.wire_aa)),
-                f32::from(u8::from(deck.is_some())), 0.],
+                f32::from(u8::from(deck.is_some())), f32::from(u8::from(fx.surface_detail))],
             near_vp: near.as_ref().map_or(Mat4::ZERO, |n| n.light).to_cols_array(),
             spot_vp: beam.unwrap_or(Mat4::ZERO).to_cols_array(),
             near_sun: near.as_ref().map_or([0.; 4], |n| n.filter),
@@ -949,7 +953,7 @@ impl Engine {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
                 mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank),
                 grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
-                probes: &self.gi.probes,
+                probes: &self.gi.probes, detail: &self.detail,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let timer = self.timer.as_ref().filter(|t| t.start());
@@ -1028,7 +1032,7 @@ impl Engine {
         }
         // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
-            camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank,
+            camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail,
             grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         }, timer, |pass, pipeline, vp| {
             let clip = Frustum::new(vp);
@@ -1165,7 +1169,7 @@ mod tests {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!(used.into_iter().eq(0..32));
+        assert!(used.into_iter().eq(0..35));
     }
 
     #[test]

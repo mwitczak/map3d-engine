@@ -926,5 +926,64 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   }
   await device.lost;
 }
+// Surface detail: a floor in strips, one for each finish that has it and one without a finish.
+const strips = ['plaster', 'brick', 'tiles', 'standingSeam', 'paving', 'grain', 'grass', 'asphalt', 'concrete', 'bare'];
+const paving = await packSource(JSON.stringify({
+  format: 1, id: 'strips', version: '1', models: {},
+  materials: Object.fromEntries(strips.map(id => [id, { color: [0.5, 0.45, 0.4], roughness: 0.9, metallic: 0 }])),
+  finishes: Object.fromEntries(strips.slice(0, -1).map(id => [id, id])), weather: { wet: strips, snow: strips },
+}));
+const street = {
+  format: 1, generator: 1, seed: 1, packs: [paving], materials: {}, models: {},
+  tiles: [{ id: 'street', instances: [], meshes: strips.map((id, i) => ({
+    id, material: id, indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[i - 5, -5, 0], [i - 4, -5, 0], [i - 4, 5, 0], [i - 5, 5, 0]],
+  })) }],
+};
+for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
+  const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
+  const floor = await createRenderer(canvas, { ...options, samples, indirectLight });
+  const { device } = context.getConfiguration();
+  const { createTexture } = device;
+  let made = 0;
+  device.createTexture = function (descriptor) {
+    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 8) made++;
+    return createTexture.call(this, descriptor);
+  };
+  device.pushErrorScope('validation');
+  try {
+    floor.load(street);
+    const camera = { ...frame.camera, eye: [0, -7, 5], target: [0, 0, 0], up: [0, 0, 1], blur: 0 };
+    const environment = { ...dynamic.dynamics.environment, rain: 0, snow: 0, wetness: 0 };
+    const show = (effects, more = {}) => {
+      check(floor.draw({ ...frame, actors: [], camera, dynamics: {
+        version: 1, signals: {}, environment, ...more, effects: { relief: 1, reflections: 1, ...effects },
+      } }), 'Draw surface detail at ' + name);
+      return canvas.toDataURL();
+    };
+    const decals = [{ at: [0, 0, 0], width: 4, length: 2, color: [0.9, 0.9, 0.9], alpha: 0.5 }];
+    const wet = { environment: { ...environment, wetness: 0.8, puddles: 0.6, iceCover: 0.3 } };
+    const [plain, marked, damp] = [show({}), show({}, { decals }), show({}, wet)];
+    check(show({ surfaceDetail: false }) === plain && made === 0, 'Without surface detail nothing is made at ' + name);
+    const markedDetail = show({ surfaceDetail: true }, { decals });
+    const detail = show({ surfaceDetail: true });
+    check(detail !== plain && markedDetail !== marked && markedDetail !== detail, 'Surface detail changes the image at ' + name);
+    check(show({ surfaceDetail: true }, { decals }) === markedDetail, 'The first frame with surface detail is complete at ' + name);
+    check(show({ surfaceDetail: true }, wet) !== damp, 'Surface detail changes wet ground at ' + name);
+    check(show({}) === plain && show({}, { decals }) === marked && show({}, wet) === damp,
+      'Surface detail switches off without a trace at ' + name);
+    floor.setSamples(samples === 1 ? 4 : 1);
+    check(show({ surfaceDetail: true }) !== show({}), 'Surface detail survives another sample count at ' + name);
+    floor.setSamples(samples);
+    show({ surfaceDetail: true, wetMirror: 0, mirror: -1, giProbes: true, volumetrics: {}, weatherShelter: 20, nearShadowRange: 8 }, { ...wet, decals });
+    floor.load(street);
+    check(show({ surfaceDetail: true }) === detail && made === 2, 'The textures are made once at ' + name);
+    const error = await device.popErrorScope();
+    check(!error, `Surface detail passes validation at ${name}: ${error?.message}`);
+  } finally {
+    floor.dispose();
+  }
+  await device.lost;
+}
 check(losses.length === 1 && !context.getConfiguration(), 'Intentional disposal');
 console.log('Renderer lifecycle OK');

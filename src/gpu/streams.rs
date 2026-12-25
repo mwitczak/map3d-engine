@@ -140,6 +140,7 @@ pub(super) struct Inputs<'a> {
     /// 2D spatial light cell CSR storage buffer.
     pub light_cells: &'a Buffer,
     pub probes: &'a super::Probes,
+    pub detail: &'a super::Detail,
 }
 
 #[derive(Clone, Copy)]
@@ -258,7 +259,7 @@ impl Pipelines {
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, inputs.probes, Self::cards(inputs.cards, kind),
+                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }

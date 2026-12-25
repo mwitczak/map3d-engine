@@ -494,6 +494,8 @@ named_record!(RenderEffects {
     #[serde(default = "neutral")] waves: f32,
     #[serde(default = "enabled")] wire_aa: bool,
     #[serde(default)] agx: bool,
+    /// Grain, stains and pores from textures, which are made on the first frame that asks for them.
+    #[serde(default)] surface_detail: bool,
     /// Strength of the colour table of the renderer.
     #[serde(default)] lut: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -514,7 +516,7 @@ impl Default for RenderEffects {
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
-            soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
             lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None,
         }
     }

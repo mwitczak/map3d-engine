@@ -1,0 +1,114 @@
+// Fills the detail textures once. Every pattern repeats after one tile.
+// Lengths of features count per tile, so a period of 5 on 2.5 m is half a metre.
+
+@group(0) @binding(0) var newColor: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(1) var newShape: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(2) var finer: texture_2d_array<f32>;
+@group(0) @binding(3) var coarser: texture_storage_2d_array<rgba8unorm, write>;
+
+/// Metres per tile, as in `DETAIL` of detail.wgsl.
+const TILE = array<f32, 8>(2.5, 1.0, 1.2, 1.5, 3.0, 3.0, 2.5, 2.4);
+/// Mean brightness of each recipe below, which is taken off, and how much is made of the rest.
+const MEAN = array<f32, 8>(0.0045, 0.0029, -0.0033, -0.0051, -0.0101, 0.0008, -0.0061, 0.0034);
+const GAIN = array<f32, 8>(1.7, 1.5, 1.3, 1.4, 1.3, 1.7, 1.6, 1.5);
+/// Steepest slope that the texture holds.
+const STEEP = 0.5;
+
+fn jitter(value: u32) -> f32 {
+    var h = (value ^ (value >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
+
+fn at(cell: vec2i, period: vec2i, seed: u32) -> f32 {
+    let c = vec2u(((cell % period) + period) % period);
+    return jitter((c.x * 0x8da6b343u) ^ (c.y * 0xd8163841u) ^ (seed * 0x9e3779b9u)) - 0.5;
+}
+
+/// Smooth noise from -0.5 to 0.5 with whole cells per tile.
+fn noise(uv: vec2f, cells: vec2i, seed: u32) -> f32 {
+    let p = uv * vec2f(cells);
+    let c = vec2i(floor(p));
+    let f = smoothstep(vec2f(0), vec2f(1), fract(p));
+    return mix(mix(at(c, cells, seed), at(c + vec2i(1, 0), cells, seed), f.x),
+        mix(at(c + vec2i(0, 1), cells, seed), at(c + vec2i(1, 1), cells, seed), f.x), f.y);
+}
+
+/// Distance to the nearest of scattered stones in cells, and the shade of that stone.
+fn stones(uv: vec2f, cells: i32, seed: u32) -> vec2f {
+    let p = uv * f32(cells);
+    let c = vec2i(floor(p));
+    var best = vec2f(9, 0);
+    for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+        let o = c + vec2i(x, y);
+        let away = vec2f(o) + 0.5 + 0.8 * vec2f(at(o, vec2i(cells), seed), at(o, vec2i(cells), seed + 1u)) - p;
+        let d = length(away);
+        if (d < best.x) { best = vec2f(d, at(o, vec2i(cells), seed + 2u)); }
+    } }
+    return best;
+}
+
+/// Height in metres, brightness, roughness and pores, the last three around zero.
+fn substance(layer: u32, uv: vec2f) -> vec4f {
+    let slow = noise(uv, vec2i(4), layer * 16u) + 0.6 * noise(uv, vec2i(9), layer * 16u + 1u);
+    let mid = noise(uv, vec2i(19), layer * 16u + 2u) + 0.7 * noise(uv, vec2i(41), layer * 16u + 3u);
+    let fine = noise(uv, vec2i(97), layer * 16u + 4u);
+    switch layer {
+        case 0u: { // plaster: trowelled, with damp patches
+            return vec4f(0.0015 * mid + 0.001 * fine, 0.09 * slow + 0.08 * mid + 0.05 * fine, 0.08 * slow, 0.4 * slow);
+        }
+        case 1u: { // fired clay
+            return vec4f(0.001 * mid + 0.0008 * fine, 0.10 * slow + 0.10 * mid + 0.08 * fine, 0.12 * mid, 0.3 * mid);
+        }
+        case 2u: { // sheet metal: slight dents and run-off marks
+            let run = noise(uv, vec2i(23, 3), 40u);
+            return vec4f(0.001 * slow, 0.05 * slow + 0.08 * run, 0.16 * run + 0.10 * slow, -0.5);
+        }
+        case 3u: { // cut stone
+            return vec4f(0.0012 * mid + 0.0008 * fine, 0.08 * slow + 0.09 * mid + 0.08 * fine, 0.12 * slow, 0.3 * slow);
+        }
+        case 4u: { // soil and gravel
+            let s = stones(uv, 60, 70u);
+            return vec4f(0.006 * mid - 0.008 * min(s.x, 0.8), 0.12 * slow + 0.12 * mid + 0.16 * s.y, 0.06 * slow, 0.3 + 0.2 * slow);
+        }
+        case 5u: { // turf
+            let tufts = noise(uv, vec2i(31), 90u) + 0.8 * noise(uv, vec2i(67), 91u);
+            return vec4f(0.012 * tufts, 0.12 * slow + 0.26 * tufts + 0.10 * fine, 0.05 * slow, 0.4);
+        }
+        case 6u: { // asphalt: stones in tar, worn in patches
+            let s = stones(uv, 90, 110u);
+            let worn = smoothstep(-0.1, 0.4, slow);
+            return vec4f(-0.004 * min(s.x, 0.7), 0.11 * slow + 0.08 * mid + (0.10 + 0.12 * worn) * s.y,
+                -0.14 * (worn - 0.15) + 0.08 * mid, 0.35 * mid - 0.2 * worn);
+        }
+        default: { // cast concrete with pinholes
+            let hole = smoothstep(0.34, 0.44, noise(uv, vec2i(53), 130u));
+            return vec4f(0.001 * mid - 0.003 * hole, 0.10 * slow + 0.07 * mid - 0.12 * hole, 0.10 * slow, 0.3 * slow);
+        }
+    }
+}
+
+@compute @workgroup_size(8, 8) fn bake(@builtin(global_invocation_id) id: vec3u) {
+    let size = vec2f(textureDimensions(newColor));
+    let uv = (vec2f(id.xy) + 0.5) / size;
+    let step = 1.0 / size.x;
+    let here = substance(id.z, uv);
+    // Central differences, which wrap like the noise does.
+    let rise = vec2f(substance(id.z, uv + vec2f(step, 0)).x - substance(id.z, uv - vec2f(step, 0)).x,
+        substance(id.z, uv + vec2f(0, step)).x - substance(id.z, uv - vec2f(0, step)).x);
+    let slope = rise / (2.0 * step * TILE[id.z]);
+    let tone = GAIN[id.z] * (here.y - MEAN[id.z]);
+    // Bright places are a little warmer than dark ones.
+    let color = (1.0 + tone) * (vec3f(1) + tone * vec3f(0.12, 0.0, -0.16));
+    textureStore(newColor, id.xy, id.z, vec4f(0.5 * color, clamp(0.5 + tone, 0.0, 1.0)));
+    textureStore(newShape, id.xy, id.z, vec4f(0.5 + 0.5 * slope / STEEP, 0.5 + here.z, 0.5 + here.w));
+}
+
+/// Halve a picture. Brightness, slopes and roughness all average linearly.
+@compute @workgroup_size(8, 8) fn halve(@builtin(global_invocation_id) id: vec3u) {
+    if (any(id.xy >= textureDimensions(coarser))) { return; }
+    let p = 2u * id.xy;
+    let sum = textureLoad(finer, p, id.z, 0) + textureLoad(finer, p + vec2u(1, 0), id.z, 0)
+        + textureLoad(finer, p + vec2u(0, 1), id.z, 0) + textureLoad(finer, p + vec2u(1, 1), id.z, 0);
+    textureStore(coarser, id.xy, id.z, 0.25 * sum);
+}

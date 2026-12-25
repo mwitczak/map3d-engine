@@ -160,6 +160,8 @@ pub(super) struct Inputs<'a> {
     pub shadows: [&'a TextureView; 4],
     /// Stands for the reflections, which nothing here shows.
     pub blank: &'a TextureView,
+    /// Bound but never read, since probes gather the plain colour of surfaces.
+    pub detail: &'a super::Detail,
     pub grids: &'a Buffer,
     pub lights: &'a Buffer,
     pub light_cells: &'a Buffer,
@@ -262,7 +264,7 @@ impl Tracer {
 
 fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inputs: Inputs, counters: &Buffer) -> BindGroup {
     super::world_group(device, pipeline, inputs.camera, inputs.shadows, [inputs.blank; 2], inputs.grids,
-        inputs.lights, inputs.light_cells, probes, Some(entry(23, counters)))
+        inputs.lights, inputs.light_cells, probes, inputs.detail, Some(entry(23, counters)))
 }
 
 fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }

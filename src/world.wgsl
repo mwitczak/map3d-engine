@@ -799,9 +799,9 @@ fn caught(p: vec3f) -> bool {
 }
 
 /// Hollows in level ground that hold water or ice. More of them fill up as the amount grows to one.
-fn pool(p: vec2f, amount: f32) -> f32 {
+fn pool(p: vec2f, amount: f32, high: f32) -> f32 {
     if (amount == 0.0) { return 0.0; }
-    let hollow = mottling(p * 0.23) + 0.5 * mottling(p * 0.71 + 5.0) + 0.16 * mottling(p * 2.9 - 3.0);
+    let hollow = mottling(p * 0.23) + 0.5 * mottling(p * 0.71 + 5.0) + 0.16 * mottling(p * 2.9 - 3.0) - high;
     let edge = 0.46 - 0.72 * amount;
     return smoothstep(edge, edge + 0.09, hollow);
 }
@@ -919,19 +919,45 @@ fn panes(s: Surface, size: vec4f) -> Panes {
     return Panes(glass.rgb, mix(vec2f(0.8, 0), params, glass.a), glow, cover);
 }
 
-/// Pixel size in the world and in `uv`, then in `uv` along each of its axes,
-/// so that panes seen at a low angle stay sharp in the other direction.
-fn footprint(s: Surface) -> vec4f {
-    let x = dpdx(s.uv);
-    let y = dpdy(s.uv);
-    return vec4f(max(length(dpdx(s.p)), length(dpdy(s.p))), max(length(x), length(y)),
-                 length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y)));
+/// What a pixel covers. `dx` and `dy` are the steps in the world to its neighbours.
+struct Footprint {
+    /// Pixel size in the world and in `uv`, then in `uv` along each of its axes,
+    /// so that panes seen at a low angle stay sharp in the other direction.
+    size: vec4f,
+    dx: vec3f,
+    dy: vec3f,
 }
 
-fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
+/// The derivatives are taken here, before any branch.
+fn footprint(s: Surface) -> Footprint {
+    let x = dpdx(s.uv);
+    let y = dpdy(s.uv);
+    let dx = dpdx(s.p);
+    let dy = dpdy(s.p);
+    return Footprint(vec4f(max(length(dx), length(dy)), max(length(x), length(y)),
+                 length(vec2f(x.x, y.x)), length(vec2f(x.y, y.y))), dx, dy);
+}
+
+fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
+    let size = area.size;
     let pixel = size.x;
     let panelPixel = size.y;
-    var normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel);
+    let fine = isDetailed(s.effect.w >> 3u);
+    var normal = s.n;
+    var material = s;
+    // How far the ground stands out of water, what it soaks up and what its grain adds to a film of water.
+    var high = 0.0;
+    var soak = 0.38;
+    var coarse = 0.0;
+    if (fine) {
+        let detail = detailed(s.effect.w >> 3u, s.p, s.n, area);
+        normal = detail.normal;
+        material.color *= detail.color;
+        material.params.x = clamp(s.params.x + detail.rough, 0.16, 1.0);
+        high = 0.3 * (detail.high - 0.5);
+        soak = 0.2 + 0.36 * detail.pores;
+        coarse = 0.08 * detail.rough;
+    } else { normal = detailedNormal(s.effect.w >> 3u, s.p, s.n, pixel); }
     let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
     let water = sea || ((s.effect.w >> 3u) == 12u && front && s.n.z > 0.0);
     var swell = vec3f(0);
@@ -944,7 +970,6 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
         }
     }
     let flags = s.effect.w;
-    var material = s;
     var lit = 1.0;
     let tag = flags >> 3u;
     if (tag >= 16u && tag < 24u) {
@@ -957,7 +982,7 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
     } else if (tag == 15u) {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
     } else if (tag != 0u) {
-        material.color *= pattern(tag, s.p, s.n, pixel);
+        if (!fine) { material.color *= pattern(tag, s.p, s.n, pixel); }
         if (view.look.y > 0.0 && (tag == 6u || tag == 7u)) { material.color *= groundPatches(s.p.xy, tag == 7u); }
         if (tag == 7u || tag == 8u || tag == 13u) {
             material.color = seasonal(tag, s.p, material.color);
@@ -983,24 +1008,24 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
     let level = select(0.0, smoothstep(0.985, 0.998, s.n.z), front && (flags & 2u) != 0u);
     if ((flags & 6u) != 0u && (any(view.weather.surface.xy > vec2f(0)) || any(view.ground.xy > vec2f(0)))) {
         if (view.shelter.x > 0.0) { open = 1.0 - covered(s.p); }
-        if (level > 0.0) { ice = level * open * pool(s.p.xy, view.ground.y); }
+        if (level > 0.0) { ice = level * open * pool(s.p.xy, view.ground.y, high); }
     }
     if (any(view.weather.surface.xy > vec2f(0)) && (flags & 6u) != 0u) {
         let exposure = smoothstep(0.25, 0.85, s.n.z) * open;
         // Snow does not hold on smooth ice.
         let snow = select(0.0, exposure * view.weather.surface.y, (flags & 4u) != 0u) * (1.0 - 0.85 * ice);
         wet = select(0.0, exposure * view.weather.surface.x * (1.0 - snow), (flags & 2u) != 0u);
-        material.color = mix(material.color * (1.0 - 0.38 * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
+        material.color = mix(material.color * (1.0 - soak * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
         // The panes of a window panel keep the smoothness of their glass.
-        let dry = select(s.params, material.params, s.effect.x >= GRID);
+        let dry = select(s.params, material.params, fine || s.effect.x >= GRID);
         let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
         material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }
     if (any(view.ground.xy > vec2f(0)) && (flags & 6u) != 0u && front) {
         let bare = 1.0 - view.weather.surface.y * f32((flags >> 2u) & 1u);
         var puddle = 0.0;
-        if (level > 0.0) { puddle = level * open * bare * (1.0 - ice) * pool(s.p.xy, view.ground.x); }
+        if (level > 0.0) { puddle = level * open * bare * (1.0 - ice) * pool(s.p.xy, view.ground.x, high); }
         var grown = 0.0;
         if (view.ground.y > 0.0) { grown = clamp(0.6 + 1.1 * mottling(s.p.xy * 0.9) + 0.5 * mottling(s.p.xy * 6.0), 0.0, 1.0); }
         let frost = view.ground.y * open * bare * (1.0 - ice) * smoothstep(0.25, 0.85, s.n.z) * grown;
@@ -1038,7 +1063,7 @@ fn shaded(s: Surface, front: bool, size: vec4f) -> Shaded {
             let film = normalize(mix(n, s.n, 0.75 * view.ground.z * (1.0 - slick)));
             var ground = vec4f(0);
             if (!water && s.n.z > 0.9) {
-                let rough = mix(0.05, 0.003, slick) + 0.006 * view.weather.surface.z;
+                let rough = max(0.003, mix(0.05, 0.003, slick) + coarse * (1.0 - slick)) + 0.006 * view.weather.surface.z;
                 ground = wetLight(s.clip.xy, s.p, reflect(-eye, film), rough);
             }
             var sky = vec3f(0);
@@ -1449,7 +1474,7 @@ fn leafWidth(s: Surface) -> vec2f {
     return vec2f(max(length(dpdx(s.params)), length(dpdy(s.params))), edge);
 }
 
-fn leafPixel(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, soft: bool) -> vec4f {
+fn leafPixel(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec2f, soft: bool) -> vec4f {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return litColor(shaded(s, outside(front), size)); }
@@ -1460,7 +1485,7 @@ fn leafPixel(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, s
     return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.x, soft));
 }
 
-fn leafSplit(s: Surface, front: bool, size: vec4f, width: vec2f, crown: vec2f, soft: bool) -> Split {
+fn leafSplit(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec2f, soft: bool) -> Split {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return splitColor(s, front, shaded(s, front, size)); }

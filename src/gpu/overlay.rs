@@ -14,13 +14,14 @@ pub(super) struct Inputs<'a> {
     pub depth: &'a TextureView,
     /// These never change, so they are not part of what makes a bind group stale.
     pub probes: &'a super::Probes,
+    pub detail: &'a super::Detail,
 }
 
 impl Inputs<'_> {
     fn keep(&self) -> Bound {
         Bound {
             buffers: [self.camera, self.grids, self.lights, self.light_cells].map(Clone::clone),
-            views: self.shadows.into_iter().chain(self.mirrors).chain([self.depth]).cloned().collect(),
+            views: self.shadows.into_iter().chain(self.mirrors).chain([self.depth, self.detail.color()]).cloned().collect(),
         }
     }
 }
