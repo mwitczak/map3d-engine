@@ -54,6 +54,17 @@ test('no cost falls from one tier to the next, and every step costs more', () =>
   }
 });
 
+test('the lowest tier has no pass that draws the scene again or marches through it', () => {
+  const { effects } = getTier('low');
+  for (const name of ['indirectLight', 'reflections', 'mirror', 'wetMirror', 'depthOfField', 'autoExposure', 'bloom', 'volumetrics', 'giProbes', 'wireAa'])
+    assert.equal(effects[name], false, name);
+  assert.deepEqual([effects.nearShadowRange, effects.weatherShelter], [0, 0]);
+  const allowed = name => NAMES.filter(tier => getTier(tier).effects[name]);
+  assert.deepEqual(allowed('autoExposure'), ['medium', 'high', 'ultra']);
+  for (const name of ['wetMirror', 'depthOfField', 'volumetrics']) assert.deepEqual(allowed(name), ['high', 'ultra'], name);
+  assert.deepEqual(allowed('giProbes'), ['ultra']);
+});
+
 test('profiles cannot be changed', () => {
   frozen(QUALITY_TIERS, 'QUALITY_TIERS');
   frozen(listTiers(), 'listTiers()');
@@ -102,6 +113,8 @@ test('resolveTier rejects wrong types, ranges and names', () => {
     ['renderer', 'maxPixels', Infinity, RangeError], ['renderer', 'msaa', 4, TypeError],
     ['effects', 'bloom', 0.5, TypeError], ['effects', 'indirectLight', 1, TypeError],
     ['effects', 'shadowRange', 0, RangeError], ['effects', 'nearShadowRange', 0.5, RangeError],
+    ['effects', 'weatherShelter', 0.5, RangeError], ['effects', 'giProbes', {}, TypeError],
+    ['effects', 'wetMirror', 0, TypeError], ['effects', 'wireAA', true, TypeError],
     ['effects', 'maxLights', 2049, RangeError], ['effects', 'maxLights', null, TypeError],
     ['streaming', 'radius', 1.5, RangeError], ['streaming', 'radius', -1, RangeError],
     ['streaming', 'memoryBudgetBytes', -1, RangeError], ['streaming', 'vertexLimit', 48_000_001, RangeError],
@@ -195,7 +208,7 @@ test('recommendTierShift names the cause of late frames', () => {
   assert.equal(shift('high', stats(6, 21)), 'downgrade medium gpu');
   assert.equal(shift('high', stats(6, 6, 33.3)), 'hold high elsewhere');
   assert.equal(shift('low', stats(6, 60, 60)), 'hold low range');
-  const parts = { shadow: 5, mirror: 0, scene: 12, light: 3, bloom: 0.5, contact: 0, photo: 0.5 };
+  const parts = { shadow: 4, probes: 0.5, mirror: 0, scene: 12, light: 3, clouds: 0, volumetrics: 0.5, bloom: 0.5, contact: 0, focus: 0, exposure: 0, photo: 0.5 };
   const advice = recommendTierShift('high', stats(6, parts, 22));
   assert.deepEqual(advice, { action: 'downgrade', targetTier: 'medium', reason: 'gpu', load: 1.5, waitMs: 0 });
   assert.ok(Object.isFrozen(advice));
@@ -290,7 +303,8 @@ const everything = () => {
   frame.camera.blur = 4;
   frame.dynamics.effects = {
     shadowRange: 400, softShadows: 0.5, reflections: 0.6, mirror: 0, bloom: 0.2,
-    clouds: 0.5, cloudDepth: 0.8, saturation: 1.1,
+    clouds: 0.5, cloudDepth: 0.8, saturation: 1.1, nearShadowRange: 55, wetMirror: 0, weatherShelter: 150,
+    depthOfField: { radius: 6 }, autoExposure: {}, lut: 0.5, volumetrics: { density: 0.002 }, giProbes: true, wireAa: true,
   };
   frame.dynamics.lights = Array.from({ length: 200 }, (_, i) => ({ at: [200 - i, 0, 0], radiance: [1, 1, 1], reach: 5 }));
   frame.camera.target = [0, 0, 0];
@@ -302,12 +316,17 @@ test('limitFrame removes costs and keeps the look', () => {
   const low = limitFrame('low', frame);
   assert.deepEqual(frame, copy);
   assert.equal(low.camera.blur, 0);
-  assert.deepEqual(low.dynamics.effects, { shadowRange: 120, clouds: 0.5, saturation: 1.1 });
+  assert.deepEqual(low.dynamics.effects, { shadowRange: 120, clouds: 0.5, saturation: 1.1, lut: 0.5, wireAa: false });
   assert.deepEqual(low.dynamics.lights, frame.dynamics.lights.slice(-32), 'the closest lights in their order');
   assert.equal(low.dynamics.environment, frame.dynamics.environment);
   const medium = limitFrame('medium', frame);
-  assert.deepEqual(medium.dynamics.effects,
-    { shadowRange: 180, softShadows: 0.5, reflections: 0.6, bloom: 0.2, clouds: 0.5, saturation: 1.1 });
+  assert.deepEqual(medium.dynamics.effects, {
+    shadowRange: 180, softShadows: 0.5, reflections: 0.6, bloom: 0.2, clouds: 0.5, saturation: 1.1,
+    nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, wireAa: true,
+  });
+  const { giProbes, ...rest } = frame.dynamics.effects;
+  assert.deepEqual(limitFrame('high', frame).dynamics.effects, { ...rest, shadowRange: 250, nearShadowRange: 40, weatherShelter: 100 });
+  assert.equal(giProbes, true);
   assert.equal(medium.camera.blur, 4);
   assert.deepEqual(limitFrame('ultra', frame), frame);
 });
@@ -317,9 +336,10 @@ test('limitFrame adds nothing and limits close shadows where a frame has them', 
   assert.deepEqual(limitFrame('high', still), still);
   const bare = { ...still, dynamics: { version: 1, signals: {} } };
   assert.deepEqual(limitFrame('ultra', bare), bare);
-  assert.deepEqual(limitFrame('low', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, {});
+  assert.deepEqual(limitFrame('low', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, { wireAa: false });
+  assert.deepEqual(limitFrame('medium', { ...bare, dynamics: { ...bare.dynamics, effects: {} } }).dynamics.effects, {});
   const near = range => ({ ...bare, dynamics: { ...dynamics, lights: [], effects: { nearShadowRange: range } } });
-  assert.deepEqual(limitFrame('low', near(50)).dynamics.effects, {});
+  assert.deepEqual(limitFrame('low', near(50)).dynamics.effects, { wireAa: false });
   assert.deepEqual(limitFrame('high', near(50)).dynamics.effects, { nearShadowRange: 40 });
   assert.deepEqual(limitFrame('high', near(20)).dynamics.effects, { nearShadowRange: 20 });
   const tied = { ...bare, dynamics: { ...bare.dynamics, lights: [[1, 0, 0], [0, 1, 0], [-1, 0, 0]].map(at => ({ at, radiance: [1, 1, 1], reach: 5 })) } };
@@ -327,9 +347,29 @@ test('limitFrame adds nothing and limits close shadows where a frame has them', 
   assert.deepEqual(limitFrame(two, tied).dynamics.lights, tied.dynamics.lights.slice(0, 2));
 });
 
+test('limitFrame turns clouds with a volume into flat ones', () => {
+  const frame = everything();
+  const environment = { ...frame.dynamics.environment, clouds: { cover: 0.9, storm: 1, flash: 0.5 } };
+  const stormy = { ...frame, dynamics: { ...frame.dynamics, environment } }, copy = structuredClone(stormy);
+  for (const tier of ['low', 'medium']) {
+    const { dynamics } = limitFrame(tier, stormy);
+    assert.deepEqual(dynamics.environment, frame.dynamics.environment);
+    assert.equal(dynamics.effects.clouds, 0.9);
+  }
+  const usual = { ...stormy, dynamics: { ...stormy.dynamics, environment: { ...environment, clouds: {} } } };
+  assert.equal(limitFrame('low', usual).dynamics.effects.clouds, 0.6);
+  const { effects, ...plain } = stormy.dynamics;
+  assert.equal(limitFrame('low', { ...stormy, dynamics: plain }).dynamics.effects, undefined, 'clouds need a sky from the effects');
+  assert.equal(limitFrame('high', stormy).dynamics.environment, environment);
+  assert.deepEqual(stormy, copy);
+  assert.equal(effects.clouds, 0.5);
+});
+
 test('the engine accepts every limited frame', async () => {
   await initialize();
-  for (const tier of listTiers()) await sdk.validateFrame(limitFrame(tier, everything()));
+  const frame = everything(), stormy = structuredClone(frame);
+  stormy.dynamics.environment.clouds = { cover: 0.9, storm: 1 };
+  for (const tier of listTiers()) for (const f of [frame, stormy]) await sdk.validateFrame(limitFrame(tier, f));
 });
 
 test('createRenderer accepts the options of every tier', async () => {

@@ -584,9 +584,11 @@ export interface Renderer {
   dispose(): void;
 }
 export interface Timings {
-  /** Light probes. Zero while their light is settled. */
-  probes: number;
+  /** All shadow maps and the shelter map together. */
   shadow: number;
+  /** `giProbes`. Zero while their light is settled. */
+  probes: number;
+  /** `mirror` and `wetMirror` together. */
   mirror: number;
   /** Everything visible, with the sky, decals, particles, rain and snow. */
   scene: number;
@@ -893,29 +895,37 @@ export interface QualityTier {
     readonly samples: 1 | 4;
     /** Width of the shadow map in pixels, 512..8192. */
     readonly shadowSize: number;
-    /** Width of a second map for close shadows, 512..8192. This renderer has a single sun map and ignores it. */
+    /** Width of the map for `nearShadowRange` in pixels, 512..8192. */
     readonly nearShadowSize: number;
-    /** Width of a shadow map for a spot light, 256..4096. Spot lights of this renderer cast no shadows. */
+    /** Width of the map for a light with `castShadow` in pixels, 256..4096. */
     readonly spotShadowSize: number;
   };
   /** What a frame may use. The strength of an effect stays with the application. */
   readonly effects: {
     /** Upper limit in metres for `shadowRange` of a frame. */
     readonly shadowRange: number;
-    /** Upper limit in metres for close shadows, or 0 for none. See `nearShadowSize`. */
+    /** Upper limit in metres for `nearShadowRange` of a frame, or 0 for none. */
     readonly nearShadowRange: number;
     readonly softShadows: boolean;
     readonly indirectLight: boolean;
     readonly reflections: boolean;
-    /** Water that reflects the scene, which costs another scene pass. */
+    /** The scene in level water. */
     readonly mirror: boolean;
-    /** Blur outside the focus. False sets `camera.blur` to zero. */
+    /** The scene in puddles and wet ground. */
+    readonly wetMirror: boolean;
+    /** Upper limit in metres for `weatherShelter` of a frame, or 0 for none. */
+    readonly weatherShelter: number;
+    /** The simple blur. False sets `camera.blur` to zero. */
     readonly bokeh: boolean;
+    /** The layered blur. Without it a frame keeps `camera.blur`. */
+    readonly depthOfField: boolean;
+    readonly autoExposure: boolean;
     readonly bloom: boolean;
-    /** Clouds with depth, sampled in steps along each ray. */
+    /** Light in the air and clouds with a volume: `volumetrics`, `cloudDepth` and `environment.clouds`. */
     readonly volumetrics: boolean;
-    /** A hint for `wireAa` in `dynamics.effects`, which is on by default. `limitFrame` does not apply it. */
-    readonly wireAA: boolean;
+    readonly giProbes: boolean;
+    /** Steady thin wires. The renderer has them on, so `limitFrame` writes `wireAa: false` without this. */
+    readonly wireAa: boolean;
     /** Most entries in `dynamics.lights`, 0..2048. Lights of tiles and actors do not count. */
     readonly maxLights: number;
   };

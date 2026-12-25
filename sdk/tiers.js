@@ -13,8 +13,9 @@ const PROFILES = {
     },
     effects: {
       shadowRange: 120, nearShadowRange: 0, softShadows: false, indirectLight: false,
-      reflections: false, mirror: false, bokeh: false, bloom: false,
-      volumetrics: false, wireAA: false, maxLights: 32,
+      reflections: false, mirror: false, wetMirror: false, weatherShelter: 0,
+      bokeh: false, depthOfField: false, autoExposure: false, bloom: false,
+      volumetrics: false, giProbes: false, wireAa: false, maxLights: 32,
     },
     streaming: {
       radius: 1, levels: [['near', 48], ['middle', 160], ['far', Infinity]], hysteresis: 24,
@@ -29,8 +30,9 @@ const PROFILES = {
     },
     effects: {
       shadowRange: 180, nearShadowRange: 30, softShadows: true, indirectLight: false,
-      reflections: true, mirror: false, bokeh: true, bloom: true,
-      volumetrics: false, wireAA: false, maxLights: 128,
+      reflections: true, mirror: false, wetMirror: false, weatherShelter: 60,
+      bokeh: true, depthOfField: false, autoExposure: true, bloom: true,
+      volumetrics: false, giProbes: false, wireAa: true, maxLights: 128,
     },
     streaming: {
       radius: 1, levels: [['near', 96], ['middle', 320], ['far', Infinity]], hysteresis: 16,
@@ -45,8 +47,9 @@ const PROFILES = {
     },
     effects: {
       shadowRange: 250, nearShadowRange: 40, softShadows: true, indirectLight: true,
-      reflections: true, mirror: true, bokeh: true, bloom: true,
-      volumetrics: true, wireAA: true, maxLights: 512,
+      reflections: true, mirror: true, wetMirror: true, weatherShelter: 100,
+      bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
+      volumetrics: true, giProbes: false, wireAa: true, maxLights: 512,
     },
     streaming: {
       radius: 2, levels: [['near', 160], ['middle', 480], ['far', Infinity]], hysteresis: 12,
@@ -61,8 +64,9 @@ const PROFILES = {
     },
     effects: {
       shadowRange: 500, nearShadowRange: 60, softShadows: true, indirectLight: true,
-      reflections: true, mirror: true, bokeh: true, bloom: true,
-      volumetrics: true, wireAA: true, maxLights: 2048,
+      reflections: true, mirror: true, wetMirror: true, weatherShelter: 200,
+      bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
+      volumetrics: true, giProbes: true, wireAa: true, maxLights: 2048,
     },
     streaming: {
       radius: 3, levels: [['near', 320], ['middle', 800], ['far', Infinity]], hysteresis: 8,
@@ -84,6 +88,10 @@ const flag = (value, at) => {
   if (typeof value !== 'boolean') throw new TypeError(`Expected ${at} to be true or false`);
 };
 
+const rangeOrNone = (value, at) => {
+  if (value !== 0) number(1, 10_000)(value, at);
+};
+
 /** The ranges follow createRenderer, RenderEffects and createTileStreamer. */
 const FIELDS = {
   renderer: {
@@ -95,11 +103,10 @@ const FIELDS = {
   },
   effects: {
     shadowRange: number(1, 10_000),
-    nearShadowRange(value, at) {
-      if (value !== 0) number(1, 10_000)(value, at);
-    },
-    softShadows: flag, indirectLight: flag, reflections: flag, mirror: flag, bokeh: flag, bloom: flag,
-    volumetrics: flag, wireAA: flag, maxLights: integer(0, 2048),
+    nearShadowRange: rangeOrNone, softShadows: flag, indirectLight: flag,
+    reflections: flag, mirror: flag, wetMirror: flag, weatherShelter: rangeOrNone,
+    bokeh: flag, depthOfField: flag, autoExposure: flag, bloom: flag,
+    volumetrics: flag, giProbes: flag, wireAa: flag, maxLights: integer(0, 2048),
   },
   streaming: {
     radius: integer(0, 16),
@@ -331,19 +338,25 @@ export function tierCanvasSize(tier, width, height, devicePixelRatio = 1) {
   return { width: side(width), height: side(height), ratio };
 }
 
+/** What `environment.clouds` covers by default. */
+const CLOUD_COVER = 0.6;
+
 /** Effects that a tier switches off as a whole, by their names in RenderEffects. */
 const SWITCHES = [
-  ['softShadows', 'softShadows'], ['reflections', 'reflections'], ['mirror', 'mirror'],
-  ['bloom', 'bloom'], ['volumetrics', 'cloudDepth'],
+  ['softShadows', 'softShadows'], ['reflections', 'reflections'], ['mirror', 'mirror'], ['wetMirror', 'wetMirror'],
+  ['depthOfField', 'depthOfField'], ['autoExposure', 'autoExposure'], ['bloom', 'bloom'],
+  ['volumetrics', 'volumetrics'], ['volumetrics', 'cloudDepth'], ['giProbes', 'giProbes'],
 ];
 
 function limitEffects(allowed, effects) {
   const result = { ...effects };
   for (const [name, field] of SWITCHES) if (!allowed[name]) delete result[field];
-  for (const field of ['shadowRange', 'nearShadowRange']) {
+  for (const field of ['shadowRange', 'nearShadowRange', 'weatherShelter']) {
     if (allowed[field] === 0) delete result[field];
     else if (result[field] > allowed[field]) result[field] = allowed[field];
   }
+  // The renderer steadies wires unless a frame says otherwise.
+  if (!allowed.wireAa) result.wireAa = false;
   return result;
 }
 
@@ -363,9 +376,15 @@ export function limitFrame(tier, frame) {
   const result = { ...frame };
   if (!allowed.bokeh && frame.camera?.blur > 0) result.camera = { ...frame.camera, blur: 0 };
   if (frame.dynamics) {
-    const { effects, lights } = frame.dynamics;
+    const { effects, environment, lights } = frame.dynamics;
     result.dynamics = { ...frame.dynamics };
     if (effects) result.dynamics.effects = limitEffects(allowed, effects);
+    if (environment?.clouds && !allowed.volumetrics) {
+      // The same cover as flat clouds, without the pass that marches through them.
+      const { clouds, ...rest } = environment;
+      result.dynamics.environment = rest;
+      if (effects) result.dynamics.effects.clouds = clouds.cover ?? CLOUD_COVER;
+    }
     if (lights?.length > allowed.maxLights)
       result.dynamics.lights = nearestLights(lights, frame.camera.target, allowed.maxLights);
   }

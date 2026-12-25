@@ -15,6 +15,6 @@ remap="
 "
 export RUSTFLAGS="${RUSTFLAGS:-} $remap"
 
-cargo build --release --lib --target wasm32-unknown-unknown
+cargo build --locked --release --lib --target wasm32-unknown-unknown
 "$wasm_bindgen" --target web --out-dir "$root/sdk/wasm" \
   "$root/target/wasm32-unknown-unknown/release/map3d_engine.wasm"

@@ -5,11 +5,10 @@ cd "$(dirname "$0")/../.."
 site=target/first-image
 sdk="$site/node_modules/@map3d/engine"
 
-cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir target
-mkdir -p "$sdk"
-PATH="$PWD/target/tools/bin:$PATH" wasm-bindgen --target web --out-dir "$sdk/wasm" \
-  target/wasm32-unknown-unknown/release/map3d_engine.wasm
-cp sdk/index.js sdk/index.d.ts sdk/package.json "$sdk/"
+PATH="$PWD/target/tools/bin:$PATH" scripts/build-wasm.sh
+mkdir -p "$sdk/wasm"
+cp sdk/wasm/* "$sdk/wasm/"
+cp sdk/*.js sdk/index.d.ts sdk/package.json "$sdk/"
 mkdir -p "$site/node_modules/@map3d/kit"
 cp kit/* "$site/node_modules/@map3d/kit/"
 mkdir -p "$site/node_modules/@map3d/city"

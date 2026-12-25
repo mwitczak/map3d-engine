@@ -1146,8 +1146,12 @@ what your application knows about the device.
 | `dprCap` × `resolutionScale` | 1.5 × 0.85 | 1.5 × 1 | 2 × 1 | 2 × 1 |
 | `samples` | 1 | 1 | 4 | 4 |
 | `shadowSize`, most `shadowRange` | 1024, 120 m | 1536, 180 m | 2048, 250 m | 4096, 500 m |
-| `softShadows`, `reflections`, `bloom`, `bokeh` | No | Yes | Yes | Yes |
-| `indirectLight`, `mirror`, `volumetrics` | No | No | Yes | Yes |
+| `nearShadowSize`, most `nearShadowRange` | None | 1024, 30 m | 2048, 40 m | 3072, 60 m |
+| `spotShadowSize` | 512 | 512 | 1024 | 2048 |
+| Most `weatherShelter` | None | 60 m | 100 m | 200 m |
+| `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `wireAa` | No | Yes | Yes | Yes |
+| `indirectLight`, `mirror`, `wetMirror`, `depthOfField`, `volumetrics` | No | No | Yes | Yes |
+| `giProbes` | No | No | No | Yes |
 | `maxLights` | 32 | 128 | 512 | 2048 |
 | Tiles, `radius` | 3 × 3, 1 | 3 × 3, 1 | 5 × 5, 2 | 7 × 7, 3 |
 | `near` and `middle` up to | 48, 160 m | 96, 320 m | 160, 480 m | 320, 800 m |
@@ -1177,10 +1181,16 @@ a tier accepts a name or a profile from `getTier`, `listTiers` or
   pixels. Without WebGPU the answer is `low`, but `createRenderer` still needs
   WebGPU, so that case is for a fallback of your own.
 - `limitFrame` returns a copy of the frame without what the tier does not
-  allow. It lowers `shadowRange`, removes effects, sets `camera.blur` to zero
-  without `bokeh` and keeps the `maxLights` lights closest to the camera
-  target. It never adds an effect. `volumetrics` stands for `cloudDepth`.
-  Lights of tiles and actors stay.
+  allow. It lowers `shadowRange`, `nearShadowRange` and `weatherShelter`,
+  removes effects, sets `camera.blur` to zero without `bokeh` and keeps the
+  `maxLights` lights closest to the camera target. It never adds an effect.
+  Lights of tiles and actors stay. Without `depthOfField` a frame falls back to
+  its `camera.blur`.
+- `volumetrics` of a tier covers `volumetrics` and `cloudDepth` of a frame and
+  `environment.clouds`. Without it, `limitFrame` turns those clouds into flat
+  ones with the same `cover`, so storm and lightning are missing.
+- `wireAa` is on in the renderer by default. `limitFrame` writes
+  `wireAa: false` into the `effects` of a frame for a tier without it.
 - `tierCanvasSize` keeps the shape of the canvas. `camera.blur` counts buffer
   pixels, so multiply it by `ratio` for the same look at every size.
 - `levels` uses the detail names of `@map3d/city`. `buildTile` receives them in
@@ -1189,10 +1199,9 @@ a tier accepts a name or a profile from `getTier`, `listTiers` or
   holds at most 28 bytes for each vertex of `vertexLimit`, and old and new
   tiles together during a replacement. Return `{ tile, bytes }` from
   `buildTile` to count real sizes.
-- `nearShadowSize`, `nearShadowRange` and `spotShadowSize` size extra shadow
-  maps. This renderer has one map for the sun and ignores them.
-- `wireAA` is a hint that `limitFrame` does not apply. The renderer smooths
-  thin wires unless a frame sets `effects.wireAa` to false.
+- `nearShadowSize` and `spotShadowSize` only take effect in frames with
+  `nearShadowRange` or a light with `castShadow`. A tier does not remove
+  `castShadow`, so leave it out yourself where that pass costs too much.
 
 ### Changing the tier
 
