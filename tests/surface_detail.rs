@@ -230,3 +230,45 @@ fn decals_lie_on_a_detailed_floor() {
     assert_eq!(on[0], plain[0]);
     assert!(change(&plain, &on) > 0.1);
 }
+
+/// How much a picture agrees with itself so many pixels to the side, from -1 to 1. Large patches do not count.
+fn echo(image: &[[f32; 3]], shift: usize) -> f32 {
+    let size = SIZE as usize;
+    let at = |x: usize, y: usize| image[y * size + x][1];
+    let fine = |x: usize, y: usize| at(x, y) - (0..49).map(|k| at(x + k % 7 * 2 - 6, y + k / 7 * 2 - 6)).sum::<f32>() / 49.;
+    let (mut both, mut alone) = (0., 0.);
+    for y in 6..size - 6 { for x in 6..size - 6 - shift {
+        let (a, b) = (fine(x, y), fine(x + shift, y));
+        both += a * b;
+        alone += 0.5 * (a * a + b * b);
+    } }
+    both / alone
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn ground_never_repeats_and_units_keep_their_rows() {
+    // A height at which one tile of the texture takes 60 pixels.
+    let show = |finish: &str, tile: f32| {
+        let high = tile * SIZE as f32 / 60. / (2. * 0.25f32.tan());
+        draw(scene(Some(finish), 0.), &frame(([0., -0.001 * high, high], [0., 0., 0.]), 0.), &dynamics(Some(true), DRY, json!({})), false)
+    };
+    for (finish, tile) in [("grain", 3.), ("soil", 3.6), ("grass", 3.), ("asphalt", 2.5), ("plaster", 2.5)] {
+        let image = show(finish, tile);
+        for shift in [60, 120] { assert!(echo(&image, shift).abs() < 0.15, "{finish} {shift}: {}", echo(&image, shift)); }
+        // The parts of the texture meet without lines: no row or column of pixels is rougher than the others.
+        let size = SIZE as usize;
+        let steps: Vec<f32> = (0..size * (size - 1)).map(|i| (image[i][1] - image[i + size][1]).abs()).collect();
+        let rows: Vec<f32> = steps.chunks_exact(size).map(|r| r.iter().sum::<f32>() / size as f32).collect();
+        let usual = rows.iter().sum::<f32>() / rows.len() as f32;
+        assert!(rows.iter().all(|r| *r < 1.6 * usual + 0.5), "{finish}");
+    }
+    // The large stains come back after five of their own tiles at the latest, which would show from the air.
+    for (finish, tile) in [("soil", 3.6), ("grass", 3.), ("asphalt", 2.5)] {
+        let image = show(finish, 5. * tile / 0.137);
+        assert!(echo(&image, 60).abs() < 0.35, "{finish} from the air: {}", echo(&image, 60));
+    }
+    // Slabs of half a metre, 20 pixels each.
+    let slabs = show("paving", 1.5);
+    assert!(echo(&slabs, 60) > 0.3 && echo(&slabs, 60) > echo(&slabs, 50) + 0.1, "{} {}", echo(&slabs, 60), echo(&slabs, 50));
+}

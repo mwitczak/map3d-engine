@@ -378,7 +378,21 @@ fn localLight(s: Surface, n: vec3f, wet: f32, slick: f32) -> vec3f {
     return sum * view.direct.w;
 }
 
-fn directional(s: Surface, n: vec3f) -> vec3f {
+/// Light in the tips of grass and ripe crops, for each unit of sunlight. A field seen at a low angle shows only tips.
+/// They glow most against a low sun and dry out in winter. Wet blades lie down and stick together.
+fn velvet(s: Surface, v: vec3f, nl: f32, fuzz: f32) -> vec3f {
+    let l = view.sun.xyz;
+    let rim = 1.0 - clamp(dot(s.n, v), 0.0, 1.0);
+    let against = 0.5 - 0.5 * dot(l, v);
+    let low = 1.0 - smoothstep(0.3, 0.95, l.z);
+    // Up close there are real blades.
+    let far = 0.2 + 0.8 * smoothstep(12.0, 60.0, dot(view.eye.xyz - s.p, v));
+    let dry = (1.0 - 0.8 * view.weather.surface.x) * (1.0 - 0.7 * view.weather.surface.z) * (1.0 - 0.75 * view.weather.seasons.w);
+    let glow = fuzz * far * low * dry * rim * rim * rim * (0.25 + 0.75 * against * against) * smoothstep(0.0, 0.15, nl);
+    return 0.3 * glow * vec3f(1.12, 1.04, 0.72) * s.color;
+}
+
+fn directional(s: Surface, n: vec3f, fuzz: f32) -> vec3f {
     if (all(view.direct.xyz == vec3f(0))) { return vec3f(0); }
     let l = view.sun.xyz;
     let nl = dot(n,l);
@@ -400,7 +414,9 @@ fn directional(s: Surface, n: vec3f) -> vec3f {
     let f = f0 + (vec3f(1) - f0) * pow(1.0 - hv, 5.0);
     let specular = distribution * masking * f / max(4.0*nl*nv, 0.001);
     let diffuse = (vec3f(1) - f) * (1.0 - metal) * s.color / 3.141593;
-    return (diffuse + specular) * view.direct.xyz * nl * sunlight(s.p, n, select(-s.n, s.n, dot(s.n, l) > 0.0), true) * cloudShade(s.p);
+    var light = (diffuse + specular) * nl;
+    if (fuzz > 0.0) { light += velvet(s, v, nl, fuzz); }
+    return light * view.direct.xyz * sunlight(s.p, n, select(-s.n, s.n, dot(s.n, l) > 0.0), true) * cloudShade(s.p);
 }
 
 fn cellNoise(cell: vec2f) -> f32 {
@@ -1046,21 +1062,33 @@ struct Look {
     high: f32,
     soak: f32,
     coarse: f32,
+    /// How far this place stands above or below the rest of its material, about -0.5 to 0.5. Only blends read it.
+    relief: f32,
+    /// How much its fine blades and stalks light up in a low sun.
+    fuzz: f32,
     /// Whether the finish changes the roughness.
     uneven: bool,
+}
+
+/// Grass is fuzzy all over. Grain is, where it has the colour of straw and ripe crops and not that of gravel.
+fn fuzziness(tag: u32, color: vec3f) -> f32 {
+    if (tag == 7u) { return 1.0; }
+    if (tag != 6u) { return 0.0; }
+    return 0.7 * smoothstep(0.35, 0.65, 1.0 - color.b / max(color.r, 0.001));
 }
 
 /// Windows and the sea get their colour elsewhere, and rock is left black for `rockColor`.
 fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> Look {
     let pixel = area.size.x;
     let fine = isDetailed(tag);
-    var look = Look(color, rough, s.n, 0.0, 0.38, 0.0, fine);
+    var look = Look(color, rough, s.n, 0.0, 0.38, 0.0, 0.0, fuzziness(tag, color), fine);
     if (fine) {
         let detail = detailed(tag, s.p, s.n, area);
         look.normal = detail.normal;
         look.color *= detail.color;
         look.rough = clamp(rough + detail.rough, 0.16, 1.0);
         look.high = 0.3 * (detail.high - 0.5);
+        look.relief = 1.3 * (detail.high - 0.5);
         look.soak = 0.2 + 0.36 * detail.pores;
         look.coarse = 0.08 * detail.rough;
     } else {
@@ -1069,7 +1097,12 @@ fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> L
     }
     if (tag == 14u) { look.color = vec3f(0); }
     if (tag == 0u || (tag >= 14u && tag < 24u)) { return look; }
-    if (!fine) { look.color *= pattern(tag, s.p, s.n, pixel); }
+    if (!fine) {
+        // Bright grains, leaves and clods are those that stand high.
+        let value = pattern(tag, s.p, s.n, pixel);
+        look.color *= value;
+        look.relief = clamp(2.2 * (value - 0.97), -0.5, 0.5);
+    }
     if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
         let patches = groundPatches(tag, s.p.xy, pixel);
         look.color *= patches.rgb;
@@ -1089,25 +1122,39 @@ fn underneath(s: Surface) -> Under {
         (finish & 0xfeu) | ((finish & 1u) * ((SOIL - 6u) << 3u)));
 }
 
-/// The tufts in which two materials grow into each other. Pixels too wide for them see their average, zero.
+/// The lobes in which two materials reach into each other. Pixels too wide for them see their average, zero.
 fn blendTufts(p: vec2f, pixel: f32) -> f32 {
-    let broad = 1.0 - smoothstep(0.1, 0.45, pixel);
-    let fine = 1.0 - smoothstep(0.02, 0.09, pixel);
-    var tufts = 0.0;
-    if (broad > 0.0) { tufts += broad * 0.9 * mottling(p * 1.9 + 5.0); }
-    if (fine > 0.0) { tufts += fine * (0.7 * mottling(p * 6.7 - 2.0) + 0.45 * mottling(p * 21.0)); }
-    return tufts;
+    if (pixel >= 0.45) { return 0.0; }
+    return 0.9 * (1.0 - smoothstep(0.1, 0.45, pixel)) * mottling(p * 1.9 + 5.0);
 }
 
-/// The most that the detail of one ground can stand above that of another: twice the range of `Look.high`.
+/// Smaller tufts, for two materials with one finish, whose reliefs are the same.
+fn smallTufts(p: vec2f, pixel: f32) -> f32 {
+    if (pixel >= 0.09) { return 0.0; }
+    return (1.0 - smoothstep(0.02, 0.09, pixel)) * (0.7 * mottling(p * 6.7 - 2.0) + 0.45 * mottling(p * 21.0));
+}
+
+/// The most that one ground can stand above another in a blend.
 const MOST_LEAD: f32 = 0.6;
 
-/// How much of a blend its second material covers. Up close `lead` lets the one that stands higher win.
-fn blendCover(weight: f32, pixel: f32, tufts: f32, lead: f32) -> f32 {
+/// Ground that breaks off instead of thinning out: plaster to paving, asphalt, concrete and rock.
+fn breaksOff(tag: u32) -> bool { return (tag >= 1u && tag <= 5u) || tag == 9u || tag == 11u || tag == 14u; }
+
+/// Height of rock in a blend, from its ledges and lumps.
+fn rockRelief(p: vec3f, pixel: f32) -> f32 {
+    if (pixel >= 0.25) { return 0.0; }
+    let layer = fract(strata(p));
+    let ledge = smoothstep(0.0, 0.3, layer) - smoothstep(0.7, 1.0, layer) - 0.7;
+    return clamp(0.4 * ledge + 1.1 * mottling(p.xy * 2.3 + vec2f(0.47, 0.81) * p.z), -0.5, 0.5);
+}
+
+/// How much of a blend its second material covers. Up close the one that stands higher wins, and `lead` is by how
+/// much the second one does. `edge` is half the width of the seam. From afar the cover is the plain weight.
+fn blendCover(weight: f32, pixel: f32, tufts: f32, lead: f32, edge: f32) -> f32 {
     let w = clamp(weight, 0.0, 1.0);
-    let raised = tufts + lead * (1.0 - smoothstep(0.02, 0.09, pixel));
-    let soft = mix(0.5, 0.22, 1.0 - smoothstep(0.1, 0.45, pixel));
-    return smoothstep(0.5 - soft, 0.5 + soft, w + 2.4 * w * (1.0 - w) * raised);
+    let soft = mix(edge, 0.5, smoothstep(0.1, 0.45, pixel));
+    let raised = tufts + clamp(lead, -MOST_LEAD, MOST_LEAD) * (1.0 - smoothstep(0.05, 0.25, pixel));
+    return clamp(0.5 + (w + 2.4 * w * (1.0 - w) * raised - 0.5) / (2.0 * soft), 0.0, 1.0);
 }
 
 /// Width of the root map in metres.
@@ -1134,6 +1181,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     var high = 0.0;
     var soak = 0.38;
     var coarse = 0.0;
+    var fuzz = 0.0;
     // Whether the finish changes the roughness.
     var uneven = bark || isPanel(s);
     let flags = s.effect.w;
@@ -1150,19 +1198,21 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         var rough = s.params.x;
         var under = Under(vec3f(0), 0.0, flags);
         var tufts = 0.0;
+        var edge = 0.2;
         // Whether both materials show, each with a finish of its own.
         var double = false;
         if (isBlend(s) && s.uv.x > 0.0) {
             under = underneath(s);
             tufts = blendTufts(s.p.xy, pixel);
             if ((under.flags >> 3u) == (flags >> 3u)) {
-                blended = blendCover(s.uv.x, pixel, tufts, 0.0);
+                blended = blendCover(s.uv.x, pixel, tufts + smallTufts(s.p.xy, pixel), 0.0, 0.22);
                 color = mix(color, under.color, blended);
                 rough = mix(rough, under.rough, blended);
             } else {
                 // Where one side covers the pixel, however high the other stands, only its finish is needed.
-                blended = step(1.0, blendCover(s.uv.x, pixel, tufts, -MOST_LEAD));
-                double = blended == 0.0 && blendCover(s.uv.x, pixel, tufts, MOST_LEAD) > 0.0;
+                edge = select(0.2, 0.08, breaksOff(flags >> 3u) || breaksOff(under.flags >> 3u));
+                blended = step(1.0, blendCover(s.uv.x, pixel, tufts, -MOST_LEAD, edge));
+                double = blended == 0.0 && blendCover(s.uv.x, pixel, tufts, MOST_LEAD, edge) > 0.0;
                 if (blended == 1.0) {
                     tag = under.flags >> 3u;
                     color = under.color;
@@ -1174,9 +1224,16 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         var look = dressed(tag, color, rough, s, area);
         if (double) {
             let other = dressed(under.flags >> 3u, under.color, under.rough, s, area);
-            blended = blendCover(s.uv.x, pixel, tufts, 2.0 * (other.high - look.high));
+            var lead = other.relief - look.relief;
+            if (rockBlends) {
+                // Rock gets its look below. On either side it stands out by its ledges.
+                let first = (flags >> 3u) == 14u;
+                if (first || (under.flags >> 3u) == 14u) { lead += select(1.0, -1.0, first) * rockRelief(s.p, pixel); }
+            }
+            blended = blendCover(s.uv.x, pixel, tufts, lead, edge);
             look = Look(mix(look.color, other.color, blended), mix(look.rough, other.rough, blended), normalize(mix(look.normal, other.normal, blended)),
-                mix(look.high, other.high, blended), mix(look.soak, other.soak, blended), mix(look.coarse, other.coarse, blended), true);
+                mix(look.high, other.high, blended), mix(look.soak, other.soak, blended), mix(look.coarse, other.coarse, blended),
+                look.relief, mix(look.fuzz, other.fuzz, blended), true);
         }
         normal = look.normal;
         material.color = look.color;
@@ -1184,6 +1241,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         high = look.high;
         soak = look.soak;
         coarse = look.coarse;
+        fuzz = look.fuzz;
         uneven = uneven || look.uneven;
     }
     let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
@@ -1259,6 +1317,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         // Snow does not hold on smooth ice.
         let snow = shares.y * exposure * view.weather.surface.y * (1.0 - 0.85 * ice);
         wet = shares.x * exposure * view.weather.surface.x * (1.0 - snow);
+        fuzz *= 1.0 - snow;
         material.color = mix(material.color * (1.0 - soak * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
         // The panes of a window panel keep the smoothness of their glass.
@@ -1321,7 +1380,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         }
     }
     // The body hides much of the sky, and some of the light that comes from a lamp or a low sun.
-    let direct = directional(material, n) * (1.0 - 0.3 * shade) + reflected;
+    let direct = directional(material, n, fuzz) * (1.0 - 0.3 * shade) + reflected;
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
@@ -1478,7 +1537,7 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
     var open = vec3f(1, 1, 0);
     let tag = effect.w >> 3u;
     if (tag >= CARDS) {
-        s.p = swayed(s.p, at, tag - CARDS);
+        s.p = swayed(s.p, at, tag - CARDS, params.x);
         s.clip = view.vp * vec4f(s.p, 1);
         s.uv = plant(at);
         s.n = normalize(rotated(q, direction(n)));
@@ -1540,24 +1599,35 @@ fn cardSeed(outward: vec2f) -> u32 {
     return scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u));
 }
 
+/// Metres per second. The pace is steady, so that a change of the wind does not move gusts that are on their way.
+const GUSTS: vec2f = vec2f(4.789, 1.437);
+
 /// Gusts that travel over the land with the wind, about -0.7 to 0.7.
 fn gust(at: vec2f) -> f32 {
-    // A steady pace, so that a change of the wind does not move gusts that are on their way.
-    let run = at - normalize(vec2f(1, 0.3)) * view.extra.z * 5.0;
+    let run = at - GUSTS * view.extra.z;
     return mottling(run * vec2f(0.055, 0.03)) + 0.4 * mottling(run * 0.16);
 }
 
-fn swayed(p: vec3f, at: vec3f, style: u32) -> vec3f {
+/// Bends a card in the wind. `tip` grows from 0 at the twig that carries it to 1 at its outer end.
+fn swayed(p: vec3f, at: vec3f, style: u32, tip: f32) -> vec3f {
     let wind = view.weather.drift.w;
+    if (wind <= 0.0) { return p; }
     let time = view.extra.z;
     let high = clamp(p.z - at.z, 0.0, 30.0);
-    let wave = sin(time * 1.3 + at.x * 0.07 + at.y * 0.05) + 0.4 * sin(time * 3.7 + p.x + p.z);
     if (u32(cards[style].form.x) == BLADES) {
         // Stems bend over in a gust, and more so at their tips.
+        let wave = sin(time * 1.3 + at.x * 0.07 + at.y * 0.05) + 0.4 * sin(time * 3.7 + p.x + p.z);
         let lean = wind * (0.25 + 0.7 * gust(at.xy) + 0.05 * wave) * high * min(1.0, 0.35 + 0.4 * high);
         return p + vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.2));
     }
-    return p + vec3f(1.0, 0.3, 0.0) * (wind * high * 0.012 * wave);
+    // The wood stands still, so a spray stays on its twig and only its outer end swings. There is more wind
+    // higher up, and bare twigs catch little of it. From afar nobody could see it.
+    let reach = 1.0 - smoothstep(110.0, 160.0, distance(at, view.eye.xyz));
+    if (tip * reach <= 0.0) { return p; }
+    let caught = tip * reach * high / (high + 4.0) * mix(0.3, 1.0, fullness(style, plant(at)));
+    let flutter = 0.24 * sin(time * 2.9 + dot(p, vec3f(0.9, 0.7, 1.1)));
+    let lean = 0.34 * wind * caught * (0.4 + 1.1 * mottling((p.xy - GUSTS * time) * 0.09) + flutter);
+    return p + lean * vec3f(1.0, 0.3, -0.35);
 }
 
 struct LeafShadow {
@@ -1575,7 +1645,7 @@ struct LeafShadow {
     var place = rotated(q, p * scale) + at;
     let tag = effect.w >> 3u;
     // Blades bend far enough to take their shadow with them.
-    if (tag >= CARDS && cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS); }
+    if (tag >= CARDS && cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS, params.x); }
     return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at), cardSeed(n));
 }
 
@@ -1928,7 +1998,10 @@ struct Blade {
     place += rotated(q, across) * (sign(params.y - 0.5) * max(0.0, least - half));
     let wind = view.weather.drift.w;
     if (wind > 0.0) {
-        let lean = wind * (0.35 + 0.9 * gust(at.xy) + 0.12 * sin(view.extra.z * 3.7 + own * 21.0 + at.x)) * high * params.x;
+        // Gusts run over the land and small waves over the patch. Each blade trembles on its own, and snow holds it down.
+        let run = place.xy - view.extra.z * vec2f(2.4, 0.7);
+        let push = 0.35 + 0.9 * gust(at.xy) + 0.35 * mottling(run * 0.8) + 0.12 * sin(view.extra.z * 3.7 + own * 21.0 + at.x);
+        let lean = wind * push * high * params.x * (1.0 - 0.7 * snow);
         place += vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.05));
     }
     let random = unpack4x8unorm(scrambled((effect.y * 0x9e3779b9u) ^ bitcast<u32>(at.x) ^ (bitcast<u32>(at.y) << 7u)));

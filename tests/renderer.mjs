@@ -524,6 +524,7 @@ try {
   const rectangle = lake();
   await plant(leafy);
   check(rectangle !== summer && lake() === summer, 'Styles are replaced with the scene');
+  check(windy(0, 1) === windy(0, 9) && windy(0.8, 1) !== windy(0.8, 9) && windy(0.8, 9) === windy(0.8, 9), 'Wind swings sprays with the time of the frame');
   const { device } = context.getConfiguration();
   device.destroy();
   await device.lost;

@@ -38,6 +38,32 @@ fn isDetailed(tag: u32) -> bool {
     return view.air.w > 0.0 && ((tag >= 1u && tag <= 11u && tag != 8u && tag != 10u) || tag == SOIL);
 }
 
+/// Which part of a texture lies around one corner of a grid: the turn in XY and where it starts in ZW.
+fn partAt(corner: vec2f) -> vec4f {
+    let k = bitcast<vec2u>(vec2i(corner));
+    let own = unpack4x8unorm(scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u)));
+    return vec4f(cos(own.x * 6.2831853), sin(own.x * 6.2831853), own.yz);
+}
+
+/// The two corners of a grid of triangles that are closest to a place, and how much of the second one shows.
+struct Corners { first: vec2f, second: vec2f, share: f32 }
+
+/// Every part of the ground takes the texture of its closest corner, and near a border that of the next one as well.
+/// The third corner never counts, so two samples are enough.
+fn cornersAt(at: vec2f) -> Corners {
+    let q = vec2f(at.x - 0.57735027 * at.y, 1.15470054 * at.y);
+    let cell = floor(q);
+    let f = q - cell;
+    let upper = step(1.0, f.x + f.y);
+    let near = vec3f(abs(1.0 - f.x - f.y), mix(f.x, 1.0 - f.y, upper), mix(f.y, 1.0 - f.x, upper));
+    let most = max(near.x, max(near.y, near.z));
+    let least = min(near.x, min(near.y, near.z));
+    let first = select(select(vec2f(0, 1), vec2f(1, 0), near.y == most), vec2f(upper), near.x == most);
+    let last = select(select(vec2f(upper), vec2f(1, 0), near.y == least), vec2f(0, 1), near.z == least);
+    let share = (1.0 - most - 2.0 * least) / max(1.0 - 3.0 * least, 0.0001);
+    return Corners(cell + first, cell + vec2f(1.0 + upper) - first - last, clamp(3.0 * share - 1.0, 0.0, 0.5));
+}
+
 fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
     let tag = min(finish, 8u + 4u * u32(finish != SOIL));
     let look = DETAIL[tag];
@@ -89,16 +115,45 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
     }
     let scale = 1.0 / look.y;
     let layer = i32(look.x);
-    let color = textureSampleGrad(detailColor, detailWrap, place * scale, layer, dx * scale, dy * scale);
-    let shape = textureSampleGrad(detailShape, detailWrap, place * scale, layer, dx * scale, dy * scale);
+    var turn = mat2x2f(1, 0, 0, 1);
+    var next = Corners(vec2f(0), vec2f(0), 0.0);
+    let step = mat2x2f(dx * scale, dy * scale);
+    place *= scale;
+    var spot = place;
+    if (unit.x == 0.0) {
+        // Ground has no repeats. Every few metres it shows another part of the texture, turned another way.
+        next = cornersAt(place);
+        let part = partAt(next.first);
+        turn = mat2x2f(part.x, part.y, -part.y, part.x);
+        spot = turn * place + part.zw;
+    }
+    var steps = turn * step;
+    var color = textureSampleGrad(detailColor, detailWrap, spot, layer, steps[0], steps[1]);
+    var shape = textureSampleGrad(detailShape, detailWrap, spot, layer, steps[0], steps[1]);
+    // The slopes turn back with their part.
+    var bent = (shape.xy - vec2f(0.5)) * turn;
+    if (next.share > 0.0) {
+        let part = partAt(next.second);
+        turn = mat2x2f(part.x, part.y, -part.y, part.x);
+        spot = turn * place + part.zw;
+        steps = turn * step;
+        // A mean of two parts is flatter than each of them. This gives the contrast back.
+        let mixed = mix(color, textureSampleGrad(detailColor, detailWrap, spot, layer, steps[0], steps[1]), next.share);
+        color = max(vec4f(0), vec4f(0.5) + inverseSqrt(1.0 - 2.0 * next.share * (1.0 - next.share)) * (mixed - vec4f(0.5)));
+        // The rest fades out right at the border. Another sample would cost more than anyone can see of it.
+        let own = min(1.0, 4.0 - 8.0 * next.share);
+        bent *= own;
+        shape = mix(vec4f(0.5, 0.5, 0.5, 0.4), shape, own);
+    }
     if (look.z > 0.0) {
-        // The same texture again, turned and seven times as large, hides the tiles and adds stains.
+        // The same texture again, turned and seven times as large, adds stains. It is bent over a few hundred metres,
+        // so that these do not repeat either.
         let turned = mat2x2f(0.8, 0.6, -0.6, 0.8) * (0.137 * scale);
-        let large = textureSampleGrad(detailColor, detailWrap, turned * at, layer, turned * dx, turned * dy).a - 0.5;
+        let large = textureSampleGrad(detailColor, detailWrap, turned * at + 0.4 * sin(at.yx * vec2f(0.031, 0.023)), layer, turned * dx, turned * dy).a - 0.5;
         tone += look.z * large;
         rough -= 0.25 * large;
     }
-    slope += STEEPNESS[tag] * (shape.xy - vec2f(0.5));
+    slope += STEEPNESS[tag] * bent;
     return Detail(look.w * 2.0 * color.rgb * max(0.0, 1.0 + tone), normalize(n - view.effects.z * (slope.x * u + slope.y * v)),
         rough + shape.z - 0.5, color.a, shape.w);
 }

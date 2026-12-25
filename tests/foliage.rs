@@ -35,10 +35,15 @@ fn draw(parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { dr
 
 fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_under([1.5707964, 0.3], away, parts, wall, season, effects) }
 
-fn draw_under([azimuth, elevation]: [f32; 2], away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
+fn draw_under(sun: [f32; 2], away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
+    draw_at([0., 0.], [[-away, 0., 2.], [0., 0., 2.]], sun, parts, wall, season, effects)
+}
+
+/// `[seconds, wind]` and `[eye, target]` of the camera.
+fn draw_at([seconds, wind]: [f32; 2], [eye, target]: [[f32; 3]; 2], [azimuth, elevation]: [f32; 2], parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
-        "tick": 0, "seconds": 0, "actors": [],
-        "camera": { "eye": [-away, 0, 2], "target": [0, 0, 2], "up": [0, 0, 1], "fovY": 0.5, "near": 0.1, "far": 2000, "focus": away, "blur": 0 },
+        "tick": 0, "seconds": seconds, "actors": [],
+        "camera": { "eye": eye, "target": target, "up": [0, 0, 1], "fovY": 0.5, "near": 0.1, "far": 2000, "focus": 14, "blur": 0 },
     })).unwrap();
     let mut seasons = json!({ "spring": 0, "summer": 0, "autumn": 0, "winter": 0 });
     seasons[season] = json!(1);
@@ -46,7 +51,8 @@ fn draw_under([azimuth, elevation]: [f32; 2], away: f32, parts: &[Value], wall: 
     all.as_object_mut().unwrap().extend(effects.as_object().unwrap().clone());
     let dynamics: FrameDynamics = serde_json::from_value(json!({
         "version": 1, "signals": {}, "effects": all,
-        "environment": { "sunAzimuth": azimuth, "sunElevation": elevation, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0, "seasons": seasons },
+        "environment": { "sunAzimuth": azimuth, "sunElevation": elevation, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0, "seasons": seasons,
+            "atmosphere": { "fog": 0, "wind": wind, "sunScale": 1, "snowCover": 0 } },
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene(parts, wall), &frame, Some(&dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light: false }, &mut png).unwrap();
@@ -164,4 +170,26 @@ fn a_crown_has_bright_edges_and_a_dark_underside_but_bare_trees_keep_their_light
     assert!(under > 8., "{under}");
     let [[bare, low], [plain, plain_low]] = [1., 0.].map(|shading| show("winter", shading));
     assert!(bare > 0.75 * plain && low > 0.65 * plain_low, "{bare} {low} {plain} {plain_low}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn wind_swings_the_outer_end_of_a_spray_and_never_its_twig_or_the_trunk() {
+    // An upright spray of 3 m on top of a trunk. Its twig starts at 7.5 m, and wind blows along the image.
+    let spray = card([0., 0., 9.], 1.5707964);
+    let trunk = json!({ "shape": "stem", "material": "wall", "center": [0, 0, 3.7], "size": [0.4, 0.4, 7.4], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1, "sides": 8 });
+    let parts = [spray, trunk];
+    let look = |season: &str, wind: f32, seconds: f32| draw_at([seconds, wind], [[0., -14., 8.], [0., 0., 8.]], [0.5, 0.6], &parts, false, season, json!({}));
+    let moved = |a: &Image, b: &Image, from: f32, to: f32| {
+        let row = |z: f32| ((0.5 - (z - 8.) / (28. * 0.25f32.tan())) * SIZE as f32) as usize * SIZE as usize;
+        share(a[row(to)..row(from)].iter().zip(&b[row(to)..row(from)]).map(|(a, b)| a.iter().zip(b).any(|(a, b)| (a - b).abs() > 12.))) / (to - from)
+    };
+    assert_eq!(look("summer", 0., 2.), look("summer", 0., 9.));
+    assert_eq!(look("summer", 0.9, 9.), look("summer", 0.9, 9.));
+    let [a, b] = [2., 9.].map(|t| look("summer", 0.9, t));
+    let [trunk, inner, outer] = [[4.8, 7.4], [7.5, 8.2], [9.4, 10.2]].map(|[from, to]| moved(&a, &b, from, to));
+    assert!(trunk == 0. && outer > 0.01 && inner < 0.5 * outer, "{trunk} {inner} {outer}");
+    let calm = look("summer", 0., 9.);
+    let [breeze, storm] = [0.1, 1.].map(|wind| moved(&look("summer", wind, 9.), &calm, 7.5, 10.5));
+    assert!(breeze < 0.8 * storm, "{breeze} {storm}");
 }

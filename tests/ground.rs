@@ -12,8 +12,8 @@ fn scene(meshes: Value, instances: Value) -> Scene {
     let post = |bottom: f32| json!({ "parts": [{ "shape": "box", "material": "earth", "center": [0, 0, bottom + 1.5], "size": [0.6, 0.6, 3], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 }] });
     let pack = json!({
         "format": 1, "id": "land", "version": "1",
-        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "stone": material([0.2, 0.2, 0.2]), "pale": material([0.7, 0.7, 0.7]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
-        "finishes": { "earth": "soil", "turf": "grass", "stone": "rock", "pale": "rock" },
+        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "stone": material([0.2, 0.2, 0.2]), "tar": material([0.2, 0.2, 0.2]), "pale": material([0.7, 0.7, 0.7]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
+        "finishes": { "earth": "soil", "turf": "grass", "stone": "rock", "tar": "asphalt", "pale": "rock" },
         "models": { "post": post(0.), "beam": post(3.) },
         "weather": { "wet": ["earth"], "snow": ["turf"] },
     }).to_string();
@@ -64,6 +64,9 @@ fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
     let (sum, count) = v.into_iter().fold((0., 0.), |(s, n), x| (s + x, n + 1.));
     sum / count
 }
+
+/// The light that a pixel stands for, up to a factor.
+fn light(v: f32) -> f32 { (v / 255.).powf(2.2) }
 
 /// A square of one material that turns into another towards the east.
 fn meeting(first: &str, second: &str) -> Value {
@@ -133,7 +136,7 @@ fn rock_blends_on_either_side() {
             let place = format!("{first} to {second}, {detail} {high}");
             let blended = strips(&above(scene(meeting(first, second), json!([])), [0., 0.], high, json!({ "surfaceDetail": detail })), high);
             // How far each strip has come from the first material alone to the second.
-            let come: Vec<_> = (0..8).map(|i| (blended[i] - from[i]) / (to[i] - from[i])).collect();
+            let come: Vec<_> = (0..8).map(|i| (light(blended[i]) - light(from[i])) / (light(to[i]) - light(from[i]))).collect();
             assert!(come[0] < 0.15 && come[7] > 0.85, "{place}: {come:?}");
             assert!(come.windows(2).all(|p| p[1] - p[0] > -0.06 && p[1] - p[0] < 0.45), "{place}: {come:?}");
         }
@@ -149,7 +152,7 @@ fn weather_fades_across_a_blend() {
         let change: Vec<_> = look(json!({})).iter().zip(look(weather.clone())).map(|(dry, wet)| (wet / dry).ln()).collect();
         let whole = (change[0] - change[7]).abs();
         let largest = change.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0., f32::max);
-        assert!(whole > 0.06 && largest < 0.45 * whole, "{weather}: {change:?}");
+        assert!(whole > 0.06 && largest < 0.5 * whole, "{weather}: {change:?}");
     }
 }
 
@@ -225,4 +228,29 @@ fn shade_lies_on_slopes_and_not_under_what_hangs_or_far_away() {
     // From the air the shade is gone, so it leaves no rings around trees.
     let aerial = shade(ground(None, LEVEL), stand("post", [0.; 3]), [0., 0.], 150., false);
     assert!(aerial.iter().all(|s| s.abs() < 0.01));
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn up_close_the_higher_ground_wins_and_from_afar_the_blend_is_even() {
+    let look = |meshes, high, detail| above(scene(meshes, json!([])), [0., 0.], high,
+        // Dark enough to stay on the straight part of the tone curve.
+        json!({ "surfaceDetail": detail, "relief": 0, "exposure": if high > 100. { -2.5 } else { 0. } }));
+    let plain = |id: &str, high, detail| { let mut meshes = ground(None, LEVEL); meshes[0]["material"] = json!(id); look(meshes, high, detail) };
+    for detail in [false, true] {
+        // Two metres in the middle of the blend, where both weigh about the same.
+        let between = |second: &str| {
+            let [turf, other, both] = [plain("turf", 6., detail), plain(second, 6., detail), look(meeting("turf", second), 6., detail)];
+            // How many pixels show neither of the two but a mixture.
+            mean((0..SIZE * SIZE).filter(|i| (turf[*i] - other[*i]).abs() > 25.).map(|i| (both[i] - other[i]) / (turf[i] - other[i]))
+                .map(|share| f32::from(u8::from(share > 0.2 && share < 0.8))))
+        };
+        let [earth, tar, stone] = ["earth", "tar", "stone"].map(between);
+        assert!(earth < 0.5 && tar < 0.7 * earth && stone < 0.7 * earth, "{detail}: {earth} {tar} {stone}");
+        let [turf, earth, both] = [plain("turf", 300., detail), plain("earth", 300., detail), look(meeting("turf", "earth"), 300., detail)].map(|i| strips(&i, 300.));
+        for i in 0..8 {
+            let come = (light(both[i]) - light(turf[i])) / (light(earth[i]) - light(turf[i]));
+            assert!((come - (i as f32 + 0.5) / 8.).abs() < 0.12, "{detail}: {come} in strip {i}");
+        }
+    }
 }

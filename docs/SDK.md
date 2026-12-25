@@ -171,6 +171,9 @@ seen at a low angle, and joints no longer flicker in the distance. Other
 finishes, and materials without one, look the same with and without it. `spray`
 cards close to the camera get a second layer of leaves behind the first.
 
+- Ground and plaster show no repeats, however large they are. Every few metres
+  they take another part of their texture, turned another way. Bricks, tiles,
+  sheets and slabs keep their rows.
 - `relief` still sets the strength of all surface normals. At 0 only colour
   and roughness change.
 - Porous surfaces darken more in the rain than dense ones, and puddles and ice
@@ -279,8 +282,12 @@ Between two seasons the values lie between those of both. A scene holds eight
 different styles. Materials with equal values share one.
 
 The cards of a model are lit together as one round crown, except for
-`blades`. Wind moves the cards, and gusts travel over a field of `blades` and
-bend it together with their shadows. Shadows of other cards stay still. Build a tree from a
+`blades`. Gusts travel over a field of `blades` and bend it together with their
+shadows. On other cards wind swings the outer end, more so high up. The inner
+edge, where a spray grows out of its twig, stays in place like all wood. Bare
+sprays move little, and beyond 160 m cards stand still, as their shadows always
+do. All of it follows the wind and `seconds` of the frame, so equal frames give
+equal images. Build a tree from a
 trunk and 40 to 60 cards, and use `samples: 4` for soft edges. The optional
 [kit](#kit) builds such trees. Loading or drawing fails for a model with leaf
 cards that also has window materials, is stretched more than 64 times along
@@ -630,6 +637,11 @@ metres across, so that large areas do not look the same everywhere. `grass` and
 `grain` turn dry or lush, `soil` dark and moist or pale, and `asphalt` bleaches,
 with thin tar seams that show from nearby. Moist, lush and bleached places are
 also smoother. The patches are the same with and without `surfaceDetail`.
+
+Far `grass` glows against a low sun, as light shines through the tips of its
+blades, and so does `grain` in the colour of straw. The glow follows the sunlight
+and its shadows. It is weak close to the camera, where blades of their own can stand,
+and under a high sun, in the wet and in winter. Snow covers it.
 
 `groundContact` from 0 to 1 darkens the ground close around whatever a model
 stands on it with: trunks, posts, the legs of a bench and, more faintly, low
@@ -1139,8 +1151,10 @@ a weight, from 0 for the material of the mesh to 1 for the second one:
 { id: 'edge', material: 'grass', vertices, indices, blend: { material: 'soil', weights: [0, 1, 1, 0] } }
 ```
 
-Up close the two grow into each other in tufts, with the finish, roughness and
-weather of each. From afar they fade evenly. Neither material may be metal,
+Up close the one that stands higher wins, with the finish, roughness and weather
+of each: tufts of grass reach over soil that fills the gaps between them, rock
+comes through with its ledges, and asphalt, paving and rock break off sharply.
+This works with and without `surfaceDetail`. From afar the two fade evenly. Neither material may be metal,
 water, glass, bark, a wire or a light. Two meshes meet without a step where
 their weights agree, so give shared corners the same mix. In the kit `layCell`
 does so for cells of ground, `cutLayers` for bands along an edge, and

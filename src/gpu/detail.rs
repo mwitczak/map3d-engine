@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn detail_never_takes_derivatives_inside_a_branch() {
         for call in ["textureSample(", "textureSampleBias(", "dpdx", "dpdy", "fwidth"] { assert!(!SAMPLE.contains(call), "{call}"); }
-        assert_eq!(SAMPLE.matches("textureSampleGrad(").count(), 5);
+        assert_eq!(SAMPLE.matches("textureSampleGrad(").count(), 6);
     }
 
     #[test]
