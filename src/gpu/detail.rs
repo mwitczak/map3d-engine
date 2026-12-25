@@ -3,7 +3,7 @@
 use wgpu::*;
 
 const SIZE: u32 = 256;
-const LAYERS: u32 = 9;
+const LAYERS: u32 = 10;
 const LEVELS: u32 = SIZE.ilog2() + 1;
 /// Streets are mostly seen at a low angle, where a pixel is several times longer than wide.
 /// Devices without support for this use less.
@@ -141,15 +141,15 @@ mod tests {
             seen[layer] = true;
         }
         assert_eq!(seen, [true; LAYERS as usize]);
-        for name in ["MEAN", "GAIN"] { assert_eq!(numbers(BAKE, name).len(), LAYERS as usize); }
-        for name in ["UNITS", "JOINTS"] { assert_eq!(numbers(SAMPLE, name).len() % 12, 0); }
+        for name in ["MEAN", "GAIN", "WARM"] { assert_eq!(numbers(BAKE, name).len(), LAYERS as usize); }
+        for name in ["UNITS", "JOINTS", "STEEPNESS"] { assert_eq!(numbers(SAMPLE, name).len() % 12, 0); }
     }
 
     #[test]
-    fn the_textures_take_six_mebibytes_and_the_placeholders_eight_bytes() {
+    fn the_textures_take_seven_mebibytes_at_most_and_the_placeholders_eight_bytes() {
         let bytes = |size: u32, layers: u32, levels: u32| 2 * 4 * layers * (0..levels).map(|l| (size >> l).pow(2)).sum::<u32>();
         assert_eq!(LEVELS, 9);
-        assert_eq!(bytes(SIZE, LAYERS, LEVELS), 6_291_432);
+        assert_eq!(bytes(SIZE, LAYERS, LEVELS), 6_990_480);
         assert_eq!(bytes(1, 1, 1), 8);
     }
 }

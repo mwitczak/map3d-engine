@@ -196,6 +196,8 @@ pub enum Finish {
     Wire = 32,
     /// Shares the tag of timber. A mark on the vertices tells them apart.
     Bark = 33,
+    /// Shares the tag of grain, with a mark on the vertices of meshes. Parts of models look like grain.
+    Soil = 34,
 }
 
 /// How a card is cut into leaves. The discriminants match the shader.

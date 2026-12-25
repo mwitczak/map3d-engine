@@ -7,7 +7,7 @@ import { CROPS, FAR_CROPS, TREE } from './pack.js';
  * their own coordinates: U runs along the stream and V away from it, so long
  * narrow strips climb the slopes on both sides and bend with the land.
  */
-const bend = noise(11), roll = noise(23), woods = noise(37), patch = noise(41);
+const bend = noise(11), roll = noise(23), woods = noise(37), patch = noise(41), sway = noise(53), worn = noise(67);
 
 export const stream = x => 70 * Math.sin(x / 390) + 34 * Math.sin(x / 171 + 1.3);
 /** From field coordinates to the ground. */
@@ -69,23 +69,29 @@ function strips(next, from, to, spread) {
   return list;
 }
 
-/** Sown rows from one side of a strip to the other, broken by the tracks of the sprayer. */
+/** No tractor drives quite straight, so rows and the edges of fields sway by up to a metre or two. */
+const drift = (u, v) => 1.9 * sway(u / 90, v / 52, 2) * step(112, 150, Math.abs(v)) * step(0, 40, Math.min(NEAR.u - Math.abs(u), v - NEAR.south, NEAR.north - v));
+/** The grass beside a road grows out into the field unevenly. */
+const roadside = (x, y) => road(x, y) - 3.2 - 0.8 * worn(x / 6, y / 6, 1);
+
+/** Sown rows from one side of a strip to the other, broken by the tracks of the sprayer. Each has its own width, height and shade. */
 function rows(strip, crop) {
-  const list = [], start = strip.from + strip.margin, end = strip.to - strip.margin, lean = Math.min(0.5, crop.tall * 0.35 + 0.1);
+  const own = random(Math.round(strip.from * 10) + 40000), list = [], start = strip.from + strip.margin, end = strip.to - strip.margin, lean = Math.min(0.5, crop.tall * 0.35 + 0.1);
   list.push([strip.from, start, 'verge', 0, 0], [start, start + lean, crop.low, 0, 1]);
-  let u = start + lean, n = 0, next = u + 9;
+  let u = start + lean, n = 0, next = u + 9, last = 1;
   while (u < end - lean - 0.01) {
     const stop = end - lean;
     if (crop.track && u >= next && u + 3.4 < stop) {
       list.push([u, u + 0.45, crop.track, 1, 1], [u + 0.45, u + 1.85, crop.rows[0], 1, 1], [u + 1.85, u + 2.3, crop.track, 1, 1]);
       u += 2.3; next = u + 21;
     } else {
-      const to = Math.min(stop, u + crop.wide, crop.track && u < next ? Math.max(next, u + 0.4) : Infinity);
-      list.push([u, to, crop.rows[n++ % crop.rows.length], crop.ridge ? n % 2 : 1, crop.ridge ? 1 - n % 2 : 1]);
-      u = to;
+      const to = Math.min(stop, u + crop.wide * (0.55 + 0.9 * own()), crop.track && u < next ? Math.max(next, u + 0.4) : Infinity);
+      const top = crop.ridge ? n++ % 2 ? 0.35 * own() : 0.6 + 0.6 * own() : 1;
+      list.push([u, to, crop.rows[Math.floor(own() * crop.rows.length)], last, top]);
+      last = top; u = to;
     }
   }
-  list.push([end - lean, end, crop.low, 1, 0], [end, strip.to, 'verge', 0, 0]);
+  list.push([end - lean, end, crop.low, last, 0], [end, strip.to, 'verge', 0, 0]);
   return list;
 }
 
@@ -100,24 +106,31 @@ const CLOSE = [[147, 350], [62, 330], [40, 640]].map(p => across(...p)), NEARBY 
 
 export function createLand(season) {
   const next = random(7), tiles = new Tiles(170), wide = new Tiles(1100);
-  const east = levelled((u, v) => across(u, v)[0], 10), north = levelled((u, v) => across(u, v)[1], 10);
-  const rise = levelled((u, v) => height(...across(u, v)), 10);
+  const east = levelled((u, v) => across(u + drift(u, v), v)[0], 10), north = levelled((u, v) => across(u + drift(u, v), v)[1], 10);
+  const rise = levelled((u, v) => height(...across(u + drift(u, v), v)), 10);
+  // Furrows are deeper in some places than in others.
+  const depth = levelled((u, v) => 1 + 0.45 * sway(u / 14 + 40, v / 23, 2), 10);
   const point = (u, v, k) => [east(u, v), north(u, v), rise(u, v), k];
   const crops = CROPS[season];
 
-  /** Lay one cell of a field and cut out what covers it: woods, the village and roads. */
-  const lay = (out, polygon, material, tall, low) => {
+  /** Lay one cell of a field and cut out what covers it: woods, the village and roads. Wheel tracks show only `near` the village. */
+  const lay = (out, polygon, material, tall, near = true) => {
     const flat = ([x, y, z]) => [x, y, z];
+    // From the middle of a road outwards: the crown, a wheel track, the outer lane and a gritty edge.
+    const inside = p => -road(p[0], p[1]) - 0.16 * worn(p[0] / 2.3, p[1] / 2.3, 2);
     const rest = cutLayers(out, polygon, [
-      ['road', p => -road(p[0], p[1]), flat],
-      ['verge', p => 3.2 - road(p[0], p[1]), flat],
+      ...near ? [['road', p => inside(p) - 1.6, flat], ['worn', p => inside(p) - 0.85, flat]] : [],
+      ['road', p => inside(p) - 0.3, flat],
+      ['shoulder', p => inside(p) + 0.2, flat],
+      ['verge', p => -roadside(p[0], p[1]), flat],
       ['yard', p => settled(p[0], p[1]), flat],
       ['forestFloor', p => forest(p[0], p[1]), flat],
     ]);
     if (rest.length < 3) return;
     // Single stalks need room to stand out of the crop.
     const full = (x, y) => mix(0.55, 1, step(NEARBY - 25, NEARBY, Math.min(...CLOSE.map(([a, b]) => Math.hypot(x - a, y - b)))));
-    const lift = ([x, y, z, k]) => [x, y, z + low + full(x, y) * tall * k * clamp(Math.min(road(x, y) - 3.2, -settled(x, y), -forest(x, y)) / 1.5)];
+    // A cut runs straight between the corners of a cell, so the crop only starts to rise a little behind it.
+    const lift = ([x, y, z, k]) => [x, y, z + full(x, y) * tall * k * clamp((Math.min(roadside(x, y), -settled(x, y), -forest(x, y)) - 0.3) / 1.5)];
     out.polygon(material, rest.map(lift));
   };
   const cell = (u0, u1, v0, v1, k, material, tall) => {
@@ -127,8 +140,8 @@ export function createLand(season) {
     for (let n = 0; n < columns; n++) for (let i = 0; i < parts; i++) {
       const s = n / columns, t = (n + 1) / columns, [c, d] = [mix(u0, u1, s), mix(u0, u1, t)], [left, right] = [mix(k.left, k.right, s), mix(k.left, k.right, t)];
       const a = mix(v0, v1, i / parts), b = mix(v0, v1, (i + 1) / parts);
-      const ends = [a, b].map(v => clamp(Math.min(v - k.v0, k.v1 - v) / 0.6));
-      lay(tiles.at(...middle), [point(c, a, left * ends[0]), point(d, a, right * ends[0]), point(d, b, right * ends[1]), point(c, b, left * ends[1])], material, tall, 0);
+      const ends = [a, b].map(v => clamp(Math.min(v - k.v0, k.v1 - v) / 0.6)), at = (u, v, tall) => point(u, v, tall && tall * depth(u, v));
+      lay(tiles.at(...middle), [at(c, a, left * ends[0]), at(d, a, right * ends[0]), at(d, b, right * ends[1]), at(c, b, left * ends[1])], material, tall);
     }
   };
 
@@ -166,7 +179,7 @@ export function createLand(season) {
       const parts = road(a[j][0], a[j][1]) < 14 ? 4 : 1, material = j > 3 && j < 7 ? 'bed' : j === 1 || j === 9 ? meadow.rows[0] : 'bank';
       for (let i = 0; i < parts; i++) {
         const [s, t] = [i / parts, (i + 1) / parts];
-        lay(tiles.at(a[j][0], a[j][1]), [between(a[j - 1], b[j - 1], s), between(a[j - 1], b[j - 1], t), between(a[j], b[j], t), between(a[j], b[j], s)], material, 0, 0);
+        lay(tiles.at(a[j][0], a[j][1]), [between(a[j - 1], b[j - 1], s), between(a[j - 1], b[j - 1], t), between(a[j], b[j], t), between(a[j], b[j], s)], material, 0);
       }
     }
     for (let j = 1; j < sides.length; j++) for (const side of [-1, 1]) {
@@ -188,7 +201,7 @@ export function createLand(season) {
     const parts = Math.abs(road(...on(0.5, 0.5))) < 40 ? 16 : 1;
     for (let i = 0; i < parts; i++) for (let j = 0; j < parts; j++) {
       const [s, t, k] = [i / parts, j / parts, 1 / parts];
-      lay(wide.at(corners[0][0], corners[0][1]), [on(s, t), on(s + k, t), on(s + k, t + k), on(s, t + k)], far[n % far.length], 0, 0);
+      lay(wide.at(corners[0][0], corners[0][1]), [on(s, t), on(s + k, t), on(s + k, t + k), on(s, t + k)], far[n % far.length], 0, false);
     }
   }
 

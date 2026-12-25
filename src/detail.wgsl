@@ -18,9 +18,10 @@ struct Detail {
 
 /// Layer, metres per tile, strength of the large pattern and brightness from afar, by finish.
 /// The last one is what `pattern` tends to, so that both looks agree in the distance.
+/// Soil takes the row of foliage, which has no textures.
 const DETAIL = array<vec4f, 12>(vec4f(0), vec4f(0, 2.5, 0.7, 0.91), vec4f(1, 1, 0, 0.95), vec4f(1, 1, 0, 0.95),
-    vec4f(2, 1.2, 0, 0.95), vec4f(3, 1.5, 0, 0.95), vec4f(4, 3, 0.8, 1), vec4f(5, 3, 0.8, 0.96), vec4f(0),
-    vec4f(6, 2.5, 0.9, 0.99), vec4f(0), vec4f(7, 2.4, 0.7, 0.97));
+    vec4f(2, 1.2, 0, 0.95), vec4f(3, 1.5, 0, 0.95), vec4f(4, 3, 0.9, 1), vec4f(5, 3, 1.0, 0.96), vec4f(9, 3.6, 0.9, 0.95),
+    vec4f(6, 2.5, 1.0, 0.99), vec4f(0), vec4f(7, 2.4, 0.7, 0.97));
 /// Width and height of one brick, tile, sheet or slab, its joint in metres and how much single ones differ.
 const UNITS = array<vec4f, 12>(vec4f(0), vec4f(0), vec4f(0.29, 0.095, 0.01, 0.24), vec4f(0.26, 0.34, 0.01, 0.2),
     vec4f(0.62, 2.4, 0.03, 0.06), vec4f(0.5, 0.5, 0.01, 0.18), vec4f(0), vec4f(0), vec4f(0), vec4f(0), vec4f(0),
@@ -28,15 +29,19 @@ const UNITS = array<vec4f, 12>(vec4f(0), vec4f(0), vec4f(0.29, 0.095, 0.01, 0.24
 /// How much darker or brighter the joints are, by finish.
 const JOINTS = array<f32, 12>(0, 0, 0.32, -0.42, 0.4, -0.42, 0, 0, 0, 0, 0, -0.2);
 
+/// Steepness of the texture, by finish. Its own slopes are true to nature, but lie too flat to be seen from eye level.
+const STEEPNESS = array<f32, 12>(1, 1, 1, 1, 1, 1, 1.3, 2, 2.3, 1.6, 1, 1);
+
 fn isDetailed(tag: u32) -> bool {
-    return view.air.w > 0.0 && tag >= 1u && tag <= 11u && tag != 8u && tag != 10u;
+    return view.air.w > 0.0 && ((tag >= 1u && tag <= 11u && tag != 8u && tag != 10u) || tag == SOIL);
 }
 
-fn detailed(tag: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
+fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
+    let tag = min(finish, 8u + 4u * u32(finish != SOIL));
     let look = DETAIL[tag];
     let unit = UNITS[tag];
     // Ground keeps one plan over all facets of a terrain. Only steep sides, such as kerbs, turn with their surface.
-    let ground = tag == 5u || tag == 6u || tag == 7u || tag == 9u;
+    let ground = tag >= 5u && tag <= 9u;
     var u = vec3f(1, 0, 0);
     var v = vec3f(0, 1, 0);
     if (abs(n.z) <= select(0.995, 0.7, ground)) {
@@ -91,7 +96,7 @@ fn detailed(tag: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
         tone += look.z * large;
         rough -= 0.25 * large;
     }
-    slope += shape.xy - vec2f(0.5);
+    slope += STEEPNESS[tag] * (shape.xy - vec2f(0.5));
     return Detail(look.w * 2.0 * color.rgb * max(0.0, 1.0 + tone), normalize(n - view.effects.z * (slope.x * u + slope.y * v)),
         rough + shape.z - 0.5, color.a, shape.w);
 }

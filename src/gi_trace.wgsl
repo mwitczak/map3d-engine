@@ -37,7 +37,7 @@ fn widest(v: vec3f) -> u32 {
     // Derivatives have to come before the first return.
     let size = footprint(s);
     let ray = abs(vec3f(view.vp[0].z, view.vp[1].z, view.vp[2].z));
-    if (widest(abs(s.n)) != widest(ray) || (s.effect.w >> 3u) >= CARDS) { return; }
+    if (widest(abs(s.n)) != widest(ray) || ((s.effect.w >> 3u) & 31u) >= CARDS) { return; }
     // Slightly behind the surface, so that one on the border of two voxels never switches between them.
     let c = vec3i(floor(s.p / probeGrid.shape.x - 0.25 * s.n)) - probeGrid.low.xyz;
     if (!within(c)) { return; }

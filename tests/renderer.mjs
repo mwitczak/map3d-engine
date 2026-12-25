@@ -927,7 +927,7 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   await device.lost;
 }
 // Surface detail: a floor in strips, one for each finish that has it and one without a finish.
-const strips = ['plaster', 'brick', 'tiles', 'standingSeam', 'paving', 'grain', 'grass', 'asphalt', 'concrete', 'bare'];
+const strips = ['plaster', 'brick', 'tiles', 'standingSeam', 'paving', 'grain', 'soil', 'grass', 'asphalt', 'concrete', 'bare'];
 const paving = await packSource(JSON.stringify({
   format: 1, id: 'strips', version: '1', models: {},
   materials: Object.fromEntries(strips.map(id => [id, { color: [0.5, 0.45, 0.4], roughness: 0.9, metallic: 0 }])),
@@ -951,7 +951,7 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   const { createTexture } = device;
   let made = 0;
   device.createTexture = function (descriptor) {
-    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 9) made++;
+    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 10) made++;
     return createTexture.call(this, descriptor);
   };
   device.pushErrorScope('validation');

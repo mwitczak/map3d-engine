@@ -17,7 +17,8 @@ fn scene(wall: Option<&str>) -> Scene {
     }
     let lamps = json!({
         "format": 1, "id": "lamps", "version": "1", "models": {},
-        "materials": { "glowing": { "color": [0.1, 0.1, 0.1], "roughness": 1, "metallic": 0 } },
+        "materials": { "glowing": { "color": [0.1, 0.1, 0.1], "roughness": 1, "metallic": 0 }, "clay": { "color": [0.9, 0.1, 0.1], "roughness": 1, "metallic": 0 } },
+        "finishes": { "clay": "soil" },
         "lighting": { "fixtures": {}, "emitters": { "glowing": { "trigger": "night", "radiance": [4, 2, 0.8], "reach": 0 } } },
     }).to_string();
     serde_json::from_value(json!({
@@ -91,6 +92,13 @@ fn a_sunlit_wall_outside_the_image_colours_the_floor() {
         let redness = |image: &[u8]| { let [r, g, _] = mean(image); r - g };
         assert!(redness(&lit) > redness(&plain) + 4., "{:?} {:?}", mean(&plain), mean(&lit));
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn earth_sends_light_on_like_other_surfaces() {
+    let [red, clay] = ["red", "clay"].map(|wall| mean(&draw(scene(Some(wall)), &dynamics(false, json!(true), json!([])), false)));
+    for i in 0..3 { assert!((red[i] - clay[i]).abs() < 3., "{red:?} {clay:?}"); }
 }
 
 #[test]

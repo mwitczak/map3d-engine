@@ -261,6 +261,8 @@ pub(crate) struct Effects {
     pub wires: BTreeSet<String>,
     /// Materials with the finish `bark`, whose tag is that of timber.
     pub barks: BTreeSet<String>,
+    /// Materials with the finish `soil`, whose tag is that of grain.
+    pub soils: BTreeSet<String>,
     /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
     /// Window grids by name, in the order of their places in the shader.
@@ -282,15 +284,18 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut flags = BTreeMap::<String, u8>::new();
         let mut pack_wires = BTreeSet::new();
         let mut non_wire_finishes = BTreeSet::new();
-        let mut barks = BTreeSet::new();
+        let (mut barks, mut soils) = (BTreeSet::new(), BTreeSet::new());
         for (id, finish) in pack.finishes {
             if finish == Finish::Wire {
                 pack_wires.insert(id.clone());
                 flags.entry(id).or_default();
             } else {
                 non_wire_finishes.insert(id.clone());
-                if finish == Finish::Bark { barks.insert(id.clone()); }
-                let tag = if finish == Finish::Bark { Finish::Timber } else { finish };
+                let tag = match finish {
+                    Finish::Bark => { barks.insert(id.clone()); Finish::Timber }
+                    Finish::Soil => { soils.insert(id.clone()); Finish::Grain }
+                    other => other,
+                };
                 flags.insert(id, (tag as u8) << 3);
             }
         }
@@ -306,7 +311,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut leaves = pack.cards;
         for (id, value) in pack.materials {
             let wire_flag = pack_wires.remove(&id);
-            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id));
+            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id), soils.remove(&id));
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
@@ -330,8 +335,10 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark))) in materials {
-        if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
+    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark, is_soil))) in materials {
+        for (marked, all) in [(is_bark, &mut effects.barks), (is_soil, &mut effects.soils)] {
+            if marked { all.insert(id.clone()); } else { all.remove(&id); }
+        }
         if let Some(e) = emitter {
             effects.emitters.insert(id.clone(), e);
         } else {

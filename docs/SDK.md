@@ -127,7 +127,7 @@ and the 11-float output of `bake` unchanged.
 { "finishes": { "sand": "grain", "leaf": "foliage", "porch": "paving" } }
 ```
 
-Choose `grain`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`, `bark`,
+Choose `grain`, `soil`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`, `bark`,
 `concrete`, `plaster`, `brick`, `paving`, `tiles` or
 `standingSeam` for repeating details in world metres. Use these on stationary
 geometry so the surface stays aligned with its pattern across tile boundaries.
@@ -151,6 +151,10 @@ place of the instance the bark is damp and dark, with moss on its north side.
 meshes the pattern lies flat on each face, and meshes have no damp foot. Bark
 cannot have an emitter.
 
+`soil` is ploughed earth with clods and crumbs, for the ground meshes of fields
+and beds. Parts of models with it look like `grain`, which suits gravel, sand
+and ripe crops. `asphalt` has fine chips and some worn places.
+
 `sea` suits open water. It combines waves of several lengths and drops each
 one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
@@ -160,7 +164,7 @@ waves need `reflections` and repeat every four seconds.
 
 By default finishes are simple patterns that fade out with distance. Set
 `surfaceDetail: true` in the `effects` of a frame to draw `plaster`, `brick`,
-`tiles`, `standingSeam`, `paving`, `grain`, `grass`, `asphalt`, `concrete`
+`tiles`, `standingSeam`, `paving`, `grain`, `soil`, `grass`, `asphalt`, `concrete`
 and `bark` with fine grain, stains and varied units from textures. The grain stays visible on streets
 seen at a low angle, and joints no longer flicker in the distance. Other
 finishes, and materials without one, look the same with and without it. `spray`
@@ -174,7 +178,7 @@ cards close to the camera get a second layer of leaves behind the first.
   Reflections in `mirror` and `wetMirror` and the light of `giProbes` use the simple patterns.
 
 The first frame that asks for the detail makes the textures on the GPU. They
-take 6 MiB and stay until the renderer is disposed. Without such a frame the
+take 6.7 MiB and stay until the renderer is disposed. Without such a frame the
 renderer holds 8 bytes in their place.
 
 ### Window grids
@@ -586,8 +590,11 @@ the most there: four times the pixels take about four times as long. Compare
 `shadow` in `renderer.timings()` before you raise `nearShadowSize`. Frames
 without `nearShadowRange` look and cost the same as before.
 
-`groundVariation` from 0 to 1 adds large dry and lush patches to the `grass`
-and `grain` finishes. `precipitation` from 1 to 8 multiplies the number of
+`groundVariation` from 0 to 1 adds patches from a few metres to a hundred
+metres across, so that large areas do not look the same everywhere. `grass` and
+`grain` turn dry or lush, `soil` dark and moist or pale, and `asphalt` bleaches,
+with thin tar seams that show from nearby. Moist, lush and bleached places are
+also smoother. The patches are the same with and without `surfaceDetail`. `precipitation` from 1 to 8 multiplies the number of
 rain drops and snow flakes near the camera. `agx: true` replaces the default
 tone curve with AgX, which fades bright saturated colours towards white and
 lowers the contrast.

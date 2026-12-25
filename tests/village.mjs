@@ -43,11 +43,29 @@ test('the ground has no holes', () => {
 });
 
 test('roads lie on top all along', () => {
-  const share = points => points.filter(([x, y]) => ['road', 'timber'].includes(top(x, y)?.material)).length / points.length;
+  const share = points => points.filter(([x, y]) => ['road', 'worn', 'timber'].includes(top(x, y)?.material)).length / points.length;
   const line = (from, to, at) => Array.from({ length: 400 }, (_, i) => at(from + (to - from) * i / 399));
   assert.ok(share(line(-1700, 1700, x => [x, street(x)])) > 0.98, 'street');
   assert.ok(share(line(80, 1700, y => [avenue(y), y])) > 0.98, 'avenue');
   assert.ok(share(line(50, -1300, y => [track(y), y]).filter(([x, y]) => y < street(x) - 4)) > 0.98, 'track');
+});
+
+test('furrows differ in width and height, and crops meet the grass without a gap', () => {
+  const field = lands.autumn.fields.find(f => f.plan.ridge && f.to - f.from > 30), ground = surface(lands.autumn.tiles), v = (field.v0 + field.v1) / 2;
+  const line = Array.from({ length: 280 }, (_, i) => { const [x, y] = across(field.from + 2 + i / 10, v); return ground(x, y).z; });
+  const smooth = line.map((_, i) => { const part = line.slice(Math.max(0, i - 15), i + 16); return part.reduce((a, b) => a + b) / part.length; });
+  const tops = line.map((z, i) => [i, z - smooth[i]]).filter(([i, z]) => i > 0 && i < 279 && line[i - 1] < line[i] && line[i + 1] <= line[i] && z > 0.02);
+  const gaps = tops.slice(1).map(([i], n) => i - tops[n][0]);
+  assert.ok(gaps.length > 8 && Math.max(...gaps) > 1.4 * Math.min(...gaps), 'widths ' + gaps);
+  assert.ok(Math.max(...tops.map(t => t[1])) > 1.3 * Math.min(...tops.map(t => t[1])), 'heights');
+
+  for (const { meshes } of lands.autumn.tiles) {
+    const key = p => p[0].toFixed(3) + ' ' + p[1].toFixed(3), verge = new Map();
+    for (const m of meshes) if (m.material === 'verge') for (const p of m.vertices) verge.set(key(p), p[2]);
+    for (const m of meshes) if (/^(ploughed|sprouting|stubble)/.test(m.material)) for (const p of m.vertices) {
+      assert.ok(Math.abs((verge.get(key(p)) ?? p[2]) - p[2]) < 0.005, `gap at ${p}`);
+    }
+  }
 });
 
 test('the film passes through rapeseed and wheat', () => {

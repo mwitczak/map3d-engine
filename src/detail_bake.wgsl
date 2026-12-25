@@ -7,10 +7,12 @@
 @group(0) @binding(3) var coarser: texture_storage_2d_array<rgba8unorm, write>;
 
 /// Metres per tile, as in `DETAIL` of detail.wgsl.
-const TILE = array<f32, 9>(2.5, 1.0, 1.2, 1.5, 3.0, 3.0, 2.5, 2.4, 1.2);
+const TILE = array<f32, 10>(2.5, 1.0, 1.2, 1.5, 3.0, 3.0, 2.5, 2.4, 1.2, 3.6);
 /// Mean brightness of each recipe below, which is taken off, and how much is made of the rest.
-const MEAN = array<f32, 9>(0.0045, 0.0029, -0.0033, -0.0051, -0.0101, 0.0008, -0.0061, 0.0034, 0.1578);
-const GAIN = array<f32, 9>(1.7, 1.5, 1.3, 1.4, 1.3, 1.7, 1.6, 1.5, 1.3);
+const MEAN = array<f32, 10>(0.0045, 0.0029, -0.0033, -0.0051, -0.0101, 0.0691, 0.0172, 0.0034, 0.1578, -0.1323);
+const GAIN = array<f32, 10>(1.7, 1.5, 1.3, 1.4, 1.3, 1.5, 1.5, 1.5, 1.3, 1.2);
+/// How much warmer bright places are than dark ones. Dry blades of grass are straw, the shade between them is green.
+const WARM = array<f32, 10>(1, 1, 1, 1, 1, 3.4, 0.6, 1, 1, 0.8);
 /// Steepest slope that the texture holds.
 const STEEP = 0.5;
 
@@ -91,14 +93,38 @@ fn substance(layer: u32, uv: vec2f) -> vec4f {
             return vec4f(0.006 * mid - 0.008 * min(s.x, 0.8), 0.12 * slow + 0.12 * mid + 0.16 * s.y, 0.06 * slow, 0.3 + 0.2 * slow);
         }
         case 5u: { // turf
-            let tufts = noise(uv, vec2i(31), 90u) + 0.8 * noise(uv, vec2i(67), 91u);
-            return vec4f(0.012 * tufts, 0.12 * slow + 0.26 * tufts + 0.10 * fine, 0.05 * slow, 0.4);
+            // Tussocks of a hand to a foot, with blades that hang over dark gaps.
+            let p = uv + 0.02 * vec2f(noise(uv, vec2i(9), 92u), noise(uv, vec2i(9), 93u));
+            let large = stones(p, 13, 94u);
+            let small = stones(p, 31, 97u);
+            // Whole numbers keep the turned plans periodic, and no blade runs along the tile.
+            let blades = noise(vec2f(2.0 * p.x + p.y, p.y - 2.0 * p.x), vec2i(53, 17), 90u)
+                + noise(vec2f(p.x - 2.0 * p.y, p.x + 2.0 * p.y), vec2i(47, 19), 91u);
+            let tussock = 0.55 * (0.5 - large.x) + 0.45 * (0.5 - small.x);
+            return vec4f(0.05 * tussock + 0.008 * blades, 0.16 * slow + 0.75 * tussock + 0.26 * large.y + 0.22 * small.y + 0.26 * blades,
+                0.10 * slow - 0.25 * tussock, 0.4);
         }
         case 6u: { // asphalt: stones in tar, worn in patches
             let s = stones(uv, 90, 110u);
+            let grit = stones(uv, 125, 114u);
             let worn = smoothstep(-0.1, 0.4, slow);
-            return vec4f(-0.004 * min(s.x, 0.7), 0.11 * slow + 0.08 * mid + (0.10 + 0.12 * worn) * s.y,
+            // Pale chips stand out where the tar has worn off.
+            let chip = smoothstep(0.12, 0.3, s.y) * (1.0 - smoothstep(0.3, 0.55, s.x));
+            return vec4f(-0.004 * min(s.x, 0.7) - 0.002 * min(grit.x, 0.7), 0.14 * slow + 0.10 * mid + 0.16 * s.y + 0.20 * grit.y + (0.12 + 0.3 * worn) * chip,
                 -0.14 * (worn - 0.15) + 0.08 * mid, 0.35 * mid - 0.2 * worn);
+        }
+        case 9u: { // ploughed earth: clods of all sizes between crumbs
+            let p = uv + 0.03 * vec2f(noise(uv, vec2i(7), 160u), noise(uv, vec2i(7), 161u)) + 0.008 * vec2f(noise(uv, vec2i(31), 162u), noise(uv, vec2i(31), 163u));
+            let large = stones(p, 13, 164u);
+            let small = stones(p, 29, 167u);
+            let crumbs = stones(p, 71, 170u);
+            // Only some places have a clod. The rest has fallen to pieces.
+            let lump = smoothstep(-0.1, 0.25, large.y) * (1.0 - smoothstep(0.15, 0.62, large.x));
+            let piece = smoothstep(-0.2, 0.2, small.y) * (1.0 - smoothstep(0.15, 0.6, small.x));
+            let crumb = 1.0 - smoothstep(0.1, 0.7, crumbs.x);
+            let rough = 0.035 * lump + 0.016 * piece + 0.005 * crumb + 0.012 * mid;
+            return vec4f(rough, 0.34 * lump + 0.30 * piece + 0.16 * crumb + 0.2 * small.y + 0.16 * slow + 0.16 * mid + 0.1 * fine - 0.35,
+                0.05 * slow - 0.08 * lump, 0.4 - 0.2 * lump);
         }
         case 8u: { // bark: tall ragged plates with furrows between them and fine splits along them. X goes around the trunk.
             let p = uv + vec2f(0.03 * noise(uv, vec2i(5, 4), 140u) + 0.014 * noise(uv, vec2i(17, 11), 141u), 0.06 * noise(uv, vec2i(23, 3), 142u));
@@ -134,7 +160,7 @@ fn substance(layer: u32, uv: vec2f) -> vec4f {
     let slope = rise / (2.0 * step * TILE[id.z]);
     let tone = GAIN[id.z] * (here.y - MEAN[id.z]);
     // Bright places are a little warmer than dark ones.
-    let color = (1.0 + tone) * (vec3f(1) + tone * vec3f(0.12, 0.0, -0.16));
+    let color = (1.0 + tone) * (vec3f(1) + tone * WARM[id.z] * vec3f(0.12, 0.0, -0.16));
     textureStore(newColor, id.xy, id.z, vec4f(0.5 * color, clamp(0.5 + tone, 0.0, 1.0)));
     textureStore(newShape, id.xy, id.z, vec4f(0.5 + 0.5 * slope / STEEP, 0.5 + here.z, 0.5 + here.w));
 }

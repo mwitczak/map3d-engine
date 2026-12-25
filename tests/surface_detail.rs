@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 const SIZE: u32 = 240;
 /// Finishes that use the textures, and some that do not.
-const DETAILED: [&str; 9] = ["plaster", "brick", "tiles", "standingSeam", "paving", "grain", "grass", "asphalt", "concrete"];
+const DETAILED: [&str; 10] = ["plaster", "brick", "tiles", "standingSeam", "paving", "grain", "soil", "grass", "asphalt", "concrete"];
 const OTHERS: [Option<&str>; 4] = [None, Some("timber"), Some("rock"), Some("foliage")];
 /// Looking down from 7 m, along a street, and down from far above.
 const CLOSE: ([f32; 3], [f32; 3]) = ([1., -2., 7.], [0., 0., 0.]);
@@ -129,7 +129,7 @@ fn every_detailed_finish_changes_up_close_and_keeps_its_tone_from_afar() {
 fn streets_show_more_grain_at_a_low_angle_and_hold_it_steady() {
     // A quarter of a pixel at the target.
     let shift = 0.25 * 2. * 45. * (0.25f32).tan() / SIZE as f32;
-    for finish in ["asphalt", "paving"] {
+    for finish in ["asphalt", "paving", "soil", "grass"] {
         let show = |on, shift| draw(scene(Some(finish), 0.), &frame(STREET, shift), &dynamics(Some(on), DRY, json!({})), false);
         let [off, on] = [false, true].map(|on| (show(on, 0.), show(on, shift)));
         // The middle rows, where a pixel is about 2 cm wide and 20 cm long.
@@ -141,10 +141,67 @@ fn streets_show_more_grain_at_a_low_angle_and_hold_it_steady() {
     }
 }
 
+/// Mean brightness of squares of `side` pixels.
+fn squares(image: &[[f32; 3]], side: usize) -> Vec<f32> {
+    let (size, count) = (SIZE as usize, SIZE as usize / side);
+    (0..count * count).map(|i| {
+        let (x, y) = (i % count * side, i / count * side);
+        (0..side * side).map(|k| image[(y + k / side) * size + x + k % side][1]).sum::<f32>() / (side * side) as f32
+    }).collect()
+}
+
+fn spread(values: &[f32]) -> f32 {
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn large_patches_break_up_the_ground_and_do_not_depend_on_the_detail() {
+    // About 85 cm per pixel, so a square of 20 pixels is 17 m wide.
+    let above = ([0., -4., 400.], [0., 0., 0.]);
+    for finish in ["grain", "soil", "grass", "asphalt", "brick"] {
+        let show = |variation: f32| pair(Some(finish), above, DRY, 0., json!({ "effects": { "groundVariation": variation } })).map(|i| squares(&i, 20));
+        let ([_, even], [off, on]) = (show(0.), show(1.));
+        if finish == "brick" { assert_eq!(on, even); continue; }
+        assert!(spread(&on) > 4. && spread(&on) > 4. * spread(&even), "{finish}: {} {}", spread(&even), spread(&on));
+        let apart = off.iter().zip(&on).map(|(a, b)| (a - b).abs()).fold(0., f32::max);
+        assert!(apart < 5., "{finish}: {apart}");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn patches_and_seams_hold_still_while_the_camera_moves() {
+    let shift = 0.25 * 2. * 45. * (0.25f32).tan() / SIZE as f32;
+    for finish in ["grain", "soil", "grass", "asphalt"] {
+        for on in [false, true] {
+            let show = |variation: f32, shift| draw(scene(Some(finish), 0.), &frame(STREET, shift),
+                &dynamics(Some(on), DRY, json!({ "effects": { "groundVariation": variation } })), false);
+            let [plain, varied] = [0., 1.].map(|v| (show(v, 0.), show(v, shift)));
+            assert!(change(&plain.0, &varied.0) > 1., "{finish}");
+            // A quarter of a pixel moves smooth patches by next to nothing.
+            let (before, after) = (change(&plain.0, &plain.1), change(&varied.0, &varied.1));
+            assert!(after < 1.35 * before + 0.1, "{finish} {on}: {before} {after}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn soil_has_larger_lumps_than_grain() {
+    let lumps = |finish| {
+        let image = pair(Some(finish), CLOSE, DRY, 0., json!({}))[1].clone();
+        // Half a metre across.
+        spread(&squares(&image, 24)) + spread(&squares(&image, 6))
+    };
+    assert!(lumps("soil") > 1.5 * lumps("grain"), "{} {}", lumps("soil"), lumps("grain"));
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn water_follows_the_surface_and_stands_only_on_level_ground() {
-    let sky = json!({ "effects": { "reflections": 1, "sky": 1 } });
+    let sky = json!({ "effects": { "reflections": 1, "sky": 1, "groundVariation": 1 } });
     for finish in ["asphalt", "paving"] {
         let [dry, wet, puddles] = [DRY, [0.9, 0., 0.], [0.9, 0.7, 0.]]
             .map(|weather| pair(Some(finish), YARD, weather, 0., sky.clone())[1].clone());

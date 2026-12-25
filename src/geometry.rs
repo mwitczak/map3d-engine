@@ -90,6 +90,9 @@ pub(crate) trait TileVertex: From<Vertex> {
     /// Draw this vertex as bark. On a stem `place` holds the share of the way around it,
     /// its girth and the way along it, and zero elsewhere. Baked vertices need neither.
     fn bark(&mut self, _place: [u8; 3]) {}
+
+    /// Draw this vertex of a mesh as ploughed earth instead of grain.
+    fn soil(&mut self) {}
 }
 
 impl TileVertex for Vertex {
@@ -120,10 +123,13 @@ impl TileVertex for GpuVertex {
         self.color[3] = BARK;
         self.effect[..3].copy_from_slice(&place);
     }
+
+    fn soil(&mut self) { self.color[3] = SOIL; }
 }
 
-/// The alpha of bark, which the shader tells apart from that of other tile vertices.
+/// The alpha of bark and of soil, which the shader tells apart from that of other tile vertices.
 const BARK: u8 = 254;
+const SOIL: u8 = 253;
 
 /// Material tags from 24 have both bits. Windows have only the higher one.
 const CUTOUT: u8 = 192;
@@ -577,6 +583,7 @@ impl<V: TileVertex> TileBuild<V> {
                         }
                     }
                     if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
+                    if lib.is_soil(&m.material) { for v in &mut vertices[first..] { v.soil(); } }
                     quota -= count;
                     self.offset += count;
                     if self.offset == m.indices.len() {
@@ -684,6 +691,8 @@ impl Library {
     pub fn is_wire(&self, material: &str) -> bool { self.effects.wires.contains(material) }
 
     pub fn is_bark(&self, material: &str) -> bool { self.effects.barks.contains(material) }
+
+    fn is_soil(&self, material: &str) -> bool { self.effects.soils.contains(material) }
 
     /// Whether a model without leaf cards has bark. Models with them have shaders of their own.
     pub fn has_bare_bark(&self) -> bool {
@@ -1296,11 +1305,24 @@ mod tests {
         scene.packs.push(source(pack.to_string(), 0));
         let (library, _) = Library::build(scene.clone()).unwrap();
         assert_eq!(library.effect("clay", None, 1.).0[3], 2 | ((Finish::Tiles as u8) << 3));
+        // Soil has the tag of grain. The mark on what is drawn tells them apart, and `bake` does not see it.
+        let mut fields = scene.clone();
+        pack["finishes"]["clay"] = serde_json::json!("soil");
+        fields.packs[0] = source(pack.to_string(), 0);
+        let (earth, tiles) = Library::build(fields).unwrap();
+        assert_eq!(earth.effect("clay", None, 1.).0[3], 2 | ((Finish::Grain as u8) << 3));
+        let mut mesh = tiles[0].meshes[0].clone();
+        mesh.material = "clay".into();
+        let tile = Tile { id: "field".into(), meshes: vec![mesh], instances: vec![] };
+        let [plain, marked] = [&library, &earth].map(|l| TileBuild::<GpuVertex>::whole(l, &tile).unwrap().vertices);
+        assert!(plain.iter().all(|v| v.color[3] == 255) && marked.iter().all(|v| v.color[3] == SOIL));
+        assert!(plain.iter().zip(&marked).all(|(a, b)| (a.position, a.normal) == (b.position, b.normal)));
         pack["id"] = serde_json::json!("solid");
         pack.as_object_mut().unwrap().remove("finishes");
         scene.packs.insert(0, source(pack.to_string(), 1));
         let (overridden, _) = Library::build(scene).unwrap();
         assert_eq!(overridden.effect("clay", None, 1.).0[3], 2);
+        assert!(!overridden.is_soil("clay"));
     }
 
     #[test]

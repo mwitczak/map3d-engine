@@ -169,6 +169,8 @@ export type Finish =
   | 'standingSeam'
   | 'paving'
   | 'grain'
+  /** Ploughed earth, for meshes. Parts of models look like `grain`. */
+  | 'soil'
   | 'grass'
   | 'foliage'
   | 'asphalt'
@@ -427,7 +429,7 @@ export interface RenderEffects {
   nearShadowRange?: number;
   /** Shadows that soften away from the object, 0..1. */
   softShadows?: number;
-  /** Large dry and lush patches on `grass` and `grain`, 0..1. */
+  /** Large dry, moist and worn patches on `grass`, `grain`, `soil` and `asphalt`, and tar seams on `asphalt`, 0..1. */
   groundVariation?: number;
   /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
   waves?: number;
@@ -449,7 +451,7 @@ export interface RenderEffects {
    * `true` takes the defaults of `GiProbes`. Default off, without any cost. */
   giProbes?: boolean | GiProbes;
   /** Grain, stains and pores from textures on masonry, roofs and ground with a finish, which stay visible at low angles.
-   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 6 MiB. Default off. */
+   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 7 MiB. Default off. */
   surfaceDetail?: boolean;
 }
 /** An empty object uses the defaults. */

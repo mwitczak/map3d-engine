@@ -78,6 +78,8 @@ const GRID: u32 = 256u;
 /// Marks bark in `effect.x`. Then `effect.y` holds the height of its foot as a float and `effect.z` a number
 /// of the tree above 8 bits for the girth of the stem. `uv` holds metres around and along the wood.
 const BARK: u32 = 512u;
+/// The tag of ploughed earth: that of grain with a sixth bit. Vertices hold only five, so they carry a mark.
+const SOIL: u32 = 38u;
 /// Bark repeats after this many metres, and a whole number of times around a stem.
 const BARK_TILE: f32 = 1.2;
 /// Pipelines that never draw bark leave its code out.
@@ -127,6 +129,7 @@ fn direction(e: vec2f) -> vec3f {
         s.effect = vec4u(GRID | (code >> 2u), effect.x | (effect.y << 8u) | (effect.z << 16u), packed & 255u, effect.w);
     }
     // Meshes have no foot, so nothing on them is close to the ground.
+    if (code == 253u) { s.effect.w |= (SOIL - 6u) << 3u; }
     if (code == 254u) { return barked(s, effect.xyz, vec2f(1), courses(p, s.n), -1e6, 0u); }
     return s;
 }
@@ -403,7 +406,12 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     if (tag == 8u || tag == 13u) { xy += p.z * vec2f(0.47, 0.81); }
     let fine = 1.0 - smoothstep(0.035, 0.14, pixel);
     let broad = 1.0 - smoothstep(0.3, 1.8, pixel);
-    let speckle = cellNoise(floor(xy * 9.0)) * fine;
+    // Slabs and stones have hard grains. Those of loose ground run into each other.
+    var speckle = 0.0;
+    if (fine > 0.0) {
+        if (tag == 6u || tag == 7u) { speckle = 1.6 * mottling(9.0 * vec2f(xy.x + 0.4 * xy.y, xy.y - 0.4 * xy.x)) * fine; }
+        else { speckle = cellNoise(floor(xy * 9.0)) * fine; }
+    }
     let fleck = mottling(xy * 0.69) * broad;
     if (tag == 1u) { return 0.91 + fleck * 0.21 + speckle * 0.12; }
     if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
@@ -422,8 +430,15 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
         return 0.97 + fleck * 0.18 + speckle * 0.17 - joint * 0.17 * fine;
     }
     if (tag == 12u) { return 1.0 + fleck * 0.12; }
+    if (tag == SOIL) {
+        var clods = 0.0;
+        if (pixel < 0.25) { clods = mottling(xy * 3.7) * (1.0 - smoothstep(0.07, 0.25, pixel)); }
+        if (fine > 0.0) { clods += 0.8 * mottling(xy * 9.1) * fine; }
+        return 0.95 + fleck * 0.2 + clods * 0.8;
+    }
     if (tag == 7u || tag == 8u || tag == 13u) {
-        let leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel));
+        var leaves = 0.0;
+        if (pixel < 0.42) { leaves = mottling(xy * 3.8) * (1.0 - smoothstep(0.10, 0.42, pixel)); }
         if (tag == 8u || tag == 13u) {
             let clump = smoothstep(-0.15, 0.18, fleck + leaves * 0.75) - 0.5;
             return 0.9 + clump * 0.54 + leaves * 0.64 + speckle * 0.56;
@@ -452,13 +467,40 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     return 0.95 + 0.17 * fleck + 0.14 * speckle + relief * fade;
 }
 
-/// Dry and lush patches from a few metres to a hundred metres across.
-fn groundPatches(p: vec2f, grass: bool) -> vec3f {
+/// Patches from a few metres to a hundred metres across, the same with and without baked detail.
+/// Grass and gravel turn dry or lush, earth moist or pale, and asphalt wears. Adds to the roughness in W.
+fn groundPatches(tag: u32, p: vec2f, pixel: f32) -> vec4f {
     let bend = vec2f(mottling(p * 0.021), mottling(p.yx * 0.021 + 7.0)) * 1.6;
-    let patches = mottling(p * 0.017 + bend * 0.5) + 0.7 * mottling(p * 0.071 + bend) + 0.45 * mottling(p * 0.29 - bend);
+    let near = mottling(p * 0.29 - bend);
+    let patches = mottling(p * 0.017 + bend * 0.5) + 0.7 * mottling(p * 0.071 + bend) + 0.45 * near;
     let dry = smoothstep(-0.42, 0.42, patches);
-    let tint = select(mix(vec3f(0.74), vec3f(1.22), dry), mix(vec3f(0.62, 0.78, 0.66), vec3f(1.38, 1.18, 1.08), dry), grass);
-    return mix(vec3f(1), tint, view.look.y);
+    var tint = mix(vec3f(0.74), vec3f(1.22), dry);
+    var rough = 0.0;
+    if (tag == 7u) {
+        // Tufts of straw stand in the lush grass, and green ones in the dry.
+        var tufts = 0.0;
+        if (pixel < 0.8) { tufts = mottling(p * 1.3 + 3.0 * bend) * (1.0 - smoothstep(0.25, 0.8, pixel)); }
+        let straw = smoothstep(-0.36, 0.36, patches + 0.75 * tufts);
+        tint = mix(vec3f(0.56, 0.73, 0.56), vec3f(1.50, 1.24, 1.14), straw);
+        rough = 0.12 * straw - 0.1;
+    } else if (tag == SOIL) {
+        // Humus and moisture darken the hollows, and the sun bleaches what lies high.
+        tint = mix(vec3f(0.60, 0.61, 0.66), vec3f(1.36, 1.30, 1.22), smoothstep(-0.36, 0.36, patches + 0.35 * near));
+        rough = 0.16 * dry - 0.14;
+    } else if (tag == 9u) {
+        // Tar bleaches unevenly. Seams and cracks run through the older parts.
+        tint = mix(vec3f(0.80, 0.81, 0.83), vec3f(1.17, 1.16, 1.13), dry) * (1.0 - 0.16 * smoothstep(0.17, 0.21, near));
+        rough = 0.08 - 0.16 * dry;
+        if (pixel < 0.12) {
+            let q = p + 0.5 * vec2f(mottling(p * 1.7), mottling(p.yx * 1.7 + 3.0));
+            let away = min(abs(mottling(q * 0.23 + 11.0)) / 0.23, abs(mottling(q.yx * 0.57 - 5.0)) / 0.57 + 0.05 * (1.0 - dry));
+            let width = 0.014 + 0.7 * pixel;
+            let seam = (1.0 - smoothstep(0.3 * width, width, away)) * min(1.0, 0.02 / width) * (1.0 - smoothstep(0.04, 0.12, pixel));
+            tint *= 1.0 - 0.6 * seam;
+            rough -= 0.2 * seam;
+        }
+    }
+    return mix(vec4f(1, 1, 1, 0), vec4f(tint, rough), view.look.y);
 }
 
 /// Height through the bent layers of a cliff, in layers.
@@ -535,6 +577,10 @@ fn seaColor(p: vec2f, pixel: f32, color: vec3f, height: f32) -> vec3f {
 
 fn detailedNormal(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> vec3f {
     if (tag == 14u) { return rockNormal(p, n, pixel); }
+    if (tag == SOIL && pixel < 0.16) {
+        let turn = vec2f(mottling(p.xy * 5.3), mottling(p.yx * 5.3 + 31.0)) * (1.0 - smoothstep(0.04, 0.16, pixel));
+        return normalize(n - view.effects.z * 1.1 * vec3f(turn, 0));
+    }
     if (view.effects.z == 0.0 || pixel >= 0.18 || tag == 0u || tag >= 12u) { return n; }
     let fade = view.effects.z * (1.0 - smoothstep(0.035, 0.18, pixel));
     var u = vec3f(1,0,0);
@@ -563,6 +609,7 @@ fn detailedNormal(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> vec3f {
     } else if (tag == 1u || tag == 6u || tag == 9u) {
         let cell = floor(xy * 9.0);
         slope = 0.10 * vec2f(cellNoise(cell), cellNoise(cell + vec2f(13, 61)));
+        if (tag == 6u) { slope = 0.16 * vec2f(mottling(xy * 9.0), mottling(xy * 9.0 + vec2f(13, 61))); }
     } else { return n; }
     return normalize(n - fade * (slope.x * u + slope.y * v));
 }
@@ -980,6 +1027,8 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     var high = 0.0;
     var soak = 0.38;
     var coarse = 0.0;
+    // Whether the finish changes the roughness.
+    var uneven = fine || bark || isPanel(s);
     if (fine) {
         let detail = detailed(s.effect.w >> 3u, s.p, s.n, area);
         normal = detail.normal;
@@ -1022,7 +1071,12 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
     } else if (tag != 0u && !bark) {
         if (!fine) { material.color *= pattern(tag, s.p, s.n, pixel); }
-        if (view.look.y > 0.0 && (tag == 6u || tag == 7u)) { material.color *= groundPatches(s.p.xy, tag == 7u); }
+        if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
+            let patches = groundPatches(tag, s.p.xy, pixel);
+            material.color *= patches.rgb;
+            material.params.x = clamp(material.params.x + patches.w, 0.16, 1.0);
+            uneven = true;
+        }
         if (tag == 7u || tag == 8u || tag == 13u) {
             material.color = seasonal(tag, s.p, material.color);
         }
@@ -1057,7 +1111,7 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         material.color = mix(material.color * (1.0 - soak * wet), vec3f(0.82, 0.88, 0.96), snow * 0.8);
         // Falling rain comes with cloud, which spreads the sun over the wet film.
         // The panes of a window panel keep the smoothness of their glass.
-        let dry = select(s.params, material.params, fine || bark || isPanel(s));
+        let dry = select(s.params, material.params, uneven);
         let film = max(dry.x * (1.0 - 0.77 * wet), min(dry.x, 0.6 * view.weather.surface.z));
         material.params = mix(vec2f(film, dry.y), vec2f(0.9, 0), snow);
     }

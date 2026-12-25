@@ -4,7 +4,7 @@ import { bench, broadleafTree, clump, coniferTree, deciduous, evergreen, grove, 
 export const TREE = 20;
 
 const colors = {
-  road: [0.46, 0.42, 0.36], verge: [0.40, 0.46, 0.22], yard: [0.41, 0.47, 0.24], forestFloor: [0.31, 0.29, 0.18], bank: [0.36, 0.42, 0.2], bed: [0.16, 0.17, 0.13],
+  road: [0.43, 0.41, 0.37], worn: [0.405, 0.386, 0.348], shoulder: [0.43, 0.40, 0.33], verge: [0.40, 0.46, 0.22], yard: [0.41, 0.47, 0.24], forestFloor: [0.31, 0.29, 0.18], bank: [0.36, 0.42, 0.2], bed: [0.16, 0.17, 0.13],
   water: [0.09, 0.13, 0.12], bark: [0.31, 0.27, 0.23], birchBark: [0.82, 0.81, 0.77], pineBark: [0.55, 0.36, 0.24],
   linden: [0.34, 0.45, 0.18], maple: [0.37, 0.47, 0.19], birch: [0.42, 0.49, 0.22], willow: [0.42, 0.50, 0.27], fruit: [0.34, 0.43, 0.18], pine: [0.23, 0.33, 0.2], spruce: [0.16, 0.27, 0.17],
   white: [0.88, 0.86, 0.80], cream: [0.85, 0.77, 0.60], ochre: [0.80, 0.63, 0.38], brick: [0.55, 0.29, 0.21], timber: [0.36, 0.28, 0.21], plinth: [0.48, 0.45, 0.42], trim: [0.42, 0.33, 0.26],
@@ -13,35 +13,35 @@ const colors = {
 const shade = (c, k) => c.map(v => Math.min(1, v * k));
 const snowy = [], materials = {};
 /** Two close shades of a colour, which show the sown rows. */
-function sown(name, color, spread = 0.05) {
+function sown(name, color, spread = 0.015) {
   colors[name + 1] = shade(color, 1 + spread); colors[name + 2] = shade(color, 1 - spread); colors[name + 'Side'] = shade(color, 0.6);
   snowy.push(name + 1, name + 2, name + 'Side');
   return { rows: [name + 1, name + 2], low: name + 'Side' };
 }
 colors.tracks = [0.33, 0.29, 0.17]; colors.bare = [0.34, 0.25, 0.18];
 
-const soil = { ...sown('soil', [0.42, 0.32, 0.23], 0.09), wide: 3, tall: 0.05 };
-const ploughed = { ...sown('ploughed', [0.33, 0.235, 0.17], 0.12), wide: 0.9, tall: 0.24, ridge: true };
-const stubble = { ...sown('stubble', [0.78, 0.67, 0.42], 0.05), wide: 3, tall: 0.12 };
-const sprouting = { ...sown('sprouting', [0.40, 0.47, 0.21], 0.07), wide: 3, tall: 0.08, track: 'tracks' };
+const soil = { ...sown('soil', [0.42, 0.32, 0.23], 0.02), wide: 3, tall: 0.05 };
+const ploughed = { ...sown('ploughed', [0.33, 0.235, 0.17], 0.02), wide: 0.9, tall: 0.24, ridge: true };
+const stubble = { ...sown('stubble', [0.78, 0.67, 0.42], 0.015), wide: 3, tall: 0.12 };
+const sprouting = { ...sown('sprouting', [0.40, 0.47, 0.21], 0.01), wide: 3, tall: 0.08, track: 'tracks' };
 const spring = {
-  wheat: { ...sown('wheatGreen', [0.36, 0.44, 0.23]), wide: 3, tall: 0.42, track: 'tracks', stand: 'wheatYoung' },
+  wheat: { ...sown('wheatGreen', [0.30, 0.385, 0.235]), wide: 3, tall: 0.42, track: 'tracks', stand: 'wheatYoung' },
   rape: { ...sown('rapeYellow', [0.86, 0.74, 0.12], 0.03), wide: 3, tall: 1.05, track: 'tracks', stand: 'rape' },
-  barley: { ...sown('barleyGreen', [0.47, 0.53, 0.29]), wide: 3, tall: 0.38, track: 'tracks', stand: 'wheatYoung' },
+  barley: { ...sown('barleyGreen', [0.40, 0.47, 0.295]), wide: 3, tall: 0.38, track: 'tracks', stand: 'wheatYoung' },
   beet: soil, corn: { ...soil, wide: 1.5 },
-  meadow: { ...sown('meadowFresh', [0.40, 0.49, 0.22], 0.04), wide: 6, tall: 0.12, stand: 'meadowSpring' },
+  meadow: { ...sown('meadowFresh', [0.40, 0.49, 0.22], 0.01), wide: 6, tall: 0.12, stand: 'meadowSpring' },
 };
 const summer = {
   wheat: { ...sown('wheatGold', [0.80, 0.62, 0.33]), wide: 3, tall: 0.7, track: 'tracks', stand: 'wheat' },
   rape: { ...stubble, bales: true },
   barley: { ...sown('barleyPale', [0.85, 0.75, 0.50], 0.04), wide: 3, tall: 0.6, track: 'tracks', stand: 'barley' },
-  beet: { ...sown('beet', [0.29, 0.40, 0.18], 0.08), wide: 1.5, tall: 0.4, track: 'tracks', stand: 'beet' },
-  corn: { ...sown('corn', [0.31, 0.41, 0.17], 0.1), wide: 1.5, tall: 1.9, stand: 'corn' },
-  meadow: { ...sown('meadowCut', [0.54, 0.56, 0.29], 0.06), wide: 5, tall: 0.1, stand: 'meadowSummer' },
+  beet: { ...sown('beet', [0.29, 0.40, 0.18], 0.02), wide: 1.5, tall: 0.4, track: 'tracks', stand: 'beet' },
+  corn: { ...sown('corn', [0.31, 0.41, 0.17], 0.03), wide: 1.5, tall: 1.9, stand: 'corn' },
+  meadow: { ...sown('meadowCut', [0.54, 0.56, 0.29], 0.015), wide: 5, tall: 0.1, stand: 'meadowSummer' },
 };
 const autumn = {
   wheat: ploughed, rape: sprouting, barley: stubble, beet: { ...summer.beet }, corn: { ...ploughed, wide: 1.2 },
-  meadow: { ...sown('meadowLate', [0.47, 0.51, 0.25], 0.06), wide: 6, tall: 0.12 },
+  meadow: { ...sown('meadowLate', [0.42, 0.49, 0.25], 0.01), wide: 6, tall: 0.12 },
 };
 for (const [crops, edge] of [[spring, 'meadowSpring'], [summer, 'meadowSummer']]) for (const id of Object.keys(crops)) crops[id] = { ...crops[id], edge };
 /** What grows on every strip in each season. `order` sets how often a crop is picked. */
@@ -83,6 +83,8 @@ const models = {
 
 for (const [id, color] of Object.entries(colors)) materials[id] = { color, roughness: { water: 0.15, window: 0.12, arch: 0.12, gold: 0.35 }[id] ?? 0.9, metallic: id === 'gold' ? 0.8 : 0 };
 const finish = (kind, ids) => ids.map(id => [id, kind]);
+/** Rows of bare earth and rows of green. The ripe crops keep a fine grain. */
+const earth = /^(soil|ploughed)/, turf = /^(meadow\w+|sprouting|beet|corn|wheatGreen|barleyGreen)[12S]/;
 const roofs = ['tiles', 'slate', 'copper'], ground = ['verge', 'yard', 'bank', 'forestFloor'], crowns = ['linden', 'maple', 'birch', 'willow', 'fruit', 'pine', 'spruce'];
 const blades = accent => ({ shape: 'blades', accent, even: 1, variation: 0.6 });
 const gold = [[0.70, 0.52, 0.09], [0.62, 0.42, 0.07], [0.46, 0.3, 0.07]];
@@ -93,7 +95,8 @@ const blossom = { shape: 'spray', staggered: 0.4, variation: 0.6, accent: [0.13,
 export const pack = {
   id: 'example.village', version: '1.0.0', format: 1, minEngine: '0.4.0', materials, models,
   finishes: Object.fromEntries([
-    ...finish('grass', ['verge', 'yard', 'bank']), ...finish('grain', ['road', 'forestFloor', 'tracks', ...snowy]), ...finish('sea', ['water']),
+    ...finish('grass', ['verge', 'yard', 'bank']), ...finish('asphalt', ['road', 'worn']), ...finish('grain', ['shoulder', 'forestFloor', ...snowy.filter(id => !earth.test(id) && !turf.test(id))]),
+    ...finish('soil', ['tracks', ...snowy.filter(id => earth.test(id))]), ...finish('grass', snowy.filter(id => turf.test(id))), ...finish('sea', ['water']),
     ...finish('tiles', ['tiles', 'slate']), ...finish('plaster', ['white', 'cream', 'ochre']), ...finish('brick', ['brick']), ...finish('timber', ['timber', 'trim']),
     ...finish('bark', ['bark', 'birchBark', 'pineBark']),
     ...finish('window', ['window']), ...finish('archedWindow', ['arch']),
@@ -105,6 +108,6 @@ export const pack = {
     ['fruit', blossom],
     ...finish(blades([0.9, 0.68, 0.32]), ['wheatStalk', 'barleyStalk', 'youngStalk', 'cornStalk', 'beetLeaf']), ...finish(blades([0.92, 0.78, 0.08]), ['rapeStalk', 'springGrass']), ['poppyGrass', blades([0.78, 0.07, 0.03])], ...finish(evergreen(), ['pine', 'spruce']),
   ]),
-  weather: { wet: ['road', 'tracks', 'forestFloor', ...roofs], snow: ['timber', ...ground, ...snowy, ...crowns, ...roofs, 'road', 'straw', 'trim'] },
+  weather: { wet: ['road', 'worn', 'shoulder', 'tracks', 'forestFloor', ...roofs], snow: ['timber', ...ground, ...snowy, ...crowns, ...roofs, 'road', 'worn', 'shoulder', 'straw', 'trim'] },
   lighting: { fixtures: {}, emitters: { window: { trigger: 'night', radiance: [1.7, 0.66, 0.15], reach: 0 }, arch: { trigger: 'night', radiance: [1.3, 0.5, 0.12], reach: 0 } } },
 };
