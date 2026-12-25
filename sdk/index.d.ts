@@ -179,7 +179,7 @@ export interface Seasonal<T> {
 }
 /** How the `card` parts of a material are cut into leaves, and what the seasons do to them. */
 export interface CardStyle {
-  /** `spray` is a round cluster of leaves, `branch` has combed needles and `blades` stand upright. */
+  /** `spray` has clusters of leaves on forked twigs, `branch` combed needles and `blades` stand upright. */
   shape: 'spray' | 'branch' | 'blades';
   /** Multiplies the material colour in each season. */
   tint?: Seasonal<Point>;
@@ -436,7 +436,7 @@ export interface RenderEffects {
    * `true` takes the defaults of `GiProbes`. Default off, without any cost. */
   giProbes?: boolean | GiProbes;
   /** Grain, stains and pores from textures on masonry, roofs and ground with a finish, which stay visible at low angles.
-   * Water follows them too. The first frame that asks for it makes the textures, about 5.3 MiB. Default off. */
+   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 5.3 MiB. Default off. */
   surfaceDetail?: boolean;
 }
 /** An empty object uses the defaults. */
@@ -927,7 +927,7 @@ export interface QualityTier {
     /** Light in the air and clouds with a volume: `volumetrics`, `cloudDepth` and `environment.clouds`. */
     readonly volumetrics: boolean;
     readonly giProbes: boolean;
-    /** Baked grain and stains on surfaces with a finish. */
+    /** Baked grain and stains on surfaces with a finish, and denser crowns up close. */
     readonly surfaceDetail: boolean;
     /** Steady thin wires. The renderer has them on, so `limitFrame` writes `wireAa: false` without this. */
     readonly wireAa: boolean;

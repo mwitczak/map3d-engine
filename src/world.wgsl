@@ -1229,7 +1229,7 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
                     @location(6) scale: vec3f, @location(7) q: vec4f,
                     @location(8) tint: vec4u) -> Leaf {
     var s = placed(p, n, color, params, effect, at, scale, q, tint);
-    var open = vec2f(1);
+    var open = vec3f(1, 1, 0);
     let tag = effect.w >> 3u;
     if (tag >= CARDS) {
         s.p = swayed(s.p, at, tag - CARDS);
@@ -1241,12 +1241,13 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
             let place = (p - vec3f(0, 0, size.x)) / size.yyz;
             let sun = rotated(vec4f(-q.xyz, q.w), view.sun.xyz) / (size.yyz * scale);
             let leaves = 0.15 + 0.85 * fullness(tag - CARDS, s.uv);
-            open = mix(vec2f(1), crownLight(place, normalize(sun), leaves), view.volume.z);
+            let light = crownLight(place, normalize(sun), leaves);
+            open = vec3f(mix(vec2f(1), light.xy, view.volume.z), light.z / length(sun));
             let outward = normalize(rotated(q, place / (size.yyz * scale)) + vec3f(0, 0, 0.0001));
             s.n = normalize(mix(s.n, outward, 0.8 * view.volume.z));
         }
     }
-    return Leaf(s.clip, s.p, s.n, s.color, s.params, s.effect, s.uv, open);
+    return Leaf(s.clip, s.p, s.n, s.color, s.params, s.effect, s.uv, open, cardSeed(n));
 }
 
 struct Leaf {
@@ -1257,17 +1258,20 @@ struct Leaf {
     @location(3) params: vec2f,
     @location(4) @interpolate(flat) effect: vec4u,
     @location(5) uv: vec2f,
-    @location(6) open: vec2f,
+    /// Sunlight and sky light in the crown, then the metres of crown towards the sun.
+    @location(6) open: vec3f,
+    @location(7) @interpolate(flat) seed: u32,
 }
 
 /// Light that reaches a place in a crown, which is a unit ball here: sunlight in X, sky light in Y.
-fn crownLight(place: vec3f, sun: vec3f, leaves: f32) -> vec2f {
+/// Z is the way through the crown towards the sun.
+fn crownLight(place: vec3f, sun: vec3f, leaves: f32) -> vec3f {
     let inside = min(dot(place, place), 1.0);
     let along = dot(place, sun);
     let through = sqrt(along * along + 1.0 - inside) - along;
     let above = sqrt(place.z * place.z + 1.0 - inside) - place.z;
     let around = 1.0 - sqrt(inside);
-    return vec2f(exp(-1.5 * leaves * through), 0.6 * exp(-1.5 * leaves * around) + 0.75 * exp(-1.2 * leaves * above));
+    return vec3f(exp(-1.5 * leaves * through), 0.6 * exp(-1.5 * leaves * around) + 0.75 * exp(-1.2 * leaves * above), through);
 }
 
 /// Two stable random numbers for the plant that stands at a place.
@@ -1275,6 +1279,12 @@ fn plant(at: vec3f) -> vec2f {
     let k = bitcast<vec2u>(vec2i(floor(at.xy * 16.0)));
     let seed = (k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u);
     return vec2f(jitter(seed), jitter(seed ^ 0x1f123bb5u));
+}
+
+/// Tells the cards of a plant apart. Each one faces its own way out of the crown.
+fn cardSeed(outward: vec2f) -> u32 {
+    let k = bitcast<vec2u>(vec2i(round(outward * 32767.0)));
+    return scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u));
 }
 
 /// Gusts that travel over the land with the wind, about -0.7 to 0.7.
@@ -1302,6 +1312,7 @@ struct LeafShadow {
     @location(0) card: vec2f,
     @location(1) @interpolate(flat) tag: u32,
     @location(2) @interpolate(flat) plant: vec2f,
+    @location(3) @interpolate(flat) seed: u32,
 }
 
 @vertex fn shadowLeaves(@location(0) p: vec3f, @location(1) n: vec2f,
@@ -1312,12 +1323,12 @@ struct LeafShadow {
     let tag = effect.w >> 3u;
     // Blades bend far enough to take their shadow with them.
     if (tag >= CARDS && cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS); }
-    return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at));
+    return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at), cardSeed(n));
 }
 
 @fragment fn leafShadow(s: LeafShadow) {
     let width = max(length(dpdx(s.card)), length(dpdy(s.card)));
-    if (s.tag >= CARDS && leafCover(s.tag - CARDS, s.card, s.plant, width).x < 0.5) { discard; }
+    if (s.tag >= CARDS && leafCover(s.tag - CARDS, s.card, s.plant, s.seed, width, 1.0).alpha < 0.5) { discard; }
 }
 
 /// How far a plant is in a change of the season. Staggered plants start one after another and end together.
@@ -1329,8 +1340,20 @@ fn progress(style: u32, amount: vec4f, plant: vec2f) -> f32 {
 /// How many of its leaves a plant carries, 0 to 1.
 fn fullness(style: u32, plant: vec2f) -> f32 { return 1.0 - progress(style, cards[style].bare, plant); }
 
-/// Coverage in X. Y tells leaves (1) from bare twigs (0), or the height on a blade. Z is the shade of the single leaf.
-fn leafCover(style: u32, card: vec2f, plant: vec2f, width: f32) -> vec3f {
+/// What a card shows at one place.
+struct Cover {
+    alpha: f32,
+    /// Leaves (1) or bare twigs (0), or the height on a blade.
+    part: f32,
+    /// Brightness of the single leaf around 0.5.
+    shade: f32,
+    /// How far this shoot differs from its plant in colour and in time, around 0.5.
+    hue: vec2f,
+    /// How the leaf leans away from the crown around it.
+    tilt: vec2f,
+}
+
+fn leafCover(style: u32, card: vec2f, plant: vec2f, seed: u32, width: f32, facing: f32) -> Cover {
     let c = card - vec2f(0.5);
     let shape = u32(cards[style].form.x);
     if (shape == BLADES) {
@@ -1355,11 +1378,10 @@ fn leafCover(style: u32, card: vec2f, plant: vec2f, width: f32) -> vec3f {
             let cover = mix(line, far, smoothstep(0.03, 0.09, width)) * step(card.y, max(tall, step(0.03, width)));
             if (cover > best.x) { best = vec3f(cover, up + plume, own); }
         }
-        return best;
+        return Cover(best.x, best.y, best.z, vec2f(0.5), vec2f(0));
     }
-    let r = length(c) * 2.0;
-    let rag = mottling(card * 5.0 + plant * 37.0) + 0.55 * mottling(card.yx * 12.0 - plant * 17.0);
     if (shape == BRANCH) {
+        let rag = mottling(card * 5.0 + plant * 37.0) + 0.55 * mottling(card.yx * 12.0 - plant * 17.0);
         let side = abs(c.x) * 2.0;
         let comb = abs(fract((card.y + side * 0.32) * 13.0 + rag) - 0.5) * 2.0;
         let edge = side + 0.55 * abs(c.y) + rag * 0.9;
@@ -1367,55 +1389,149 @@ fn leafCover(style: u32, card: vec2f, plant: vec2f, width: f32) -> vec3f {
         let outline = 1.0 - smoothstep(0.72, 0.98, edge + 1.6 * (1.0 - full));
         let needles = mix(smoothstep(0.12, 0.5, comb), 0.78, smoothstep(0.02, 0.07, width));
         let own = 0.5 + 0.5 * comb * (1.0 - smoothstep(0.02, 0.07, width));
-        let green = outline * needles;
-        if (full > 0.97) { return vec3f(green, 1, own); }
+        let green = outline * needles * facing;
+        if (full > 0.97) { return Cover(green, 1, own, vec2f(0.5), vec2f(0)); }
         let thin = max(0.011, width * 0.8);
         let fork = abs(fract((c.x + 0.6 * abs(c.y)) * 5.0) - 0.5) / 5.0;
         let twigs = max(1.0 - smoothstep(thin, thin * 2.0, abs(c.y)), 0.8 - 0.8 * smoothstep(thin * 0.6, thin * 1.4, fork))
-            * (1.0 - smoothstep(0.72, 0.98, edge)) * mix(1.0, 0.5, smoothstep(0.03, 0.12, width));
-        return vec3f(max(green, twigs), green / max(max(green, twigs), 0.001), own);
+            * (1.0 - smoothstep(0.72, 0.98, edge)) * mix(1.0, 0.5, smoothstep(0.03, 0.12, width)) * facing;
+        return Cover(max(green, twigs), green / max(max(green, twigs), 0.001), own, vec2f(0.5), vec2f(0));
     }
-    let dense = 1.0 - smoothstep(0.5, 1.02, r + rag * 0.75);
     let full = fullness(style, plant);
-    let keep = full * dense;
-    var leaves = 0.0;
-    var shade = 0.5;
-    let blend = smoothstep(0.02, 0.055, width);
-    if (blend < 1.0) {
-        for (var i = 0; i < 2; i++) {
-            // Turned and bent, so that no rows of leaves show.
-            let bend = 0.9 * vec2f(mottling(card.yx * 6.0 + plant * 41.0), mottling(card * 6.0 - plant * 13.0));
-            let turned = select(vec2f(card.x * 0.88 - card.y * 0.47, card.x * 0.47 + card.y * 0.88), vec2f(card.x * 0.5 + card.y * 0.87, card.y * 0.5 - card.x * 0.87), i == 1);
-            let grid = turned * (17.0 + 5.0 * f32(i)) + plant * 23.0 + bend;
-            let cell = floor(grid) + vec2f(0, 57) * f32(i);
-            let own = cellNoise(cell) + 0.5;
-            let turn = 6.2831853 * cellNoise(cell + vec2f(31, 7));
-            let along = vec2f(cos(turn), sin(turn));
-            let q = fract(grid) - vec2f(0.5) - 0.34 * vec2f(cellNoise(cell + vec2f(5, 43)), cellNoise(cell + vec2f(67, 11)));
-            let leaf = vec2f(dot(q, along), q.y * along.x - q.x * along.y);
-            // Pointed at both ends and widest near the stalk.
-            let form = abs(leaf.y) * 2.1 + leaf.x * leaf.x * 2.6 + 0.12 * leaf.x;
-            let soft = max(0.06, width * 19.0);
-            let cover = (1.0 - smoothstep(0.5 - soft * 0.5, 0.5 + soft * 0.5, form)) * step(own, keep * 1.12);
-            if (cover > leaves) { leaves = cover; shade = own; }
-        }
-    }
-    // Beyond a few pixels per card single leaves blend into a ragged mass.
-    if (blend > 0.0) {
-        let mass = smoothstep(0.28, 0.62, keep * 0.95 + rag * 0.55);
-        leaves = mix(leaves, mass, blend);
-        shade = mix(shade, 0.5 + 0.9 * rag, blend);
-    }
-    if (full > 0.97) { return vec3f(leaves, 1, shade); }
-    let vein = abs(mottling(card * 4.2 + plant * 19.0) + 0.16 * c.x);
-    let fork = abs(mottling(card.yx * 7.5 + plant.yx * 29.0));
-    let thin = max(0.011, width * 0.8);
-    let twigs = max(1.0 - smoothstep(thin, thin * 2.2, vein), 0.8 - 0.8 * smoothstep(thin, thin * 2.0, fork))
-        * (1.0 - smoothstep(0.6, 1.0, r)) * mix(1.0, 0.5, smoothstep(0.03, 0.12, width));
-    return vec3f(max(leaves, twigs), leaves / max(max(leaves, twigs), 0.001), shade);
+    // A spray seen from its edge loses whole leaves, so that no veil of half covered pixels remains.
+    var cover = rosettes(c, full, facing, seed, width);
+    // Among all leaves and from afar the wood does not show.
+    if (cover.alpha > 0.99 || (full > 0.6 && width > 0.012 + 0.15 * (1.0 - full))) { return cover; }
+    let twigs = twigCover(c, seed, width) * facing;
+    let alpha = max(cover.alpha, twigs);
+    cover.part = cover.alpha / max(alpha, 0.001);
+    cover.alpha = alpha;
+    return cover;
 }
 
-fn leafColor(style: u32, base: vec3f, plant: vec2f, part: f32) -> vec3f {
+/// Shoots along one side of a spray.
+const SHOOTS: f32 = 10.0;
+
+/// The leaves of a spray. They grow around scattered shoots, each one turned, sized and coloured in its own way,
+/// so that a crown shows overlapping clusters and no rows.
+fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
+    var best = Cover(0, 1, 0.5, vec2f(0.5), vec2f(0));
+    let r = 2.0 * length(c);
+    if (full <= 0.0 || r > 1.05) { return best; }
+    let spread = unpack4x8unorm(seed);
+    let turn = spread.x * 6.2831853;
+    let across = vec2f(cos(turn), sin(turn));
+    let middle = spread.zw * 9.0;
+    let p = vec2f(dot(c, across), c.y * across.x - c.x * across.y) * SHOOTS + middle;
+    let corner = vec2i(floor(p - vec2f(0.5)));
+    // Single leaves blend into their cluster and clusters into the spray before they get smaller than a pixel.
+    let far = smoothstep(0.01, 0.026, width);
+    var top = -9.0;
+    // With the detail of surfaces a second layer of shoots shows through the gaps of the first.
+    let shoots = select(4, 8, view.air.w > 0.0 && far < 1.0);
+    for (var i = 0; i < shoots; i++) {
+        let below = i > 3;
+        if (below && best.alpha > 0.99) { break; }
+        let cell = corner + vec2i(i & 1, (i >> 1u) & 1);
+        let k = bitcast<vec2u>(cell);
+        let own = scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u) ^ seed ^ select(0u, 0xcb1ab31fu, below));
+        let a = unpack4x8unorm(own);
+        let at = vec2f(cell) + vec2f(0.25) + 0.5 * a.xy;
+        let b = unpack4x8unorm(scrambled(own ^ 0x1f123bb5u));
+        // Every shoot points its own way, so its leaves are seen more or less from the side.
+        let side = b.w * 6.2831853;
+        let axis = vec2f(cos(side), sin(side));
+        let d = p - at + axis * (dot(p - at, axis) * (0.8 * a.w));
+        let size = 0.64 + 0.12 * a.y;
+        let away = length(d);
+        let edge = 2.0 / SHOOTS * length(at - middle);
+        // Whole shoots end the spray, and some of them are bare before the others.
+        if (away > size || a.z > (1.0 - smoothstep(0.66, 0.88, edge)) * min(1.0, 1.6 * full * facing)) { continue; }
+        let height = select(b.x, 0.3 * b.x - 0.3, below);
+        var cover = 0.0;
+        var shade = 0.5;
+        var lean = 0.0;
+        if (far < 1.0) {
+            let angle = atan2(d.y, d.x) / 6.2831853 + a.x;
+            // A wide ring of old leaves and a smaller one of young leaves above it.
+            for (var ring = 0; ring < 2; ring++) {
+                let count = 7.0 - 2.0 * f32(ring);
+                let sector = floor((angle + 0.37 * f32(ring)) * count);
+                let leaf = unpack4x8unorm(scrambled(own + u32(i32(sector) + 8 + 32 * ring) * 0x9e3779b9u));
+                if (leaf.z > full * facing * 0.9) { continue; }
+                let off = ((angle + 0.37 * f32(ring)) * count - sector - 0.5 - 0.7 * (leaf.y - 0.5)) * 6.2831853 / count;
+                let reach = size * (1.0 - 0.42 * f32(ring)) * (0.55 + 0.45 * leaf.x);
+                let along = (away * cos(off) - 0.56 * reach) / (0.46 * reach);
+                let thick = 0.31 * reach;
+                let across = away * sin(off) / thick;
+                let form = 1.0 - along * along - abs(across) * (1.0 + 0.35 * along);
+                let single = clamp(0.5 + form * thick / max(width * SHOOTS, 0.001), 0.0, 1.0);
+                if (single > 0.5 || single > cover) {
+                    cover = max(cover, single);
+                    // Leaves are folded a little along their middle.
+                    shade = 0.12 + 0.3 * leaf.w + 0.22 * along + 0.25 * f32(ring) + 0.09 * sign(across);
+                    lean = leaf.w - 0.5;
+                }
+            }
+        }
+        if (far > 0.0) {
+            let rim = size * (0.72 + 0.28 * a.x) * sqrt(min(1.0, 1.2 * full * facing));
+            let soft = max(0.12, width * SHOOTS);
+            cover = mix(cover, clamp(0.5 + (rim - away) / soft, 0.0, 1.0), far);
+            shade = mix(shade, 0.35 + 0.3 * away / size, far);
+        }
+        if ((cover > 0.5 && height > top) || (top < -8.0 && cover > best.alpha)) {
+            top = select(top, height, cover > 0.5);
+            // Clusters that lie lower get less light.
+            best = Cover(best.alpha, 1, shade + 0.55 * (height - 0.45), b.yz, (a.yx - vec2f(0.5)) * 0.9 + d * 0.5 + vec2f(lean) * 0.5);
+        }
+        best.alpha = max(best.alpha, cover);
+    }
+    let blend = smoothstep(0.1, 0.24, width);
+    if (blend > 0.0) {
+        let mass = 0.75 * (1.0 - smoothstep(0.55, 0.95, r)) * full * facing;
+        best = Cover(mix(best.alpha, mass, blend), 1, mix(best.shade, 0.5, blend), mix(best.hue, vec2f(0.5), blend), best.tilt * (1.0 - blend));
+    }
+    return best;
+}
+
+/// A line of a given thickness. One thinner than a pixel stays a pixel wide and gets fainter.
+fn stroke(away: f32, thick: f32, width: f32, least: f32) -> f32 {
+    let wide = max(thick, 0.6 * width);
+    return clamp(0.5 + (wide - away) / max(width, 0.0005), 0.0, 1.0) * max(least, min(1.0, thick / wide));
+}
+
+/// The wood of a spray: a stem from the inner edge of the card with twigs on both sides, which fork once more.
+fn twigCover(c: vec2f, seed: u32, width: f32) -> f32 {
+    let own = unpack4x8unorm(scrambled(seed ^ 0x98b361c1u));
+    let t = 0.5 - c.y;
+    let s = c.x + (own.x - 0.5) * 0.55 * t * (1.0 - t) + 0.012 * sin(t * 17.0 + own.y * 6.0);
+    let least = mix(0.55, 0.42, smoothstep(0.02, 0.08, width));
+    var best = stroke(abs(s), 0.011 * (1.1 - t), width, least) * step(t, 0.93);
+    let side = select(0.0, 1.0, s > 0.0);
+    let v = abs(s);
+    // Twigs leave the stem at an angle and bend towards its tip.
+    let u = (t - 0.95 * v - 0.5 * v * v + 0.02 * sin(v * 23.0 + own.z * 6.0)) * 6.5 + 0.5 * side + own.w;
+    let cell = floor(u);
+    let a = unpack4x8unorm(scrambled(seed + (u32(i32(cell) + 16) * 2u + u32(side)) * 0x9e3779b9u));
+    let start = (cell + 0.5 - 0.5 * side - own.w) / 6.5;
+    let long = (0.44 - 0.3 * max(start, 0.0)) * (0.55 + 0.45 * a.x);
+    if (start < 0.04 || start > 0.92 || v > long) { return best; }
+    let e = (u - cell - 0.32 - 0.36 * a.y) * 0.72 / 6.5;
+    best = max(best, stroke(abs(e), 0.0055 * (1.15 - v / long), width, least));
+    let w = abs(e);
+    let fork = select(0.0, 1.0, e > 0.0);
+    let g = (v * 1.4 - 0.9 * w) * 15.0 + 0.5 * fork + a.z;
+    let b = unpack4x8unorm(scrambled(seed ^ (u32(i32(floor(g)) + 64) * 0x9e3779b9u + u32(i32(cell) + 16) * 0x8da6b343u + u32(fork))));
+    if (w < (0.075 - 0.06 * v / long) * (0.4 + 0.6 * b.x)) {
+        best = max(best, stroke(abs(fract(g) - 0.3 - 0.4 * b.y) * 0.74 / 15.0, 0.0026, width, 0.0));
+    }
+    return best;
+}
+
+fn leafColor(style: u32, base: vec3f, whole: vec2f, hue: vec2f, part: f32) -> vec3f {
+    // Shoots turn a little earlier or later than their plant and to another shade.
+    let plant = clamp(whole + (hue - vec2f(0.5)) * vec2f(0.5, 0.45) * cards[style].form.w, vec2f(0), vec2f(1));
     let own = base * mix(vec3f(1), mix(vec3f(0.74, 0.8, 0.7), vec3f(1.2, 1.12, 1.16), plant.x), cards[style].form.w);
     let growth = view.weather.seasons;
     // Without a season the colour stays, and between two seasons it lies between theirs.
@@ -1431,28 +1547,38 @@ fn leafColor(style: u32, base: vec3f, plant: vec2f, part: f32) -> vec3f {
     return mix(accent, color, part);
 }
 
-fn shadedLeaves(s: Surface, cover: vec3f, crown: vec2f) -> Shaded {
+fn shadedLeaves(s: Surface, cover: Cover, crown: vec3f) -> Shaded {
     let tag = s.effect.w >> 3u;
-    let kind = cover.y;
-    var color = leafColor(tag - CARDS, s.color, s.uv, kind) * mix(1.0, 0.68 + 0.64 * clamp(cover.z, 0.0, 1.0), clamp(kind, 0.0, 1.0));
+    let kind = cover.part;
+    let spray = cardShape(tag) == SPRAY;
+    var color = leafColor(tag - CARDS, s.color, s.uv, cover.hue, kind) * mix(1.0, 0.68 + 0.64 * clamp(cover.shade, 0.0, 1.0), clamp(kind, 0.0, 1.0));
     if (cardShape(tag) == BLADES) { color *= 1.0 + 0.55 * view.weather.drift.w * gust(s.p.xy) * clamp(kind, 0.0, 1.0); }
-    let n = normalize(s.n + 0.35 * vec3f(mottling(s.params * 9.0 + s.uv * 11.0), mottling(s.params.yx * 9.0 + 4.0), 0.0));
+    var bump = vec3f(cover.tilt, 0);
+    if (!spray) { bump = 0.35 * vec3f(mottling(s.params * 9.0 + s.uv * 11.0), mottling(s.params.yx * 9.0 + 4.0), 0.0); }
+    let n = normalize(s.n + bump);
     if ((s.effect.w & 4u) != 0u) {
         let laid = view.weather.surface.y * smoothstep(-0.1, 0.65, s.n.z + 0.7 * mottling(s.params * 6.0 + s.uv * 5.0));
         // Bare twigs hold only a little snow.
-        color = mix(color, vec3f(0.8, 0.86, 0.94), laid * select(0.66, mix(0.3, 0.88, kind), cardShape(tag) == SPRAY));
+        color = mix(color, vec3f(0.8, 0.86, 0.94), laid * select(0.66, mix(0.3, 0.88, kind), spray));
     }
     color *= 1.0 - 0.25 * view.weather.surface.x;
     let l = view.sun.xyz;
     let ray = normalize(s.p - view.eye.xyz);
     let front = max(0.0, (dot(n, l) + 0.3) / 1.3);
-    let through = 0.24 * max(0.0, -dot(n, l)) + 0.6 * pow(max(0.0, dot(ray, l)), 5.0);
+    // Leaves glow where the sun stands behind them, in a wide soft lobe and a narrow bright one.
+    let toward = clamp(dot(ray, l + 0.25 * n), 0.0, 1.0);
+    let toward4 = toward * toward * toward * toward;
+    let through = 0.24 * max(0.0, -dot(n, l)) + 0.5 * toward4 + 0.6 * toward4 * toward4 * toward4;
     var direct = vec3f(0);
     if (any(view.direct.xyz > vec3f(0))) {
         // Leaves deep in a crown still get some light from their neighbours.
         let sun = sunlight(s.p, n, n, false);
-        let open = min(sun, mix(0.14, 1.0, crown.x)) * cloudShade(s.p);
-        let shine = min(sun, sqrt(crown.x)) * cloudShade(s.p);
+        let clouds = cloudShade(s.p);
+        let open = min(sun, mix(0.14, 1.0, crown.x)) * clouds;
+        var behind = sun;
+        // The leaves of the own crown let light through, but nothing beyond it does.
+        if (crown.z > 0.0 && toward4 > 0.04 && sun < 1.0) { behind = max(sun, 0.6 * sunlight(s.p + l * (crown.z + 0.6), n, n, false)); }
+        let shine = min(behind, sqrt(crown.x)) * clouds * clamp(kind, 0.0, 1.0);
         // Light that passes through a leaf takes on more of its colour.
         let filtered = color / max(dot(color, vec3f(0.3, 0.6, 0.1)), 0.001);
         direct = color / 3.141593 * view.direct.xyz * (open * front + shine * through * filtered);
@@ -1470,46 +1596,44 @@ fn cardShape(tag: u32) -> u32 { return u32(cards[max(tag, CARDS) - CARDS].form.x
 fn leafWidth(s: Surface) -> vec2f {
     let across = cross(dpdx(s.p), dpdy(s.p));
     let facing = abs(dot(across, normalize(s.p - view.eye.xyz))) / max(length(across), 1e-12);
-    let edge = select(smoothstep(0.08, 0.34, facing), 1.0, cardShape(s.effect.w >> 3u) == BLADES);
+    let edge = select(smoothstep(0.08, 0.28, facing), 1.0, cardShape(s.effect.w >> 3u) == BLADES);
     return vec2f(max(length(dpdx(s.params)), length(dpdy(s.params))), edge);
 }
 
-fn leafPixel(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec2f, soft: bool) -> vec4f {
+fn leafPixel(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> vec4f {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return litColor(shaded(s, outside(front), size)); }
     // Without several samples a leaf covers a pixel completely or not at all.
-    var cover = leafCover(tag - CARDS, s.params, s.uv, width.x);
-    cover.x *= width.y;
-    if (cover.x < select(0.5, 0.04, soft)) { discard; }
-    return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.x, soft));
+    let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
+    if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
+    return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.alpha, soft));
 }
 
-fn leafSplit(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec2f, soft: bool) -> Split {
+fn leafSplit(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> Split {
     cutout(s);
     let tag = s.effect.w >> 3u;
     if (tag < CARDS) { return splitColor(s, front, shaded(s, front, size)); }
-    var cover = leafCover(tag - CARDS, s.params, s.uv, width.x);
-    cover.x *= width.y;
-    if (cover.x < select(0.5, 0.04, soft)) { discard; }
+    let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
+    if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
     let out = splitColor(s, true, shadedLeaves(s, cover, crown));
-    return Split(vec4f(out.color.rgb, select(1.0, cover.x, soft)), out.surface);
+    return Split(vec4f(out.color.rgb, select(1.0, cover.alpha, soft)), out.surface);
 }
 
-@fragment fn shadeLeaves(s: Surface, @location(6) crown: vec2f, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return leafPixel(s, front, footprint(s), leafWidth(s), crown, false);
+@fragment fn shadeLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return leafPixel(s, front, footprint(s), leafWidth(s), crown, seed, false);
 }
 
-@fragment fn shadeSoftLeaves(s: Surface, @location(6) crown: vec2f, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return leafPixel(s, front, footprint(s), leafWidth(s), crown, true);
+@fragment fn shadeSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return leafPixel(s, front, footprint(s), leafWidth(s), crown, seed, true);
 }
 
-@fragment fn shadeSplitLeaves(s: Surface, @location(6) crown: vec2f, @builtin(front_facing) front: bool) -> Split {
-    return leafSplit(s, front, footprint(s), leafWidth(s), crown, false);
+@fragment fn shadeSplitLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> Split {
+    return leafSplit(s, front, footprint(s), leafWidth(s), crown, seed, false);
 }
 
-@fragment fn shadeSplitSoftLeaves(s: Surface, @location(6) crown: vec2f, @builtin(front_facing) front: bool) -> Split {
-    return leafSplit(s, front, footprint(s), leafWidth(s), crown, true);
+@fragment fn shadeSplitSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> Split {
+    return leafSplit(s, front, footprint(s), leafWidth(s), crown, seed, true);
 }
 
 @vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -1547,11 +1671,13 @@ struct Drop {
     @location(1) @interpolate(flat) color: vec4f,
 }
 
-fn jitter(value: u32) -> f32 {
+fn scrambled(value: u32) -> u32 {
     var h = (value ^ (value >> 16u)) * 0x7feb352du;
     h = (h ^ (h >> 15u)) * 0x846ca68bu;
-    return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+    return h ^ (h >> 16u);
 }
+
+fn jitter(value: u32) -> f32 { return f32(scrambled(value) >> 8u) / 16777216.0; }
 
 @vertex fn fall(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> Drop {
     let air = view.weather;

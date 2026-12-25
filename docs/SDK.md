@@ -144,7 +144,8 @@ By default finishes are simple patterns that fade out with distance. Set
 `tiles`, `standingSeam`, `paving`, `grain`, `grass`, `asphalt` and `concrete`
 with fine grain, stains and varied units from textures. The grain stays visible on streets
 seen at a low angle, and joints no longer flicker in the distance. Other
-finishes, and materials without one, look the same with and without it.
+finishes, and materials without one, look the same with and without it. `spray`
+cards close to the camera get a second layer of leaves behind the first.
 
 - `relief` still sets the strength of all surface normals. At 0 only colour
   and roughness change.
@@ -229,9 +230,14 @@ rectangle. Do not confuse it with the `foliage` finish, which gives solid
 crowns a leafy surface. A material has either a finish or a card style, and
 leaf cards do not emit light.
 
-`spray` draws a round cluster of leaves, `branch` combed needles and `blades`
-an upright clump of reeds or grass. Only `shape` is required. Without the
-other fields the plant looks the same all year.
+`spray` draws clusters of leaves around scattered shoots, `branch` combed
+needles and `blades` an upright clump of reeds or grass. Only `shape` is
+required. Without the other fields the plant looks the same all year.
+
+No two sprays of a plant look alike. Their twigs fork off a stem that starts at
+the edge with the smallest X of the `card`, so turn that edge towards the
+trunk. Shoots turn a little earlier or later than their plant and to another of
+its colours, as far as `variation` allows.
 
 - `tint` multiplies the material colour in each season.
 - `turned` lists one to three colours, and `turning` how far plants take them
@@ -240,7 +246,7 @@ other fields the plant looks the same all year.
   which shows the twigs.
 - `staggered` lets plants start one after another. The change is complete on
   all of them when it reaches 1.
-- `variation` makes some plants darker and others lighter.
+- `variation` makes some plants and shoots darker and others lighter.
 - `even` gives `blades` one height and most of them a plume, as in a field of
   grain. At 0 they grow as wild as reeds.
 - `accent` colours the twigs, or the plumes of `blades`.
@@ -529,6 +535,10 @@ the camera, which brightens it around the sun.
 as one crown around its vertical axis, with a sunny side, a shaded side and a
 dark inside. Fewer leaves let more light through. Give each tree its own
 model; several trees in one model share one wide crown.
+
+Leaves glow in their own colour where the sun stands behind them, most of all
+at the thin edge of a crown. With `crownShading` they also do so in the shade of
+their own crown, but not behind a building.
 
 Shadows cover a circle around the camera target. `shadowRange` sets its
 radius in metres. Raise `shadowSize` in `createRenderer` with it to keep
