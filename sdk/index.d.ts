@@ -664,11 +664,11 @@ export interface Frame {
  */
 export interface Renderer {
   load(scene: Scene): void;
-  addTile(tile: TileInput): Promise<void>;
-  addTile(tile: TileInput, options?: { signal?: AbortSignal }): Promise<void>;
-  replaceTile(tile: TileInput): Promise<void>;
+  addTile(tile: TileInput | VegetatedTile): Promise<void>;
+  addTile(tile: TileInput | VegetatedTile, options?: { signal?: AbortSignal }): Promise<void>;
+  replaceTile(tile: TileInput | VegetatedTile): Promise<void>;
   replaceTile(
-    tile: TileInput,
+    tile: TileInput | VegetatedTile,
     options?: { signal?: AbortSignal }
   ): Promise<void>;
   removeTile(id: string): boolean;
@@ -750,7 +750,7 @@ export interface StreamingRenderer extends Renderer {
    * TileVertexLimitError applies to the whole proposed replacement set. */
   replaceTiles(
     ids: readonly string[],
-    build: (id: string) => TileInput | Promise<TileInput>,
+    build: (id: string) => TileInput | VegetatedTile | Promise<TileInput | VegetatedTile>,
     options?: { signal?: AbortSignal }
   ): Promise<void>;
 }
@@ -800,6 +800,188 @@ export function decision(
 ): Promise<number>;
 export function initialize(bytes?: Uint8Array): Promise<void>;
 
+/** A tile with plants: its ordinary part under the same ID and the bytes of `compileFoliage`. Both appear together. */
+export interface VegetatedTile {
+  id: string;
+  base: TileInput;
+  foliageV1: ArrayBuffer;
+}
+/** Hands over the bytes of an asset from wherever the application keeps them. The engine checks their hash. */
+export type OpenFoliage = (role: 'A' | 'B' | 'C' | 'D', asset: FoliageAsset) => ArrayBuffer | Uint8Array | Promise<ArrayBuffer | Uint8Array>;
+export interface FoliageStats {
+  /** Plants of all resident tiles. */
+  plants: number;
+  /**
+   * Plants in the last picture at each level of detail. A plant between two levels counts at both.
+   * `canopies` are squares of 64 m in which one surface stands for the inner plants of a wood.
+   */
+  visible: { full: number; medium: number; light: number; far: number; pictures: number; canopies: number };
+  /** Draw calls for plants in the main view, then in shadows and reflections. */
+  draws: number;
+  otherDraws: number;
+  /** GPU bytes of the records of all plants, of the pictures and masks and of the lists of visible plants. */
+  recordBytes: number;
+  textureBytes: number;
+  listBytes: number;
+}
+export interface Renderer {
+  /**
+   * Load a scene together with the forms that its plants can take. Its packs must include those of the manifest.
+   * The current scene stays until every asset has arrived and passed its check. A scene that loads in between wins.
+   */
+  loadWithFoliage(scene: Scene, manifest: FoliageManifest, open: OpenFoliage, options?: { signal?: AbortSignal }): Promise<void>;
+  /** Null for a scene without a foliage manifest. */
+  foliageStats(): FoliageStats | null;
+}
+
+/** What this engine can do beyond its first format, such as `foliageV1`. Ask before relying on it. */
+export const CAPABILITIES: readonly string[];
+
+/** One form that plants can take. Lengths are metres of its models, which plants stretch to their own size. */
+export interface FoliageForm {
+  key: string;
+  /** Models for up to 28 m, up to 80 m and until pictures take over. */
+  models: [string, string, string];
+  /** A model for afar, for a form without a layer. */
+  far?: string;
+  /** Layer of the atlas with its pictures, 0 to 7. */
+  layer?: number;
+  /** Width, depth and height of the models. */
+  size: Point;
+  /** Lower and upper end of the leaves, and their radius. */
+  crown: Point;
+  /** Material of the leaves, which needs an entry in `cards`. */
+  leaves: string;
+  /** Colours of the wood. Up to `footHeight`, a share of the height, a stem looks like its foot. */
+  wood: { foot: Point; trunk: Point; twig: Point; footHeight: number };
+  /** The first of its spray masks and how many there are. */
+  sprays: [first: number, count: number];
+  /** How far wind moves its tips at most, in metres. */
+  bend: number;
+  /** How much sunlight shines through its leaves, 0 to 1. */
+  transmission: number;
+  shrub?: boolean;
+}
+export interface Habitat {
+  role: string;
+  /** From where few plants stand to where many do. */
+  stemsPerHa: [number, number];
+  /** No two trunks stand closer, in metres. At most 12. */
+  minSpacing: number;
+  /** Metres across a patch in which one form and one age dominate. */
+  patch: [number, number];
+  forms: { key: string; weight: number }[];
+  /** Share of plants that differ from their patch. */
+  mixing: number;
+  /** Weights of young, half-grown, grown and old patches. */
+  ages: [number, number, number, number];
+  /** What grows along the edge instead, and how deep. */
+  fringe?: { role: string; depth: [number, number] };
+  /** For plants in rows. `aligned` ones turn with the row. */
+  row?: { spacing: number; jitter?: number; aligned?: boolean; gaps?: number };
+}
+export interface FoliageRules {
+  version: 1;
+  habitats: Habitat[];
+  /** Other names for forms, such as those of a map. */
+  aliases?: Record<string, string>;
+  /** Size of a grown plant in metres. */
+  growth: Record<string, { height: [number, number]; diameter: [number, number] }>;
+}
+export interface FoliageAsset {
+  /** `A` leaf colour and cover, `B` normal, depth and openness, `C` wood cover and depth, `D` spray masks. */
+  role: 'A' | 'B' | 'C' | 'D';
+  /** SHA-256 of the bytes. */
+  hash: string;
+  bytes: number;
+  width: number;
+  height: number;
+  layers: number;
+}
+/** Pins everything that decides how plants look and where they stand. */
+export interface FoliageManifest {
+  schema: 1;
+  /** Capabilities that an engine needs for it. */
+  requires: string[];
+  minEngine: string;
+  preset: string;
+  /** Packs that the scene must hold. */
+  sources: { sha256: string; priority: number }[];
+  /** `FoliageRules` as JSON text with its SHA-256. */
+  rules: string;
+  rulesHash: string;
+  /** All forms as JSON text with its SHA-256. */
+  registry: string;
+  registryHash: string;
+  atlas: { n: 3 | 4; pitch: 96 | 128; gutter: 8; assets: FoliageAsset[] };
+  /** SHA-256 over a line for the registry and one for each asset. */
+  bakeHash: string;
+}
+type Ring = [number, number][];
+/** What is known about the land around one tile. Pass everything within 32 m beyond its bounds. */
+export interface FoliageSite {
+  id: string;
+  revision: string;
+  terrainRevision: string;
+  originId: string;
+  /** West, south, east and north. The tile owns what stands on its western and southern border. */
+  bounds: [number, number, number, number];
+  /** Heights from west to east and then northwards. The ground lies at zero without them. */
+  ground?: { at: [number, number]; step: number; columns: number; rows: number; values: number[] };
+  /** Areas of an outline and its holes. */
+  stands?: { key: string; role: string; rings: Ring[] }[];
+  /** Always pass the whole line, not the part in this tile. */
+  rows?: { key: string; role: string; line: Ring }[];
+  /** Plants that somebody has seen. What is left out follows the rules. */
+  plants?: {
+    key: string;
+    at: [number, number];
+    role?: string;
+    /** A form or one of its other names. */
+    kind?: string;
+    height?: number;
+    diameter?: [number, number];
+    yaw?: number;
+    /** Stays visible however small it gets. */
+    landmark?: boolean;
+  }[];
+  /** Glades, where nothing is scattered. */
+  openings?: Ring[];
+  /** Roads and paths. `clearance` stays free on each side, 1 m unless given. */
+  routes?: { line: Ring; width: number; clearance?: number }[];
+  /** Houses and water. */
+  solids?: Ring[];
+}
+export interface PlantedTile {
+  id: string;
+  revision: string;
+  terrainRevision: string;
+  originId: string;
+  registryHash: string;
+  bounds: [number, number, number, number];
+  plants: {
+    id: string;
+    /** Position of its form in the registry. */
+    form: number;
+    /** 1 on its own, 2 at an edge, 4 a shrub, 8 a landmark, 16 deep inside a closed wood. */
+    flags: number;
+    at: Point;
+    height: number;
+    diameter: [number, number];
+    yaw: number;
+    seed: number;
+  }[];
+}
+/** Check a manifest, with its hashes and references, and read what it holds. */
+export function readFoliage(manifest: FoliageManifest): Promise<{ forms: FoliageForm[]; rules: FoliageRules }>;
+/**
+ * Decide which plants stand in one tile. Neighbours agree about their border in any order. Works without a GPU.
+ * `dropped` names given plants that stood on a road, in a house or in water.
+ */
+export function compileFoliage(site: FoliageSite, manifest: FoliageManifest, seed?: number): Promise<{ bytes: ArrayBuffer; count: number; dropped: string[] }>;
+/** Read the bytes of `compileFoliage` for tools and tests. */
+export function unpackFoliage(bytes: ArrayBuffer): Promise<PlantedTile>;
+
 export interface TileDescriptor {
   id: string;
   coords?: [number, number];
@@ -817,7 +999,7 @@ export interface TileBuildRequest extends TileDescriptor {
   levels: string[];
 }
 export interface TileBuildResult {
-  tile: TileInput;
+  tile: TileInput | VegetatedTile;
   bytes?: number;
 }
 export interface ResidentTileInfo {
@@ -844,7 +1026,7 @@ export type StreamerRenderer = Pick<
   Renderer,
   'addTile' | 'replaceTile' | 'removeTile' | 'draw' | 'dispose'
 > &
-  Partial<Pick<Renderer, 'load'>>;
+  Partial<Pick<Renderer, 'load' | 'loadWithFoliage'>>;
 export interface TileStreamerOptions {
   renderer?: StreamerRenderer;
   createRenderer?: (
@@ -853,10 +1035,12 @@ export interface TileStreamerOptions {
   canvas?: HTMLCanvasElement;
   rendererOptions?: Parameters<typeof createRenderer>[1];
   scene?: Scene | (() => Scene | Promise<Scene>);
+  /** The plants of the scene. The streamer then calls `loadWithFoliage`, also after a lost device. */
+  foliage?: { manifest: FoliageManifest; open: OpenFoliage };
   buildTile: (
     request: TileBuildRequest,
     signal: AbortSignal
-  ) => TileInput | TileBuildResult | Promise<TileInput | TileBuildResult>;
+  ) => TileInput | VegetatedTile | TileBuildResult | Promise<TileInput | VegetatedTile | TileBuildResult>;
   selectTiles?: (focus: [number, number]) => TileDescriptor[];
   tileSize?: number;
   radius?: number;
@@ -945,7 +1129,7 @@ export function selectDetail(
   levels?: DetailLevel[],
   hysteresis?: number
 ): string;
-export function estimateTileBytes(tile: TileInput): number;
+export function estimateTileBytes(tile: TileInput | VegetatedTile): number;
 export function createTileStreamer(options: TileStreamerOptions): TileStreamer;
 
 export interface TimeSummary {

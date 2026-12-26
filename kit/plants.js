@@ -214,6 +214,52 @@ export function tallGrass(seed, material, { ears = material, tall = 0.75, wide =
   return { parts, reach };
 }
 
+/**
+ * A patch of an uncut meadow: grass in tufts, dry stalks with ears, leafy herbs, flat flower heads and upright seed spikes. Give it the
+ * `material` of the ground, and mix a few of these with other counts, so that dry, green and flowering places lie side by side.
+ */
+export function meadow(seed, material, {
+  straw = material, leaves = material, flowers = material, seeds = material,
+  radius = 1.35, tall = 0.7, blades = 120, stalks = 24, herbs = 5, heads = 0, spikes = 0, reach = REACH,
+} = {}) {
+  const next = random(seed), parts = [], tufts = Math.max(1, Math.round(blades / 7));
+  const place = (k, count) => {
+    const out = radius * Math.sqrt((k + 0.2 + 0.6 * next()) / count), turn = k * 2.4 + seed + 0.6 * next();
+    return [Math.cos(turn) * out, Math.sin(turn) * out];
+  };
+  const middles = Array.from({ length: tufts }, (_, k) => place(k, tufts));
+  for (let i = 0; i < blades; i++) {
+    const [x, y] = middles[i % tufts], yaw = next() * TURN, near = 0.12 * next(), high = tall * (0.3 + 0.42 * next());
+    parts.push(blade(material, [x + Math.cos(yaw) * near, y + Math.sin(yaw) * near, -0.05], yaw, high * (0.12 + 0.55 * next()), 0.012 + 0.009 * next(), high + 0.05, 0));
+  }
+  /** A stem from the ground and the place of its top. */
+  const stem = (kind, [x, y], high, lean) => {
+    const yaw = next() * TURN, over = high * lean * next();
+    parts.push(blade(kind, [x, y, -0.05], yaw, over, 0.009, high + 0.05, 0));
+    return { x: x + Math.cos(yaw) * over, y: y + Math.sin(yaw) * over, high, yaw };
+  };
+  for (let i = 0; i < stalks; i++) {
+    const top = stem(straw, place(i, stalks), tall * (0.75 + 0.45 * next()), 0.3), long = tall * (0.12 + 0.12 * next());
+    parts.push(blade(straw, [top.x, top.y, top.high - 0.35 * long], top.yaw, 0.3 * long, 0.011, long, 0));
+  }
+  for (let i = 0; i < herbs; i++) {
+    const { x, y, high } = stem(leaves, place(i, herbs), tall * (0.45 + 0.4 * next()), 0.15), turn = next() * TURN;
+    for (let k = 0; k < 11; k++) {
+      const up = (k + 0.5) / 11, long = (0.13 - 0.07 * up) * (0.8 + 0.5 * next());
+      parts.push(blade(leaves, [x, y, high * up], turn + k * 2.4, long, 0.36 * long, long * (0.3 + 0.7 * up), 0));
+    }
+  }
+  for (let i = 0; i < heads; i++) {
+    const { x, y, high } = stem(leaves, place(i, heads), tall * (0.8 + 0.4 * next()), 0.2), wide = 0.032 + 0.02 * next(), turn = next() * TURN;
+    for (let k = 0; k < 6; k++) parts.push(blade(flowers, [x, y, high - 0.01], turn + k * TURN / 6, wide, 1.1 * wide, 0.012 + 0.016 * next(), 0));
+  }
+  for (let i = 0; i < spikes; i++) {
+    const { x, y, high } = stem(seeds, place(i, spikes), tall * (0.8 + 0.4 * next()), 0.1);
+    for (let k = 0; k < 9; k++) parts.push(blade(seeds, [x, y, high * (0.5 + 0.055 * k)], k * 2.4, 0.045 - 0.003 * k, 0.03, 0.07, 0));
+  }
+  return { parts, reach };
+}
+
 /** Broad leaves around a few stalks, like dock and nettles by the roadside. */
 export function weeds(seed, material, { tall = 0.5, wide = 0.5, stalks = 4, leaves = 9, reach = REACH } = {}) {
   const next = random(seed), parts = [];

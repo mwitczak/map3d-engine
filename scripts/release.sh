@@ -7,19 +7,25 @@ cargo test
 node scripts/independence.mjs
 cargo build --release --example canonical
 bash "$root/scripts/build-wasm.sh"
+# The pictures of plants are not part of the repository. Their hashes are, and have to come out the same.
+node scripts/foliage/bake.mjs trees-pl
+git diff --exit-code trees-pl
 # Several of these load the WASM that was just built.
 node --test tests/buildings_relief.mjs tests/camera.mjs tests/city.mjs tests/decals.mjs tests/deck.mjs \
-  tests/furniture.mjs tests/gi_probes.mjs tests/ground.mjs tests/horizon.mjs tests/kit.mjs tests/labels.mjs tests/land.mjs \
-  tests/light.mjs tests/lights.mjs tests/models.mjs tests/osm.mjs tests/particles.mjs tests/polyline.mjs tests/postfx.mjs \
+  tests/foliage.mjs tests/furniture.mjs tests/gi_probes.mjs tests/ground.mjs tests/horizon.mjs tests/kit.mjs tests/labels.mjs tests/land.mjs \
+  tests/light.mjs tests/lights.mjs tests/meadow.mjs tests/models.mjs tests/osm.mjs tests/particles.mjs tests/polyline.mjs tests/postfx.mjs \
   tests/poznan.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs tests/tiers.mjs \
   tests/timing.mjs tests/tracks.mjs tests/vegetation.mjs tests/village.mjs tests/volumetrics.mjs \
   tests/weather.mjs tests/wet.mjs tests/wire_aa.mjs
 archive=$(npm pack ./sdk --pack-destination "$trial" --silent)
 kit=$(npm pack ./kit --pack-destination "$trial" --silent)
 city=$(npm pack ./city --pack-destination "$trial" --silent)
-cp examples/web/index.html fixtures/{hello,frame,dynamic}.json examples/desert/* scripts/consumer.{ts,mjs} tests/renderer.mjs "$trial/"
+trees=$(npm pack ./trees-pl --pack-destination "$trial" --silent)
+cp examples/web/index.html fixtures/{hello,frame,dynamic}.json examples/desert/* examples/meadow/site.js scripts/consumer.{ts,mjs} tests/{renderer,meadow_renderer,foliage_renderer}.mjs "$trial/"
+cp -r tests/outback "$trial/"
+node scripts/foliage/bake.mjs "$trial/outback" medium
 cd "$trial"
 printf '%s\n' '{"private":true,"type":"module"}' > package.json
-npm install --ignore-scripts --no-save "./$archive" "./$kit" "./$city" typescript@5.8.3
+npm install --ignore-scripts --no-save "./$archive" "./$kit" "./$city" "./$trees" typescript@5.8.3
 ./node_modules/.bin/tsc --noEmit --strict --module nodenext --target es2022 consumer.ts
 node consumer.mjs "$root/target/release/examples/canonical"

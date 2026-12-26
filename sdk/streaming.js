@@ -14,11 +14,11 @@ const AGGREGATE_LIMIT_NAMES = new Set([
   'TileVertexLimitError',
   'TileBudgetError',
 ]);
-// What the engine rejects with over `tileBudgetBytes`: plain text, not an Error.
-const TILE_BUDGET_MESSAGE = 'tile buffer budget exceeded';
+// What the engine rejects with over `tileBudgetBytes` or without room for more plants: plain text, not an Error.
+const TILE_BUDGET_MESSAGES = new Set(['tile buffer budget exceeded', 'too many plants']);
 
 function namedError(error) {
-  if (error !== TILE_BUDGET_MESSAGE) return error;
+  if (!TILE_BUDGET_MESSAGES.has(error)) return error;
   const named = new RangeError(error);
   named.name = 'TileBudgetError';
   return named;
@@ -196,12 +196,26 @@ export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, h
   return normalized[idx].name;
 }
 
+/** What the relief of a closed canopy takes on the GPU: six levels of a square of 256 texels with six bytes each. */
+const CANOPY_RELIEF_BYTES = 524160;
+
+/** Whether the compiled plants of a tile have a closed canopy, as their header says. */
+function hasCanopy(foliage) {
+  const bytes = foliage instanceof ArrayBuffer ? new Uint8Array(foliage) : new Uint8Array(foliage.buffer, foliage.byteOffset, foliage.byteLength);
+  if (bytes.length < 8 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'FOL1') return false;
+  const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(4, true);
+  try { return JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))).gridSize > 0; } catch { return false; }
+}
+
 /**
  * Estimate tile byte size in GPU/host memory for eviction budgeting.
  */
 export function estimateTileBytes(tile) {
   if (!tile || typeof tile !== 'object') {
     throw new TypeError('Expected tile input object');
+  }
+  if (Object.hasOwn(tile, 'foliageV1')) {
+    return estimateTileBytes(tile.base) + tile.foliageV1.byteLength + (hasCanopy(tile.foliageV1) ? CANOPY_RELIEF_BYTES : 0);
   }
   if (Object.hasOwn(tile, 'packed') && tile.packed instanceof ArrayBuffer) {
     return Math.max(64, tile.packed.byteLength);
@@ -234,6 +248,7 @@ export function createTileStreamer(options = {}) {
     renderer: initialRenderer,
     createRenderer: rendererFactory,
     scene,
+    foliage,
     buildTile,
     selectTiles,
     tileSize = 256,
@@ -268,6 +283,9 @@ export function createTileStreamer(options = {}) {
   }
   if (!initialRenderer && typeof rendererFactory !== 'function') {
     throw new TypeError('Expected either renderer or createRenderer');
+  }
+  if (foliage !== undefined && (!foliage?.manifest || typeof foliage.open !== 'function')) {
+    throw new TypeError('Expected foliage as { manifest, open }');
   }
   if (selectTiles !== undefined && typeof selectTiles !== 'function') {
     throw new TypeError('Expected selectTiles to be a function');
@@ -687,6 +705,12 @@ export function createTileStreamer(options = {}) {
     return typeof scene === 'function' ? await scene() : scene;
   }
 
+  async function loadScene(target, value) {
+    if (value === undefined) return;
+    if (foliage) await target.loadWithFoliage(value, foliage.manifest, foliage.open);
+    else target.load?.(value);
+  }
+
   async function open() {
     if (disposed) throw new Error('Streamer disposed');
     if (state === 'ready' && renderer) return streamer;
@@ -703,12 +727,11 @@ export function createTileStreamer(options = {}) {
           throw new Error('Streamer disposed');
         }
         renderer = created;
-        const initialScene = await resolveScene();
+        await loadScene(created, await resolveScene());
         if (disposed) {
           releaseRenderer();
           throw new Error('Streamer disposed');
         }
-        if (initialScene !== undefined) renderer.load?.(initialScene);
         state = 'ready';
         if (lastFocus) {
           recomputePlan();
@@ -769,21 +792,21 @@ export function createTileStreamer(options = {}) {
           }
         }
         if (disposed) return false;
+        let nextRenderer;
         try {
-          const nextRenderer = await rendererFactory(err => {
+          nextRenderer = await rendererFactory(err => {
             void handleDeviceLost(err);
           });
           if (disposed) {
             if (disposeRenderer) nextRenderer?.dispose?.();
             return false;
           }
-          const initialScene = await resolveScene();
+          await loadScene(nextRenderer, await resolveScene());
           if (disposed) {
             if (disposeRenderer) nextRenderer?.dispose?.();
             return false;
           }
           renderer = nextRenderer;
-          if (initialScene !== undefined) renderer.load?.(initialScene);
           state = 'ready';
           recoveries++;
           if (lastFocus) {
@@ -799,6 +822,10 @@ export function createTileStreamer(options = {}) {
           return true;
         } catch (err) {
           lastError = err;
+          // Its canvas has to be free for the next attempt.
+          if (nextRenderer && renderer !== nextRenderer && disposeRenderer) {
+            try { nextRenderer.dispose?.(); } catch { /* it is lost anyway */ }
+          }
         }
       }
       if (!disposed) {

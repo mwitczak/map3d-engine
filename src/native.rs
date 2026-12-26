@@ -1,4 +1,4 @@
-use crate::{gpu, Frame, FrameDynamics, Result, Scene};
+use crate::{foliage::Foliage, gpu, Frame, FrameDynamics, Result, Scene};
 use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
@@ -12,8 +12,9 @@ fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
     })?
 }
 
-fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
-            indirect_light: bool) -> Result<Buffer> {
+#[allow(clippy::too_many_arguments)]
+fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
+            samples: u32, indirect_light: bool) -> Result<Buffer> {
     let height = size.height;
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
@@ -29,9 +30,15 @@ fn readback(scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>, size:
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size, 1, indirect_light, gpu::ShadowSizes::default())?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, samples, indirect_light, gpu::ShadowSizes::default())?;
     check()?;
-    engine.load(scene)?;
+    match planting {
+        None => engine.load(scene)?,
+        Some(p) => {
+            engine.load_with(scene, Some((p.foliage.clone(), p.assets)))?;
+            for (tile, plants) in p.tiles { engine.plant(tile, plants)?; }
+        }
+    }
     check()?;
     let texture = engine.device.create_texture(&TextureDescriptor {
         label: Some("image"), size, mip_level_count: 1, sample_count: 1,
@@ -85,11 +92,27 @@ pub struct ImageOptions {
 
 pub fn save_image(
     scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>,
-    ImageOptions { width, height, indirect_light }: ImageOptions, file: impl Write,
+    options: ImageOptions, file: impl Write,
+) -> Result<()> { save_planted_image(scene, None, frame, dynamics, options, 1, file) }
+
+/// Plants for the tiles of a scene.
+#[derive(Clone, Copy)]
+pub struct Planting<'a> {
+    pub foliage: &'a Foliage,
+    /// The bytes of the assets `A` to `D`.
+    pub assets: [&'a [u8]; 4],
+    /// The ID of each planted tile and its plants as `pack_foliage` writes them.
+    pub tiles: &'a [(String, Vec<u8>)],
+}
+
+/// The same with plants and with one or four samples.
+pub fn save_planted_image(
+    scene: Scene, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    ImageOptions { width, height, indirect_light }: ImageOptions, samples: u32, file: impl Write,
 ) -> Result<()> {
     let size = gpu::extent(width, height)?;
     let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu_step(|| readback(scene, frame, dynamics, size, stride, indirect_light))?;
+    let buffer = gpu_step(|| readback(scene, planting.as_ref(), frame, dynamics, size, stride, samples, indirect_light))?;
     let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);

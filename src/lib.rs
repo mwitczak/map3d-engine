@@ -21,9 +21,10 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{save_image, save_png, save_png_with_dynamics, ImageOptions};
+pub use native::{save_planted_image, Planting, save_image, save_png, save_png_with_dynamics, ImageOptions};
 
 type Result<T> = std::result::Result<T, String>;
+pub mod foliage;
 mod packs;
 pub use packs::{content_hash, read_pack, read_region};
 

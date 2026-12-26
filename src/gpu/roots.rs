@@ -118,7 +118,7 @@ impl Roots {
         // Without feet the pass only clears the map.
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
-        for (buffer, count) in tiles.filter_map(|tile| tile.feet.as_ref()) {
+        for (buffer, count) in tiles.flat_map(TileBuffer::all_feet) {
             pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..4, 0..*count);
         }

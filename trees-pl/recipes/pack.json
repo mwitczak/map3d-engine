@@ -1,0 +1,37 @@
+{
+  "format": 1, "id": "trees-pl", "version": "0.4.0", "minEngine": "0.4.0",
+  "materials": {
+    "pine-needles": {"color": [0.28, 0.35, 0.2], "roughness": 0.9, "metallic": 0},
+    "spruce-needles": {"color": [0.18, 0.28, 0.17], "roughness": 0.9, "metallic": 0},
+    "birch-leaves": {"color": [0.47, 0.54, 0.28], "roughness": 0.9, "metallic": 0},
+    "oak-leaves": {"color": [0.33, 0.4, 0.18], "roughness": 0.9, "metallic": 0},
+    "beech-leaves": {"color": [0.29, 0.39, 0.16], "roughness": 0.9, "metallic": 0},
+    "hornbeam-leaves": {"color": [0.31, 0.41, 0.18], "roughness": 0.9, "metallic": 0},
+    "willow-leaves": {"color": [0.39, 0.46, 0.3], "roughness": 0.9, "metallic": 0},
+    "alder-leaves": {"color": [0.25, 0.35, 0.17], "roughness": 0.9, "metallic": 0},
+    "hedge-leaves": {"color": [0.32, 0.39, 0.18], "roughness": 0.9, "metallic": 0},
+    "clipped-leaves": {"color": [0.3, 0.39, 0.17], "roughness": 0.9, "metallic": 0},
+    "pine-bark": {"color": [0.55, 0.36, 0.24], "roughness": 0.95, "metallic": 0},
+    "spruce-bark": {"color": [0.39, 0.31, 0.25], "roughness": 0.95, "metallic": 0},
+    "birch-bark": {"color": [0.82, 0.81, 0.77], "roughness": 0.95, "metallic": 0},
+    "oak-bark": {"color": [0.33, 0.29, 0.25], "roughness": 0.95, "metallic": 0},
+    "beech-bark": {"color": [0.5, 0.49, 0.46], "roughness": 0.95, "metallic": 0},
+    "hornbeam-bark": {"color": [0.42, 0.41, 0.38], "roughness": 0.95, "metallic": 0},
+    "willow-bark": {"color": [0.37, 0.33, 0.27], "roughness": 0.95, "metallic": 0},
+    "alder-bark": {"color": [0.31, 0.28, 0.25], "roughness": 0.95, "metallic": 0},
+    "hedge-wood": {"color": [0.33, 0.27, 0.21], "roughness": 0.95, "metallic": 0}
+  },
+  "finishes": {"pine-bark": "bark", "spruce-bark": "bark", "birch-bark": "bark", "oak-bark": "bark", "beech-bark": "bark", "hornbeam-bark": "bark", "willow-bark": "bark", "alder-bark": "bark", "hedge-wood": "bark"},
+  "cards": {
+    "pine-needles": {"shape": "branch", "variation": 0.4, "tint": {"spring": [1, 1.04, 0.94], "summer": [1, 1, 1], "autumn": [0.98, 0.98, 0.94], "winter": [0.82, 0.88, 1]}},
+    "spruce-needles": {"shape": "branch", "variation": 0.4, "tint": {"spring": [1, 1.04, 0.94], "summer": [1, 1, 1], "autumn": [0.98, 0.98, 0.94], "winter": [0.82, 0.88, 1]}},
+    "birch-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.6, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.62, 0.39, 0.045], [0.56, 0.43, 0.07], [0.5, 0.28, 0.04]], "turning": {"spring": 0, "summer": 0, "autumn": 0.9, "winter": 1}, "bare": {"spring": 0.15, "summer": 0, "autumn": 0.55, "winter": 1}, "accent": [0.24, 0.17, 0.15]},
+    "oak-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.5, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.37, 0.16, 0.04], [0.42, 0.22, 0.05], [0.33, 0.17, 0.06]], "turning": {"spring": 0, "summer": 0, "autumn": 0.75, "winter": 1}, "bare": {"spring": 0.2, "summer": 0, "autumn": 0.35, "winter": 1}, "accent": [0.26, 0.2, 0.17]},
+    "beech-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.5, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.37, 0.16, 0.04], [0.42, 0.22, 0.05], [0.33, 0.17, 0.06]], "turning": {"spring": 0, "summer": 0, "autumn": 0.75, "winter": 1}, "bare": {"spring": 0.2, "summer": 0, "autumn": 0.35, "winter": 1}, "accent": [0.26, 0.2, 0.17]},
+    "hornbeam-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.6, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.3, 0.22, 0.07], [0.4, 0.3, 0.07], [0.27, 0.24, 0.09]], "turning": {"spring": 0, "summer": 0, "autumn": 0.6, "winter": 1}, "bare": {"spring": 0.12, "summer": 0, "autumn": 0.45, "winter": 1}, "accent": [0.26, 0.21, 0.17]},
+    "willow-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.6, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.3, 0.22, 0.07], [0.4, 0.3, 0.07], [0.27, 0.24, 0.09]], "turning": {"spring": 0, "summer": 0, "autumn": 0.6, "winter": 1}, "bare": {"spring": 0.12, "summer": 0, "autumn": 0.45, "winter": 1}, "accent": [0.26, 0.21, 0.17]},
+    "alder-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.6, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.3, 0.22, 0.07], [0.4, 0.3, 0.07], [0.27, 0.24, 0.09]], "turning": {"spring": 0, "summer": 0, "autumn": 0.6, "winter": 1}, "bare": {"spring": 0.12, "summer": 0, "autumn": 0.45, "winter": 1}, "accent": [0.26, 0.21, 0.17]},
+    "hedge-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.6, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [1, 1, 1]}, "turned": [[0.3, 0.22, 0.07], [0.4, 0.3, 0.07], [0.27, 0.24, 0.09]], "turning": {"spring": 0, "summer": 0, "autumn": 0.6, "winter": 1}, "bare": {"spring": 0.12, "summer": 0, "autumn": 0.45, "winter": 1}, "accent": [0.26, 0.21, 0.17]},
+    "clipped-leaves": {"shape": "spray", "variation": 0.5, "staggered": 0.4, "tint": {"spring": [1.07, 1.13, 0.86], "summer": [1, 1, 1], "autumn": [1.02, 0.98, 0.86], "winter": [0.9, 0.86, 0.84]}, "turned": [[0.36, 0.25, 0.13], [0.4, 0.27, 0.12]], "turning": {"spring": 0, "summer": 0, "autumn": 0.75, "winter": 1}, "bare": {"spring": 0.1, "summer": 0, "autumn": 0.3, "winter": 0.6}, "accent": [0.26, 0.21, 0.17]}
+  }
+}

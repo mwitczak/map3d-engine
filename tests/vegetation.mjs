@@ -222,7 +222,7 @@ test('tiles keep the variation of a plant', () => {
 });
 
 test('undergrowth is made of blades that rise from the ground and end at a reach', () => {
-  for (const [name, make] of Object.entries({ turf: kit.turf, tallGrass: kit.tallGrass, weeds: kit.weeds, fern: kit.fern, bramble: kit.bramble })) {
+  for (const [name, make] of Object.entries({ turf: kit.turf, meadow: kit.meadow, tallGrass: kit.tallGrass, weeds: kit.weeds, fern: kit.fern, bramble: kit.bramble })) {
     const plant = make(3, 'green');
     assert.deepEqual(make(3, 'green'), plant, name);
     assert.notDeepEqual(make(4, 'green'), plant, name);
@@ -235,6 +235,9 @@ test('undergrowth is made of blades that rise from the ground and end at a reach
     }
     assert.ok(Math.min(...plant.parts.map(p => p.center[2])) < 0.1, `${name} touches the ground`);
   }
+  const mixed = kit.meadow(2, 'green', { straw: 'straw', leaves: 'herb', flowers: 'white', seeds: 'dock', heads: 3, spikes: 2 });
+  assert.deepEqual([...new Set(mixed.parts.map(p => p.material))].sort(), ['dock', 'green', 'herb', 'straw', 'white']);
+  assert.equal(mixed.parts.filter(p => p.material === 'white').length, 18);
   assert.equal(kit.tallGrass(1, 'green', { ears: 'straw' }).parts.filter(p => p.material === 'straw').length, 9);
 });
 

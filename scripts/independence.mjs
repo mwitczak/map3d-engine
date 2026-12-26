@@ -10,16 +10,23 @@ function independent(name) {
 const modules = text => [...text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
   .matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"`])(.*?)\1/g)].map(m => m[2]);
 /** The optional packages build plain data and borrow only types from the engine. */
-const plugins = ['kit', 'city', 'osm'];
+const plugins = ['kit', 'city', 'osm', 'trees-pl'];
 /** Neither the engine nor another package needs a plugin, and a plugin needs nothing outside itself. */
 function separate(root, file, text) {
   for (const name of modules(text)) {
     for (const plugin of plugins)
       if (root !== plugin && new RegExp(`(?:^|[@/])${plugin}(?:\\/|$)`).test(name)) throw new Error(`${plugin} dependency in ${root}`);
-    if (plugins.includes(root) && !/^\.\/[\w-]+\.js$/.test(name) && !(file.endsWith('.d.ts') && name === '@map3d/engine'))
+    if (plugins.includes(root) && !/^\.\/[\w-]+\.js(?:on)?$/.test(name) && !(file.endsWith('.d.ts') && name === '@map3d/engine'))
       throw new Error('outside dependency in ' + root);
   }
 }
+/** The engine and its tools draw any plants. Names of real ones and of countries belong to a package of data. */
+const taxa = /\b(?:pinus|pines?|betula|birch|sosna|brzoza|quercus|poland|polish|polska)\b/i;
+for (const file of ['src/foliage.wgsl', 'sdk/index.js', 'sdk/streaming.js', ...['src/foliage', 'src/gpu', 'scripts/foliage'].flatMap(root => readdirSync(root).map(name => root + '/' + name))])
+  assert(!taxa.test(readFileSync(file, 'utf8')), 'name of a real plant or country in ' + file);
+/** That package holds data and a list of it: no shaders, no scripts for others and nothing that opens a connection. */
+for (const file of JSON.parse(readFileSync('trees-pl/package.json', 'utf8')).files) assert.match(file, /^(?:index\.js|index\.d\.ts|[\w-]+\.json|assets)$/);
+assert.doesNotMatch(readFileSync('trees-pl/index.js', 'utf8'), /\bfetch\b|XMLHttp|WebSocket|\bhttps?:|@fragment|@vertex/);
 for (const root of ['src', 'sdk', ...plugins]) {
   for (const file of readdirSync(root, { recursive: true })) {
     if (!/\.(?:rs|wgsl|[cm]?[jt]s)$/.test(file)) continue;

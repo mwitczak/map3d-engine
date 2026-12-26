@@ -4,7 +4,9 @@ import {
   model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
   type Orbit,
 } from '@map3d/kit';
-import { bake, createFrameTimer, createLut, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
+import { bake, createFrameTimer, createLut, createRenderer, createTileStreamer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
+import { CAPABILITIES, compileFoliage, readFoliage, unpackFoliage, type FoliageSite, type VegetatedTile } from '@map3d/engine';
+import { PRESETS, assetUrl, look, manifest, source } from '@map3d/trees-pl';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
@@ -139,6 +141,25 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const shown: boolean = timer.measure('draw', () => renderer.draw({ ...frame, camera: place ? camera : cameraFrom(chase.pose) }));
   timer.frame();
   if (shown && timer.stats().phases.draw!.p95 > 8) renderer.setSamples(1);
+  if (CAPABILITIES.includes('foliageV1')) {
+    const plants = manifest(PRESETS[0], 'high');
+    const { forms, rules } = await readFoliage(plants);
+    const site: FoliageSite = {
+      id: 'wood', revision: '1', terrainRevision: '1', originId: 'guest', bounds: [0, 0, 64, 64],
+      stands: [{ key: 'w', role: rules.habitats[0]!.role, rings: [[[0, 0], [64, 0], [64, 64], [0, 64]]] }],
+      plants: [{ key: 'one', at: [3, 4], kind: forms[0]!.key, landmark: true }],
+    };
+    const { bytes, count } = await compileFoliage(site, plants, 7);
+    const wood: VegetatedTile = { id: site.id, base: { id: site.id, meshes: [], instances: [] }, foliageV1: bytes };
+    await renderer.loadWithFoliage({ ...scene, packs: [...scene.packs, source('high')] }, plants, async role => (await fetch(assetUrl(role, 'high'))).arrayBuffer(), { signal });
+    await renderer.addTile(wood);
+    await renderer.replaceTiles([wood.id], () => wood);
+    const seen = renderer.foliageStats();
+    if (seen && seen.plants !== count && (await unpackFoliage(bytes)).plants.length !== count) throw new Error('lost plants');
+    frame.dynamics!.environment!.atmosphere = look().atmosphere;
+    const streamer = createTileStreamer({ canvas, scene, foliage: { manifest: plants, open: async (role, asset) => new Uint8Array(role === 'A' ? asset.bytes : 0) }, buildTile: () => wood });
+    streamer.dispose();
+  }
   detach();
   renderer.dispose();
 }

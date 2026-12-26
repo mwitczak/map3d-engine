@@ -371,10 +371,13 @@ of them in autumn and winter, rain darkens them and snow presses them down.
 before its yaw. `groundCover` from 0 to 1 in the effects of a frame shortens
 every `reach`, and 0 draws no blades. `limitFrame` sets it for slower tiers.
 
-The [kit](#kit) builds `turf`, `tallGrass`, `weeds`, `fern` and `bramble`, and
+The [kit](#kit) builds `turf`, `meadow`, `tallGrass`, `weeds`, `fern` and `bramble`, and
 `leaning` finds the tilt. Patches of `turf` overlap best at 1.5 to 1.8 metres
 apart. Each has 420 blades or 1,260 vertices, which all count towards
-`vertexLimit`, so plant where cameras come close.
+`vertexLimit`, so plant where cameras come close. Patches of `meadow` have uncut
+grass, dry stalks, herbs, flower heads and seed spikes. Lay them 2 metres apart
+over ground with the finish `meadow`, mix several of them, and keep a strip of
+`turf` along a road. The example `examples/meadow` does so.
 
 ### Models for the distance
 
@@ -481,6 +484,84 @@ For a mast, point local X towards the track and scale X and Z by its offset
 and wire height. Rolling stock uses footprint fractions in X and Y, metres
 in Z and a base at the rail head. Use a separate actor per articulated
 section and keep its ID when reversing direction.
+
+## Forests and hedges
+
+Scenes with thousands of trees use a second way to draw plants beside instances
+of models. Each plant takes 32 bytes on the GPU. Near the camera it is a model
+with a trunk, limbs and sprays of leaves, farther away a lighter one, and from
+96 m on a picture that knows its depth and takes the light of the frame. One
+form shows summer, autumn and bare branches.
+
+A package of data describes the forms. `@map3d/trees-pl` has Scots pine, silver
+birch, pedunculate oak, European beech, hornbeam, Norway spruce, white willow and
+black alder, a wild hedge and a clipped one. Any other package with the same files
+works too. Its habitats are `dryWood`, `mixedWood`, `spruceWood`, `wetWood`,
+`woodEdge`, `wetMargin`, `hedge`, `clippedHedge`, `avenue`, `lone` and `garden`.
+Its leaves take five of the eight card styles that a scene may have.
+
+```js
+import { CAPABILITIES, compileFoliage, createRenderer } from '@map3d/engine';
+import { assetUrl, manifest, source } from '@map3d/trees-pl';
+
+if (!CAPABILITIES.includes('foliageV1')) throw new Error('This engine draws no forests');
+const plants = manifest('lakeMargin');
+const open = async role => (await fetch(assetUrl(role))).arrayBuffer();
+await renderer.loadWithFoliage({ ...scene, packs: [...scene.packs, source()] }, plants, open);
+
+const { bytes } = await compileFoliage({
+  id: '4/7', revision: '1', terrainRevision: '1', originId: 'town', bounds: [0, 0, 256, 256], ground,
+  stands: [{ key: 'wood/12', role: 'mixedWood', rings: [outline, ...holes] }],
+  rows: [{ key: 'hedge/3', role: 'hedge', line }],
+  plants: [{ key: 'tree/88', at: [31, 40], kind: 'Betula pendula', height: 14 }],
+  routes: [{ line: road, width: 6 }], openings: [glade], solids: [house],
+}, plants, seed);
+await renderer.addTile({ id: '4/7', base: { id: '4/7', meshes, instances }, foliageV1: bytes });
+```
+
+- The bytes depend only on the site, the manifest and the seed. Tiles agree about
+  the plants at their border in any order, as long as each one gets everything
+  within 32 m beyond its bounds and lines as a whole.
+- The engine checks the hash of every asset. If one is wrong or missing, the
+  current scene stays. `signal` cancels, and a scene that loads in between wins.
+- Scenes and tiles without `foliageV1` look and load as before. A renderer that
+  loaded its scene with `load` rejects planted tiles.
+- Both parts of a planted tile appear together. `removeTile` and `replaceTile`
+  free its records. `tileBudgetBytes` counts them.
+- In rows with `aligned` each plant is a piece that reaches into the next one, and
+  its diameter tells how thick the row is.
+- The profile `medium` suits one sample per pixel and `high` four. Take the
+  source, the manifest and the assets from the same profile.
+- `foliageStats()` tells how many plants the last picture showed at each level.
+- A renderer holds at most 131,072 plants. More reject with `too many plants`,
+  which the streamer treats like a full `tileBudgetBytes`.
+- Pictures reach to the far plane. Plants near lamps, in fog, in shadows, in
+  water and in wet ground behave like other models. The `cutaway` of a camera
+  opens them.
+- Up to about 150 m a picture has the depth of every leaf, so a wire or a roof can
+  stand among its branches. Beyond that its depth follows the rough shape of the
+  crown.
+- Beyond about 300 m one surface stands for the inner trees of a wood whose crowns
+  close. It has a crown wherever a tree stands, falls to the ground behind the
+  edge and leaves glades and roads open. Trees at an edge, along a road or on
+  their own stay trees. Only tiles of 256 by 256 m have such canopies, and at most
+  32 of them at a time. Each takes about 540 KB on the GPU. In other tiles every
+  tree stays a tree.
+- A wood that fills the whole picture from 100 to 300 m costs the most. Measure
+  such views with `timings` before you allow them.
+
+`createTileStreamer` takes `foliage: { manifest, open }` and then loads its scene
+with the plants, also after a lost device.
+
+### A package of your own
+
+Four files describe a set of plants: `pack.json` with materials, `forms.json`
+with the growth of each form, `sprays.json` with twelve masks of leaves and `presets.json`
+with the habitats. A form with a `layer` has pictures, and there are eight of
+those. `forks` split a trunk, and the `habit` of a form may be `hedge` or `bush`.
+`node scripts/foliage/bake.mjs DIRECTORY` reads them from
+`DIRECTORY/recipes` and writes the models, the manifests and the assets. The same
+recipes always give the same bytes. `tests/outback/recipes` is a small example.
 
 ## Light sources
 
@@ -1581,7 +1662,7 @@ for (const tile of tiles.list('wood')) await renderer.addTile({ id: tile.id, pac
 ```
 
 - Plants: `broadleafTree`, `coniferTree`, `shrub`, `grove`, `clump`, `turf`,
-  `tallGrass`, `weeds`, `fern`, `bramble`, `leaning`,
+  `meadow`, `tallGrass`, `weeds`, `fern`, `bramble`, `leaning`,
   `lighter`, `withDistance` and the card styles `deciduous`, `evergreen`, `reeds`.
 - Planting: `scatter` fills an area and `alley` follows a line. See
   [Planting](#planting).

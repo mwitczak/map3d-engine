@@ -195,7 +195,8 @@ impl Kind {
     }
 }
 
-fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
+/// Where vertices are and how they look, as two streams.
+pub(super) fn model_layouts() -> [VertexBufferLayout<'static>; 2] {
     let pos = VertexBufferLayout {
         array_stride: POSITION as u64, step_mode: VertexStepMode::Vertex,
         attributes: &const { vertex_attr_array![0 => Float32x3] },
@@ -204,6 +205,11 @@ fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
         array_stride: STYLE as u64, step_mode: VertexStepMode::Vertex,
         attributes: &const { vertex_attr_array![1 => Snorm16x2, 2 => Unorm8x4, 3 => Unorm16x2, 4 => Uint8x4] },
     };
+    [pos, attr]
+}
+
+fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
+    let [pos, attr] = model_layouts();
     let pose = VertexBufferLayout {
         array_stride: size_of::<Pose>() as u64, step_mode: VertexStepMode::Instance,
         attributes: &const { vertex_attr_array![5 => Float32x3, 6 => Float32x3, 7 => Float32x4, 8 => Uint16x4] },
@@ -314,7 +320,7 @@ impl Pipelines {
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind), kind.reads(),
+                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind).as_slice(), kind.reads(),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }

@@ -261,7 +261,7 @@ impl Tracer {
 
 fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inputs: Inputs, counters: &Buffer) -> BindGroup {
     super::world_group(device, pipeline, inputs.camera, inputs.shadows, inputs.blank, inputs.grids,
-        inputs.lights, inputs.light_cells, probes, inputs.detail, Some(entry(23, counters)), super::Reads::All)
+        inputs.lights, inputs.light_cells, probes, inputs.detail, &[entry(23, counters)], super::Reads::All)
 }
 
 fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }

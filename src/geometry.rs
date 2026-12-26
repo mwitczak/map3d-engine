@@ -963,6 +963,12 @@ impl Library {
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
+    /// The colour and the card style of a material for leaves.
+    pub fn leaves(&self, material: &str) -> Option<(Point, usize)> {
+        let style = (self.effects.surfaces.get(material)? >> 3).checked_sub(crate::cards::FIRST)?;
+        Some((self.materials.get(material)?.color, style.into()))
+    }
+
     pub fn grid_styles(&self) -> Vec<crate::grids::Style> {
         self.effects.grids.iter().map(|(_, style)| *style).collect()
     }

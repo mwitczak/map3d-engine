@@ -50,7 +50,7 @@ pub(super) fn pipeline(device: &Device, style: Style) -> RenderPipeline {
 
 pub(super) fn bind(device: &Device, pipeline: &RenderPipeline, inputs: Inputs) -> Vec<BindGroup> {
     vec![super::world_group(device, pipeline, inputs.camera, inputs.shadows, inputs.mirrors,
-        inputs.grids, inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, None, super::Reads::All)]
+        inputs.grids, inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, &[], super::Reads::All)]
 }
 
 #[cfg(test)]

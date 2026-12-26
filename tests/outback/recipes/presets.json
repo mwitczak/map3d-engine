@@ -1,0 +1,253 @@
+{
+  "station": {
+    "rules": {
+      "version": 1,
+      "habitats": [
+        {
+          "role": "mixedWood",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "river-gum",
+              "weight": 3
+            },
+            {
+              "key": "saltbush",
+              "weight": 1
+            }
+          ]
+        },
+        {
+          "role": "dryWood",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "river-gum",
+              "weight": 1
+            },
+            {
+              "key": "saltbush",
+              "weight": 3
+            }
+          ]
+        },
+        {
+          "role": "wetMargin",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "river-gum",
+              "weight": 1
+            }
+          ]
+        },
+        {
+          "role": "hedge",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 1,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "saltbush",
+              "weight": 1
+            }
+          ],
+          "row": {
+            "spacing": 1.4,
+            "aligned": true
+          }
+        },
+        {
+          "role": "avenue",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "river-gum",
+              "weight": 1
+            }
+          ],
+          "row": {
+            "spacing": 11
+          }
+        },
+        {
+          "role": "lone",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "river-gum",
+              "weight": 1
+            }
+          ]
+        },
+        {
+          "role": "garden",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 4,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "saltbush",
+              "weight": 1
+            }
+          ]
+        },
+        {
+          "role": "clippedHedge",
+          "stemsPerHa": [
+            60,
+            120
+          ],
+          "minSpacing": 1,
+          "patch": [
+            20,
+            50
+          ],
+          "mixing": 0.3,
+          "ages": [
+            1,
+            2,
+            4,
+            2
+          ],
+          "forms": [
+            {
+              "key": "saltbush",
+              "weight": 1
+            }
+          ],
+          "row": {
+            "spacing": 1.4,
+            "aligned": true
+          }
+        }
+      ],
+      "aliases": {
+        "Eucalyptus camaldulensis": "river-gum"
+      },
+      "growth": {
+        "river-gum": {
+          "height": [
+            10,
+            22
+          ],
+          "diameter": [
+            7,
+            13
+          ]
+        },
+        "saltbush": {
+          "height": [
+            0.7,
+            1.6
+          ],
+          "diameter": [
+            1,
+            2.2
+          ]
+        }
+      }
+    }
+  }
+}

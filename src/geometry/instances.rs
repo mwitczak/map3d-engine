@@ -261,6 +261,16 @@ impl Models {
 
     pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| !l.cards.is_empty())) }
 
+    /// The wood and the leaf cards of a model.
+    pub fn parts(&self, name: &str) -> Option<[Range<u32>; 2]> { self.0.get(name).map(|m| [m.levels[0].range.clone(), m.levels[0].cards.clone()]) }
+
+    /// Add the feet of a model that stands somewhere.
+    pub fn stand(&self, name: &str, at: Point, yaw: f32, scale: Point, feet: &mut Vec<Foot>) {
+        let Some(model) = self.0.get(name) else { return };
+        let state = InstanceState { model: name, at, yaw, tilt: None, scale, tint: [1.; 3] };
+        feet.extend(model.feet.iter().map(|f| f.placed(&state)));
+    }
+
     pub(super) fn for_pose(&self, state: &InstanceState) -> Option<&Prototype> {
         let model = self.0.get(state.model)?;
         if model.windows && state.tilt.is_some_and(|t| t != [0.; 2]) { return None; }

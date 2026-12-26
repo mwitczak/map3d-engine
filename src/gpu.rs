@@ -31,6 +31,10 @@ mod volumetrics;
 use volumetrics::Volumetrics;
 mod decals;
 mod detail;
+mod canopy;
+mod foliage;
+pub(crate) use foliage::Assets;
+use foliage::{Grove, Plants, Side};
 mod roots;
 mod wall_light;
 use detail::Detail;
@@ -93,6 +97,8 @@ pub(crate) struct Engine {
     overlay: Overlay,
     gi: GiProbes,
     detail: Detail,
+    /// Whole plants, for scenes that came with a foliage manifest.
+    plants: Option<Plants>,
 }
 
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -274,7 +280,18 @@ pub(crate) struct TileBuffer {
     /// Where walls, trunks and posts meet the ground, and how many of them there are.
     feet: Option<(Buffer, u32)>,
     light: Option<wall_light::Light>,
+    grove: Option<Grove>,
     live_bytes: Rc<Cell<u64>>,
+}
+
+impl TileBuffer {
+    fn with_grove(&mut self, grove: Grove, bounds: &mut crate::geometry::Bounds) {
+        bounds.include(grove.bounds);
+        self.grove = Some(grove);
+    }
+
+    /// All buffers with feet, those of walls and models first.
+    fn all_feet(&self) -> impl Iterator<Item = &(Buffer, u32)> { self.feet.iter().chain(self.grove.as_ref().and_then(|g| g.feet.as_ref())) }
 }
 
 impl Drop for TileBuffer {
@@ -458,7 +475,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], mirrors: &TextureView,
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>, reads: Reads) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: &[BindGroupEntry], reads: Reads) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -480,7 +497,7 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near_map) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
-        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra)
+        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra.iter().cloned())
             // Leaves and blades have neither glass, water nor detail of their own. Blades take the patches of the ground.
             .filter(|e| match reads {
                 Reads::All => true,
@@ -552,7 +569,7 @@ impl Engine {
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
-            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail,
+            moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail, plants: None,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
             vertex_limit: crate::geometry::MAX_VERTICES, timer: None, frames: 0,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
@@ -587,6 +604,7 @@ impl Engine {
             self.cutaway = pipelines(true);
             self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split);
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
+            if let Some(plants) = &mut self.plants { plants.resample(&self.device, samples, split); }
             self.samples = samples;
             self.focus = None;
             self.volumetrics = None;
@@ -613,6 +631,17 @@ impl Engine {
              f64::from(self.budget_rejections.get())]
     }
 
+    /// The bytes of all tiles with some more, if the budget allows that.
+    fn admit(&self, more: u64) -> Result<u64> {
+        let total = self.tile_bytes.get() + more;
+        if self.tile_budget_bytes > 0 && total > self.tile_budget_bytes {
+            self.budget_rejections.set(self.budget_rejections.get().saturating_add(1));
+            return Err("tile buffer budget exceeded".into());
+        }
+        self.peak_tile_bytes.set(self.peak_tile_bytes.get().max(total));
+        Ok(total)
+    }
+
     fn tile_buffer(&self, count: usize, wire_count: usize, mut instances: Instances) -> Result<TileBuffer> {
         let feet = std::mem::take(&mut instances.feet);
         let light = instances.light.take().map(wall_light::Light::new);
@@ -622,17 +651,12 @@ impl Engine {
         if size > self.device.limits().max_buffer_size {
             return Err("tile exceeds GPU buffer limit".into());
         }
-        let total = self.tile_bytes.get() + size;
-        if self.tile_budget_bytes > 0 && total > self.tile_budget_bytes {
-            self.budget_rejections.set(self.budget_rejections.get().saturating_add(1));
-            return Err("tile buffer budget exceeded".into());
-        }
+        let total = self.admit(size)?;
         let streams = Streams::new(&self.device, "tile", count, instances.poses.len());
         let wires = (wire_count > 0).then(|| (Streams::new(&self.device, "tile wires", wire_count, 0), wire_count as u32));
         let feet = (!feet.is_empty()).then(|| (roots::buffer(&self.device, &self.queue, &feet), feet.len() as u32));
         self.tile_bytes.set(total);
-        self.peak_tile_bytes.set(self.peak_tile_bytes.get().max(total));
-        Ok(TileBuffer { streams, wires, instances, feet, light, live_bytes: self.tile_bytes.clone() })
+        Ok(TileBuffer { streams, wires, instances, feet, light, grove: None, live_bytes: self.tile_bytes.clone() })
     }
 
     /// Build the shaders that a scene needs and the pipelines still lack.
@@ -677,10 +701,16 @@ impl Engine {
         self.shadows.follow(&self.device, &self.shadow, &self.cards);
     }
 
-    pub fn load(&mut self, scene: Scene) -> Result<()> {
+    pub fn load(&mut self, scene: Scene) -> Result<()> { self.load_with(scene, None) }
+
+    /// Load a scene together with the forms that its plants can take, or leave everything as it was.
+    pub fn load_with(&mut self, scene: Scene, foliage: Option<(crate::foliage::Foliage, Assets)>) -> Result<()> {
+        if let Some((foliage, _)) = &foliage { foliage.check_sources(&scene.packs)?; }
         let (mut library, tiles) = Library::build(scene)?;
         library.vertex_limit = self.vertex_limit;
         let (models, vertices) = Models::build(&library);
+        let plants = foliage.map(|(foliage, assets)|
+            Plants::new(&self.device, &self.queue, foliage, assets, &library, &models, self.samples, self.indirect.is_some())).transpose()?;
         let mut store = TileStore::empty(library);
         let mut shared = Streams::new(&self.device, "models", vertices.len(), 0);
         shared.write(&self.queue, &vertices, &[])?;
@@ -704,6 +734,7 @@ impl Engine {
         let styles = store.library.grid_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.grids, 0, bytemuck::cast_slice(&styles)); }
         self.models = models;
+        self.plants = plants;
         self.sheltered = None;
         if let Some(meter) = &mut self.meter { meter.restart(); }
         self.shared = shared;
@@ -713,6 +744,34 @@ impl Engine {
         self.gi.restart();
         Ok(())
     }
+
+    /// Upload the plants of a tile. `with_grove` hands them to it.
+    fn grove(&self, id: &str, bytes: &[u8]) -> Result<Grove> {
+        let plants = self.plants.as_ref().ok_or("the scene came without a foliage manifest")?;
+        plants.grow(&self.device, &self.queue, &self.models, id, bytes, &self.tile_bytes, |size| self.admit(size).map(drop))
+    }
+
+    /// Plant what belongs to a resident tile.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn plant(&mut self, id: &str, bytes: &[u8]) -> Result<()> {
+        let grove = self.grove(id, bytes)?;
+        let (tile, bounds) = self.scene.as_mut().ok_or("load a scene first")?.resident(id).ok_or("unknown tile ID")?;
+        tile.with_grove(grove, bounds);
+        self.detail.roots.forget();
+        Ok(())
+    }
+
+    /// Plant what belongs to the tile that was staged last. Both appear together.
+    #[cfg(target_arch = "wasm32")]
+    pub fn stage_plants(&self, pending: &mut crate::tiles::Pending<TileBuffer>, bytes: &[u8]) -> Result<()> {
+        let (id, tile, bounds) = pending.last().ok_or("no tile to plant on")?;
+        if tile.grove.is_some() { return Err("the tile has plants already".into()); }
+        tile.with_grove(self.grove(id, bytes)?, bounds);
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn foliage_stats(&self) -> Option<foliage::FoliageStats> { self.plants.as_ref().map(|p| p.stats) }
 
     #[cfg(target_arch = "wasm32")]
     pub fn library(&self) -> Result<&crate::geometry::Library> {
@@ -827,6 +886,7 @@ impl Engine {
         self.pipeline.bind(&self.device, world);
         self.cutaway.bind(&self.device, world);
         self.air.bind(&self.device, &self.camera, self.shadows.maps()[3]);
+        if let Some(plants) = &mut self.plants { plants.unbind(); }
         self.targets.volumetrics = None;
     }
 
@@ -843,7 +903,7 @@ impl Engine {
         self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
     }
 
-    fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, vp: Mat4, background: Vec3, eye: Vec3,
+    fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, side: Side, vp: Mat4, background: Vec3, eye: Vec3,
                    times: Option<RenderPassTimestampWrites>) {
         let Some(scene) = &self.scene else { return };
         let (clip, everything) = (Frustum::new(vp), Casters::default());
@@ -853,6 +913,7 @@ impl Engine {
             .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, Some(eye));
         let count = (self.actors.len() + self.poses.corners) as u32;
         mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, Some(eye));
+        if let Some(plants) = &self.plants { plants.draw(&mut pass, side, &self.shared); }
         mirror.air.draw_sky(&mut pass);
         mirror.pipeline.draw_wires(&mut pass, scene.visible_tiles(&clip)
             .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
@@ -1083,20 +1144,41 @@ impl Engine {
             let high = high.max(self.poses.bounds.max.z);
             let slack = 0.02 * radius;
             let casters = |light: &Mat4, margin| Casters::new(pyramid(c, aspect), low - slack, high + slack, light, margin);
-            shadows.push((&self.shadow, &self.shadows.far, light_clip, casters(&light, 8. / resolution), Some(eye)));
+            shadows.push((&self.shadow, &self.shadows.far, light_clip, casters(&light, 8. / resolution), Some(eye), Some(Side::Far)));
             if let (Some(near), Some(target)) = (&near, &self.shadows.near) {
                 target.write(&self.queue, &uniforms, near.light);
-                shadows.push((&target.casters, &target.map, Frustum::new(near.light), casters(&near.light, near.margin), Some(eye)));
+                shadows.push((&target.casters, &target.map, Frustum::new(near.light), casters(&near.light, near.margin), Some(eye), Some(Side::Near)));
             }
         }
         if let (Some(light), Some(target)) = (beam, &self.shadows.spot) {
             target.write(&self.queue, &uniforms, light);
-            shadows.push((&target.casters, &target.map, Frustum::new(light), Casters::default(), Some(eye)));
+            shadows.push((&target.casters, &target.map, Frustum::new(light), Casters::default(), Some(eye), Some(Side::Spot)));
         }
         if let (Some(wanted), Some(target)) = (shelter.filter(|s| self.sheltered != Some(*s)), &self.shadows.shelter) {
             target.write(&self.queue, &uniforms, wanted.view);
             // No eye: the map outlives this frame, so it holds full detail and no actors.
-            shadows.push((&target.casters, &target.map, Frustum::new(wanted.view), Casters::default(), None));
+            shadows.push((&target.casters, &target.map, Frustum::new(wanted.view), Casters::default(), None, None));
+        }
+        if let Some(plants) = &mut self.plants {
+            let mirrors = [(reflected, &self.mirror, Side::Water), (wet_view, &self.wet_mirror, Side::Ground)].into_iter()
+                .filter_map(|(vp, mirror, side)| Some((Frustum::new(vp?), mirror.as_ref()?, side))).collect::<Vec<_>>();
+            let sides = std::iter::once((Side::Scene, &view_clip, &everything)).chain(mirrors.iter().map(|(clip, _, side)| (*side, clip, &everything)))
+                .chain(shadows.iter().filter_map(|(_, _, clip, casters, _, side)| Some(((*side)?, clip, casters)))).collect::<Vec<_>>();
+            plants.plan(&self.device, &self.queue, scene.buffers().filter_map(|t| t.grove.as_ref()), &sides, eye, focal_pixels);
+            let world = Inputs {
+                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+            };
+            for (side, ..) in &sides {
+                let own = |map: &'_ Option<shadows::DepthMap>| map.as_ref().map(|m| m.camera.clone());
+                let camera = match side {
+                    Side::Scene | Side::Far => None,
+                    Side::Water | Side::Ground => mirrors.iter().find(|m| m.2 == *side).map(|m| m.1.camera.clone()),
+                    Side::Near => own(&self.shadows.near), Side::Spot => own(&self.shadows.spot),
+                };
+                let shadows = if side.casts() { None } else { world.shadows };
+                plants.bind(&self.device, *side, Inputs { camera: camera.as_ref().unwrap_or(&self.camera), shadows, ..world });
+            }
         }
         let passage = c.cutaway.as_ref().map(|area| (&self.cutaway, Passage::new(area.center.into(), area.radius, eye)));
         let count = (self.actors.len() + self.poses.corners) as u32;
@@ -1108,10 +1190,12 @@ impl Engine {
             set.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
         };
         let last = shadows.len();
-        for (i, (casters, map, clip, included, eye)) in shadows.iter().enumerate() {
+        for (i, (casters, map, clip, included, eye, side)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
-            geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, None, clip, included, *eye);
+            let mut pass = depth_pass(&mut encoder, "shadow", &[], map, times);
+            geometry(&mut pass, casters, None, clip, included, *eye);
+            if let Some((plants, side)) = self.plants.as_ref().zip(*side) { plants.draw(&mut pass, side, &self.shared); }
         }
         // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
@@ -1123,17 +1207,19 @@ impl Engine {
             pipeline.draw(pass, &self.shared, scene.visible(&clip, &everything)
                 .map(|(tile, range)| (&tile.streams, &tile.instances, range)), |b| clip.meets(b), None);
         });
-        let views = [(reflected, &self.mirror), (wet_view, &self.wet_mirror)].into_iter()
-            .filter_map(|(vp, mirror)| Some((vp?, mirror.as_ref()?))).collect::<Vec<_>>();
-        for (i, &(vp, mirror)) in views.iter().enumerate() {
+        let views = [(reflected, &self.mirror, Side::Water), (wet_view, &self.wet_mirror, Side::Ground)].into_iter()
+            .filter_map(|(vp, mirror, side)| Some((vp?, mirror.as_ref()?, side))).collect::<Vec<_>>();
+        for (i, &(vp, mirror, side)) in views.iter().enumerate() {
             let times = timer.and_then(|t| t.pass(Part::Mirror, i == 0, i + 1 == views.len()));
-            self.draw_mirror(&mut encoder, mirror, vp, sky.background, eye, times);
+            self.draw_mirror(&mut encoder, mirror, side, vp, sky.background, eye, times);
             drawn[Part::Mirror as usize] = true;
         }
         {
             drawn[Part::Scene as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Scene, true, !overlay || self.indirect.is_some()));
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
+            // Plants hide much of the ground, so that the GPU can leave it out if they come first.
+            if let Some(plants) = &self.plants { plants.draw(&mut pass, Side::Scene, &self.shared); }
             geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
             if fx.sky > 0. { self.air.draw_sky(&mut pass); }
             // Decals belong to the surfaces that reflect light.
@@ -1250,14 +1336,13 @@ mod tests {
     #[test]
     fn shaders_that_extend_the_world_never_share_a_binding() {
         let sources = [WORLD, include_str!("gi_trace.wgsl"), include_str!("volumetrics.wgsl"), include_str!("clouds.wgsl"),
-            include_str!("decals.wgsl"), include_str!("particles.wgsl")];
+            include_str!("decals.wgsl"), include_str!("particles.wgsl"), include_str!("foliage.wgsl"), include_str!("canopy.wgsl")];
         let mut used = std::collections::BTreeSet::new();
         for line in sources.iter().flat_map(|s| s.lines()) {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        // Textures that became one left these free.
-        assert!((0..37).filter(|i| ![12, 19, 20, 21, 29, 30, 31].contains(i)).eq(used));
+        assert!((0..40).eq(used));
     }
 
     /// Browsers want parentheses between shifts and other operators on bits. The native compiler does not ask for them.
@@ -1300,7 +1385,8 @@ mod tests {
             ("clouds", include_str!("clouds.wgsl")), ("decals", include_str!("decals.wgsl")), ("particles", include_str!("particles.wgsl")),
             ("lens", include_str!("lens.wgsl")), ("focus", include_str!("focus.wgsl")), ("exposure", include_str!("exposure.wgsl")),
             ("indirect", indirect::PROBED), ("roots", include_str!("roots.wgsl")), ("bloom", include_str!("bloom.wgsl")),
-            ("detail", include_str!("detail_bake.wgsl"))] { assert_eq!(mixes_bits(source), None, "{name}"); }
+            ("detail", include_str!("detail_bake.wgsl")), ("foliage", include_str!("foliage.wgsl")),
+            ("canopy", include_str!("canopy.wgsl"))] { assert_eq!(mixes_bits(source), None, "{name}"); }
     }
 
     #[test]

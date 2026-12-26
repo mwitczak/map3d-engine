@@ -367,6 +367,69 @@ test('a tile without room in tileBudgetBytes loads after other tiles leave', asy
   assert.equal(errors.length, 1);
 });
 
+test('plants load with the scene, count towards the memory and come back after a lost device', async () => {
+  const foliageV1 = new ArrayBuffer(3200), base = { id: 'a', packed: new ArrayBuffer(1000) };
+  assert.equal(estimateTileBytes({ id: 'a', base, foliageV1 }), 4200);
+  // The relief of a canopy lies in textures and is not a part of the file.
+  const canopy = gridSize => {
+    const header = new TextEncoder().encode(JSON.stringify({ gridSize })), bytes = new Uint8Array(3200);
+    bytes.set(new TextEncoder().encode('FOL1'));
+    new DataView(bytes.buffer).setUint32(4, header.length, true);
+    bytes.set(header, 8);
+    return estimateTileBytes({ id: 'a', base, foliageV1: bytes.buffer });
+  };
+  assert.deepEqual([canopy(0), canopy(67)], [4200, 4200 + 524160]);
+
+  const manifest = { schema: 1 }, open = async () => new ArrayBuffer(4), made = [];
+  const planting = async onDeviceLost => {
+    const renderer = createMockRenderer({ onDeviceLost });
+    renderer.loadWithFoliage = async (...args) => { renderer.planted = args; };
+    made.push(renderer);
+    return renderer;
+  };
+  const buildTile = async ({ id }) => ({ id, base: { id, packed: new ArrayBuffer(1000) }, foliageV1 });
+  const options = { createRenderer: planting, scene: { format: 1 }, buildTile, radius: 0, baseRetryDelayMs: 1 };
+  assert.throws(() => createTileStreamer({ ...options, foliage: { manifest } }), /Expected foliage/);
+  const streamer = createTileStreamer({ ...options, foliage: { manifest, open } });
+  await streamer.open();
+  streamer.update([1, 1]);
+  await streamer.waitForIdle();
+  assert.deepEqual(made[0].planted, [{ format: 1 }, manifest, open]);
+  assert.equal(made[0].scene, null);
+  assert.equal(streamer.stats().residentBytes, 4200);
+
+  made[0].triggerLoss();
+  for (let i = 0; i < 200 && !(made.length === 2 && made[1].resident.size); i++) await new Promise(done => setTimeout(done, 5));
+  assert.deepEqual(made[1].planted, [{ format: 1 }, manifest, open]);
+  assert.equal(made[1].resident.size, 1);
+  streamer.dispose();
+});
+
+test('a scene that fails after a lost device leaves no renderer on the canvas', async () => {
+  const made = [];
+  const streamer = createTileStreamer({
+    createRenderer: async onDeviceLost => {
+      const renderer = createMockRenderer({ onDeviceLost });
+      const nth = made.push(renderer);
+      renderer.loadWithFoliage = async () => { if (nth === 2) throw new Error('no plants'); };
+      return renderer;
+    },
+    scene: { format: 1 }, foliage: { manifest: {}, open: async () => new ArrayBuffer(4) },
+    buildTile: async ({ id }) => makeTile(id), radius: 0, baseRetryDelayMs: 1,
+  });
+  await streamer.open();
+  made[0].triggerLoss();
+  for (let i = 0; i < 200 && made.length < 3; i++) await new Promise(done => setTimeout(done, 5));
+  assert.equal(made.length, 3);
+  assert.equal(made[1].disposed, true);
+  assert.equal(made[2].disposed, false);
+  streamer.dispose();
+});
+
+test('the engine and the streamer agree on the text for too many plants', () => {
+  assert.match(readFileSync(new URL('../src/gpu/foliage.rs', import.meta.url), 'utf8'), /"too many plants"/);
+});
+
 test('in-flight builds abort via AbortSignal and late resolutions never pollute resident state', async () => {
   const signals = new Map();
   const gates = new Map();

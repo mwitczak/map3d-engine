@@ -23,6 +23,9 @@ impl Frustum {
         }
     }
 
+    /// Grows with the distance from the near plane. Only good for putting places in order.
+    pub fn depth(&self, p: Vec3) -> f32 { self.planes[4].dot(p.extend(1.)) }
+
     pub(crate) fn meets(&self, b: &Bounds) -> bool {
         if b.min.x > b.max.x { return false; }
         let guard = 1e-4 * (self.error.dot(b.min.abs().max(b.max.abs()).extend(1.)) + 1.);
@@ -162,6 +165,12 @@ pub(crate) struct Pending<B> {
 }
 
 impl<B> Pending<B> {
+    /// The tile that came last and the box around everything in it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn last(&mut self) -> Option<(&str, &mut B, &mut Bounds)> {
+        self.tiles.last_mut().map(|tile| (tile.id.as_str(), &mut tile.buffer, &mut tile.bounds))
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub fn last_buffer(&self) -> Option<&B> {
         self.tiles.last().map(|tile| &tile.buffer)
@@ -393,6 +402,10 @@ impl<B> TileStore<B> {
                     .map(move |(part, near)| (&tile.buffer, part, near))
             })
     }
+
+    /// A resident tile and the box around everything in it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn resident(&mut self, id: &str) -> Option<(&mut B, &mut Bounds)> { self.tiles.get_mut(id).map(|t| (&mut t.buffer, &mut t.bounds)) }
 
     pub fn buffers(&self) -> impl Iterator<Item = &B> { self.tiles.values().map(|tile| &tile.buffer) }
 

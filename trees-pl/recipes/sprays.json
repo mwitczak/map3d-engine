@@ -1,0 +1,14 @@
+[
+  {"kind": "needle", "seed": 11, "shoots": 11, "spread": 0.15, "leaf": [0.075, 0.0042], "leaves": 330},
+  {"kind": "needle", "seed": 12, "shoots": 9, "spread": 0.17, "leaf": [0.08, 0.0044], "leaves": 340},
+  {"kind": "needle", "seed": 41, "shoots": 34, "spread": 0.15, "leaf": [0.021, 0.0034], "leaves": 900, "droop": 0.06, "twig": [0.008, 0.004, 0.002], "stray": 0.3},
+  {"kind": "leaf", "seed": 21, "shoots": 18, "spread": 0.12, "leaf": [0.025, 0.0085], "leaves": 58, "droop": 0.05, "twig": [0.0034, 0.0023, 0.0017], "stray": 0.8},
+  {"kind": "leaf", "seed": 22, "shoots": 21, "spread": 0.11, "leaf": [0.024, 0.008], "leaves": 62, "droop": 0.06, "twig": [0.0034, 0.0023, 0.0017], "stray": 0.8},
+  {"kind": "leaf", "seed": 51, "shoots": 15, "spread": 0.17, "leaf": [0.044, 0.0155], "leaves": 92, "droop": 0.02, "ends": 0.8, "twig": [0.009, 0.005, 0.003], "stray": 0.7},
+  {"kind": "leaf", "seed": 52, "shoots": 17, "spread": 0.18, "leaf": [0.041, 0.015], "leaves": 96, "droop": 0.03, "ends": 0.7, "twig": [0.009, 0.005, 0.003], "stray": 0.8},
+  {"kind": "leaf", "seed": 61, "shoots": 17, "spread": 0.16, "leaf": [0.036, 0.0135], "leaves": 104, "droop": 0.02, "twig": [0.007, 0.004, 0.0025], "stray": 0.6},
+  {"kind": "leaf", "seed": 62, "shoots": 19, "spread": 0.15, "leaf": [0.034, 0.013], "leaves": 108, "droop": 0.03, "twig": [0.007, 0.004, 0.0025], "stray": 0.7},
+  {"kind": "leaf", "seed": 71, "shoots": 17, "spread": 0.1, "leaf": [0.056, 0.0068], "leaves": 105, "droop": 0.05, "twig": [0.006, 0.0034, 0.0022], "stray": 0.7},
+  {"kind": "leaf", "seed": 31, "shoots": 17, "spread": 0.18, "leaf": [0.037, 0.0135], "leaves": 84, "droop": 0.02, "twig": [0.008, 0.005, 0.003], "stray": 0.7},
+  {"kind": "leaf", "seed": 32, "shoots": 19, "spread": 0.19, "leaf": [0.034, 0.0125], "leaves": 88, "droop": 0.03, "twig": [0.008, 0.005, 0.003], "stray": 0.8}
+]

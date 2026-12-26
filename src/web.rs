@@ -1,4 +1,4 @@
-use crate::{geometry::{GpuVertex, TileBuild}, gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
+use crate::{foliage::{self, Foliage}, geometry::{GpuVertex, TileBuild}, gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{future_to_promise, js_sys::{Promise, RangeError}};
 use web_sys::HtmlCanvasElement;
@@ -34,6 +34,8 @@ fn tile_error(message: String) -> JsValue {
 pub struct TileUpload {
     pending: crate::tiles::Pending<gpu::TileBuffer>,
     step: Option<TileStep>,
+    /// What grows on the tile that comes next.
+    plants: Option<Vec<u8>>,
 }
 
 #[wasm_bindgen]
@@ -89,8 +91,11 @@ impl CanvasRenderer {
 
     fn write(&self, upload: &mut TileUpload, sliced: bool) -> crate::Result<()> {
         let mut writing = match upload.step.take().ok_or("missing tile upload")? {
-            TileStep::Building(tile, build) =>
-                self.engine.stage_tile(&mut upload.pending, tile, build.finish()?)?,
+            TileStep::Building(tile, build) => {
+                let writing = self.engine.stage_tile(&mut upload.pending, tile, build.finish()?)?;
+                if let Some(plants) = upload.plants.take() { self.engine.stage_plants(&mut upload.pending, &plants)?; }
+                writing
+            }
             TileStep::Writing(writing) => writing,
         };
         let buffer = upload.pending.last_buffer().ok_or("missing tile buffer")?;
@@ -112,6 +117,24 @@ impl CanvasRenderer {
     pub fn load(&mut self, json: &str) -> Result<(), JsValue> {
         let scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
         Ok(self.engine.load(scene)?)
+    }
+
+    /// Load a scene with the forms of its plants, or keep the current one if anything about them is wrong.
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_with_foliage(&mut self, json: &str, manifest: &str, a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), JsValue> {
+        Ok(self.engine.load_with(self::json::<Scene>(json)?, Some((Foliage::read(manifest)?, [a, b, c, d])))?)
+    }
+
+    /// Plants for the tile that was prepared last. They appear together with it.
+    pub fn prepare_plants(&self, upload: &mut TileUpload, bytes: Vec<u8>) -> Result<(), JsValue> {
+        if !matches!(upload.step, Some(TileStep::Building(..))) { return Err("missing tile geometry".into()); }
+        upload.plants = Some(bytes);
+        Ok(())
+    }
+
+    /// Plants of all tiles, those in view at each level, draw calls of the view and of the rest, and bytes of records, textures and lists.
+    pub fn foliage_stats(&self) -> Option<Vec<f64>> {
+        self.engine.foliage_stats().map(|s| std::iter::once(s.plants).chain(s.levels).chain([s.patches]).chain(s.draws).map(f64::from).chain(s.bytes.map(|b| b as f64)).collect())
     }
 
     pub fn timings(&self) -> Option<Vec<f64>> { self.engine.timings().map(|t| t.to_vec()) }
@@ -137,7 +160,7 @@ impl CanvasRenderer {
         let ids = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let edit = if replace { Edit::Replace } else { Edit::Add };
         Ok(TileUpload {
-            pending: crate::tiles::Pending::new(ids, edit)?, step: None,
+            pending: crate::tiles::Pending::new(ids, edit)?, step: None, plants: None,
         })
     }
 
@@ -254,4 +277,48 @@ pub fn bake(json: &str) -> Result<Vec<f32>, JsValue> {
 #[wasm_bindgen]
 pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
     crate::decision(seed, feature, domain, draw)
+}
+
+fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, JsValue> { Ok(serde_json::from_str(text).map_err(|e| e.to_string())?) }
+
+/// Check a foliage manifest and return its forms and rules.
+#[wasm_bindgen]
+pub fn read_foliage(manifest: &str) -> Result<String, JsValue> {
+    let foliage = Foliage::read(manifest)?;
+    Ok(serde_json::json!({ "forms": foliage.forms, "rules": foliage.rules }).to_string())
+}
+
+/// The bytes of a planted tile. The keys of dropped plants follow as JSON.
+#[wasm_bindgen]
+pub struct Planted { bytes: Vec<u8>, dropped: String, count: usize }
+
+#[wasm_bindgen]
+impl Planted {
+    pub fn count(&self) -> usize { self.count }
+    pub fn bytes(&mut self) -> Vec<u8> { std::mem::take(&mut self.bytes) }
+    pub fn dropped(&self) -> String { self.dropped.clone() }
+}
+
+#[wasm_bindgen]
+pub fn compile_foliage(site: &str, manifest: &str, seed: u32) -> Result<Planted, JsValue> {
+    let compiled = foliage::compile_foliage(&json(site)?, &Foliage::read(manifest)?, seed)?;
+    Ok(Planted {
+        bytes: foliage::pack_foliage(&compiled.tile)?, count: compiled.tile.plants.len(),
+        dropped: serde_json::to_string(&compiled.dropped).map_err(|e| e.to_string())?,
+    })
+}
+
+/// A planted tile as JSON, for tools and tests.
+#[wasm_bindgen]
+pub fn unpack_foliage(bytes: &[u8]) -> Result<String, JsValue> {
+    let tile = foliage::unpack_foliage(bytes, foliage::MAX_FORMS)?;
+    let turn = std::f32::consts::TAU / 65536.;
+    let plants: Vec<_> = tile.plants.iter().map(|p| serde_json::json!({
+        "id": tile.ids[p.id_index as usize], "form": p.form, "flags": p.flags, "at": p.at, "height": f32::from(p.height_cm) / 100.,
+        "diameter": [f32::from(p.major_cm) / 100., f32::from(p.minor_cm) / 100.], "yaw": f32::from(p.yaw_turn) * turn, "seed": p.seed,
+    })).collect();
+    Ok(serde_json::json!({
+        "id": tile.id, "revision": tile.revision, "terrainRevision": tile.terrain_revision, "originId": tile.origin_id,
+        "registryHash": tile.registry_hash, "bounds": tile.bounds, "plants": plants,
+    }).to_string())
 }

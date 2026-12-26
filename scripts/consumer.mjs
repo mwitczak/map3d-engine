@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { Buildings, Streets, flatGround } from '@map3d/city';
-import { bake, decision, initialize, packSource, packTile, readPack, readRegion, validateFrame } from '@map3d/engine';
+import { bake, compileFoliage, decision, initialize, packSource, packTile, readFoliage, readPack, readRegion, unpackFoliage, validateFrame } from '@map3d/engine';
 import { Tiles, broadleafTree, clump, coniferTree, deciduous, evergreen, frame, house, reeds, shrub, withDistance } from '@map3d/kit';
+import { PRESETS, PROFILES, assetUrl, manifest, source as trees } from '@map3d/trees-pl';
 import { desert } from './region.js';
 
 if (isMainThread) {
@@ -199,4 +200,15 @@ if (!isMainThread) {
   await assert.rejects(bake({ ...scene, packs: [{ ...source, sha256: 'wrong' }] }),
     e => String(e).includes('incorrect pack hash'));
   await assert.rejects(decision(-1, 'a', 'b'), /expected u32/);
+
+  for (const profile of PROFILES) for (const preset of PRESETS) {
+    const plants = manifest(preset, profile);
+    const { rules } = await readFoliage(plants);
+    assert.deepEqual(plants.sources, [{ sha256: trees(profile).sha256, priority: 0 }]);
+    for (const { role, bytes } of plants.atlas.assets) assert.equal(readFileSync(assetUrl(role, profile)).length, bytes);
+    const site = { id: 'wood', revision: '1', terrainRevision: '1', originId: 'guest', bounds: [0, 0, 128, 128], stands: [{ key: 'w', role: rules.habitats[0].role, rings: [[[0, 0], [128, 0], [128, 128], [0, 128]]] }] };
+    const { bytes, count } = await compileFoliage(site, plants, 5);
+    assert.ok(count > 50);
+    assert.equal((await unpackFoliage(bytes)).plants.length, count);
+  }
 }

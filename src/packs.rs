@@ -17,6 +17,14 @@ fn release(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
+/// Refuse what needs a newer engine than this one.
+pub(crate) fn require_engine(min: &str, what: &str) -> Result<()> {
+    let required = release(min).ok_or("invalid minEngine")?;
+    let current = release(env!("CARGO_PKG_VERSION")).ok_or("expected a stable engine release")?;
+    if current < required { return Err(format!("{what} requires engine {min} or newer")); }
+    Ok(())
+}
+
 /// Read authoring rules from one hash-checked source. Final registry
 /// conflicts, overrides and model references are checked at scene load.
 pub fn read_pack(source: &Source) -> Result<PackInput> {
@@ -25,13 +33,7 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     if pack.format != FORMAT || pack.id.is_empty() || pack.version.is_empty() {
         return Err("invalid or duplicate pack".into());
     }
-    if let Some(min) = &pack.min_engine {
-        let required = release(min).ok_or("invalid minEngine")?;
-        let current = release(env!("CARGO_PKG_VERSION")).ok_or("expected a stable engine release")?;
-        if current < required {
-            return Err(format!("pack {} requires engine {min} or newer", pack.id));
-        }
-    }
+    if let Some(min) = &pack.min_engine { require_engine(min, &format!("pack {}", pack.id))?; }
     // A JSON number may overflow f32. Serializing that value back to a
     // script would silently substitute null, even in a shadowed entry.
     let materials_ok = pack.materials.values().all(|m| {

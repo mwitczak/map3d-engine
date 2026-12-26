@@ -160,6 +160,20 @@ export function turf(seed: number, material: string, options?: {
 }): Model;
 /** A clump of uncut grass. `ears` is the material of the ears that stand above it. */
 export function tallGrass(seed: number, material: string, options?: Herb & { ears?: string; stems?: number; blades?: number }): Model;
+/**
+ * A patch of an uncut meadow, about 2.7 m wide. `material` is that of the ground. The others colour dry stalks with their ears, herbs,
+ * flat flower heads and upright seed spikes, of which there are as many as you say. All are blades, so they need no other model for the distance.
+ */
+export function meadow(seed: number, material: string, options?: {
+  straw?: string; leaves?: string; flowers?: string; seeds?: string;
+  /** Default 1.35. */
+  radius?: number;
+  /** Height of the stalks. Default 0.7. */
+  tall?: number;
+  /** Defaults: 120 blades, 24 stalks, 5 herbs, no heads and no spikes. */
+  blades?: number; stalks?: number; herbs?: number; heads?: number; spikes?: number;
+  reach?: number;
+}): Model;
 /** Broad leaves around a few stalks, as they grow by the roadside. */
 export function weeds(seed: number, material: string, options?: Herb & { stalks?: number; leaves?: number }): Model;
 export function fern(seed: number, material: string, options?: Herb & { fronds?: number; leaflets?: number }): Model;

@@ -1,5 +1,5 @@
 import init, {
-  open, bake as compileScene, decision as choose, read_pack, read_region, validate_frame,
+  open, bake as compileScene, compile_foliage, decision as choose, read_foliage, read_pack, read_region, unpack_foliage, validate_frame,
 } from './wasm/map3d_engine.js';
 import {
   tileRing, nearReach, selectDetail, estimateTileBytes, createTileStreamer as createStreamer,
@@ -14,6 +14,9 @@ export {
 } from './tiers.js';
 
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
+
+/** What this engine can do beyond its first format. Ask before relying on it. */
+export const CAPABILITIES = Object.freeze(['foliageV1']);
 
 let ready;
 const canvases = new WeakSet();
@@ -181,6 +184,15 @@ function encodeTile({ id, meshes, instances, light }, plain) {
   return buffer;
 }
 
+/** A tile with plants as its ordinary part and the bytes of `compileFoliage`. */
+function vegetated(id, value) {
+  if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'foliageV1')) return [value];
+  const { base, foliageV1 } = value;
+  if (value.id !== id || base?.id !== id) throw new Error('Expected the same ID for a tile and its plants');
+  if (!(foliageV1 instanceof ArrayBuffer)) throw new TypeError('Expected the bytes of a planted tile');
+  return [base, new Uint8Array(foliageV1)];
+}
+
 function tileData(id, value) {
   const binary = value && Object.hasOwn(value, 'packed');
   const text = value && Object.hasOwn(value, 'json');
@@ -346,6 +358,7 @@ export async function createRenderer(canvas, {
   }
   const log = timings ? createFrameLog(PARTS) : undefined;
   const pending = new Map();
+  let loads = 0;
   let poseBuffer = new Float32Array(14);
   async function update(labels, build, replace, { signal } = {}) {
     const current = live();
@@ -391,10 +404,12 @@ export async function createRenderer(canvas, {
         if (scheduleUpload || (sliced && spent >= uploadBudgetMs)) await pause();
         check();
         measure(() => {
-          const data = tileData(id, tile);
+          const [base, plants] = vegetated(id, tile);
+          const data = tileData(id, base);
           check();
           if (typeof data === 'string') current.prepare_tile(upload, id, data);
           else current.prepare_packed_tile(upload, id, data);
+          if (plants) current.prepare_plants(upload, plants);
         });
 
         let baked = false;
@@ -468,6 +483,36 @@ export async function createRenderer(canvas, {
       current.load(JSON.stringify(scene));
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
       pending.clear();
+      loads++;
+    },
+    async loadWithFoliage(scene, manifest, open, { signal } = {}) {
+      live();
+      if (typeof open !== 'function') throw new TypeError('Expected a function that opens assets');
+      const mine = ++loads;
+      const check = () => {
+        if (signal?.aborted) throw new DOMException('Scene cancelled', 'AbortError');
+        if (mine !== loads) throw new DOMException('Another scene came first', 'AbortError');
+      };
+      check();
+      await readFoliage(manifest);
+      const assets = await Promise.all(['A', 'B', 'C', 'D'].map(async role => {
+        const bytes = await open(role, manifest.atlas.assets.find(a => a.role === role));
+        if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+        if (bytes instanceof Uint8Array) return bytes;
+        throw new TypeError('Expected the bytes of asset ' + role);
+      }));
+      const current = live();
+      check();
+      const start = performance.now();
+      current.load_with_foliage(JSON.stringify(scene), JSON.stringify(manifest), ...assets);
+      log?.tiles('load', scene.tiles.map(tile => tile.id), start);
+      pending.clear();
+    },
+    foliageStats() {
+      const values = live().foliage_stats();
+      if (!values) return null;
+      const [plants, full, medium, light, far, pictures, canopies, draws, otherDraws, recordBytes, textureBytes, listBytes] = values;
+      return { plants, visible: { full, medium, light, far, pictures, canopies }, draws, otherDraws, recordBytes, textureBytes, listBytes };
     },
     async addTile(tile, options) { return update([tile?.id], () => tile, false, options); },
     async replaceTile(tile, options) { return update([tile?.id], () => tile, true, options); },
@@ -559,10 +604,36 @@ export async function validateFrame(frame) {
   validate_frame(JSON.stringify(frame));
 }
 
-export async function decision(seed, feature, domain, draw = 0) {
-  for (const n of [seed, draw]) {
+function checkSeed(...numbers) {
+  for (const n of numbers) {
     if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) throw new RangeError("expected u32");
   }
+}
+
+export async function readFoliage(manifest) {
+  await initialize();
+  return JSON.parse(read_foliage(JSON.stringify(manifest)));
+}
+
+export async function compileFoliage(site, manifest, seed = 0) {
+  checkSeed(seed);
+  await initialize();
+  const planted = compile_foliage(JSON.stringify(site), JSON.stringify(manifest), seed);
+  try {
+    return { bytes: planted.bytes().buffer, count: planted.count(), dropped: JSON.parse(planted.dropped()) };
+  } finally {
+    planted.free();
+  }
+}
+
+export async function unpackFoliage(bytes) {
+  if (!(bytes instanceof ArrayBuffer)) throw new TypeError('Expected the bytes of a planted tile');
+  await initialize();
+  return JSON.parse(unpack_foliage(new Uint8Array(bytes)));
+}
+
+export async function decision(seed, feature, domain, draw = 0) {
+  checkSeed(seed, draw);
   await initialize();
   return choose(seed, feature, domain, draw);
 }
