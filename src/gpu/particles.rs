@@ -50,6 +50,9 @@ pub(super) fn pipeline(device: &Device, style: Style) -> RenderPipeline {
 
 pub(super) fn bind(device: &Device, pipeline: &RenderPipeline, inputs: Inputs) -> Vec<BindGroup> {
     let [far, near, spot, _] = inputs.shadows;
+    let linear = device.create_sampler(&SamplerDescriptor {
+        min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+    });
     let comparison = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -62,11 +65,12 @@ pub(super) fn bind(device: &Device, pipeline: &RenderPipeline, inputs: Inputs) -
             BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() },
             BindGroupEntry { binding: 1, resource: BindingResource::TextureView(far) },
             BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&comparison) },
+            BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
             BindGroupEntry { binding: 7, resource: inputs.lights.as_entire_binding() },
             BindGroupEntry { binding: 8, resource: inputs.light_cells.as_entire_binding() },
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot) },
-        ].into_iter().chain(inputs.probes.entries()).collect::<Vec<_>>()),
+        ].into_iter().chain(inputs.probes.entries()).chain(inputs.optics.entries().into_iter().filter(|e| matches!(e.binding, 12 | 38 | 39))).collect::<Vec<_>>()),
         group(1, &[BindGroupEntry { binding: 0, resource: BindingResource::TextureView(inputs.depth) }]),
     ]
 }

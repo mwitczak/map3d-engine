@@ -59,7 +59,7 @@ const PROFILES = {
   },
   ultra: {
     renderer: {
-      resolutionScale: 1, dprCap: 2, maxPixels: 3840 * 2160, samples: 4,
+      resolutionScale: 1, dprCap: 2, maxPixels: 1920 * 1080, samples: 4,
       shadowSize: 4096, nearShadowSize: 3072, spotShadowSize: 2048,
     },
     effects: {
@@ -300,8 +300,9 @@ export function recommendTierShift(currentTier, frameStats, options = {}) {
 
 /** Options for `createRenderer`. Add your own callbacks to them. */
 export function tierRendererOptions(tier) {
-  const { renderer, effects, streaming } = profileOf(tier);
+  const { name, renderer, effects, streaming } = profileOf(tier);
   return {
+    ...(name === 'ultra' && { clamp1080p: true }),
     samples: renderer.samples,
     indirectLight: effects.indirectLight,
     shadowSize: renderer.shadowSize,
@@ -323,7 +324,7 @@ const MAX_SIDE = 8192;
 
 /** Size of the drawing buffer for a canvas of `width` by `height` CSS pixels. */
 export function tierCanvasSize(tier, width, height, devicePixelRatio = 1) {
-  const { resolutionScale, dprCap, maxPixels } = profileOf(tier).renderer;
+  const { name, renderer: { resolutionScale, dprCap, maxPixels } } = profileOf(tier);
   number(0, 1_000_000)(width, 'width');
   number(0, 1_000_000)(height, 'height');
   number(0.01, 100)(devicePixelRatio, 'devicePixelRatio');
@@ -333,9 +334,48 @@ export function tierCanvasSize(tier, width, height, devicePixelRatio = 1) {
     Math.min(devicePixelRatio, dprCap) * resolutionScale,
     Math.sqrt(maxPixels / (width * height)),
     MAX_SIDE / Math.max(width, height),
+    name === 'ultra' ? Math.min(1920 / width, 1080 / height) : Infinity,
   );
   const side = length => Math.max(1, Math.floor(length * ratio + 1e-6));
   return { width: side(width), height: side(height), ratio };
+}
+
+// Keep the scale after writing back the capped size. Repeated draws must use
+// the same optics, including after a resize that maps to the previous output.
+export function canvasLimiter(canvas) {
+  let lastWidth, lastHeight, scale;
+  return () => {
+    const { width, height } = canvas;
+    if (!width || !height) {
+      lastWidth = lastHeight = undefined;
+      return 0;
+    }
+    if (lastWidth === width && lastHeight === height) return scale;
+    const size = tierCanvasSize('ultra', width, height);
+    if (size.width !== width) canvas.width = size.width;
+    if (size.height !== height) canvas.height = size.height;
+    lastWidth = size.width;
+    lastHeight = size.height;
+    scale = size.ratio;
+    return scale;
+  };
+}
+
+/** Convert the two pixel-space lens settings, leaving distances untouched. */
+export function scaleLens(frame, ratio) {
+  number(0, 8)(ratio, 'ratio');
+  if (ratio === 1) return frame;
+  const { camera, dynamics } = frame;
+  const lens = dynamics?.effects?.depthOfField;
+  const result = { ...frame };
+  if (Number.isFinite(camera?.blur))
+    result.camera = { ...camera, blur: Math.min(24, camera.blur * ratio) };
+  if (lens && typeof lens === 'object' && !Array.isArray(lens) &&
+      (lens.radius === undefined || Number.isFinite(lens.radius))) {
+    const depthOfField = { ...lens, radius: Math.min(32, (lens.radius ?? 8) * ratio) };
+    result.dynamics = { ...dynamics, effects: { ...dynamics.effects, depthOfField } };
+  }
+  return result;
 }
 
 /** What `environment.clouds` covers by default. */
@@ -373,8 +413,8 @@ function nearestLights(lights, [x, y, z], count) {
 }
 
 /**
- * Apply the `effects` of a tier to a frame. It only removes or lowers what the
- * frame asks for, so the look stays with the application. The input is unchanged.
+ * Apply the tier's effect limits and select its V2 sampling path. An explicit
+ * request for fast weather stays fast. The input is unchanged.
  */
 export function limitFrame(tier, frame) {
   const { effects: allowed } = profileOf(tier);
@@ -383,8 +423,23 @@ export function limitFrame(tier, frame) {
   if (frame.dynamics) {
     const { effects, environment, lights } = frame.dynamics;
     result.dynamics = { ...frame.dynamics };
-    if (effects) result.dynamics.effects = limitEffects(allowed, effects);
-    if (environment?.clouds && !allowed.volumetrics) {
+    const physical = frame.dynamics.version === 2;
+    if (physical) {
+      for (const field of ['clouds', 'cloudDepth', 'fogGlow', 'volumetrics'])
+        if (effects?.[field] !== undefined) throw new TypeError(`Legacy weather effect ${field} in dynamics V2`);
+      const m = environment?.medium;
+      if (!m || typeof m !== 'object' || Array.isArray(m)) throw new TypeError('Expected a V2 medium');
+      if (m.quality !== undefined && !['volume', 'fast'].includes(m.quality))
+        throw new TypeError('Expected fast or volume weather quality');
+      const quality = allowed.volumetrics && m.quality !== 'fast' ? 'volume' : 'fast';
+      result.dynamics.environment = { ...environment, medium: { ...m, quality } };
+    }
+    if (effects) {
+      result.dynamics.effects = limitEffects(allowed, effects);
+      if (physical && effects.precipitation > 1)
+        result.dynamics.effects.precipitation = Math.min(effects.precipitation, allowed.volumetrics ? 2 : 1);
+    }
+    if (!physical && environment?.clouds && !allowed.volumetrics) {
       // The same cover as flat clouds, without the pass that marches through them.
       const { clouds, ...rest } = environment;
       result.dynamics.environment = rest;

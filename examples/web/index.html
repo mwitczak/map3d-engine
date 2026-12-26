@@ -49,12 +49,36 @@ try {
   }
   orbit.oninput = radius.oninput = draw;
   draw();
-  save.onclick = () => {
-    if (!draw()) return;
-    const link = document.createElement('a');
-    link.download = 'island.png';
-    link.href = canvas.toDataURL('image/png');
-    link.click();
+  let busy = false;
+  function cancel() {
+    if (!busy) return;
+    status.textContent = 'Cancelling…';
+    renderer.cancelCapture();
+  }
+  addEventListener('keydown', e => { if (e.key === 'Escape') cancel(); });
+  save.onclick = async () => {
+    if (busy) return cancel();
+    busy = true;
+    orbit.disabled = radius.disabled = true;
+    save.textContent = 'Cancel photo';
+    try {
+      const { png } = await renderer.capture(frame, {
+        onProgress({ stage, completed, total }) {
+          status.textContent = stage === 'accumulating' ? `${completed} / ${total} samples` : stage;
+        },
+      });
+      const link = document.createElement('a');
+      link.download = 'island.png';
+      link.href = URL.createObjectURL(png);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      status.textContent = error.name === 'AbortError' ? 'Photo cancelled' : String(error);
+    } finally {
+      busy = false;
+      orbit.disabled = radius.disabled = save.disabled;
+      save.textContent = 'Save PNG';
+    }
   };
 } catch (error) {
   status.textContent = String(error);

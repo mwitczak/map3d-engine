@@ -25,11 +25,16 @@ fn depthAt(p: vec2i) -> f32 {
     return view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
 }
 
-/// The share of the samples of a pixel that show the sky.
-fn skyShare(p: vec2i) -> f32 {
+/// Fraction of the slab before the opaque hit, averaged over covered samples.
+fn visibleSlab(p: vec2i, path: vec2f) -> f32 {
+    if (path.y <= path.x) { return 0.0; }
+    let q = min(p, lastPixel());
+    let scale = length(viewRay(vec2f(q) + 0.5));
     var count = 0.0;
     for (var i = 0; i < depthSamples; i++) {
-        if (textureLoad(sceneDepth, min(p, lastPixel()), i) >= 1.0) { count += 1.0; }
+        let d = textureLoad(sceneDepth, q, i);
+        let hit = scale * view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
+        count += select(clamp((hit - path.x) / (path.y - path.x), 0.0, 1.0), 1.0, d >= 1.0);
     }
     return count / f32(depthSamples);
 }
@@ -110,7 +115,7 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
     let lamps = volume.light.y > 0.0 && view.ambient.w > 0.0 && view.lightGrid.z > 0.0;
     // Shadows of clouds are wide, so both ends of the ray tell enough.
     var shade = vec2f(1);
-    if (sunny) { shade = vec2f(cloudShade(view.eye.xyz), cloudShade(view.eye.xyz + ray * reach)); }
+    if (sunny) { shade = vec2f(legacyShade(view.eye.xyz), legacyShade(view.eye.xyz + ray * reach)); }
     let turn = dither(p);
     var sum = vec3f(0);
     var open = 1.0;
@@ -135,7 +140,10 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
 /// from places at about its own depth.
 @fragment fn composeAir(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
-    let sky = select(0.0, skyShare(p), volume.form.z > 0.0);
+    var sky = 0.0;
+    if (volume.form.z > 0.0) {
+        sky = visibleSlab(p, legacySlab(view.eye.z, normalize(viewRay(at.xy)).z, deckDepth()));
+    }
     if (volume.form.y == 0.0 && sky == 0.0) { return vec4f(0, 0, 0, 1); }
     let z = min(depthAt(p), volume.light.w);
     let tolerance = 0.1 + 0.04 * z;
@@ -157,7 +165,7 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
             air += vec4f(there.rgb, 1) * (weight * (exp(-gap * gap) + 0.0001));
         }
         if (sky > 0.0) {
-            // Negative alpha marks places without sky.
+            // Negative alpha marks occluded cells.
             let there = textureLoad(litClouds, q, 0);
             if (there.a >= 0.0) { cloud += weight * there; clouds += weight; }
         }

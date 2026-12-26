@@ -147,7 +147,7 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
  * What a renderer did for each of its last frames. GPU times arrive a few frames
  * late and join the record of the frame that they belong to.
  */
-export function createFrameLog(parts, { window = 600, now = () => performance.now() } = {}) {
+export function createFrameLog(parts, { window = 600, span = false, now = () => performance.now() } = {}) {
   const records = [];
   let frame = 0, began = NaN;
   let upload = 0, tiles = [];
@@ -156,7 +156,7 @@ export function createFrameLog(parts, { window = 600, now = () => performance.no
     frame(at, engine) {
       records.push({
         frame: ++frame, at, interval: at - began || 0,
-        cpu: { draw: now() - at, engine, upload }, tiles, gpu: null,
+        cpu: { draw: now() - at, engine, upload }, tiles, gpu: null, gpuSpanMs: null,
       });
       if (records.length > window) records.shift();
       began = at;
@@ -169,9 +169,14 @@ export function createFrameLog(parts, { window = 600, now = () => performance.no
     tiles(type, ids, at) { tiles.push({ type, ids: [...ids], at, ms: now() - at }); },
     /** Take GPU results: for each frame its number, then the time of every part. */
     measured(values) {
-      for (let i = 0; i < values.length; i += 1 + parts.length) {
+      const header = span ? 2 : 1;
+      const stride = header + parts.length;
+      if (values.length % stride) throw new Error('Incompatible renderer timing data');
+      for (let i = 0; i < values.length; i += stride) {
         const record = records[values[i] - records[0]?.frame];
-        if (record) record.gpu = Object.fromEntries(parts.map((part, j) => [part, values[i + 1 + j]]));
+        if (!record) continue;
+        if (span) record.gpuSpanMs = values[i + 1];
+        record.gpu = Object.fromEntries(parts.map((part, j) => [part, values[i + header + j]]));
       }
     },
     records: () => records.slice(),

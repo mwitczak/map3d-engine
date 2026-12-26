@@ -1,4 +1,4 @@
-import type { Actor, Camera, CardStyle, Environment, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
+import type { Actor, Camera, CardStyle, Environment, Medium, PhysicalEnvironment, PhysicalEffects, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
 
 type Ground = [number, number];
 /** Reads a value, such as a height, at a place on the ground. */
@@ -395,12 +395,19 @@ export function stageFrame(options: {
   blur?: number;
   high?: boolean;
   now?: Conditions;
-  environment?: Environment;
   actors?: Actor[];
   signals?: Record<string, Signals>;
   tilts?: Record<string, [number, number]>;
-  effects?: RenderEffects;
-}): Frame;
+} & ({ environment?: Environment; effects?: RenderEffects } |
+  { environment: PhysicalEnvironment; effects?: PhysicalEffects })): Frame;
+/** Keep sun, moon, seasons and retained water. Replace all legacy weather. */
+export function physicalEnvironment(environment: Environment | Omit<PhysicalEnvironment, 'medium'>, medium: Medium): PhysicalEnvironment;
+/** From-bearing clockwise from north, in radians. Returns velocity in m/s. */
+export function windVelocity(speedMps: number, fromRadians: number): [number, number];
+/** Trapezoidal velocity integration between two samples. */
+export function advanceOffset(offsetEN: [number, number], beforeEN: [number, number], afterEN: [number, number], seconds: number): [number, number];
+export function extinctionPerM(visibilityM: number, transmission: number): number;
+export function precipitationRate(depthM: number, seconds: number): number;
 
 /** Street or park lamp grounded at `z = 0`. */
 export function streetLamp(options: {

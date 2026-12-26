@@ -23,10 +23,10 @@ struct Forms {
 /// A record of 32 bytes as it arrived.
 struct Plant { a: vec4u, b: vec4u }
 
-@group(0) @binding(12) var pictures: sampler;
-@group(0) @binding(19) var leafPictures: texture_2d_array<f32>;
-@group(0) @binding(20) var shapePictures: texture_2d_array<f32>;
-@group(0) @binding(21) var woodPictures: texture_2d_array<f32>;
+@group(0) @binding(60) var pictures: sampler;
+@group(0) @binding(61) var leafPictures: texture_2d_array<f32>;
+@group(0) @binding(62) var shapePictures: texture_2d_array<f32>;
+@group(0) @binding(63) var woodPictures: texture_2d_array<f32>;
 @group(0) @binding(29) var sprays: texture_2d_array<f32>;
 @group(0) @binding(30) var<uniform> forms: Forms;
 @group(0) @binding(31) var<storage, read> plants: array<Plant>;
@@ -109,7 +109,9 @@ fn openTo(s: Stand, inside: vec3f, full: f32) -> vec3f {
 }
 
 /// Light on leaves and wood. `leaf` tells how much of the pixel is leaves, and only those let light through.
-fn foliageLight(s: Surface, leaf: f32, open: vec3f, transmission: f32) -> Shaded {
+fn foliageLight(s: Surface, leaf: f32, interpolated: vec3f, transmission: f32) -> Shaded {
+    // As on leaf cards, clamp MSAA extrapolation before computing transmission.
+    let open = max(interpolated, vec3f(0));
     var color = s.color;
     let laid = view.weather.surface.y * smoothstep(-0.1, 0.65, s.n.z + 0.35 * mottling(s.p.xy * 2.3 + s.p.zz)) * mix(0.35, 0.85, leaf);
     color = mix(color, vec3f(0.8, 0.86, 0.94), laid) * (1.0 - 0.25 * view.weather.surface.x);
@@ -131,12 +133,13 @@ fn foliageLight(s: Surface, leaf: f32, open: vec3f, transmission: f32) -> Shaded
         if (open.z > 0.0 && toward4 > 0.04 && sun < 1.0) { behind = max(sun, 0.6 * sunlight(s.p + l * (open.z + 0.6), s.n, s.n, false)); }
         let shine = min(behind, sqrt(open.x)) * clouds * leaf * transmission;
         let filtered = color / max(dot(color, vec3f(0.3, 0.6, 0.1)), 0.001);
-        direct = color / 3.141593 * view.direct.xyz * (lit * front + shine * through * filtered);
+        direct = color / 3.141593 * surfaceSun() * (lit * front + shine * through * filtered);
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), s.n.z * 0.5 + 0.5);
-    var fill = ambient * open.y * view.ambient.xyz;
-    if (probeGrid.center.w > 0.0) { fill = probeFill(s.p, s.n, ambient * view.ambient.xyz) * open.y; }
-    return Shaded(direct, fill * color, localLight(s, s.n, 0.0, 0.0), vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
+    var fill = surfaceSky(s.n) * open.y;
+    if (probeGrid.center.w > 0.0) { fill = probeFill(s.p, s.n, surfaceSky(s.n)) * open.y; }
+    let air = cameraAir(s.p,ray);
+    return Shaded(direct, fill * color, localLight(s, s.n, 0.0, 0.0), vec3f(0), color, air.w, air.rgb);
 }
 
 /// How far the outer end of a spray swings. `tip` grows from 0 at its twig to 1.
@@ -148,8 +151,8 @@ fn swung(p: vec3f, s: Stand, tip: f32, full: f32, rest: f32) -> vec3f {
     let high = clamp(p.z - s.at.z, 0.0, 30.0);
     let caught = tip * reach * rest * high / (high + 4.0) * mix(0.3, 1.0, full);
     let flutter = 0.24 * sin(time * 2.9 + dot(p, vec3f(0.9, 0.7, 1.1)));
-    let lean = 0.75 * forms.list[s.form].trunk.w * wind * caught * (0.4 + 1.1 * mottling((p.xy - GUSTS * time) * 0.09) + flutter);
-    return p + lean * vec3f(1.0, 0.3, -0.35);
+    let lean = 0.75 * forms.list[s.form].trunk.w * wind * caught * (0.4 + 1.1 * mottling((p.xy - gustTravel() * time) * 0.09) + flutter);
+    return p + lean * vec3f(windAxis(), -0.35);
 }
 
 // ---- Wood ----

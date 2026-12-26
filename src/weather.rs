@@ -1,7 +1,7 @@
 use crate::Environment;
 use glam::Vec3;
 use std::ops::Range;
-use crate::indirect;
+use crate::{gpu::Optics, indirect};
 use wgpu::*;
 
 const SIDE: u32 = 20;
@@ -39,6 +39,10 @@ impl Weather {
         }
     }
 
+    /// The V1 height layer is absent in V2. Reuse its first two lanes
+    /// so the shadow casters and the colour pass see the same velocity.
+    pub fn wind(&mut self, velocity: [f32;2]) { self.layer[..2].copy_from_slice(&velocity); }
+
     /// Wetness, snow cover and the weight of each season.
     pub fn cover(&self) -> [f32; 6] {
         let ([wet, snow, ..], [a, b, c, d]) = (self.surface, self.seasons);
@@ -63,7 +67,7 @@ impl Weather {
     /// Whether rain or snow falls in the frame.
     pub fn falls(&self) -> bool { !self.instances().is_empty() }
 
-    fn instances(&self) -> Range<u32> {
+    pub(crate) fn instances(&self) -> Range<u32> {
         let rain = self.surface[2] > 0.;
         let snow = self.surface[3] > 0.;
         let field = FIELD * self.layer[2] as u32;
@@ -86,17 +90,26 @@ struct Layer {
     group: BindGroup,
 }
 
-fn group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, shelter: Option<&TextureView>) -> BindGroup {
+fn group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, shelter: Option<&TextureView>, optics: &Optics) -> BindGroup {
+    let linear = device.create_sampler(&SamplerDescriptor {
+        min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+    });
     device.create_bind_group(&BindGroupDescriptor {
         label: None, layout: &pipeline.get_bind_group_layout(0),
-        entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }].into_iter()
+        entries: &[BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+            BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) }].into_iter()
+            .chain(optics.entries().into_iter().filter(|e| if shelter.is_some() {
+                matches!(e.binding, 12 | 38 | 39)
+            } else {
+                matches!(e.binding, 12 | 19 | 37 | 38 | 39 | 42 | 43)
+            }))
             .chain(shelter.map(|map| BindGroupEntry { binding: 11, resource: BindingResource::TextureView(map) }))
             .collect::<Vec<_>>(),
     })
 }
 
 impl Air {
-    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, shelter: &TextureView, format: TextureFormat, samples: u32, split: bool) -> Self {
+    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, shelter: &TextureView, format: TextureFormat, samples: u32, split: bool, optics: &Optics) -> Self {
         let color = ColorTargetState {
             format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
         };
@@ -126,7 +139,7 @@ impl Air {
                 }),
                 multisample: MultisampleState { count: samples, ..Default::default() }, multiview: None, cache: None,
             });
-            let group = group(device, &pipeline, camera, (vertex == "fall").then_some(shelter));
+            let group = group(device, &pipeline, camera, (vertex == "fall").then_some(shelter), optics);
             Layer { pipeline, group }
         };
         Self {
@@ -136,8 +149,9 @@ impl Air {
     }
 
     /// Point the precipitation at a new map of what covers the ground.
-    pub fn bind(&mut self, device: &Device, camera: &Buffer, shelter: &TextureView) {
-        self.precipitation.group = group(device, &self.precipitation.pipeline, camera, Some(shelter));
+    pub fn bind(&mut self, device: &Device, camera: &Buffer, shelter: &TextureView, optics: &Optics) {
+        self.sky.group = group(device, &self.sky.pipeline, camera, None, optics);
+        self.precipitation.group = group(device, &self.precipitation.pipeline, camera, Some(shelter), optics);
     }
 
     pub fn draw_sky(&self, pass: &mut RenderPass<'_>) {

@@ -39,6 +39,14 @@ for (const displayPeak of [NaN, 0, 9]) {
 const renderer = await createRenderer(canvas, options);
 let single, smooth;
 const context = canvas.getContext('webgpu');
+// Keep only plain metadata from each renderer, including replacements after loss.
+export const result = { devices: [] };
+function rendererDevice() {
+  const { device } = context.getConfiguration();
+  const { vendor, architecture, description, device: id, isFallbackAdapter } = device.adapterInfo ?? {};
+  result.devices.push({ vendor, architecture, description, device: id, isFallbackAdapter });
+  return device;
+}
 const destroy = GPUBuffer.prototype.destroy;
 let retired = 0;
 GPUBuffer.prototype.destroy = function () {
@@ -551,7 +559,7 @@ try {
   await plant(leafy);
   check(rectangle !== summer && lake() === summer, 'Styles are replaced with the scene');
   check(windy(0, 1) === windy(0, 9) && windy(0.8, 1) !== windy(0.8, 9) && windy(0.8, 9) === windy(0.8, 9), 'Wind swings sprays with the time of the frame');
-  const { device } = context.getConfiguration();
+  const device = rendererDevice();
   device.destroy();
   await device.lost;
   check(losses.length === 1, 'Expected one device loss notification');
@@ -565,7 +573,7 @@ try {
 await rejects(() => renderer.draw(frame), /disposed/);
 await rejects(() => renderer.load(scene), /disposed/);
 const replacement = await createRenderer(canvas, { ...options, samples: 4 });
-const { device } = context.getConfiguration();
+const device = rendererDevice();
 try {
   replacement.load(scene);
   check(replacement.draw(frame), 'Recreate after loss');
@@ -603,7 +611,7 @@ try {
 await device.lost;
 
 const capped = await createRenderer(canvas, { ...options, tileBudgetBytes: 8 });
-const capDevice = context.getConfiguration().device;
+const capDevice = rendererDevice();
 try {
   const empty = { id: 'a', meshes: [], instances: [] };
   capped.load({ ...scene, tiles: [empty] });
@@ -622,7 +630,7 @@ try {
 await capDevice.lost;
 
 const small = await createRenderer(canvas, { ...options, vertexLimit: 3 });
-const smallDevice = context.getConfiguration().device;
+const smallDevice = rendererDevice();
 try {
   small.load({ ...scene, tiles: [] });
   const error = await small.addTile(scene.tiles[0]).then(() => null, e => e);
@@ -633,7 +641,7 @@ try {
 await smallDevice.lost;
 
 const timed = await createRenderer(canvas, { ...options, timings: true });
-const timedDevice = context.getConfiguration().device;
+const timedDevice = rendererDevice();
 try {
   timed.load(scene);
   check(timed.timings() === null, 'No timings before the first result');
@@ -699,7 +707,7 @@ const sliced = await createRenderer(canvas, {
     if (++waits === 5 && signal === stopSlice.signal) stopSlice.abort();
   },
 });
-const slicedDevice = context.getConfiguration().device;
+const slicedDevice = rendererDevice();
 try {
   sliced.load(scene);
   const large = structuredClone(scene.tiles[0]);
@@ -851,7 +859,7 @@ function checkSilhouette(lit) {
 
 for (const samples of [1, 4]) {
   const lit = await createRenderer(canvas, { ...options, samples, indirectLight: true, timings: true });
-  const { device } = context.getConfiguration();
+  const device = rendererDevice();
   device.pushErrorScope('validation');
   try {
     lit.load(scene);
@@ -909,7 +917,7 @@ function boards(color) {
 for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
   const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
   const finished = await createRenderer(canvas, { ...options, samples, indirectLight, timings: true });
-  const { device } = context.getConfiguration();
+  const device = rendererDevice();
   device.pushErrorScope('validation');
   const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.1, far: 100, focus: 10, blur: 0 };
   let seconds = 0;
@@ -1062,7 +1070,7 @@ const street = {
 for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
   const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
   const floor = await createRenderer(canvas, { ...options, samples, indirectLight });
-  const { device } = context.getConfiguration();
+  const device = rendererDevice();
   const { createTexture } = device;
   let made = 0;
   device.createTexture = function (descriptor) {

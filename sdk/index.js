@@ -5,18 +5,20 @@ import {
   tileRing, nearReach, selectDetail, estimateTileBytes, createTileStreamer as createStreamer,
 } from './streaming.js';
 import { createFrameLog } from './timing.js';
+import { photoMode } from './capture.js';
+import { canvasLimiter, scaleLens } from './tiers.js';
 
 export { tileRing, nearReach, selectDetail, estimateTileBytes };
 export { createFrameTimer } from './timing.js';
 export {
   QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
-  tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame,
+  tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame, scaleLens,
 } from './tiers.js';
 
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
 
 /** What this engine can do beyond its first format. Ask before relying on it. */
-export const CAPABILITIES = Object.freeze(['foliageV1']);
+export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode']);
 
 let ready;
 const canvases = new WeakSet();
@@ -262,7 +264,11 @@ function enableHeadroom(context) {
   }
 }
 
-const PARTS = ['rootMap', 'shadow', 'probes', 'mirror', 'scene', 'light', 'clouds', 'volumetrics', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
+const PARTS = [
+  'atmosphereLut', 'cloudShadow', 'skyEnvironment', 'rootMap', 'shadow', 'probes', 'mirror', 'scene', 'light',
+  'weatherDepth', 'fogGrid', 'clouds', 'cloudHistory', 'weatherResolve', 'weatherOverlay', 'volumetrics',
+  'bloom', 'contact', 'focus', 'exposure', 'photo',
+];
 
 function checkLutSize(size) {
   if (!Number.isInteger(size) || size < 2 || size > 64) throw new RangeError('Expected a colour table size in 2..64');
@@ -299,8 +305,9 @@ export async function createRenderer(canvas, {
   onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
   tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
   nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
-  vertexLimit = 6_000_000, timings = false,
+  vertexLimit = 6_000_000, timings = false, clamp1080p = false,
 } = {}) {
+  if (typeof clamp1080p !== 'boolean') throw new TypeError('Expected clamp1080p to be true or false');
   checkPeak(displayPeak);
   checkSamples(samples);
   if (typeof indirectLight !== 'boolean') throw new TypeError('Expected indirectLight to be true or false');
@@ -331,6 +338,8 @@ export async function createRenderer(canvas, {
   let activeSamples = samples;
   let supported = typeof context.getConfiguration === 'function';
   const extended = () => supported && displayPeak > 1 && !!display?.matches;
+  const limitCanvas = clamp1080p ? canvasLimiter(canvas) : undefined;
+  limitCanvas?.();
   canvases.add(canvas);
   let renderer;
   try {
@@ -356,7 +365,8 @@ export async function createRenderer(canvas, {
     if (lost) throw lost;
     return renderer;
   }
-  const log = timings ? createFrameLog(PARTS) : undefined;
+  const log = timings ? createFrameLog(PARTS, { span: true }) : undefined;
+  const photos = photoMode(live, canvas, PARTS);
   const pending = new Map();
   let loads = 0;
   let poseBuffer = new Float32Array(14);
@@ -435,6 +445,7 @@ export async function createRenderer(canvas, {
       upload = undefined;
       measure(() => {
         const start = performance.now();
+        photos.cancelCapture();
         current.commit_tile(ready);
         log?.tiles('commit', ids, start);
       });
@@ -449,21 +460,25 @@ export async function createRenderer(canvas, {
   }
   observe();
   return {
+    ...photos,
     get samples() { return activeSamples; },
     setSamples(count) {
       live();
       checkSamples(count);
+      photos.cancelCapture();
       samples = count;
     },
     get displayPeak() { return activePeak; },
     setDisplayPeak(peak) {
       live();
       checkPeak(peak);
+      photos.cancelCapture();
       displayPeak = peak;
     },
-    setLut(lut) { writeLut(live(), lut); },
+    setLut(lut) { photos.cancelCapture(); writeLut(live(), lut); },
     timings() {
       const times = live().timings();
+      if (times && times.length !== PARTS.length) throw new Error('Incompatible renderer timing data');
       return times ? Object.fromEntries(PARTS.map((part, i) => [part, times[i]])) : null;
     },
     frameLog() {
@@ -472,6 +487,27 @@ export async function createRenderer(canvas, {
       log.measured(current.measured());
       return log.records();
     },
+    weatherMemory() {
+      const [opticsBytes, terrainBytes, fogGridBytes, depthBytes, traceBytes, historyBytes, hdrBytes,
+        uniformBytes, allocatedBytes, displacedBytes] = live().weather_memory();
+      return { opticsBytes, terrainBytes, fogGridBytes, depthBytes, traceBytes, historyBytes, hdrBytes,
+        uniformBytes, allocatedBytes, displacedBytes, netBytes: allocatedBytes - displacedBytes };
+    },
+    setWeatherTerrain(field) {
+      const current = live();
+      if (field === null) {
+        photos.cancelCapture();
+        current.set_weather_terrain(new Float32Array(), new Float32Array(), new Float32Array(), new Uint8Array());
+        return;
+      }
+      const { centerEN, spanM, datumZ = 0, heights, moisture = new Float32Array(), valid = new Uint8Array() } = field;
+      if (!Array.isArray(centerEN) || centerEN.length !== 2 ||
+          ![...centerEN, spanM, datumZ].every(Number.isFinite) || !(heights instanceof Float32Array) ||
+          !(moisture instanceof Float32Array) || !(valid instanceof Uint8Array))
+        throw new TypeError('Expected bare-earth field with a finite transform and typed arrays');
+      photos.cancelCapture();
+      current.set_weather_terrain(new Float32Array([...centerEN, datumZ, spanM]), heights, moisture, valid);
+    },
     tileMemory() {
       if (!renderer) throw new Error('Renderer disposed');
       const [liveBytes, peakBytes, budgetRejections] = renderer.tile_memory();
@@ -479,6 +515,7 @@ export async function createRenderer(canvas, {
     },
     load(scene) {
       const current = live();
+      photos.cancelCapture();
       const start = performance.now();
       current.load(JSON.stringify(scene));
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
@@ -503,6 +540,7 @@ export async function createRenderer(canvas, {
       }));
       const current = live();
       check();
+      photos.cancelCapture();
       const start = performance.now();
       current.load_with_foliage(JSON.stringify(scene), JSON.stringify(manifest), ...assets);
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
@@ -521,6 +559,7 @@ export async function createRenderer(canvas, {
       checkTileId(id);
       pending.delete(id);
       const current = live();
+      photos.cancelCapture();
       const start = performance.now();
       const removed = current.remove_tile(id);
       if (removed) log?.tiles('remove', [id], start);
@@ -537,9 +576,11 @@ export async function createRenderer(canvas, {
       poseBuffer = undefined;
       let packed;
       try {
+        if (limitCanvas) frame = scaleLens(frame, limitCanvas());
         packed = storage && encodePoses(frame, storage);
         const json = packed ? packed.header : JSON.stringify(frame);
         live();
+        photos.cancelCapture();
         const hdr = extended();
         if (!current.sync_surface(config === null, hdr, samples)) return false;
         if (hdr && !enableHeadroom(context)) {
@@ -561,6 +602,7 @@ export async function createRenderer(canvas, {
     },
     dispose() {
       if (!renderer) return;
+      photos.cancelCapture();
       const current = renderer;
       renderer = undefined;
       pending.clear();

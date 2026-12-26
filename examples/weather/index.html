@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather study · Map3D</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #171d1f; color: #f3eddf; font: 15px/1.5 system-ui,sans-serif }
+  main { width: min(94vw, 148vh, 1920px); margin: 4vh auto }
+  header, form, label { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem 1.15rem }
+  header { justify-content: space-between; margin-bottom: 1.25rem }
+  h1 { margin: 0; font: 400 clamp(1.7rem, 3vw, 2.45rem) Georgia,serif }
+  label, output { color: #bbcac6; font-size: .85rem }
+  select, button { font: inherit; background: #273234; color: #fff9ec; border: 1px solid #536161; border-radius: .35rem; padding: .5rem .85rem }
+  button, select { cursor: pointer }
+  button:hover, button:focus-visible { background: #39494b }
+  :disabled { opacity: .55; cursor: default }
+  #save { color: #141d1d; background: #eabb78; border-color: #eabb78 }
+  #save:hover, #save:focus-visible { background: #ffce8b }
+  fieldset { display: flex; padding: 0; border: 0; margin: 0; gap: .6rem; align-items: center; flex-wrap: wrap }
+  canvas { display: block; width: 100%; aspect-ratio: 16/9; background: #263133 }
+  footer { margin-top: 1rem; display: flex; gap: .7rem 1.1rem; flex-wrap: wrap; align-items: center; justify-content: space-between }
+  input { accent-color: #dfab66; width: min(40vw, 24rem) }
+  a { color: #dfab66 }
+</style>
+<main>
+  <header>
+    <h1>Weather study</h1>
+    <form>
+      <label>View <select id="site"><option value="valley">Above the roofs</option><option value="meadow">In the meadow</option></select></label>
+      <label>Light <select id="mode"><option value="clear">Clear sun</option><option value="cumulus">Broken cloud</option><option value="overcast">Valley mist</option></select></label>
+      <label>Quality <select id="tier"><option value="medium">Medium · 1×</option><option value="ultra">Ultra · 4×</option></select></label>
+    </form>
+  </header>
+  <canvas width="1920" height="1080" aria-label="Synthetic countryside with physical sky and clouds"></canvas>
+  <footer>
+    <fieldset>
+      <button id="play" disabled>Play</button>
+      <label>Time <input type="range" min="0" max="120" step="0.1" value="0" id="time"></label>
+    </fieldset>
+    <output>Opening WebGPU…</output>
+    <fieldset>
+      <label>Samples <select id="samples"><option>16</option><option selected>32</option><option>64</option></select></label>
+      <button id="save" disabled>Save PNG</button>
+      <a href="./site.js">Source</a>
+    </fieldset>
+  </footer>
+</main>
+<script type="module">
+  import { createRenderer, limitFrame, tierRendererOptions } from '../../sdk/index.js';
+  import { scene, frame, terrain } from './site.js';
+  const get = name => document.querySelector(name);
+  const canvas = get('canvas'), status = get('output'), form = get('form');
+  const time = get('#time'), play = get('#play'), save = get('#save'), samples = get('#samples');
+  const controls = [...form.elements, time, samples, play];
+  let renderer, current, quality, state, raf, capture, displayed = 0;
+  function pause() {
+    cancelAnimationFrame(raf);
+    raf = undefined;
+    play.textContent = 'Play';
+  }
+  function draw(tick, reset) {
+    const input = frame(get('#mode').value, quality === 'ultra' ? 'volume' : 'fast', tick, current);
+    input.dynamics.environment.medium.reset = reset;
+    state = limitFrame(quality, input);
+    renderer.draw(state);
+    displayed = tick;
+    status.value = (tick / 60).toFixed(1) + ' s · ' + canvas.width + ' × ' + canvas.height;
+  }
+  play.onclick = () => {
+    if (raf !== undefined) return pause();
+    const first = displayed === 7200 ? 0 : displayed;
+    let start, last = displayed;
+    play.textContent = 'Pause';
+    function advance(now) {
+      start ??= now;
+      const tick = Math.min(7200, first + Math.round(0.06 * (now - start)));
+      if (tick !== last) {
+        time.valueAsNumber = tick / 60;
+        try { draw(tick, tick < last); }
+        catch (error) { pause(); status.value = String(error); return; }
+        last = tick;
+      }
+      if (tick === 7200) return pause();
+      raf = requestAnimationFrame(advance);
+    }
+    raf = requestAnimationFrame(advance);
+  };
+  function cancel() {
+    if (!capture || capture.signal.aborted) return;
+    status.value = 'Cancelling…';
+    capture.abort();
+  }
+  addEventListener('keydown', e => { if (e.key === 'Escape') cancel(); });
+  save.onclick = async () => {
+    if (capture) return cancel();
+    pause();
+    capture = new AbortController();
+    controls.forEach(c => c.disabled = true);
+    save.textContent = 'Cancel';
+    try {
+      const { png } = await renderer.capture(state, {
+        samples: Number(samples.value), signal: capture.signal,
+        onProgress({ stage, completed, total }) {
+          status.value = stage === 'accumulating' ? completed + ' / ' + total + ' samples' : stage;
+        },
+      });
+      const url = URL.createObjectURL(png);
+      const download = current + '-' + get('#mode').value + '-' + samples.value + '.png';
+      Object.assign(document.createElement('a'), { href: url, download }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.value = 'Saved ' + download;
+    } catch (error) {
+      status.value = error.name === 'AbortError' ? 'Cancelled' : String(error);
+    } finally {
+      capture = undefined;
+      save.textContent = 'Save PNG';
+      controls.forEach(c => c.disabled = false);
+      try { renderer.draw(state); } catch (error) { status.value = String(error); }
+    }
+  };
+  async function show(event) {
+    pause();
+    save.disabled = true;
+    const site = get('#site').value, tier = get('#tier').value;
+    controls.forEach(c => c.disabled = true);
+    try {
+      if (quality !== tier) {
+        renderer?.dispose();
+        current = quality = undefined;
+        renderer = await createRenderer(canvas, tierRendererOptions(tier));
+        quality = tier;
+      }
+      if (site !== current) {
+        renderer.load(await scene(site));
+        renderer.setWeatherTerrain(terrain(site));
+        current = site;
+      }
+      draw(event?.target === time ? Math.round(time.valueAsNumber * 60) : displayed, true);
+      save.disabled = false;
+    } catch (error) {
+      status.value = String(error);
+    } finally {
+      controls.forEach(c => c.disabled = false);
+      play.disabled = save.disabled;
+    }
+  }
+  form.onchange = time.onchange = show;
+  await show();
+</script>
+</html>

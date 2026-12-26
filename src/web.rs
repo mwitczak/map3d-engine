@@ -46,6 +46,7 @@ impl TileUpload {
 #[wasm_bindgen]
 pub struct CanvasRenderer {
     engine: gpu::Engine,
+    capture: Option<gpu::capture::Job>,
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     standard: TextureFormat,
@@ -75,7 +76,7 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
     engine.tile_budget_bytes = u64::from(tile_budget_bytes);
     engine.vertex_limit = vertex_limit as usize;
     if timings { engine.measure(); }
-    let mut renderer = CanvasRenderer { engine, surface, config, standard, canvas, configured: false };
+    let mut renderer = CanvasRenderer { engine, surface, config, standard, canvas, configured: false, capture: None };
     renderer.sync_surface(false, extended, samples)?;
     Ok(renderer)
 }
@@ -137,11 +138,14 @@ impl CanvasRenderer {
         self.engine.foliage_stats().map(|s| std::iter::once(s.plants).chain(s.levels).chain([s.patches]).chain(s.draws).map(f64::from).chain(s.bytes.map(|b| b as f64)).collect())
     }
 
-    pub fn timings(&self) -> Option<Vec<f64>> { self.engine.timings().map(|t| t.to_vec()) }
+    pub fn timings(&self) -> Option<Vec<f64>> {
+        self.capture.as_ref().map_or_else(|| self.engine.timings(), |job| job.live_timings()).map(|t| t.to_vec())
+    }
 
-    /// For every frame whose result arrived since the last call: its number, then the time of each part.
+    /// For every frame whose result arrived since the last call: its number, whole GPU span and time of each part.
     pub fn measured(&self) -> Vec<f64> {
-        self.engine.measured().into_iter().flat_map(|(frame, parts)| [frame as f64].into_iter().chain(parts)).collect()
+        let rows = self.capture.as_ref().map_or_else(|| self.engine.measured(), |job| job.live_measured());
+        measurements(rows)
     }
 
     pub fn set_byte_table(&mut self, size: u32, data: &[u8]) -> Result<(), JsValue> {
@@ -153,6 +157,14 @@ impl CanvasRenderer {
     }
 
     pub fn clear_table(&mut self) -> Result<(), JsValue> { Ok(self.engine.set_table(None)?) }
+
+    pub fn weather_memory(&self) -> Vec<f64> {
+        self.engine.weather_memory().map(|b| b as f64).to_vec()
+    }
+
+    pub fn set_weather_terrain(&mut self, transform: &[f32], heights: &[f32], moisture: &[f32], valid: &[u8]) -> Result<(), JsValue> {
+        Ok(self.engine.set_weather_terrain(transform, heights, moisture, valid)?)
+    }
 
     pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
 
@@ -321,4 +333,84 @@ pub fn unpack_foliage(bytes: &[u8]) -> Result<String, JsValue> {
         "id": tile.id, "revision": tile.revision, "terrainRevision": tile.terrain_revision, "originId": tile.origin_id,
         "registryHash": tile.registry_hash, "bounds": tile.bounds, "plants": plants,
     }).to_string())
+}
+
+fn measurements(rows: Vec<gpu::Measured>) -> Vec<f64> {
+    rows.into_iter().flat_map(|(frame, parts, span)| [frame as f64, span].into_iter().chain(parts)).collect()
+}
+
+// The promises own the completion signal, never a borrow of the renderer.
+// The host can dispose or cancel even while the GPU has a sample in flight.
+#[wasm_bindgen]
+impl CanvasRenderer {
+    pub fn begin_capture(&mut self, input: &str, options: &str) -> Result<Promise, JsValue> {
+        if self.capture.is_some() { return Err("capture already active".into()); }
+        let input = decode_frame(input)?;
+        let options = json(options)?;
+        let device = self.engine.device.clone();
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let job = gpu::capture::Job::begin(&mut self.engine, input, options);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        self.capture = Some(job?);
+        Ok(future_to_promise(async move {
+            if let Some(error) = validation.await.or(memory.await) { return Err(error.to_string().into()); }
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+
+    pub fn capture_sample(&mut self) -> Result<Promise, JsValue> {
+        let job = self.capture.as_mut().ok_or("no capture in progress")?;
+        let device = self.engine.device.clone();
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        device.push_error_scope(ErrorFilter::Validation);
+        let result = job.sample(&mut self.engine);
+        let validation = device.pop_error_scope();
+        let memory = device.pop_error_scope();
+        let (buffer, last) = result?;
+        let end = if last { buffer.size() } else { 4 };
+        let mapped = Promise::new(&mut |resolve, reject| {
+            let lifetime = job.readback_lifetime();
+            let read = buffer.clone();
+            buffer.slice(..end).map_async(MapMode::Read, move |result| {
+                if let Err(error) = result {
+                    let _ = reject.call1(&JsValue::UNDEFINED, &error.to_string().into());
+                    return;
+                }
+                if lifetime.upgrade().is_none() {
+                    let _ = reject.call1(&JsValue::UNDEFINED, &"capture ended".into());
+                    return;
+                }
+                let data = if last {
+                    let bytes = read.slice(..).get_mapped_range();
+                    wasm_bindgen_futures::js_sys::Uint8Array::from(&bytes[..]).into()
+                } else { JsValue::UNDEFINED };
+                read.unmap();
+                let _ = resolve.call1(&JsValue::UNDEFINED, &data);
+            });
+        });
+        Ok(future_to_promise(async move {
+            let result = wasm_bindgen_futures::JsFuture::from(mapped).await;
+            if let Some(error) = validation.await.or(memory.await) { return Err(error.to_string().into()); }
+            result
+        }))
+    }
+
+    pub fn capture_timings_pending(&self) -> bool {
+        self.capture.as_ref().is_some_and(|job| job.timings_pending(&self.engine))
+    }
+
+    pub fn capture_log(&self) -> Vec<f64> {
+        if self.capture.is_none() { return Vec::new(); }
+        measurements(self.engine.measured())
+    }
+
+    pub fn capture_bytes(&self) -> f64 {
+        self.capture.as_ref().map_or(0., |job| job.bytes(&self.engine) as f64)
+    }
+
+    pub fn end_capture(&mut self) {
+        if let Some(job) = self.capture.take() { job.end(&mut self.engine); }
+    }
 }

@@ -1,10 +1,10 @@
 // The closed canopy of woods from afar: one opaque surface whose crowns stand where the plants do.
 
 /// Facing in X and Y, how open a place is (0 for none) and the first number of its plant.
-@group(0) @binding(37) var canopyShapes: texture_2d_array<f32>;
+@group(0) @binding(64) var canopyShapes: texture_2d_array<f32>;
 /// The form and the second number.
-@group(0) @binding(38) var canopyKinds: texture_2d_array<u32>;
-@group(0) @binding(39) var<storage, read> canopyNodes: array<u32>;
+@group(0) @binding(65) var canopyKinds: texture_2d_array<u32>;
+@group(0) @binding(66) var<storage, read> canopyNodes: array<u32>;
 
 /// Where the canopy takes over from single plants, and from where on every second and every fourth node is enough.
 const HANDOVER: vec2f = vec2f(270, 330);

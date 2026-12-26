@@ -73,3 +73,39 @@ export function keyframes(table, fields, time, loop = table.at(-1)[0]) {
   const a = table[i], b = table[i + 1], u = step(a[0], b[0], t);
   return Object.fromEntries(fields.map((name, k) => [name, mix(a[k + 1], b[k + 1], u)]));
 }
+
+/** Preserve the celestial and retained surface state while replacing V1 weather. */
+export function physicalEnvironment(environment, medium) {
+  const { rain, snow, clouds, atmosphere, heightFog, ...state } = environment;
+  if (!medium || typeof medium !== 'object' || Array.isArray(medium)) throw new TypeError('Expected a medium');
+  return { ...state, medium };
+}
+
+/** Convert a from-bearing clockwise from north into east and north velocity. */
+export function windVelocity(speedMps, fromRadians) {
+  if (!Number.isFinite(speedMps) || speedMps < 0 || !Number.isFinite(fromRadians))
+    throw new RangeError('Expected nonnegative speed and a finite bearing');
+  if (speedMps === 0) return [0, 0];
+  return [-speedMps * Math.sin(fromRadians), -speedMps * Math.cos(fromRadians)];
+}
+
+/** Integrate an interval of linearly changing layer velocity from a checkpoint. */
+export function advanceOffset(offsetEN, beforeEN, afterEN, seconds) {
+  if (![offsetEN, beforeEN, afterEN].every(v => Array.isArray(v) && v.length === 2 &&
+      Number.isFinite(v[0]) && Number.isFinite(v[1])) || !Number.isFinite(seconds) || seconds < 0)
+    throw new RangeError('Expected finite EN pairs and nonnegative seconds');
+  return offsetEN.map((offset, i) => offset + (beforeEN[i] + afterEN[i]) * (seconds / 2));
+}
+
+export function extinctionPerM(visibilityM, transmission) {
+  if (!Number.isFinite(visibilityM) || visibilityM <= 0 ||
+      !Number.isFinite(transmission) || transmission <= 0 || transmission >= 1)
+    throw new RangeError('Expected positive visibility and transmission strictly between zero and one');
+  return -Math.log(transmission) / visibilityM;
+}
+
+export function precipitationRate(depthM, seconds) {
+  if (!Number.isFinite(depthM) || depthM < 0 || !Number.isFinite(seconds) || seconds <= 0)
+    throw new RangeError('Expected nonnegative depth and a positive interval');
+  return depthM / seconds;
+}

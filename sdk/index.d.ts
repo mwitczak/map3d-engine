@@ -425,6 +425,74 @@ export interface Environment {
   /** Clouds with a volume, in place of the `clouds` effect. Needs the `sky` effect. An empty object uses the defaults. */
   clouds?: CloudDeck;
 }
+/** Clear atmosphere at scene zero. RGB coefficients are inverse metres. */
+export interface ClearAir {
+  molecularPerM?: Point;
+  aerosolPerM?: Point;
+  absorberPerM?: Point;
+  molecularScaleM?: number;
+  aerosolScaleM?: number;
+  aerosolAlbedo?: number;
+  groundAlbedo?: number;
+  planetRadiusM?: number;
+  originAltitudeM?: number;
+  solarScale?: number;
+}
+export interface MistLayer {
+  baseZ: number;
+  scaleM: number;
+  sigmaPerM: number;
+  haze?: number;
+  albedo?: number;
+  g?: number;
+  terrain?: boolean;
+}
+export type CloudKind = 'cumulus' | 'sheet' | 'cirrus' | 'closed';
+export interface CloudLayer {
+  kind: CloudKind;
+  /** Scene altitude in metres. */
+  baseZ: number;
+  topZ: number;
+  /** Area fraction. Closed decks require 1. */
+  cover: number;
+  /** Vertical optical depth at full density. */
+  tau: number;
+  erosion?: number;
+  g?: number;
+  /** Integrated east/north displacement in metres. */
+  offsetEN?: [number, number];
+}
+export type WeatherQuality = 'fast' | 'volume';
+export interface Medium {
+  /** Default fast without a tier. Explicit fast survives limitFrame. */
+  quality?: WeatherQuality;
+  seed?: number;
+  sampleIndex?: number;
+  timeS?: number;
+  reset?: boolean;
+  /** Independent linear multipliers, each defaulting to 1. */
+  direct?: number;
+  diffuse?: number;
+  air?: ClearAir;
+  /** At most two components. */
+  mist?: MistLayer[];
+  /** At most three disjoint layers in ascending Z. Only the lowest may be cumulus. */
+  layers?: CloudLayer[];
+  totalCover?: number;
+  /** Velocity towards east and north in m/s. */
+  windEN?: [number, number];
+  /** Integrated east and north displacement of terrain mist in metres. */
+  mistOffsetEN?: [number, number];
+  /** Liquid depth and snow water equivalent in m/s. */
+  rainRate?: number;
+  snowWaterRate?: number;
+  snowCover?: number;
+}
+type Without<T, K extends keyof T> = Omit<T, K> & { [P in K]?: never };
+export type PhysicalEnvironment = Without<Environment, 'atmosphere' | 'heightFog' | 'clouds' | 'rain' | 'snow'> & {
+  medium: Medium;
+};
+export type PhysicalEffects = Without<RenderEffects, 'clouds' | 'cloudDepth' | 'fogGlow' | 'volumetrics'>;
 export interface CloudDeck {
   /** From a few clouds to a closed cover, 0..1. Default 0.6. */
   cover?: number;
@@ -650,13 +718,18 @@ export interface FrameDynamics {
   /** Billboards in any order. The renderer sorts them by distance. */
   particles?: Particle[];
 }
+export interface FrameDynamicsV2 extends Omit<FrameDynamics, 'version' | 'environment' | 'effects'> {
+  version: 2;
+  environment: PhysicalEnvironment;
+  effects?: PhysicalEffects;
+}
 export interface Frame {
   tick: number;
   seconds: number;
   camera: Camera;
   actors: Actor[];
   /** Angles, light fractions, actor signals and inclines for this frame. */
-  dynamics?: FrameDynamics;
+  dynamics?: FrameDynamics | FrameDynamicsV2;
 }
 /**
  * Incremental edits that exceed the aggregate static vertex limit reject
@@ -679,6 +752,14 @@ export interface Renderer {
 export interface Timings {
   /** `groundContact`: drawing where trunks, posts and walls stand. Zero while the map stays as it is. */
   rootMap: number;
+  atmosphereLut: number;
+  cloudShadow: number;
+  skyEnvironment: number;
+  weatherDepth: number;
+  fogGrid: number;
+  cloudHistory: number;
+  weatherResolve: number;
+  weatherOverlay: number;
   /** All shadow maps and the shelter map together. */
   shadow: number;
   /** `giProbes`. Zero while their light is settled. */
@@ -723,8 +804,46 @@ export interface FrameRecord {
   tiles: { type: 'commit' | 'remove' | 'load'; ids: string[]; at: number; ms: number }[];
   /** Null until the result arrives a few frames later, and where the browser has no timestamp queries. */
   gpu: Timings | null;
+  /** Time between the first and last pass timestamps, including inter-pass gaps. */
+  gpuSpanMs: number | null;
+}
+/** Map cell centres from southwest to northeast. Heights are absolute scene Z in metres. */
+export interface WeatherTerrain {
+  centerEN: readonly [number, number];
+  spanM: number;
+  datumZ?: number;
+  /** 512 × 512 samples. Each valid height must be in [datumZ − 2048, datumZ + 2048). */
+  heights: Float32Array;
+  /** Optional moisture fraction in [0, 1] per sample. */
+  moisture?: Float32Array;
+  /** A byte per sample, 1 for ground and 0 for missing data. */
+  valid?: Uint8Array;
+}
+export interface WeatherMemory {
+  opticsBytes: number;
+  terrainBytes: number;
+  fogGridBytes: number;
+  depthBytes: number;
+  traceBytes: number;
+  historyBytes: number;
+  /** Extra HDR destination bytes. Zero when the opaque resolve is reused after indirect lighting. */
+  hdrBytes: number;
+  uniformBytes: number;
+  allocatedBytes: number;
+  /** Payload of the two legacy half-size RGBA16F targets replaced by the volume route. */
+  displacedBytes: number;
+  netBytes: number;
 }
 export interface StreamingRenderer extends Renderer {
+  /** Copy an immutable terrain snapshot or use uniform ground with null. */
+  setWeatherTerrain(field: WeatherTerrain | null): void;
+  /** Nominal texture and buffer payload. Excludes allocator overhead, pipelines and swapchain. */
+  weatherMemory(): WeatherMemory;
+  /** Exclusive 1080p still. A live draw or scene edit cancels it. */
+  capture(frame: Frame, options?: CaptureOptions): Promise<CaptureResult>;
+  cancelCapture(): void;
+  /** Nominal job payload on the GPU, zero when released. */
+  captureBytes(): number;
   /** Active geometry sample count. */
   readonly samples: 1 | 4;
   /** Change edge quality on the next nonzero draw, keeping the scene and pending edits. */
@@ -758,6 +877,8 @@ export function createRenderer(
   canvas: HTMLCanvasElement,
   options?: {
     onDeviceLost?: (error: Error) => void;
+    /** Cap the canvas at 1920 by 1080 on creation and draw. Enabled by ultra. */
+    clamp1080p?: boolean;
     samples?: 1 | 4;
     indirectLight?: boolean;
     /** Width of the square shadow map in pixels, 512..8192. Default 1536. */
@@ -1355,6 +1476,7 @@ export function recommendTierShift(
   options?: TierShiftOptions
 ): TierAdvice;
 export interface TierRendererOptions {
+  clamp1080p?: boolean;
   samples: 1 | 4;
   indirectLight: boolean;
   shadowSize: number;
@@ -1383,5 +1505,57 @@ export function tierCanvasSize(
   height: number,
   devicePixelRatio?: number
 ): { width: number; height: number; ratio: number };
-/** Copy a frame without the effects and lights that a tier does not allow. Adds nothing. */
+/** Limit effects and lights and select the V2 weather path without mutating the input. */
 export function limitFrame(tier: TierName | QualityTier, frame: Frame): Frame;
+/** Scale camera.blur and depthOfField.radius by the drawing-buffer ratio. */
+export function scaleLens(frame: Frame, ratio: number): Frame;
+
+export type CaptureSamples = 16 | 32 | 64;
+export interface CaptureProgress {
+  stage: 'preparing' | 'accumulating' | 'developing' | 'ready' | 'cancelled' | 'failed';
+  completed: number;
+  total: CaptureSamples;
+  elapsedMs: number;
+  /** Remaining sampling time. Null before completion of the first sample. */
+  etaMs: number | null;
+  /** Estimated active capture payload on the GPU. */
+  bytes: number;
+}
+export interface CaptureOptions {
+  /** Default 32. */
+  samples?: CaptureSamples;
+  /** Unsigned 32-bit sampling seed. Default zero. */
+  seed?: number;
+  /** Default png. Both formats return RGBA. */
+  format?: 'png' | 'rgba';
+  /** Parallel thin lens focused at camera.focus. Default 0.0088 m and f/4. */
+  lens?: { sensorHeightM?: number; fNumber?: number };
+  signal?: AbortSignal;
+  onProgress?: (progress: CaptureProgress) => void;
+}
+export interface CaptureResult {
+  width: 1920;
+  height: 1080;
+  samples: CaptureSamples;
+  seed: number;
+  /** Top row first, sRGB, opaque alpha. */
+  rgba: Uint8Array;
+  png?: Blob;
+  stats: {
+    elapsedMs: number;
+    prepareMs: number;
+    /** Time from invocation through delivery of the mapped RGBA bytes. */
+    readableMs: number;
+    encodeMs: number;
+    /** Sum of GPU spans. Null if any sample lacked timestamp results. */
+    gpuMs: number | null;
+    peakBytes: number;
+    postBytes: number;
+    log: Array<{
+      sample: number;
+      wallMs: number;
+      gpuMs: number | null;
+      parts: (Omit<Timings, 'exposure'> & { accumulate: number }) | null;
+    }>;
+  };
+}

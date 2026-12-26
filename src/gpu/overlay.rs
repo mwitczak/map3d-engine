@@ -15,6 +15,7 @@ pub(super) struct Inputs<'a> {
     /// These never change, so they are not part of what makes a bind group stale.
     pub probes: &'a super::Probes,
     pub detail: &'a super::Detail,
+    pub optics: &'a super::optics::Optics,
 }
 
 impl Inputs<'_> {
@@ -156,6 +157,19 @@ pub(super) struct Overlay {
 }
 
 impl Overlay {
+    /// The live overlay is parked for a photo. Count the new list buffers
+    /// at their allocated capacity, including the unused tail of each list.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn instance_bytes(&self) -> u64 {
+        [&self.decals, &self.particles].into_iter()
+            .filter_map(|layer| layer.instances.as_ref()).map(Buffer::size).sum()
+    }
+
+    pub fn unbind(&mut self) {
+        self.decals.groups = None;
+        self.particles.groups = None;
+    }
+
     /// Upload what the frame holds.
     pub fn prepare(&mut self, device: &Device, queue: &Queue, camera: &Camera, dynamics: Option<&FrameDynamics>,
                    style: Style, inputs: Inputs) -> Content {
@@ -167,6 +181,11 @@ impl Overlay {
     }
 
     pub fn draw_decals(&self, pass: &mut RenderPass) { self.decals.draw(pass); }
+
+    pub fn particle_data(&self) -> Option<(&Buffer,u32)> {
+        let p = &self.particles;
+        p.instances.as_ref().filter(|_| p.count>0).map(|buffer| (buffer,p.count))
+    }
 
     pub fn draw_particles(&self, pass: &mut RenderPass) { self.particles.draw(pass); }
 }

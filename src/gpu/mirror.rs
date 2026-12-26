@@ -1,24 +1,32 @@
-use super::{attachment, Inputs, Pipelines, Style, View, HDR};
+use super::{attachment, Inputs, Pipelines, Style, Targets, View, HDR};
 use crate::geometry::Rare;
 use crate::weather::Air;
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::*;
 
-/// The scene seen from below level water or wet ground, at half the output size.
+/// The scene seen from below level water or wet ground.
 pub(super) struct Mirror {
-    color: TextureView,
+    pub color: TextureView,
+    pub scratch: Option<TextureView>,
+    pub index: usize,
     pub camera: Buffer,
     pub pipeline: Pipelines,
     pub air: Air,
     half: Extent3d,
-    depth: TextureView,
+    pub depth: TextureView,
 }
 
-/// What level water and wet ground show, as the two layers of one texture at half the output size.
+/// What level water and wet ground show, as two layers of one texture.
 pub(super) struct Reflections {
     pub size: Extent3d,
     pub view: TextureView,
     layers: [TextureView; 2],
+    scratch: Option<(TextureView, TextureView)>,
+}
+
+pub(super) struct Layer<'a> {
+    index: usize,
+    reflections: &'a Reflections,
 }
 
 fn layered(device: &Device, half: Extent3d, layers: u32) -> Texture {
@@ -42,15 +50,18 @@ fn halved(size: Extent3d) -> Extent3d {
 }
 
 impl Reflections {
-    pub fn new(device: &Device, size: Extent3d) -> Self {
+    pub fn new(device: &Device, size: Extent3d, photo: Option<&Targets>) -> Self {
         let texture = layered(device, halved(size), 2);
         let layers = [0, 1].map(|layer| texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default()
         }));
-        Self { size, view: all(&texture), layers }
+        // The two reflected views finish in sequence before the main view
+        // clears its attachments. Even half-resolution shots use this pair.
+        let scratch = photo.map(|t| (t.hdr.clone(), t.depth.clone()));
+        Self { size, view: all(&texture), layers, scratch }
     }
 
-    pub fn layer(&self, i: usize) -> &TextureView { &self.layers[i] }
+    pub fn layer(&self, index: usize) -> Layer<'_> { Layer { index, reflections: self } }
 }
 
 const SKIN: f32 = 0.05;
@@ -59,7 +70,7 @@ const HOLLOW: f32 = 4.;
 
 impl Mirror {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, color: &TextureView, world: Inputs, shelter: &TextureView,
+    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, layer: Layer, world: Inputs, shelter: &TextureView,
                [cutouts, wires]: [bool; 2], rare: Rare, hollow: bool) -> Self {
         let half = halved(size);
         let camera = device.create_buffer(&BufferDescriptor {
@@ -71,9 +82,14 @@ impl Mirror {
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
         if wires { pipeline.support_wires(device, shader, inputs); }
         // A mirrored view draws the sky and leaves out rain and snow.
-        let air = Air::new(device, shader, &camera, shelter, HDR, 1, false);
+        let air = Air::new(device, shader, &camera, shelter, HDR, 1, false, world.optics);
+        let index = layer.index;
+        let (scratch, depth) = match &layer.reflections.scratch {
+            Some((color, depth)) => (Some(color.clone()), depth.clone()),
+            None => (None, attachment(device, half, TextureFormat::Depth32Float, 1)),
+        };
         Self {
-            color: color.clone(), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
+            color: layer.reflections.layers[index].clone(), scratch, depth, index,
             half, camera, pipeline, air,
         }
     }
@@ -95,26 +111,39 @@ impl Mirror {
 
     pub fn bind(&mut self, device: &Device, world: Inputs) {
         self.pipeline.bind(device, Inputs { camera: &self.camera, ..world });
+        self.air.bind(device, &self.camera, world.shadows.unwrap()[3], world.optics);
     }
 
     pub fn pixels(&self) -> [f32; 2] { [2. / self.half.width as f32, 2. / self.half.height as f32] }
 
+    pub fn photo(&self) -> bool { self.scratch.is_some() }
+
     pub fn pass<'a>(&self, encoder: &'a mut CommandEncoder, background: Vec3,
                     timestamp_writes: Option<RenderPassTimestampWrites>) -> RenderPass<'a> {
-        encoder.begin_render_pass(&RenderPassDescriptor {
+        let timestamp_writes = if self.photo() {
+            timestamp_writes.filter(|t| t.beginning_of_pass_write_index.is_some())
+                .map(|t| RenderPassTimestampWrites { end_of_pass_write_index: None, ..t })
+        } else { timestamp_writes };
+        let store = if self.photo() { StoreOp::Store } else { StoreOp::Discard };
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("mirror"),
             color_attachments: &[Some(RenderPassColorAttachment {
-                view: &self.color, resolve_target: None, ops: Operations {
+                view: self.scratch.as_ref().unwrap_or(&self.color), resolve_target: None, ops: Operations {
                     load: LoadOp::Clear(Color {
                         r: background.x as f64, g: background.y as f64, b: background.z as f64, a: 1.,
                     }), store: StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: &self.depth, depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Discard }),
+                view: &self.depth, depth_ops: Some(Operations { load: LoadOp::Clear(1.), store }),
                 stencil_ops: None,
             }), timestamp_writes, occlusion_query_set: None,
-        })
+        });
+        if self.photo() {
+            pass.set_viewport(0., 0., self.half.width as f32, self.half.height as f32, 0., 1.);
+            pass.set_scissor_rect(0, 0, self.half.width, self.half.height);
+        }
+        pass
     }
 }
 
@@ -143,6 +172,30 @@ fn reflect(vp: Mat4, level: f32, floor: f32) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oblique_depth_recovers_only_the_leg_above_the_reflector() {
+        let level = 2.5;
+        let eye = Vec3::new(13., -60., 14.);
+        let virtual_eye = Vec3::new(eye.x, eye.y, 2. * level - eye.z);
+        let vp = Mat4::from_translation(Vec3::new(0.0004, -0.0007, 0.))
+            * Mat4::perspective_rh(0.8, 1.6, 0.1, 2000.)
+            * Mat4::look_at_rh(eye, Vec3::new(3., 5., 4.), Vec3::Z);
+        for mirrored in [view(vp, level), ground_view(vp, level, eye.z)] {
+            for hit in [Vec3::new(4., 8., 2.6), Vec3::new(-8., 90., 19.), Vec3::new(40., 750., 48.)] {
+                let ray = (hit - virtual_eye).normalize();
+                let start = virtual_eye + ray * ((level - virtual_eye.z) / ray.z);
+                let depth = mirrored.project_point3(hit).z;
+                let a = mirrored * start.extend(1.);
+                let b = mirrored * ray.extend(0.);
+                let d = (depth * a.w - a.z) / (b.z - depth * b.w);
+                assert!((d - hit.distance(start)).abs() < 0.001 + 0.00002 * d);
+                let full = eye.distance(start) + d;
+                assert!((full - virtual_eye.distance(hit)).abs() < 0.001 + 0.00002 * full);
+                assert!((mirrored.project_point3(hit).truncate() - vp.project_point3(start).truncate()).length() < 1e-5);
+            }
+        }
+    }
 
     #[test]
     fn water_points_stay_in_place_and_the_scene_turns_over_around_them() {

@@ -25,6 +25,7 @@ const WIDEST_FAR: f32 = 7.;
 const WIDEST_NEAR: f32 = 10.;
 
 /// A depth map with its own copy of the view, in which `light_vp` belongs to this map.
+#[derive(Clone)]
 pub(super) struct DepthMap {
     pub map: TextureView,
     pub camera: Buffer,
@@ -51,6 +52,7 @@ fn depth(device: &Device, size: u32) -> Result<TextureView> {
 }
 
 /// The far cascade of the sun, and maps that exist from the first frame that needs them.
+#[derive(Clone)]
 pub(super) struct Shadows {
     pub sizes: ShadowSizes,
     pub far: TextureView,
@@ -71,6 +73,19 @@ impl Shadows {
     pub fn maps(&self) -> [&TextureView; 4] {
         let [near, spot, shelter] = [&self.near, &self.spot, &self.shelter].map(|m| m.as_ref().map_or(&self.unused, |m| &m.map));
         [&self.far, near, spot, shelter]
+    }
+
+    /// Texture and camera payload allocated on demand by the offscreen view.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn added_bytes(&self, before: &Self) -> u64 {
+        [
+            (&self.near, &before.near, self.sizes.near),
+            (&self.spot, &before.spot, self.sizes.spot),
+            (&self.shelter, &before.shelter, SHELTER_SIZE),
+        ].into_iter().map(|(new, old, size)| match (new, old) {
+            (Some(map), None) => u64::from(size).pow(2) * 4 + map.camera.size(),
+            _ => 0,
+        }).sum()
     }
 
     /// Create the maps that a frame needs. True when the shaders must be bound again.

@@ -162,6 +162,7 @@ pub(super) struct Inputs<'a> {
     pub blank: &'a TextureView,
     /// Bound but never read, since probes gather the plain colour of surfaces.
     pub detail: &'a super::Detail,
+    pub optics: &'a super::optics::Optics,
     pub grids: &'a Buffer,
     pub lights: &'a Buffer,
     pub light_cells: &'a Buffer,
@@ -234,7 +235,7 @@ impl Tracer {
             settle: (settle.clone(), group(&settle, &[entry(23, &counters), entry(24, &solid), entry(25, &facing)])),
             forget: (forget.clone(), group(&forget, &[target.clone()])),
             trace: (trace.clone(), group(&trace, &[entry(0, inputs.camera), entry(17, &probes.grid), entry(24, &solid),
-                entry(25, &facing), entry(26, &sent), entry(27, &history), target])),
+                entry(25, &facing), entry(26, &sent), entry(27, &history), target, inputs.optics.entries()[4].clone()])),
             light: compute("light"), light_group: None,
             comparison: device.create_sampler(&SamplerDescriptor {
                 compare: Some(CompareFunction::LessEqual),
@@ -248,10 +249,15 @@ impl Tracer {
     fn bind_light(&mut self, device: &Device, probes: &Probes, inputs: Inputs) {
         let spot = inputs.shadows[2];
         if self.light_group.as_ref().is_some_and(|(a, b, c, _)| (a, b, c) == (inputs.lights, inputs.light_cells, spot)) { return; }
+        let linear = device.create_sampler(&SamplerDescriptor {
+            min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
+        });
         let entries: Vec<_> = [entry(0, inputs.camera), entry(7, inputs.lights), entry(8, inputs.light_cells),
             BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&self.comparison) },
+            BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot) },
-            entry(24, &self.solid), entry(25, &self.facing), entry(26, &self.sent)].into_iter().chain(probes.entries()).collect();
+            entry(24, &self.solid), entry(25, &self.facing), entry(26, &self.sent)].into_iter().chain(probes.entries())
+            .chain(inputs.optics.entries().into_iter().filter(|e| matches!(e.binding, 12 | 38 | 39))).collect();
         let group = device.create_bind_group(&BindGroupDescriptor {
             label: Some("probes"), layout: &self.light.get_bind_group_layout(0), entries: &entries,
         });
@@ -261,7 +267,7 @@ impl Tracer {
 
 fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inputs: Inputs, counters: &Buffer) -> BindGroup {
     super::world_group(device, pipeline, inputs.camera, inputs.shadows, inputs.blank, inputs.grids,
-        inputs.lights, inputs.light_cells, probes, inputs.detail, &[entry(23, counters)], super::Reads::All)
+        inputs.lights, inputs.light_cells, probes, inputs.detail, inputs.optics, &[entry(23, counters)], super::Reads::All)
 }
 
 fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }
@@ -305,11 +311,17 @@ pub(super) struct GiProbes {
     tracker: Option<Tracker>,
     frames: u32,
     step: Option<Step>,
+    weather: Option<(crate::Medium, Vec3, f32, f32)>,
 }
 
 impl GiProbes {
     pub fn new(device: &Device) -> Self {
-        Self { probes: Probes::new(device), tracer: None, tracker: None, frames: 0, step: None }
+        Self { probes: Probes::new(device), tracer: None, tracker: None, frames: 0, step: None, weather: None }
+    }
+
+    /// Retain the completed solve during an exposure or a replay of the same sample.
+    pub fn hold(&mut self) {
+        if let Some(s) = &mut self.step { s.voxelize = false; s.trace = false; }
     }
 
     /// The tiles have changed.
@@ -318,15 +330,25 @@ impl GiProbes {
         if let Some(tracker) = &mut self.tracker { tracker.stale = true; }
     }
 
+    /// Optical quality changes replace the light tables bound by both trace kernels.
+    pub fn forget_optics(&mut self) {
+        self.tracer = None;
+        self.restart();
+    }
+
     /// Another scene has been loaded, so that nothing of the old light is left.
     pub fn restart(&mut self) {
         if let Some(tracker) = &mut self.tracker { *tracker = Tracker::default(); }
+        self.weather = None;
     }
 
     /// Set up the frame. Without settings this only switches the lookup off, once.
-    pub fn plan(&mut self, queue: &Queue, settings: Option<&Settings>, camera: &Camera, view: &View, lights: &[Light]) {
-        self.step = None;
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan(&mut self, queue: &Queue, settings: Option<&Settings>, camera: &Camera, view: &View,
+                lights: &[Light], medium: Option<&crate::Medium>, irradiance_changed: bool) {
         let Some(settings) = settings.filter(|s| s.intensity > 0.) else {
+            self.step = None;
+            self.weather = None;
             if self.tracker.take().is_some() {
                 queue.write_buffer(&self.probes.grid, 0, bytemuck::bytes_of(&<Grid as bytemuck::Zeroable>::zeroed()));
             }
@@ -334,6 +356,28 @@ impl GiProbes {
         };
         let middle = Volume::middle(camera, settings.radius);
         let sky = Sky::new(view, settings.night_boost);
+        if let Some(m) = medium {
+            if let (Some((last, target, intensity, radius)),Some(t),Some(step)) =
+                (&self.weather, &self.tracker, self.step)
+            {
+                let repeated = m == last && middle == *target && settings.intensity == *intensity
+                    && settings.radius == *radius && !t.stale && t.sky == Some(sky)
+                    && view.surfaces() == t.surfaces
+                    && t.lights.iter().map(bytemuck::bytes_of).eq(lights.iter()
+                        .filter(|l| step.volume.meets(l)).map(bytemuck::bytes_of));
+                if repeated { self.hold(); return; }
+                if m.reset || m.seed != last.seed || m.sample_index < last.sample_index
+                    || !(0.0..=0.25).contains(&(m.time_s-last.time_s)) {
+                    self.restart();
+                    self.frames = 0;
+                } else if irradiance_changed {
+                    // Only an actual lighting refresh wakes the probes. The
+                    // simulation clock alone must allow a clear sky to settle.
+                    if let Some(tracker) = &mut self.tracker { tracker.sky = None; }
+                }
+            }
+            self.weather = Some((m.clone(),middle,settings.intensity,settings.radius));
+        }
         let step = self.tracker.get_or_insert_with(Tracker::default)
             .advance(middle, settings.radius, sky, view.surfaces(), lights);
         self.frames = self.frames.wrapping_add(1);

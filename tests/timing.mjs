@@ -185,3 +185,12 @@ test('a frame log without frames ignores results', () => {
   log.measured([1, 5]);
   assert.deepEqual(log.records(), []);
 });
+
+test('whole GPU intervals count gaps separately and reject partial records', () => {
+  const log = createFrameLog(['scene', 'clouds'], { span: true });
+  log.frame(0, 0);
+  log.measured([1, 21, 14, 2]);
+  assert.equal(log.records()[0].gpuSpanMs, 21);
+  assert.deepEqual(log.records()[0].gpu, { scene: 14, clouds: 2 });
+  assert.throws(() => log.measured([2, 1, 0]), /Incompatible renderer timing data/);
+});

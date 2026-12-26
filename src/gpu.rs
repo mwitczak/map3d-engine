@@ -8,6 +8,11 @@ use std::{cell::Cell, rc::Rc};
 use wgpu::*;
 use crate::geometry::instances::{Instances, Models};
 
+pub(crate) mod capture;
+mod optics;
+pub(crate) use optics::Optics;
+mod weather_view;
+mod terrain;
 mod exposure;
 use exposure::Meter;
 mod focus;
@@ -53,6 +58,9 @@ pub(crate) struct Engine {
     camera: Buffer,
     shadow: Pipelines,
     air: Air,
+    optics: optics::Optics,
+    terrain: terrain::Terrain,
+    weather: Option<weather_view::WeatherView>,
     shadows: Shadows,
     blank: TextureView,
     cards: Buffer,
@@ -102,8 +110,8 @@ pub(crate) struct Engine {
 }
 
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
-/// The world shader with the detail of its surfaces and the light of the probes. Everything that lights a surface builds on it.
-const WORLD: &str = concat!(include_str!("world.wgsl"), include_str!("detail.wgsl"), include_str!("gi_probes.wgsl"));
+mod source;
+use source::WORLD;
 
 fn world_shader(device: &Device) -> ShaderModule {
     device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(WORLD.into()) })
@@ -140,17 +148,17 @@ struct View {
     spot_vp: [f32; 16],
     /// The filter of the near cascade, all zero without one. See `NearCascade`.
     near_sun: [f32; 4],
-    /// Width of a texel of the spot map per metre of distance. The rest is free.
+    /// Spot texel size, off-axis NDC shift and a per-exposure coverage sample.
     spot_shadow: [f32; 4],
     shelter_vp: [f32; 16],
     ground_vp: [f32; 16],
     /// Puddles, ice, a switch for the scene in wet ground and the level it is mirrored at.
     ground: [f32; 4],
-    /// Filter radius of the shelter map, zero without one. The rest is free.
+    /// Shelter filter radius, ground cover, split lighting and legacy cloud thickness in metres.
     shelter: [f32; 4],
     /// Focus distance, largest blur radius and the falloff in front of the focus and behind it.
     bokeh: [f32; 4],
-    /// Strength and size of the colour table and a switch for the measured exposure.
+    /// Colour table strength and size, measured exposure and physical weather sampling path.
     grade: [f32; 4],
     /// The middle of the map of what stands on the ground, then how dark the ground around it gets.
     roots: [f32; 4],
@@ -198,15 +206,18 @@ struct Targets {
     meter: Option<BindGroup>,
     finish: Option<(Finish, BindGroup)>,
     volumetrics: Option<volumetrics::Targets>,
+    /// Output of the atmospheric resolve. With indirect light, the earlier
+    /// resolved opaque image can be reused after its last read.
+    weathered: Option<TextureView>,
 }
 
 impl Targets {
     fn new(device: &Device, size: Extent3d, lens: &Lens, camera: &Buffer, samples: u32,
-           indirect: Option<&Indirect>) -> Self {
+           indirect: Option<&Indirect>, optics: &optics::Optics) -> Self {
         let depth = attachment(device, size, TextureFormat::Depth32Float, samples);
         let hdr = attachment(device, size, HDR, 1);
         let multisampled = (samples > 1).then(|| attachment(device, size, HDR, samples));
-        let indirect = indirect.map(|i| i.targets(device, size, camera, &hdr, &depth, samples));
+        let indirect = indirect.map(|i| i.targets(device, size, camera, &hdr, &depth, samples, &optics.entries()[4]));
         let color = indirect.as_ref().map_or(&hdr, |i| &i.composed);
         let contact = lens.contact.as_ref().map(|pipeline| {
             let half = Extent3d {
@@ -217,14 +228,16 @@ impl Targets {
         });
         let visibility = contact.as_ref().map_or(color, |(map, _)| map);
         let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility, None);
-        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None, volumetrics: None }
+        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None, volumetrics: None, weathered: None }
     }
 
     /// The picture after the light passes.
-    fn color(&self) -> &TextureView { self.indirect.as_ref().map_or(&self.hdr, |i| &i.composed) }
+    fn lit(&self) -> &TextureView { self.indirect.as_ref().map_or(&self.hdr, |i| &i.composed) }
+
+    fn color(&self) -> &TextureView { self.weathered.as_ref().unwrap_or_else(|| self.lit()) }
 
     fn bind_lens(&mut self, device: &Device, lens: &Lens, camera: &Buffer) {
-        let color = self.indirect.as_ref().map_or(&self.hdr, |i| &i.composed);
+        let color = self.color();
         let glow = self.bloom.as_ref().map_or(color, |b| &b.glow);
         let visibility = self.contact.as_ref().map_or(color, |(map, _)| map);
         self.group = lens_group(device, &lens.photo, camera, color, &self.depth, glow, visibility, None);
@@ -475,7 +488,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
                [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], mirrors: &TextureView,
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: &[BindGroupEntry], reads: Reads) -> BindGroup {
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, optics: &optics::Optics, extra: &[BindGroupEntry], reads: Reads) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -497,12 +510,13 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near_map) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
-        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra.iter().cloned())
+        ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(optics.entries().into_iter().take(5))
+            .chain(extra.iter().cloned())
             // Leaves and blades have neither glass, water nor detail of their own. Blades take the patches of the ground.
             .filter(|e| match reads {
                 Reads::All => true,
-                Reads::Light => !matches!(e.binding, 3 | 4 | 6 | 11 | 32..=36),
-                Reads::Ground => !matches!(e.binding, 3 | 4 | 6 | 11 | 33 | 35),
+                Reads::Light => !matches!(e.binding, 3 | 6 | 11 | 19 | 32..=37),
+                Reads::Ground => !matches!(e.binding, 3 | 6 | 11 | 19 | 33 | 35 | 37),
             }).collect::<Vec<_>>(),
     })
 }
@@ -551,9 +565,10 @@ impl Engine {
         let gi = GiProbes::new(&device);
         let detail = Detail::new(&device, &queue);
         let blank = mirror::blank(&device);
+        let optics = optics::Optics::new(&device, 0);
         let inputs = Inputs {
             camera: &camera, shadows: Some(shadows.maps()), mirrors: &blank,
-            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail,
+            cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail, optics: &optics,
         };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false, rare: Rare::default() });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
@@ -561,12 +576,12 @@ impl Engine {
             Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare::default() });
         let split = indirect;
         let indirect = split.then(|| Indirect::new(&device, samples));
-        let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split);
+        let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split, &optics);
         Ok(Self {
-            targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
+            targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref(), &optics), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
             shadow, cutaway, shadows, blank, cards, grids, reflections: None, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
-            air,
+            air, optics, terrain: terrain::Terrain::default(), weather: None,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail, plants: None,
@@ -576,7 +591,7 @@ impl Engine {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn reconfigure(&mut self, size: Extent3d, samples: u32,
                        format: TextureFormat, output_changed: bool) -> Result<()> {
         let samples_changed = self.samples != samples;
@@ -587,7 +602,7 @@ impl Engine {
             let mirrors = mirrored(&self.reflections, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
             let leaves = self.pipeline.has_cutouts();
             let wires = self.pipeline.has_wires();
@@ -602,7 +617,7 @@ impl Engine {
             };
             self.pipeline = pipelines(false);
             self.cutaway = pipelines(true);
-            self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split);
+            self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split, &self.optics);
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
             if let Some(plants) = &mut self.plants { plants.resample(&self.device, samples, split); }
             self.samples = samples;
@@ -615,7 +630,8 @@ impl Engine {
         }
         if samples_changed || size != self.size {
             self.size = size;
-            self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, samples, self.indirect.as_ref());
+            self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, samples, self.indirect.as_ref(), &self.optics);
+            self.weather = None;
         } else if output_changed {
             if let (Some((_, group)), Some(pass)) = (&mut self.targets.contact, &self.lens.contact) {
                 *group = contact_group(&self.device, pass, &self.camera, &self.targets.depth);
@@ -670,7 +686,7 @@ impl Engine {
         let mirrors = mirrored(&self.reflections, &self.blank);
         let inputs = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
         if need_cutouts {
             self.pipeline.support_cutouts(&self.device, &shader, inputs);
@@ -692,7 +708,7 @@ impl Engine {
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
             let mirror_inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
             if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
             if need_wires { m.support_wires(&self.device, &shader, mirror_inputs); }
@@ -739,6 +755,8 @@ impl Engine {
         if let Some(meter) = &mut self.meter { meter.restart(); }
         self.shared = shared;
         self.scene = Some(store);
+        self.terrain = terrain::Terrain::default();
+        self.weather = None;
         self.detail.roots.forget();
         self.detail.wall_light.restart();
         self.gi.restart();
@@ -804,6 +822,7 @@ impl Engine {
         self.detail.roots.forget();
         self.detail.wall_light.touch();
         self.gi.touch();
+        if let Some(weather) = &mut self.weather { weather.reset(); }
         self.support([false; 3], self.rare_tiles.get().dry());
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
     }
@@ -814,6 +833,7 @@ impl Engine {
         self.detail.roots.forget();
         self.detail.wall_light.touch();
         self.gi.touch();
+        if let Some(weather) = &mut self.weather { weather.reset(); }
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
 
@@ -865,7 +885,7 @@ impl Engine {
     }
 
     /// Measure the GPU time of later frames, where the device supports it.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn measure(&mut self) { self.timer = Timer::new(&self.device, &self.queue); }
 
     #[cfg(target_arch = "wasm32")]
@@ -879,13 +899,15 @@ impl Engine {
     fn bind_world(&mut self) {
         let world = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() { m.bind(&self.device, world); }
         let world = Inputs { mirrors: mirrored(&self.reflections, &self.blank), ..world };
         self.pipeline.bind(&self.device, world);
         self.cutaway.bind(&self.device, world);
-        self.air.bind(&self.device, &self.camera, self.shadows.maps()[3]);
+        self.air.bind(&self.device, &self.camera, self.shadows.maps()[3], &self.optics);
+        self.overlay.unbind();
+        if let Some(weather) = &mut self.weather { weather.unbind(); }
         if let Some(plants) = &mut self.plants { plants.unbind(); }
         self.targets.volumetrics = None;
     }
@@ -898,7 +920,7 @@ impl Engine {
         let maps = self.shadows.maps();
         let world = Inputs {
             camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
-            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+            cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
         self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
     }
@@ -908,22 +930,41 @@ impl Engine {
         let Some(scene) = &self.scene else { return };
         let (clip, everything) = (Frustum::new(vp), Casters::default());
         let visible = |b: &crate::geometry::Bounds| clip.meets(b);
-        let mut pass = mirror.pass(encoder, background, times);
+        let mut pass = mirror.pass(encoder, background, times.clone());
         mirror.pipeline.draw(&mut pass, &self.shared, scene.visible(&clip, &everything)
             .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, Some(eye));
         let count = (self.actors.len() + self.poses.corners) as u32;
         mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, Some(eye));
         if let Some(plants) = &self.plants { plants.draw(&mut pass, side, &self.shared); }
+        if mirror.photo() {
+            drop(pass);
+            let wires = scene.visible_tiles(&clip).filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n)));
+            self.weather.as_ref().expect("photo atmosphere").reflect(self, encoder, mirror, wires, times);
+            return;
+        }
         mirror.air.draw_sky(&mut pass);
         mirror.pipeline.draw_wires(&mut pass, scene.visible_tiles(&clip)
             .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
     }
 
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
+        self.render(frame, dynamics, output, None)
+    }
+
+    fn render(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView, capture: Option<&capture::Shot>) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let aspect = self.size.width as f32 / self.size.height as f32;
-        let vp = matrix(&frame.camera, aspect)?;
+        let mut vp = matrix(&frame.camera, aspect)?;
         let c = &frame.camera;
+        let (eye, shift) = capture.map_or((Vec3::from(c.eye), glam::Vec2::ZERO), |shot| shot.camera(c, self.size));
+        if capture.is_some() {
+            vp = Mat4::from_translation((-shift).extend(0.)) * vp * Mat4::from_translation(Vec3::from(c.eye) - eye);
+        }
+        let medium = dynamics.and_then(FrameDynamics::medium);
+        let quality = medium.map_or(0, |m| {
+            if capture.is_some() { 3 } else if m.quality == crate::WeatherQuality::Volume { 2 } else { 1 }
+        });
+        let full_air = quality >= 2;
         let environment = dynamics.and_then(|d| d.environment.as_ref());
         self.moving_lights.clear();
         let night_active = environment.is_some_and(|e| e.night > 0.);
@@ -939,9 +980,10 @@ impl Engine {
             }
         }
         let fx = dynamics.and_then(|d| d.effects.as_ref()).cloned().unwrap_or_default();
+        self.prepare_weather(quality);
         if fx.bloom > 0. && self.targets.bloom.is_none() {
             let bloom = self.bloom.get_or_insert_with(|| Bloom::new(&self.device));
-            let color = self.targets.indirect.as_ref().map_or(&self.targets.hdr, |i| &i.composed);
+            let color = self.targets.color();
             let targets = bloom.targets(&self.device, self.size, color);
             self.targets.bloom = Some(targets);
             self.targets.bind_lens(&self.device, &self.lens, &self.camera);
@@ -968,8 +1010,13 @@ impl Engine {
         // Dry ground reflects nothing, so it needs no picture.
         let slick = ice > 0. || environment.is_some_and(|e| e.wetness > 0.);
         let wet_level = fx.wet_mirror.filter(|level| slick && fx.reflections > 0. && c.eye[2] > level + 0.01);
+        // Reflections normally halve the requested extent. At 32 and 64 samples use the full image.
+        let full_mirror = capture.is_some_and(|s| s.samples >= 32);
+        let mirror_size = if full_mirror {
+            Extent3d { width: self.size.width * 2, height: self.size.height * 2, ..self.size }
+        } else { self.size };
         // Both mirrors draw into one texture, so a new size ends both, even if only one is in use.
-        if (level.is_some() || wet_level.is_some()) && self.reflections.as_ref().is_some_and(|r| r.size != self.size) {
+        if (level.is_some() || wet_level.is_some()) && self.reflections.as_ref().is_some_and(|r| r.size != mirror_size) {
             (self.reflections, self.mirror, self.wet_mirror) = (None, None, None);
         }
         for (i, (level, slot)) in [(level, &mut self.mirror), (wet_level, &mut self.wet_mirror)].into_iter().enumerate() {
@@ -978,17 +1025,20 @@ impl Engine {
             let maps = self.shadows.maps();
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
-            let reflections = self.reflections.get_or_insert_with(|| Reflections::new(&self.device, self.size));
-            *slot = Some(Mirror::new(&self.device, &shader, self.size, reflections.layer(i), inputs, maps[3],
+            let reflections = self.reflections.get_or_insert_with(|| Reflections::new(
+                &self.device, mirror_size, (quality == 3).then_some(&self.targets)));
+            *slot = Some(Mirror::new(&self.device, &shader, mirror_size, reflections.layer(i), inputs, maps[3],
                 [self.pipeline.has_cutouts(), self.pipeline.has_wires()], self.pipeline.rare(), i == 1));
             rebind = true;
         }
         let mut sky = lighting::sky(environment);
-        sky.part(environment, fx.shade_tint);
+        if medium.is_none() { sky.part(environment, fx.shade_tint); }
+        let source = sky.direct.to_array();
+        if let Some(m) = medium { sky.direct *= m.direct * m.air.solar_scale; }
         sky.ambient += volumetrics::flash(environment, c.target.into());
-        let sun = sky.direction;
+        let sun = capture.map_or(sky.direction, |s| s.sun(sky.direction));
         let radius = fx.shadow_range.unwrap_or((c.focus * 1.3).clamp(16., 350.));
         let sizes = self.shadows.sizes;
         let resolution = sizes.far as f32;
@@ -1015,7 +1065,9 @@ impl Engine {
         };
         let sunny = sky.direct != Vec3::ZERO;
         let near = fx.near_shadow_range.filter(|_| sunny).map(|range| NearCascade::new(c, sun, range, radius, sizes));
-        let shelter = fx.weather_shelter.map(|range| Shelter::new(c, range));
+        let shelter = fx.weather_shelter.filter(|_| medium.is_none()
+            || environment.is_some_and(|e| Weather::settles(e) || e.rain > 0. || e.snow > 0.))
+            .map(|range| Shelter::new(c, range));
         rebind |= self.shadows.provide(&self.device, [near.is_some(), beam.is_some(), shelter.is_some()], &self.shadow, &self.cards)?;
         if rebind { self.bind_world(); }
         let volume = volumetrics::Settings::new(&fx, environment, center, sunny, count > 0);
@@ -1029,7 +1081,9 @@ impl Engine {
         let reflected = level.map(|level| mirror::view(vp, level));
         let wet_view = wet_level.map(|level| mirror::ground_view(vp, level, c.eye[2]));
         let everything = Casters::default();
-        let weather = Weather::new(environment, frame.seconds, sky.background, scene.library.weather_seeds(), self.size, fx.precipitation);
+        let seconds = medium.map_or(frame.seconds, |m| (m.time_s % 86_400.) as f32);
+        let mut weather = Weather::new(environment, seconds, sky.background, scene.library.weather_seeds(), self.size, fx.precipitation);
+        if let Some(m) = medium { weather.wind(m.wind_en); }
         let slot = self.timer.as_ref().and_then(Timer::start);
         let timer = self.timer.as_ref().filter(|_| slot.is_some());
         let mut drawn = [false; PARTS];
@@ -1038,7 +1092,7 @@ impl Engine {
         } else { [[0.; 4]; 2] };
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
-            eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
+            eye: eye.extend(focal_pixels).to_array(),
             sun: sun.extend(radius / resolution).to_array(),
             // The focus passes replace the simple blur.
             lens: [c.near, c.far, c.focus, if fx.depth_of_field.is_some() { 0. } else { c.blur }],
@@ -1046,7 +1100,7 @@ impl Engine {
             effects: [fx.vignette, fx.bloom, fx.relief, fx.reflections],
             display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
             extra: [deck.and_then(|(drift, _)| drift).unwrap_or(frame.seconds % 86_400. * CLOUD_SPEED),
-                deck.map_or(fx.clouds, |(_, cover)| cover), frame.seconds % 86_400., 0.],
+                deck.map_or(fx.clouds, |(_, cover)| cover), seconds % 86_400., 0.],
             look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
             volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
             // How thick the clouds are, steady wires, clouds from a map of their own and surface detail.
@@ -1055,13 +1109,14 @@ impl Engine {
             near_vp: near.as_ref().map_or(Mat4::ZERO, |n| n.light).to_cols_array(),
             spot_vp: beam.unwrap_or(Mat4::ZERO).to_cols_array(),
             near_sun: near.as_ref().map_or([0.; 4], |n| n.filter),
-            spot_shadow: [spot_texel(sizes.spot), 0., 0., 0.],
+            spot_shadow: [spot_texel(sizes.spot), shift.x, shift.y, capture.map_or(0., |s| s.jitter.max(f32::EPSILON))],
             shelter_vp: shelter.map_or(Mat4::ZERO, |s| s.view).to_cols_array(),
             ground_vp: wet_view.unwrap_or(Mat4::ZERO).to_cols_array(),
             ground: [puddles, ice, f32::from(u8::from(wet_level.is_some())), wet_level.unwrap_or(0.)],
-            shelter: [shelter.map_or(0., |s| s.filter), fx.ground_cover, f32::from(u8::from(self.indirect.is_some())), 0.],
+            shelter: [shelter.map_or(0., |s| s.filter), fx.ground_cover, f32::from(u8::from(self.indirect.is_some())),
+                environment.and_then(|e| e.clouds.as_ref()).map_or(620. * fx.cloud_depth, |d| 700. + 1900. * d.storm)],
             bokeh: bokeh.unwrap_or_default(),
-            grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), 0.],
+            grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), quality as f32],
             roots: roots.map_or([0.; 4], |at| at.extend(fx.ground_contact).to_array()),
             wall_light,
             cutaway: cutaway(c)?,
@@ -1077,7 +1132,7 @@ impl Engine {
             let mut weather = uniforms.weather;
             weather.scale_pixels(mirror.pixels());
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
-                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, 0.5 * focal], cutaway: [0.; 4], weather,
+                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, if full_mirror { focal } else { 0.5 * focal }], cutaway: [0.; 4], weather,
                 extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
                 volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], roots: [0.; 4],
                 // Nobody can tell the light between buildings apart in a blurred reflection.
@@ -1096,30 +1151,36 @@ impl Engine {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
                 mirrors: mirrored(&self.reflections, &self.blank),
                 grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
-                probes: &self.gi.probes, detail: &self.detail,
+                probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.optics.draw(&self.queue, &mut encoder, &uniforms, medium, &self.terrain, source, timer, &mut drawn);
         if let Some(at) = roots {
             drawn[Part::RootMap as usize] = self.detail.roots.draw(&self.queue, &mut encoder, at,
                 scene.visible_tiles(&roots::pillar(at)), timer);
         }
-        self.gi.plan(&self.queue, fx.gi_probes.as_ref(), c, &uniforms, if count > 0 { &self.light_grid.lights } else { &[] });
+        if capture.is_some_and(|s| s.index > 1) {
+            self.gi.hold();
+        } else {
+            self.gi.plan(&self.queue, fx.gi_probes.as_ref(), c, &uniforms,
+                if count > 0 { &self.light_grid.lights } else { &[] }, medium, drawn[Part::SkyEnvironment as usize]);
+        }
         if let (Some(indirect), Some(targets), true) = (&mut self.indirect, &mut self.targets.indirect, self.gi.active()) {
-            indirect.provide_probes(&self.device, &self.camera, &self.targets.hdr, &self.targets.depth, targets, &self.gi.probes.entries());
+            indirect.provide_probes(&self.device, &self.camera, &self.targets.hdr, &self.targets.depth, targets, &self.gi.probes.entries(), &self.optics.entries()[4]);
         }
         let msaa = self.targets.multisampled.as_ref();
-        let store = if self.samples > 1 { StoreOp::Discard } else { StoreOp::Store };
+        let store = if self.samples > 1 && !full_air { StoreOp::Discard } else { StoreOp::Store };
         let mut colors = [Some(RenderPassColorAttachment {
             view: msaa.unwrap_or(&self.targets.hdr),
             resolve_target: msaa.map(|_| &self.targets.hdr), ops: Operations {
-                load: LoadOp::Clear(Color {
+                load: LoadOp::Clear(if full_air { Color::TRANSPARENT } else { Color {
                     r: sky.background.x as f64, g: sky.background.y as f64,
                     b: sky.background.z as f64, a: 1.,
-                }), store,
+                } }), store,
             },
         }), self.targets.indirect.as_ref().map(|t| t.surface(store))];
         // A later pass continues the world, which then keeps its samples until the end.
-        let overlay = content.follows_world(self.indirect.is_some(), uniforms.weather.falls());
+        let overlay = !full_air && content.follows_world(self.indirect.is_some(), uniforms.weather.falls());
         let mut continued = colors.clone();
         if overlay {
             for (world, over) in colors.iter_mut().flatten().zip(continued.iter_mut().flatten()) {
@@ -1131,13 +1192,12 @@ impl Engine {
         }
         let count = 1 + usize::from(self.indirect.is_some());
         let (colors, continued) = (&colors[..count], &continued[..count]);
-        let eye = Vec3::from(c.eye);
         let view_clip = Frustum::new(vp);
         let light_clip = Frustum::new(light);
         let mut shadows = Vec::with_capacity(4);
         if sunny {
             // Light in the air also shows the shadows of tall objects beside the picture.
-            let lit_air = volume.as_ref().is_some_and(|v| v.air());
+            let lit_air = full_air || volume.as_ref().is_some_and(|v| v.air());
             let (low, high) = self.actors.iter().map(|v| v.position[2])
                 .fold(scene.heights(if lit_air { &light_clip } else { &view_clip }), |(low, high), z| (low.min(z), high.max(z)));
             let low = low.min(self.poses.bounds.min.z);
@@ -1167,7 +1227,7 @@ impl Engine {
             plants.plan(&self.device, &self.queue, scene.buffers().filter_map(|t| t.grove.as_ref()), &sides, eye, focal_pixels);
             let world = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
-                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
+                cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
             for (side, ..) in &sides {
                 let own = |map: &'_ Option<shadows::DepthMap>| map.as_ref().map(|m| m.camera.clone());
@@ -1199,7 +1259,7 @@ impl Engine {
         }
         // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
-            camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail,
+            camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail, optics: &self.optics,
             grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         }, timer, |pass, pipeline, vp| {
             let clip = Frustum::new(vp);
@@ -1221,15 +1281,17 @@ impl Engine {
             // Plants hide much of the ground, so that the GPU can leave it out if they come first.
             if let Some(plants) = &self.plants { plants.draw(&mut pass, Side::Scene, &self.shared); }
             geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
-            if fx.sky > 0. { self.air.draw_sky(&mut pass); }
+            if !full_air && (fx.sky > 0. || medium.is_some()) { self.air.draw_sky(&mut pass); }
             // Decals belong to the surfaces that reflect light.
             self.overlay.draw_decals(&mut pass);
-            // Wires leave no depth, so what lies behind them has to be drawn first.
-            for (set, cut) in [(&self.pipeline, false), (&self.cutaway, true)] {
-                set.draw_wires(&mut pass, scene.sorted_tiles(&view_clip, passage.map(|(_, p)| p)).filter(|(_, near)| *near == cut)
-                    .filter_map(|(t, _)| t.wires.as_ref().map(|(s, n)| (s, *n))));
+            if !full_air {
+                // Wires leave no depth, so what lies behind them has to be drawn first.
+                for (set, cut) in [(&self.pipeline, false), (&self.cutaway, true)] {
+                    set.draw_wires(&mut pass, scene.sorted_tiles(&view_clip, passage.map(|(_, p)| p)).filter(|(_, near)| *near == cut)
+                        .filter_map(|(t, _)| t.wires.as_ref().map(|(s, n)| (s, *n))));
+                }
+                if !overlay { self.air.draw_precipitation(&mut pass, &uniforms.weather); }
             }
-            if !overlay { self.air.draw_precipitation(&mut pass, &uniforms.weather); }
         }
         // Particles read the depth that they are tested against, so it is read-only.
         let draw_overlay = |encoder: &mut CommandEncoder, timestamp_writes| {
@@ -1261,52 +1323,65 @@ impl Engine {
                 |first, last| timer.and_then(|t| t.pass(Part::Volumetrics, first, last)));
             drawn[Part::Volumetrics as usize] = true;
         }
-        if fx.bloom > 0. {
-            if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {
-                bloom.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Bloom, first, last)));
-                drawn[Part::Bloom as usize] = true;
-            }
+        if let (Some(pass), Some(m)) = (&mut self.weather, medium) {
+            pass.draw(&self.device, &self.queue, &mut encoder, &self.targets, &self.optics, &self.camera,
+                self.shadows.maps(), &self.light_data, &self.light_cells, &uniforms, m, capture, timer, &mut drawn,
+                &self.gi.probes, self.overlay.particle_data(),
+                scene.visible_tiles(&view_clip).filter_map(|t| t.wires.as_ref().map(|(s,n)| (s,*n))));
         }
-        if let (Some((map, group)), Some(pipeline)) = (&self.targets.contact, &self.lens.contact) {
-            drawn[Part::Contact as usize] = true;
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("contact"), color_attachments: &[Some(RenderPassColorAttachment {
-                    view: map, resolve_target: None, ops: Operations {
-                        load: LoadOp::Clear(Color::WHITE), store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Contact, true, true)), occlusion_query_set: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        if let (Some(_), Some(focus), Some(targets)) = (bokeh, &self.focus, &self.targets.focus) {
-            focus.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Focus, first, last)));
-            drawn[Part::Focus as usize] = true;
-        }
-        if let (Some(_), Some(meter), Some(source)) = (&fx.auto_exposure, &self.meter, &self.targets.meter) {
-            meter.draw(&mut encoder, source, self.size, timer.and_then(|t| t.compute(Part::Exposure, true, true)));
+        if let Some(shot) = capture {
+            shot.accumulate(&mut encoder, self, self.targets.color());
             drawn[Part::Exposure as usize] = true;
         }
-        {
-            drawn[Part::Photo as usize] = true;
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("photo"), color_attachments: &[Some(RenderPassColorAttachment {
-                    view: output, resolve_target: None, ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Photo, true, true)), occlusion_query_set: None,
-            });
-            let (pipeline, group) = match (&self.lens.finish, &self.targets.finish) {
-                (Some((_, pipeline)), Some((_, group))) if finish != Finish::default() => (pipeline, group),
-                _ => (&self.lens.photo, &self.targets.group),
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.draw(0..3, 0..1);
+        if capture.is_none_or(|s| s.index == s.samples) {
+            if fx.bloom > 0. {
+                if let (Some(bloom), Some(targets)) = (&self.bloom, &self.targets.bloom) {
+                    bloom.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Bloom, first, last)));
+                    drawn[Part::Bloom as usize] = true;
+                }
+            }
+            if let (Some((map, group)), Some(pipeline)) = (self.targets.contact.as_ref().filter(|_| !full_air), &self.lens.contact) {
+                drawn[Part::Contact as usize] = true;
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("contact"), color_attachments: &[Some(RenderPassColorAttachment {
+                        view: map, resolve_target: None, ops: Operations {
+                            load: LoadOp::Clear(Color::WHITE), store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Contact, true, true)), occlusion_query_set: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if let (Some(_), Some(focus), Some(targets)) = (bokeh, &self.focus, &self.targets.focus) {
+                focus.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Focus, first, last)));
+                drawn[Part::Focus as usize] = true;
+            }
+            if let (Some(_), Some(meter), Some(source)) = (&fx.auto_exposure, &self.meter, &self.targets.meter) {
+                meter.draw(&mut encoder, source, self.size, timer.and_then(|t| t.compute(Part::Exposure, true, true)));
+                drawn[Part::Exposure as usize] = true;
+            }
+            {
+                drawn[Part::Photo as usize] = true;
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("photo"), color_attachments: &[Some(RenderPassColorAttachment {
+                        view: output, resolve_target: None, ops: Operations {
+                            load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None, timestamp_writes: timer.and_then(|t| t.pass(Part::Photo, true, true)), occlusion_query_set: None,
+                });
+                let (pipeline, group) = match (&self.lens.finish, &self.targets.finish) {
+                    (Some((_, pipeline)), Some((_, group))) if finish != Finish::default() => (pipeline, group),
+                    _ => (&self.lens.photo, &self.targets.group),
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
+        if let Some(shot) = capture { shot.copy(&mut encoder); }
         let timed = timer.zip(slot);
         if let Some((timer, slot)) = timed { timer.resolve(&mut encoder, slot, drawn); }
         self.queue.submit(Some(encoder.finish()));
@@ -1342,7 +1417,7 @@ mod tests {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!((0..40).eq(used));
+        assert!((0..20).chain(22..40).chain(42..44).chain(60..67).eq(used));
     }
 
     /// Browsers want parentheses between shifts and other operators on bits. The native compiler does not ask for them.
@@ -1386,7 +1461,11 @@ mod tests {
             ("lens", include_str!("lens.wgsl")), ("focus", include_str!("focus.wgsl")), ("exposure", include_str!("exposure.wgsl")),
             ("indirect", indirect::PROBED), ("roots", include_str!("roots.wgsl")), ("bloom", include_str!("bloom.wgsl")),
             ("detail", include_str!("detail_bake.wgsl")), ("foliage", include_str!("foliage.wgsl")),
-            ("canopy", include_str!("canopy.wgsl"))] { assert_eq!(mixes_bits(source), None, "{name}"); }
+            ("canopy", include_str!("canopy.wgsl")),
+            ("air", include_str!("air/path.wgsl")), ("low", include_str!("air/clouds.wgsl")),
+            ("noise", include_str!("optics/noise.wgsl")), ("resolve", include_str!("air/resolve.wgsl")),
+            ("overlays", include_str!("air/overlay.wgsl")), ("capture", include_str!("capture.wgsl")),
+            ("stills", include_str!("air/photo.wgsl"))] { assert_eq!(mixes_bits(source), None, "{name}"); }
     }
 
     #[test]

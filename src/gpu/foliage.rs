@@ -9,8 +9,7 @@ use glam::Vec3;
 use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc};
 use wgpu::*;
 
-const SHADER: &str = concat!(include_str!("../world.wgsl"), include_str!("../detail.wgsl"), include_str!("../gi_probes.wgsl"), include_str!("../foliage.wgsl"),
-    include_str!("../canopy.wgsl"));
+use super::source::PLANTS as SHADER;
 
 /// Records in the first buffer, and the most that fit into any.
 const FIRST: u32 = 4096;
@@ -146,6 +145,24 @@ const CORNERS: [u16; 42] = [
 ];
 
 type Set = Vec<RenderPipeline>;
+
+/// Save handles, including the original capacities of the two draw lists.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) struct LivePlants {
+    main: Set,
+    mirrored: [Option<Set>; 2],
+    shown: Buffer,
+    visible: Buffer,
+    stats: FoliageStats,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl LivePlants {
+    pub fn added_bytes(&self, p: &Plants) -> u64 {
+        [(&p.shown, &self.shown), (&p.visible, &self.visible)].into_iter()
+            .filter(|(now, old)| now != old).map(|(now, _)| now.size()).sum()
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -450,9 +467,28 @@ impl Plants {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub fn resample(&mut self, device: &Device, samples: u32, indirect: bool) {
-        self.main = PARTS.iter().map(|p| pipeline(device, &self.shader, *p, samples, indirect, false, false)).collect();
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn resample(&mut self, device: &Device, samples: u32, indirect: bool) -> Set {
+        let next = PARTS.iter().map(|p| pipeline(device, &self.shader, *p, samples, indirect, false, false)).collect();
+        self.unbind();
+        std::mem::replace(&mut self.main, next)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn suspend(&mut self, device: &Device, split: bool) -> LivePlants {
+        LivePlants {
+            main: self.resample(device, 1, split), mirrored: self.mirrored.clone(),
+            shown: self.shown.clone(), visible: self.visible.clone(), stats: self.stats,
+        }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn restore(&mut self, live: LivePlants) {
+        self.main = live.main;
+        self.mirrored = live.mirrored;
+        self.shown = live.shown;
+        self.visible = live.visible;
+        self.stats = live.stats;
         self.unbind();
     }
 
@@ -637,7 +673,7 @@ impl Plants {
             self.solid_group = Some(device.create_bind_group(&BindGroupDescriptor {
                 label: Some("canopy shadows"), layout: &self.solid.get_bind_group_layout(0), entries: &[
                     BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() },
-                    BindGroupEntry { binding: 39, resource: canopies.nodes.as_entire_binding() },
+                    BindGroupEntry { binding: 66, resource: canopies.nodes.as_entire_binding() },
                 ],
             }));
         }
@@ -647,27 +683,27 @@ impl Plants {
         let groups = set.iter().zip(PARTS).map(|(pipeline, part)| {
             let mut own = Vec::new();
             if part == Part::Canopy {
-                own.push(BindGroupEntry { binding: 39, resource: canopies.nodes.as_entire_binding() });
-                own.push(entry(37, &canopies.shape));
-                if !side.casts() { own.push(entry(38, &canopies.kind)); }
+                own.push(BindGroupEntry { binding: 66, resource: canopies.nodes.as_entire_binding() });
+                own.push(entry(64, &canopies.shape));
+                if !side.casts() { own.push(entry(65, &canopies.kind)); }
             } else {
                 own.push(BindGroupEntry { binding: 31, resource: arena.buffer.as_entire_binding() });
             }
             if !(side.casts() && part == Part::Canopy) { own.push(BindGroupEntry { binding: 30, resource: self.table.as_entire_binding() }); }
             if !(side.casts() && matches!(part, Part::Wood | Part::Canopy)) { own.push(BindGroupEntry { binding: 5, resource: inputs.cards.as_entire_binding() }); }
-            if part != Part::Wood { own.push(BindGroupEntry { binding: 12, resource: BindingResource::Sampler(&self.sampler) }); }
+            if part != Part::Wood { own.push(BindGroupEntry { binding: 60, resource: BindingResource::Sampler(&self.sampler) }); }
             match part {
                 Part::Wood | Part::Canopy => {}
                 Part::Spray => own.push(entry(29, d)),
                 Part::Picture | Part::DeepPicture => {
-                    own.extend([entry(19, a), entry(21, c)]);
+                    own.extend([entry(61, a), entry(63, c)]);
                     // Shadows only need the cover.
-                    if !side.casts() { own.push(entry(20, b)); }
+                    if !side.casts() { own.push(entry(62, b)); }
                 }
             }
             match inputs.shadows {
                 Some(maps) => world_group(device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids, inputs.lights, inputs.light_cells,
-                    inputs.probes, inputs.detail, &own, Reads::Light),
+                    inputs.probes, inputs.detail, inputs.optics, &own, Reads::Light),
                 None => {
                     own.push(BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() });
                     device.create_bind_group(&BindGroupDescriptor { label: Some("plant shadows"), layout: &pipeline.get_bind_group_layout(0), entries: &own })

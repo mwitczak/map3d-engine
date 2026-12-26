@@ -60,20 +60,25 @@ fn sunInDeck(at: vec2f, up: f32) -> f32 {
 /// Clouds at half resolution, with their colour already multiplied by the cover in alpha.
 @fragment fn lightClouds(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy) * 2;
-    var sky = 0.0;
-    for (var i = 0; i < 4; i++) { sky += skyShare(p + vec2i(i & 1, i >> 1u)); }
-    if (sky == 0.0) { return vec4f(0, 0, 0, -1); }
     let ray = normalize(viewRay(vec2f(p) + vec2f(1)));
-    if (ray.z <= 0.01) { return vec4f(0); }
-    let visible = skyVisibility(ray, view.eye.z);
-    let strength = smoothstep(0.01, 0.13, ray.z) * view.display.w;
+    let depth = deckDepth();
+    let path = legacySlab(view.eye.z, ray.z, depth);
+    if (path.y <= path.x) { return vec4f(0); }
+    var seen = 0.0;
+    for (var i = 0; i < 4; i++) {
+        seen += visibleSlab(p + vec2i(i & 1, i >> 1u), path);
+    }
+    if (seen == 0.0) { return vec4f(0, 0, 0, -1); }
+    var visible = skyVisibility(ray, view.eye.z);
+    if (view.eye.z >= CLOUD_BASE) {
+        visible = legacyVisibility(view.eye.xyz + ray * path.x);
+    }
+    let strength = select(smoothstep(0.01, 0.13, ray.z), 1.0, view.eye.z >= CLOUD_BASE) * view.display.w;
     // Thick air hides the clouds, so there is nothing to look for.
     if (strength * visible < 0.004) { return vec4f(0); }
 
     let storm = volume.storm.x;
-    let depth = deckDepth();
-    let slope = ray.z + 0.03;
-    let stride = depth / (f32(DECK_STEPS) * slope);
+    let stride = (path.y - path.x) / f32(DECK_STEPS);
     let toward = dot(ray, view.sun.xyz);
     let phase = 0.13 + 0.75 * scattering(toward, 0.72) + 0.4 * scattering(toward, -0.25);
     let above = view.weather.fog.rgb;
@@ -82,8 +87,9 @@ fn sunInDeck(at: vec2f, up: f32) -> f32 {
     var light = vec3f(0);
     var open = 1.0;
     for (var i = 0; i < DECK_STEPS; i++) {
-        let up = (f32(i) + turn) / f32(DECK_STEPS);
-        let place = view.eye.xy + ray.xy * ((CLOUD_BASE + up * depth) / slope);
+        let d = path.x + (f32(i) + turn) * stride;
+        let up = clamp((view.eye.z + ray.z * d - CLOUD_BASE) / depth, 0.0, 1.0);
+        let place = view.eye.xy + ray.xy * d;
         let body = deckBody(place, up, true);
         if (body <= 0.0) { continue; }
         // The sky lights the tops, and little of it reaches the base of a storm.
@@ -100,5 +106,5 @@ fn sunInDeck(at: vec2f, up: f32) -> f32 {
         if (open < 0.02) { break; }
     }
     let cover = 1.0 - open;
-    return vec4f(mix(airColor(ray) * cover, light, visible), cover) * strength;
+    return vec4f(mix(legacyAirColor(ray) * cover, light, visible), cover) * strength;
 }

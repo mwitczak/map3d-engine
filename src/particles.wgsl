@@ -15,10 +15,10 @@ struct Puff {
 fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
     let s = Surface(vec4f(0), p, n, color, vec2f(1, 0), vec4u(0), vec2f(0));
     var light = localLight(s, n, 0.0, 0.0) + localLight(s, -n, 0.0, 0.0);
-    light += probeFill(p, n, mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5) * view.ambient.xyz) * color;
+    light += probeFill(p, n, surfaceSky(n)) * color;
     if (any(view.direct.xyz > vec3f(0))) {
         let facing = 0.5 + 0.5 * dot(n, view.sun.xyz);
-        light += view.direct.xyz * color * (facing / 3.141593 * sunlight(p, vec3f(0), vec3f(0), false) * cloudShade(p));
+        light += surfaceSun() * color * (facing / 3.141593 * sunlight(p, vec3f(0), vec3f(0), false) * cloudShade(p));
     }
     return light;
 }
@@ -32,11 +32,12 @@ fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
     let p = center.xyz + offset * radius;
     let clip = view.vp * vec4f(p, 1);
     let sight = view.eye.xyz - center.xyz;
-    let through = visibilityThroughAir(center.xyz);
+    let air = cameraAir(center.xyz, -normalize(sight));
+    let through = air.w;
     var light = color.rgb * through;
     if (look.y == 0.0) {
         let n = normalize(offset + normalize(sight));
-        light = mix(airColor(-normalize(sight)), puffLight(p, n, linearColor(color.rgb)), through);
+        light = mix(air.rgb, puffLight(p, n, linearColor(color.rgb)), through);
     }
     // Fade out in front of the camera instead of being cut by the near plane.
     let near = clamp((clip.w - view.lens.x) / radius, 0.0, 1.0);

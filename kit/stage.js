@@ -69,6 +69,19 @@ export function stageFrame({
         fogGlow: now.glow,
       }
     : {};
+  const physical = environment?.medium !== undefined;
+  if (physical) {
+    if (!environment.medium || typeof environment.medium !== 'object' || Array.isArray(environment.medium))
+      throw new TypeError('Expected a V2 medium');
+    delete baseEffects.clouds;
+    delete baseEffects.cloudDepth;
+    delete baseEffects.fogGlow;
+    baseEffects.sky = 1;
+    environment = {
+      ...environment,
+      medium: { timeS: time, sampleIndex: Math.floor(time * 60), ...environment.medium },
+    };
+  }
   return {
     tick: Math.floor(time * 60),
     seconds: time,
@@ -84,7 +97,7 @@ export function stageFrame({
       blur,
     },
     dynamics: {
-      version: 1,
+      version: physical ? 2 : 1,
       signals,
       tilts,
       environment: environment ?? now?.environment,

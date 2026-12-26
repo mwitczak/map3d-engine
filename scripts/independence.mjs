@@ -22,7 +22,9 @@ function separate(root, file, text) {
 }
 /** The engine and its tools draw any plants. Names of real ones and of countries belong to a package of data. */
 const taxa = /\b(?:pinus|pines?|betula|birch|sosna|brzoza|quercus|poland|polish|polska)\b/i;
-for (const file of ['src/foliage.wgsl', 'sdk/index.js', 'sdk/streaming.js', ...['src/foliage', 'src/gpu', 'scripts/foliage'].flatMap(root => readdirSync(root).map(name => root + '/' + name))])
+for (const file of ['src/foliage.wgsl', 'sdk/index.js', 'sdk/streaming.js', ...['src/foliage', 'src/gpu', 'src/air', 'src/optics', 'scripts/foliage']
+  .flatMap(root => readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).map(entry => entry.parentPath + '/' + entry.name))])
   assert(!taxa.test(readFileSync(file, 'utf8')), 'name of a real plant or country in ' + file);
 /** That package holds data and a list of it: no shaders, no scripts for others and nothing that opens a connection. */
 for (const file of JSON.parse(readFileSync('trees-pl/package.json', 'utf8')).files) assert.match(file, /^(?:index\.js|index\.d\.ts|[\w-]+\.json|assets)$/);
@@ -32,6 +34,10 @@ for (const root of ['src', 'sdk', ...plugins]) {
     if (!/\.(?:rs|wgsl|[cm]?[jt]s)$/.test(file)) continue;
     const text = readFileSync(root + '/' + file, 'utf8');
     independent(text);
+    if (['src', 'sdk', 'kit'].includes(root) && /weather|medium|cloud|capture|optics|^air\//.test(file)) {
+      assert.doesNotMatch(text, taxa, 'regional coupling in ' + file);
+      assert.doesNotMatch(text, /\bfetch\s*\(|XMLHttp|WebSocket|\bhttps?:\/\//i, 'network adapter in ' + file);
+    }
     if (/\.[cm]?[jt]s$/.test(file)) separate(root, file, text);
   }
 }
@@ -45,7 +51,7 @@ function declared(root, { dependencies, optionalDependencies, peerDependencies =
 }
 for (const root of ['sdk', ...plugins]) declared(root, JSON.parse(readFileSync(root + '/package.json', 'utf8')));
 const graph = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1', '--locked'], {
-  encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+  stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
 }));
 for (const pkg of graph.packages) {
   independent(pkg.name);

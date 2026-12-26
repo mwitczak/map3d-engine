@@ -611,6 +611,10 @@ pixel differences compared with drawing expanded meshes.
 
 ## Dynamic frames
 
+[Physical weather](physical-weather.md) uses `version: 2` and requires
+`environment.medium`. Check `CAPABILITIES.includes('weatherV2')` before using it.
+The following table describes version 1.
+
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).
 Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
 self-contained. Omission clears prior metadata. An optional `dynamics`
@@ -636,8 +640,9 @@ Use `await validateFrame(frame)` to check a frame without a GPU. Rust callers
 decode `FrameInput`, call `into_parts()` and pass `&frame, dynamics.as_ref()`
 to `validate_frame` or the corresponding arguments of `save_png_with_dynamics`.
 Existing `Frame` literals and `save_png` remain valid. When constructing
-`FrameDynamics` directly in Rust, use `effects: None` and `tilts: Default::default()` for an
-upright scene, and empty `decals` and `particles`. Existing JSON needs no change. Checks cover time,
+`FrameDynamics` directly in Rust, use `..Default::default()` for V1 with empty
+lists, no effects and no physical medium. Full V1 literals need `medium: None`.
+Existing JSON needs no change. Checks cover time,
 camera, actor IDs and poses, ranges, references and version. Draw
 also checks the actual view, model registry and GPU limits. Rust
 `Environment` literals can omit optional data with `moon: None`,
@@ -1275,7 +1280,9 @@ bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
-returns milliseconds for `rootMap` (the map of `groundContact`), `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`, `clouds`,
+returns milliseconds for `atmosphereLut`, `cloudShadow`, `skyEnvironment`,
+`rootMap` (the map of `groundContact`), `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`,
+`weatherDepth`, `fogGrid`, `clouds`, `cloudHistory`, `weatherResolve`, `weatherOverlay`,
 `volumetrics`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum. `rootMap`
@@ -1294,7 +1301,9 @@ console.log(log[at].interval, log[at].tiles, log[at].cpu.upload, log[at - 1]?.cp
 `interval` ends where `draw` begins. What fills it is `draw` and the GPU time of
 the record before, and `upload` and `tiles` of the record itself. GPU work can
 fall behind by a few frames, so look at the records before that as well. `gpu` is
-null until its result arrives. Work of the host between two frames is not in
+null until its result arrives. `gpuSpanMs` is the elapsed time between the first
+and last timed pass of this frame, including gaps. It is separate from the
+individual pass durations and stays null without a measurement. Work of the host between two frames is not in
 the log, and neither are copies into GPU buffers, which run outside the timed passes.
 
 `createFrameTimer` measures CPU time in named phases. It keeps the last 240
@@ -1502,7 +1511,7 @@ and decides when to change tier. The engine never does so on its own.
 ```js
 import {
   createRenderer, createTileStreamer, getTier, limitFrame, pickTier,
-  tierCanvasSize, tierRendererOptions, tierStreamerOptions,
+  scaleLens, tierCanvasSize, tierRendererOptions, tierStreamerOptions,
 } from '@map3d/engine';
 
 const adapter = await navigator.gpu?.requestAdapter();
@@ -1524,7 +1533,7 @@ const streamer = createTileStreamer({
   createRenderer: onDeviceLost => createRenderer(canvas, { ...tierRendererOptions(tier), timings: true, onDeviceLost }),
 });
 await streamer.open();
-streamer.draw(limitFrame(tier, frame));
+streamer.draw(limitFrame(tier, scaleLens(frame, ratio)));
 ```
 
 A laptop with a touch screen also looks like a tablet in this example. Use
@@ -1534,7 +1543,7 @@ what your application knows about the device.
 |---|---|---|---|---|
 | Meant for | Phones, weak or software GPUs | Tablets, integrated GPUs | Apple silicon, desktop GPUs | Fast desktop GPUs, film |
 | Frames per second, budget | 30, 28 ms | 60, 14 ms | 60, 14 ms | 60, 14 ms |
-| Most pixels | 1280 × 720 | 1920 × 1080 | 2560 × 1440 | 3840 × 2160 |
+| Most pixels | 1280 × 720 | 1920 × 1080 | 2560 × 1440 | 1920 × 1080 |
 | `dprCap` × `resolutionScale` | 1.5 × 0.85 | 1.5 × 1 | 2 × 1 | 2 × 1 |
 | `samples` | 1 | 1 | 4 | 4 |
 | `shadowSize`, most `shadowRange` | 1024, 120 m | 1536, 180 m | 2048, 250 m | 4096, 500 m |
@@ -1582,10 +1591,17 @@ a tier accepts a name or a profile from `getTier`, `listTiers` or
 - `volumetrics` of a tier covers `volumetrics` and `cloudDepth` of a frame and
   `environment.clouds`. Without it, `limitFrame` turns those clouds into flat
   ones with the same `cover`, so storm and lightning are missing.
+  V2 keeps all layers and switches the weather sampling path instead.
 - `wireAa` is on in the renderer by default. `limitFrame` writes
   `wireAa: false` into the `effects` of a frame for a tier without it.
-- `tierCanvasSize` keeps the shape of the canvas. `camera.blur` counts buffer
-  pixels, so multiply it by `ratio` for the same look at every size.
+- `tierCanvasSize` preserves aspect ratio and returns zeroes when either side
+  is zero. On `ultra` both sides are capped at 1920 by 1080, even with a larger
+  `maxPixels`. Use `scaleLens(frame, ratio)` for a lens specified in CSS pixels.
+  This scales `camera.blur` and `depthOfField.radius` up to their engine limits,
+  including the default radius of 8. Metric focus distances stay unchanged.
+  For direct drawing-buffer sizes `tierRendererOptions('ultra')` also supplies
+  `clamp1080p: true`. The renderer caps oversized buffers before opening and
+  on draw after resize, scaling the pixel lens by any additional reduction.
 - `levels` uses the detail names of `@map3d/city`. `buildTile` receives them in
   `detail`, so it has to know `middle`, or you give your own list.
 - `memoryBudgetBytes` counts tile sizes as the streamer estimates them. The GPU

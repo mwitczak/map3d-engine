@@ -61,8 +61,7 @@ fn half(size: Extent3d) -> Extent3d {
 
 /// Only the depth of the scene has several samples. The shadow maps have one.
 fn source(samples: u32) -> Cow<'static, str> {
-    const SOURCE: &str = concat!(include_str!("../world.wgsl"), include_str!("../detail.wgsl"), include_str!("../gi_probes.wgsl"),
-        include_str!("../volumetrics.wgsl"), include_str!("../clouds.wgsl"));
+    use super::source::LEGACY_AIR as SOURCE;
     if samples == 1 { SOURCE.into() }
     else { SOURCE.replace("sceneDepth: texture_depth_2d", "sceneDepth: texture_depth_multisampled_2d").into() }
 }

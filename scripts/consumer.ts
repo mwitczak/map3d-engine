@@ -2,11 +2,60 @@ import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, 
 import {
   Tiles, attach, attachOrbit, boat, broadleafTree, cameraFrom, car, chaseStep, clearTerrain, convoy, deciduous, finish, fleet, flock, lightbar,
   model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
-  type Orbit,
+  advanceOffset, extinctionPerM, physicalEnvironment, precipitationRate, stageFrame, windVelocity, type Orbit,
 } from '@map3d/kit';
 import { bake, createFrameTimer, createLut, createRenderer, createTileStreamer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
 import { CAPABILITIES, compileFoliage, readFoliage, unpackFoliage, type FoliageSite, type VegetatedTile } from '@map3d/engine';
+import {
+  limitFrame, scaleLens, tierCanvasSize, tierRendererOptions,
+  type CaptureOptions, type CaptureProgress, type CaptureResult, type CaptureSamples,
+  type FrameDynamicsV2, type Medium, type PhysicalEnvironment, type WeatherMemory, type WeatherTerrain,
+} from '@map3d/engine';
 import { PRESETS, assetUrl, look, manifest, source } from '@map3d/trees-pl';
+
+export async function photograph(canvas: HTMLCanvasElement, scene: Scene, signal: AbortSignal,
+  continueCapture: (progress: CaptureProgress) => boolean) {
+  const { width, height, ratio } = tierCanvasSize('ultra', 3840, 2160);
+  Object.assign(canvas, { width, height });
+  const options = tierRendererOptions('ultra');
+  const renderer = await createRenderer(canvas, { ...options, clamp1080p: options.clamp1080p, timings: true });
+  try {
+    renderer.load(scene);
+    const terrain: WeatherTerrain = { centerEN: [0, 0], spanM: 4000, heights: new Float32Array(512 ** 2) };
+    renderer.setWeatherTerrain(terrain);
+    const windEN = windVelocity(6, Math.PI);
+    const medium: Medium = {
+      quality: 'volume', seed: 11, windEN, mistOffsetEN: advanceOffset([0, 0], windEN, windEN, 15),
+      rainRate: precipitationRate(0.0004, 600),
+      layers: [{ kind: 'cumulus', baseZ: 750, topZ: 1600, cover: 0.5, tau: 6,
+        offsetEN: advanceOffset([0, 0], windEN, windEN, 15) }],
+      mist: [{ baseZ: 2, scaleM: 7, sigmaPerM: extinctionPerM(2000, 0.05), terrain: true }],
+    };
+    const environment: PhysicalEnvironment = physicalEnvironment({
+      sunAzimuth: 1, sunElevation: 0.6, daylight: 1, night: 0, wetness: 0.3,
+    }, medium);
+    const frame = stageFrame({ environment, effects: { sky: 1, depthOfField: { radius: 8 } },
+      time: 15, aspect: width / height, eye: [0, -50, 20], target: [0, 0, 1] });
+    const view = scaleLens(limitFrame('ultra', frame), ratio);
+    if (view.dynamics?.version !== 2) throw new Error('Expected physical weather');
+    const dynamics: FrameDynamicsV2 = view.dynamics;
+    await validateFrame({ ...view, dynamics });
+    renderer.draw(view);
+    const memory: WeatherMemory = renderer.weatherMemory();
+    const samples: CaptureSamples = 32;
+    const capture: CaptureOptions = {
+      samples, format: 'png', signal, seed: 21, lens: { sensorHeightM: 0.0088, fNumber: 4 },
+      onProgress(progress) {
+        if (progress.stage === 'accumulating' && !continueCapture(progress)) renderer.cancelCapture();
+      },
+    };
+    const result: CaptureResult = await renderer.capture(view, capture);
+    return { png: result.png, rgba: result.rgba, stats: result.stats,
+      bytes: renderer.captureBytes(), weatherBytes: memory.netBytes };
+  } finally {
+    renderer.dispose();
+  }
+}
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });

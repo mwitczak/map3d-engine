@@ -83,7 +83,8 @@ fn surfaceDepth(p: vec2i) -> vec2f {
 
 fn place(p: vec2i, z: f32) -> vec3f {
     let size = 2.0 / view.weather.drift.xy;
-    return vec3f((vec2f(p) + vec2f(0.5) - size * 0.5) * (z / view.eye.w), z);
+    let center = 0.5 * size * (vec2f(1) - view.spotShadow.yz * vec2f(1, -1));
+    return vec3f((vec2f(p) + vec2f(0.5) - center) * (z / view.eye.w), z);
 }
 
 fn normalAt(p: vec2i, z: f32) -> vec3f {
@@ -101,10 +102,26 @@ fn normalAt(p: vec2i, z: f32) -> vec3f {
     let last = full() - vec2i(1);
     let n = cross(select(right, left, p.x > 0 && (p.x == last.x || abs(left.z) < abs(right.z))),
                   select(down, up, p.y > 0 && (p.y == last.y || abs(up.z) < abs(down.z))));
+    // A one-pixel leaf against sky can have four neighbours at the
+    // eye-space origin. No plane can be fitted to two parallel vectors.
+    let norm2 = dot(n,n);
+    if (norm2 < 1e-20) { return vec3f(0,0,-1); }
     return -normalize(n);
 }
 
+struct IndirectSky {
+    up: vec4f,
+    side: vec4f,
+    down: vec4f,
+    beam: vec4f,
+}
+@group(0) @binding(39) var<uniform> hemisphere: IndirectSky;
+
 fn fill(up: f32) -> vec3f {
+    if (view.grade.w > 0.0) {
+        let z = up * 2.0 - 1.0;
+        return mix(hemisphere.side.rgb, select(hemisphere.down.rgb, hemisphere.up.rgb, z > 0.0), abs(z));
+    }
     return mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), up) * view.ambient.xyz;
 }
 

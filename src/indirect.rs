@@ -112,16 +112,24 @@ impl Indirect {
         }
     }
 
+    pub fn rebind(&self, device: &Device, camera: &Buffer, hdr: &TextureView, depth: &TextureView,
+                  targets: &mut Targets, sky: &BindGroupEntry) {
+        targets.plain = self.plain.groups(device, camera, [hdr, depth, &targets.surface, &targets.geometry, &targets.gathered],
+            std::slice::from_ref(sky));
+        targets.probed = None;
+    }
+
     /// Prepare `targets` for a frame with probes.
     pub fn provide_probes(&mut self, device: &Device, camera: &Buffer, hdr: &TextureView, depth: &TextureView,
-                          targets: &mut Targets, probes: &[BindGroupEntry]) {
+                          targets: &mut Targets, probes: &[BindGroupEntry], sky: &BindGroupEntry) {
         if targets.probed.is_some() { return; }
         let fill = self.probed.get_or_insert_with(|| Fill::new(device, &shader(device, PROBED, self.samples), self.samples));
-        targets.probed = Some(fill.groups(device, camera, [hdr, depth, &targets.surface, &targets.geometry, &targets.gathered], probes));
+        let bindings: Vec<_> = probes.iter().chain([sky]).cloned().collect();
+        targets.probed = Some(fill.groups(device, camera, [hdr, depth, &targets.surface, &targets.geometry, &targets.gathered], &bindings));
     }
 
     pub fn targets(&self, device: &Device, size: Extent3d, camera: &Buffer, hdr: &TextureView,
-                   depth: &TextureView, samples: u32) -> Targets {
+                   depth: &TextureView, samples: u32, sky: &BindGroupEntry) -> Targets {
         let surface = attachment(device, size, SURFACE, 1);
         let multisampled = (samples > 1).then(|| attachment(device, size, SURFACE, samples));
         let geometry = attachment(device, half(size), GEOMETRY, 1);
@@ -129,7 +137,7 @@ impl Indirect {
         let gathered = attachment(device, half(size), HDR, 1);
         let composed = attachment(device, size, HDR, 1);
         Targets {
-            plain: self.plain.groups(device, camera, [hdr, depth, &surface, &geometry, &gathered], &[]), probed: None,
+            plain: self.plain.groups(device, camera, [hdr, depth, &surface, &geometry, &gathered], std::slice::from_ref(sky)), probed: None,
             gather: group(device, &self.gather, camera, &[(4, &geometry), (5, &radiance)], &[]),
             surface, multisampled, geometry, radiance, gathered, composed,
         }

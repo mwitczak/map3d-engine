@@ -59,13 +59,26 @@ fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: 
     }, size);
     engine.queue.submit(Some(encoder.finish()));
     check()?;
-    let slice = buffer.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(MapMode::Read, move |r| { let _ = tx.send(r); });
-    engine.device.poll(Maintain::Wait);
-    check()?;
-    rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    map_read(&engine.device, &buffer.slice(..), check)?;
     Ok(buffer)
+}
+
+// On a slow adapter, one submission can outlast the 60 s wait in wgpu 24.
+// Poll the actual fence and let the mapping callback confirm completion before
+// accessing or recycling either the staging buffer or the command encoder.
+pub(crate) fn map_read(device: &Device, slice: &BufferSlice<'_>, check: impl Fn() -> Result<()>) -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let (tx, rx) = mpsc::channel();
+    slice.map_async(MapMode::Read, move |r| { let _ = tx.send(r); });
+    loop {
+        device.poll(Maintain::Poll);
+        check()?;
+        match rx.recv_timeout(Duration::from_millis(2)) {
+            Ok(mapped) => return mapped.map_err(|e| e.to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 /// Render without creating a window. A native GPU backend is required.

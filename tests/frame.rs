@@ -324,3 +324,170 @@ fn frame_local_lights_validate_kind_reach_radiance_and_spot_direction() {
         assert!(checked(&frame.to_string()).is_err());
     }
 }
+
+fn physical() -> serde_json::Value {
+    use serde_json::json;
+    let mut frame: serde_json::Value = serde_json::from_str(BASE).unwrap();
+    frame["dynamics"] = json!({
+        "version":2, "signals":{}, "effects":{"sky":1},
+        "environment":{
+            "sunAzimuth":1.5, "sunElevation":0.35, "daylight":1, "night":0, "wetness":0.2,
+            "medium":{
+                "quality":"volume", "seed":45, "sampleIndex":10, "timeS":123.456, "reset":true,
+                "direct":0.1, "diffuse":1.25, "air":{"groundAlbedo":0.25},
+                "windEN":[3,4], "mistOffsetEN":[-15.0,17.5], "rainRate":0.000002, "snowWaterRate":0.000001, "snowCover":0.4,
+                "totalCover":0.7,
+                "layers":[
+                    {"kind":"cumulus","cover":0.6,"baseZ":650,"topZ":1400,"tau":5,"offsetEN":[12345678.125,-24]},
+                    {"kind":"sheet","cover":0.4,"baseZ":1800,"topZ":2000,"tau":1},
+                    {"kind":"cirrus","cover":0.1,"baseZ":5000,"topZ":5200,"tau":0.3}
+                ],
+                "mist":[
+                    {"baseZ":22,"scaleM":60,"sigmaPerM":0.0045,"haze":0.02},
+                    {"baseZ":2,"scaleM":7,"sigmaPerM":0.0015,"terrain":true}
+                ]
+            }
+        }
+    });
+    frame
+}
+
+#[test]
+fn physical_snapshot_round_trips_without_serializing_legacy_response() {
+    use map3d_engine::{Medium, WeatherQuality};
+    let mut input = physical();
+    let frame: FrameInput = serde_json::from_value(input.clone()).unwrap();
+    checked(&input.to_string()).unwrap();
+    let data = frame.dynamics.as_ref().unwrap();
+    let medium = data.medium().unwrap();
+    assert_eq!(medium.quality, WeatherQuality::Volume);
+    assert_eq!(medium.layers[0].offset_en, [12345678.125, -24.]);
+    let e = data.environment.as_ref().unwrap();
+    let a = e.atmosphere.as_ref().unwrap();
+    assert_eq!((a.sun_scale, a.fog, a.wind, a.snow_cover), (1., 0., 0.25, 0.4));
+    assert!(e.snow > e.rain && e.rain > 0.);
+    let output = serde_json::to_string(&frame).unwrap();
+    for field in ["rain", "snow", "clouds", "cloudDepth", "atmosphere", "heightFog", "fogGlow", "volumetrics"] {
+        assert!(!output.contains(&format!(r#""{field}":"#)));
+    }
+    let copy: FrameInput = serde_json::from_str(&output).unwrap();
+    assert_eq!(copy.dynamics.unwrap().medium(), Some(medium));
+    input["dynamics"]["environment"]["medium"] = serde_json::json!({});
+    let plain: FrameInput = serde_json::from_value(input).unwrap();
+    assert_eq!(plain.dynamics.unwrap().medium(), Some(&Medium::default()));
+}
+
+#[test]
+fn physical_wire_rejects_mixed_versions_wrong_units_and_bad_layers() {
+    use serde_json::{json, Value};
+    let mut frame = physical();
+    for (field, value) in [
+        ("rain", json!(0)), ("snow", json!(0)), ("clouds", json!({})),
+        ("heightFog", json!({"base":0,"scale":5})),
+        ("atmosphere", json!({"fog":0,"wind":0,"sunScale":1,"snowCover":0})),
+    ] {
+        let mut candidate = frame.clone();
+        candidate["dynamics"]["environment"][field] = value;
+        assert!(checked(&candidate.to_string()).is_err(), "{field}");
+    }
+    for field in ["clouds", "cloudDepth", "fogGlow", "volumetrics"] {
+        let mut candidate = frame.clone();
+        candidate["dynamics"]["effects"][field] = if field == "volumetrics" { json!({}) } else { json!(0) };
+        assert!(checked(&candidate.to_string()).unwrap_err().contains("legacy weather"), "{field}");
+    }
+    for (path, value) in [
+        ("/air", Value::Null), ("/air", json!([])), ("/air", json!({"aerosolPerKm":1})),
+        ("/air", json!({"molecularPerM":[0,0,-1]})), ("/air", json!({"aerosolAlbedo":1.01})),
+        ("/air", json!({"planetRadiusM":0})), ("/quality", json!("ultra")),
+        ("/seed", json!(-1)), ("/sampleIndex", json!(1.5)), ("/timeS", json!(-1)),
+        ("/direct", json!(-1)), ("/diffuse", json!(-1)), ("/windEN", json!([0])),
+        ("/mistOffsetEN", json!([1e13,0])), ("/mistOffsetEN", json!([0,null])),
+        ("/totalCover", json!(0.2)), ("/rainRate", json!(8)), ("/snowWaterRate", json!(-1)),
+        ("/snowCover", json!(5)), ("/layers/0/baseZ", json!(1400)), ("/layers/0/tau", json!(-1)),
+        ("/layers/0/offsetEN", json!([0,null])), ("/layers/0/kind", json!("closed")),
+        ("/layers/1/baseZ", json!(1200)), ("/layers/1/kind", json!("cumulus")),
+        ("/layers/2/cover", json!(1.5)), ("/mist/0/scaleM", json!(0)),
+        ("/mist/0/haze", json!(2)), ("/mist/0/sigmaPerM", json!(-0.2)),
+    ] {
+        let mut candidate = frame.clone();
+        *candidate["dynamics"]["environment"]["medium"].pointer_mut(path).unwrap() = value;
+        assert!(checked(&candidate.to_string()).is_err(), "{path}");
+    }
+    frame["dynamics"]["version"] = json!(1);
+    assert!(checked(&frame.to_string()).is_err());
+}
+
+#[test]
+fn weather_lists_stop_before_decoding_excess_items() {
+    use map3d_engine::Medium;
+    use serde_json::json;
+    let input = physical();
+    let snapshot = &input["dynamics"]["environment"]["medium"];
+    let medium: Medium = serde_json::from_value(snapshot.clone()).unwrap();
+    assert!(medium.valid());
+    for (field, max) in [("mist", 2), ("layers", 3)] {
+        let mut snapshot = snapshot.clone();
+        let entries = snapshot[field].as_array_mut().unwrap();
+        assert_eq!(entries.len(), max);
+        // An invalid element beyond the limit must trigger the count error,
+        // without attempting to interpret it as a weather record.
+        entries.push(json!(null));
+        let error = serde_json::from_str::<Medium>(&snapshot.to_string()).unwrap_err();
+        assert!(error.to_string().contains(&format!("at most {max} weather layers")), "{error}");
+        for bad in [json!(null), json!({}), json!([[]]), json!([null])] {
+            snapshot[field] = bad;
+            assert!(serde_json::from_value::<Medium>(snapshot.clone()).is_err(), "{field}");
+        }
+    }
+    let mut extra = medium.clone();
+    extra.mist.push(extra.mist[0].clone());
+    assert!(!extra.valid());
+    let mut extra = medium;
+    let mut high = extra.layers[2].clone();
+    high.base_z = 7000.;
+    high.top_z = 8000.;
+    extra.layers.push(high);
+    assert!(!extra.valid());
+}
+
+#[test]
+fn cloud_thickness_has_a_physical_minimum() {
+    use map3d_engine::Medium;
+    use serde_json::json;
+    for (base, top, valid) in [
+        (0., 1e-37, false), (0., 0.099, false), (0., 0.1, true),
+        (650., 650.1, true), (99999.9, 100000., true), (99999.95, 100000., false),
+    ] {
+        let medium: Medium = serde_json::from_value(json!({
+            "layers":[{"kind":"cumulus","cover":0.5,"baseZ":base,"topZ":top,"tau":5}]
+        })).unwrap();
+        assert_eq!(medium.valid(), valid, "{base}..{top}");
+    }
+}
+
+#[test]
+fn native_medium_cannot_hide_nonfinite_values() {
+    let (frame, data) = serde_json::from_value::<FrameInput>(physical()).unwrap().into_parts();
+    let mut data = data.unwrap();
+    data.medium.as_mut().unwrap().layers[0].offset_en[0] = f64::NAN;
+    assert_eq!(validate_frame(&frame, Some(&data)).unwrap_err(), "invalid physical medium");
+}
+
+#[test]
+fn native_medium_replacement_updates_response_and_rejects_stale_snow() {
+    use map3d_engine::{FrameDynamics, Medium};
+    let (frame, data) = serde_json::from_str::<FrameInput>(DYNAMIC).unwrap().into_parts();
+    let mut data = data.unwrap();
+    let mut cold = Medium { snow_cover: 0.8, ..Default::default() };
+    assert!(FrameDynamics::default().set_medium(cold.clone()).is_err());
+    data.set_medium(cold.clone()).unwrap();
+    validate_frame(&frame, Some(&data)).unwrap();
+    assert_eq!(data.version, 2);
+    assert_eq!(data.environment.as_ref().unwrap().rain, 0.);
+    data.environment.as_mut().unwrap().snow = 0.3;
+    assert_eq!(validate_frame(&frame, Some(&data)).unwrap_err(), "inconsistent physical environment");
+    cold.snow_water_rate = 0.000002;
+    data.set_medium(cold).unwrap();
+    assert!(data.environment.as_ref().unwrap().snow > 0.);
+    validate_frame(&frame, Some(&data)).unwrap();
+}

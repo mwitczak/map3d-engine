@@ -15,6 +15,7 @@ const AHEAD: f32 = 48.;
 /// Occlusion, then the height of the foot above that of the map.
 const FORMAT: TextureFormat = TextureFormat::Rg16Float;
 
+#[derive(Clone)]
 pub(super) struct Roots {
     view: TextureView,
     /// What draws the map, from the first frame that asks for it.
@@ -60,6 +61,14 @@ impl Roots {
     pub fn new(device: &Device) -> Self { Self { view: texture(device, 1), maker: None, drawn: None } }
 
     pub fn view(&self) -> &TextureView { &self.view }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn added_bytes(&self, before: &Self) -> u64 {
+        match (&self.maker, &before.maker) {
+            (Some((_, place, _)), None) => u64::from(SIZE * SIZE * 4) + place.size(),
+            _ => 0,
+        }
+    }
 
     /// Draw the map again, because the scene changed.
     pub fn forget(&mut self) { self.drawn = None; }

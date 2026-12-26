@@ -469,7 +469,7 @@ fn directional(s: Surface, n: vec3f, fuzz: f32) -> vec3f {
     let diffuse = (vec3f(1) - f) * (1.0 - metal) * s.color / 3.141593;
     var light = (diffuse + specular) * nl;
     if (fuzz > 0.0) { light += velvet(s, v, nl, fuzz); }
-    return light * view.direct.xyz * sunlight(s.p, n, select(-s.n, s.n, dot(s.n, l) > 0.0), true) * cloudShade(s.p);
+    return light * surfaceSun() * sunlight(s.p, n, select(-s.n, s.n, dot(s.n, l) > 0.0), true) * cloudShade(s.p);
 }
 
 fn cellNoise(cell: vec2f) -> f32 {
@@ -747,7 +747,7 @@ fn glazing(uv: vec2f, pixel: f32, base: vec3f, arch: bool) -> vec4f {
 }
 
 /// The colour of thick air. Fog scatters sunlight mostly onwards, so it glows around the sun.
-fn airColor(ray: vec3f) -> vec3f {
+fn legacyAirColor(ray: vec3f) -> vec3f {
     if (view.volume.w == 0.0) { return view.weather.fog.rgb; }
     let toward = max(0.0, dot(ray, view.sun.xyz));
     return view.weather.fog.rgb + view.volume.w * view.direct.rgb * (0.1 * pow(toward, 4.0) + 0.2 * pow(toward, 32.0));
@@ -773,10 +773,22 @@ fn plainSky(ray: vec3f, clear: f32) -> vec3f {
     let haze = exp(-90.0 * (1.0 - cosine));
     let disc = smoothstep(0.99992, 0.99999, cosine);
     let radiance = color + view.direct.rgb * (0.32 * haze + 4.0 * disc);
-    return mix(airColor(ray), radiance, clear);
+    return mix(legacyAirColor(ray), radiance, clear);
 }
 
 const CLOUD_BASE = 900.0;
+const CLOUD_RANGE = 64000.0;
+
+/// Legacy decks share one world-space slab. Sort intersections for descending
+/// rays and bound the path of a viewer looking horizontally through the bank.
+fn legacySlab(z: f32, dz: f32, depth: f32) -> vec2f {
+    if (abs(dz) < 0.000001) {
+        return vec2f(0, select(0.0, CLOUD_RANGE, z >= CLOUD_BASE && z <= CLOUD_BASE + depth));
+    }
+    let a = (CLOUD_BASE - z) / dz;
+    let b = (CLOUD_BASE + depth - z) / dz;
+    return clamp(vec2f(min(a, b), max(a, b)), vec2f(0), vec2f(CLOUD_RANGE));
+}
 
 /// The shapes that clouds are cut from. Small billows lean with height, which breaks up the walls.
 /// Below `enough` the sum may be too high, but never reaches it. That leaves out the small shapes of clear air.
@@ -809,7 +821,7 @@ fn cloudAt(at: vec2f, octaves: i32) -> vec2f {
 /// How far a place inside the cloud layer lies within a cloud. Clouds narrow
 /// towards their tops, so the base is the widest part and small ones stay low.
 /// Outside the clouds only the sign is exact.
-fn cloudBody(at: vec2f, up: f32, octaves: i32) -> f32 {
+fn legacyBody(at: vec2f, up: f32, octaves: i32) -> f32 {
     let edge = 0.42 - 0.92 * view.extra.y;
     let narrow = up * (0.42 + 0.16 * up);
     return billowsOver(at, up, octaves, edge + narrow) - edge - narrow;
@@ -821,16 +833,19 @@ fn heapedClouds(ray: vec3f, steps: i32, start: f32) -> vec4f {
     let l = view.sun.xyz;
     let toward = max(0.0, dot(ray, l));
     let air = view.weather.fog.rgb;
-    let depth = 620.0 * view.air.x;
+    let depth = max(0.01, 620.0 * view.air.x);
+    let path = legacySlab(view.eye.z, ray.z, depth);
+    if (path.y <= path.x) { return vec4f(0); }
     var light = vec3f(0);
     var open = 1.0;
     for (var i = 0; i < steps; i++) {
-        let up = (f32(i) + start) / f32(steps);
-        let place = view.eye.xy + ray.xy * ((CLOUD_BASE + up * depth) / (ray.z + 0.03));
-        let inside = cloudBody(place, up, 5);
+        let d = mix(path.x, path.y, (f32(i) + start) / f32(steps));
+        let up = clamp((view.eye.z + ray.z * d - CLOUD_BASE) / depth, 0.0, 1.0);
+        let place = view.eye.xy + ray.xy * d;
+        let inside = legacyBody(place, up, 5);
         if (inside <= 0.0) { continue; }
         // One look towards the sun tells the bright side from the dark one.
-        let ahead = cloudBody(place + l.xy * 170.0, up + 0.27 * max(l.z, 0.12), 3);
+        let ahead = legacyBody(place + l.xy * 170.0, up + 0.27 * max(l.z, 0.12), 3);
         let shade = exp(-4.5 * max(0.0, ahead)) * (0.45 + 0.55 * up);
         let cover = 1.0 - exp(-inside * 9.0);
         let edge = 0.5 * pow(toward, 12.0) * exp(-inside * 7.0);
@@ -846,14 +861,26 @@ fn heapedClouds(ray: vec3f, steps: i32, start: f32) -> vec4f {
 fn cloudCover(at: vec2f) -> f32 { return cloudAt(at, 2).x; }
 
 fn cloudShade(p: vec3f) -> f32 {
+    if (view.grade.w > 0.0) { return projectedSun(p); }
+    return legacyShade(p);
+}
+
+fn legacyShade(p: vec3f) -> f32 {
     if (view.extra.y == 0.0) { return 1.0; }
     let l = view.sun.xyz;
-    return 1.0 - 0.72 * cloudCover(p.xy + l.xy * (CLOUD_BASE / max(l.z, 0.12)));
+    let depth = max(view.shelter.w, 0.01);
+    let left = clamp((CLOUD_BASE + depth - p.z) / depth, 0.0, 1.0);
+    if (l.z <= 0.0 || left == 0.0) { return 1.0; }
+    let d = min(max(CLOUD_BASE - p.z, 0.0) / l.z, CLOUD_RANGE);
+    return 1.0 - 0.72 * left * cloudCover(p.xy + l.xy * d);
 }
 
 /// Colour of a thin layer of clouds along a ray, with its cover in A.
 fn flatClouds(ray: vec3f) -> vec4f {
-    let place = view.eye.xy + ray.xy * (CLOUD_BASE / (ray.z + 0.03));
+    if (abs(ray.z) < 0.000001) { return vec4f(0); }
+    let d = (CLOUD_BASE - view.eye.z) / ray.z;
+    if (d < 0.0 || d > CLOUD_RANGE) { return vec4f(0); }
+    let place = view.eye.xy + ray.xy * d;
     let cloudy = cloudAt(place, 5);
     let cover = cloudy.x;
     let thick = max(cloudy.y, cloudAt(place + view.sun.xy * 130.0, 3).y);
@@ -874,15 +901,15 @@ fn cloudsAlong(ray: vec3f, steps: i32, start: f32) -> vec4f {
 fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec3f {
     let visible = skyVisibility(ray, height);
     var clear = plainSky(ray, visible);
-    if (view.extra.y == 0.0 || ray.z <= 0.004) { return clear; }
+    if (view.extra.y == 0.0 || (ray.z <= 0.0 && view.eye.z < CLOUD_BASE)) { return clear; }
     // Away from the horizon a clear sky stays blue, also when the sun is low.
     let bright = dot(view.weather.fog.rgb, vec3f(0.21, 0.72, 0.07));
     let open = (1.0 - view.extra.y * view.extra.y) * visible;
     clear = mix(clear, bright * vec3f(0.27, 0.48, 0.86), 0.8 * open * smoothstep(0.0, 0.42, ray.z));
-    let near = smoothstep(0.01, 0.2, ray.z);
+    let near = select(smoothstep(0.01, 0.2, ray.z), 1.0, view.eye.z >= CLOUD_BASE);
     var sky = clear;
     if (view.direct.w > 0.3) {
-        let grid = ray.xy / (0.35 + ray.z) * 130.0;
+        let grid = ray.xy / (0.35 + abs(ray.z)) * 130.0;
         let star = cellNoise(floor(grid)) + 0.5;
         let spark = 1.0 - smoothstep(0.03, 0.22, length(fract(grid) - vec2f(0.5)));
         sky += vec3f(0.7, 0.78, 0.95) * spark * smoothstep(0.985, 1.0, star) * (view.direct.w - 0.3) * near;
@@ -890,7 +917,7 @@ fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec3f {
     // Thick air hides the clouds, so there is nothing to look for.
     if (steps == 0 || (view.air.x > 0.0 && near * visible < 0.004)) { return sky; }
     let cloud = cloudsAlong(ray, steps, start);
-    return mix(sky, mix(airColor(ray), cloud.rgb, visible), cloud.a * near * 0.96);
+    return mix(sky, mix(legacyAirColor(ray), cloud.rgb, visible), cloud.a * near * 0.96);
 }
 
 fn waterNormal(p: vec3f, n: vec3f, pixel: f32) -> vec3f {
@@ -919,7 +946,14 @@ fn seasonal(tag: u32, p: vec3f, color: vec3f) -> vec3f {
     return min(vec3f(1), color * mix(tint, winter, growth.w));
 }
 
-fn visibilityThroughAir(p: vec3f) -> f32 {
+fn cameraAir(p: vec3f, ray: vec3f) -> vec4f {
+    // The full-size resolve owns the entire camera leg on the volume path.
+    if (view.grade.w >= 3.0 || (view.grade.w >= 2.0 && view.extra.w == 0.0)) { return vec4f(0,0,0,1); }
+    if (view.grade.w > 0.0) { return fastAir(airOrigin(p), p, false, ray); }
+    return vec4f(legacyAirColor(ray), legacyVisibility(p));
+}
+
+fn legacyVisibility(p: vec3f) -> f32 {
     let fog = view.weather.fog.w;
     if (fog == 0.0) { return 1.0; }
     var start = view.eye.xyz;
@@ -940,6 +974,41 @@ fn visibilityThroughAir(p: vec3f) -> f32 {
         density = mix(1.0, falloff, (1.0 - layer.w) * above);
     }
     return exp(-fog * density * distance(start, p));
+}
+
+// One GGX slope per subpixel, rotated across pixels and stratified by the
+// seeded base-17 capture sequence. Width is the film slope scale.
+fn photoReflection(pixel: vec2f, p: vec3f, eye: vec3f, n: vec3f, width: f32, water: bool) -> vec3f {
+    let turn = view.spotShadow.w;
+    let u = fract(turn + grain(floor(pixel)));
+    let angle = 6.2831853 * fract(7.0 * turn + grain(floor(pixel.yx) + vec2f(19,31)));
+    let slope = width * sqrt(u / max(1e-6,1.0-u)) * vec2f(cos(angle),sin(angle));
+    let ray = reflect(-eye, normalize(n + vec3f(slope,0)));
+    let layer = select(1,0,water);
+    let at = pixel * view.weather.drift.xy * 0.5;
+    let size = vec2i(textureDimensions(mirrored));
+    let center = min(vec2i(at * vec2f(size)),size-1);
+    let km = textureLoad(mirrored,center,layer,0).a;
+    // Project the sampled hit through the same shifted lens, reflecting
+    // the endpoint instead of the camera. Sky is at optical infinity.
+    let level = select(view.ground.w,view.volume.y,water);
+    let hit = p + ray * select(1000.0 * km,120000.0,km < 0.0);
+    let clip = view.vp * vec4f(hit.xy,2.0*level-hit.z,1);
+    var trust = 0.0;
+    var sample = vec3f(0);
+    if (km != 0.0 && ray.z > 0.0 && clip.w > 0.0) {
+        let tap = mapPlace(clip.xy/clip.w);
+        let edge = 2.0 * max(abs(tap.x-0.5),abs(tap.y-0.5));
+        trust = (1.0-smoothstep(0.9,1.0,edge)) * (1.0-smoothstep(0.08,0.18,distance(at,tap)));
+        if (!water) { trust *= 1.0-smoothstep(1.5,4.0,abs(p.z-level)); }
+        if (trust > 0.0) {
+            let texel = vec2i(tap * vec2f(size));
+            if (textureLoad(mirrored,texel,layer,0).a == 0.0) { trust = 0.0; }
+            sample = textureSampleLevel(mirrored,smoothly,tap,layer,0.0).rgb;
+        }
+    }
+    if (trust >= 1.0) { return sample; }
+    return mix(skyEnvironment(ray,log2(1.0+64.0*width)),sample,trust);
 }
 
 /// The scene above the water, shifted by the slope of each wave and blurred by small ones.
@@ -1425,7 +1494,9 @@ fn aroundWalls(p: vec3f, n: vec3f) -> vec4f {
     let light = color * (facing * lit * toward) + ground * 0.5 * (1.0 - n.z) * vec3f(1.1, 1.0, 0.88);
     // Streetlights fill narrow places at night, so that they keep more of their even light.
     let most = mix(0.7, 0.5, view.direct.w);
-    return vec4f(1.25 * light * view.direct.xyz * (bounce * share), 1.0 - shelter * share * most * (1.0 - open));
+    var beam = surfaceSun();
+    if (view.grade.w > 0.0) { beam *= projectedSun(p); }
+    return vec4f(1.25 * light * beam * (bounce * share), 1.0 - shelter * share * most * (1.0 - open));
 }
 
 /// Two reasons for the same shade. The weaker one counts for half, since both hide partly the same sky.
@@ -1671,7 +1742,13 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
         let facing = select(0.04, 0.02, scene);
         let fresnel = facing + (1.0 - facing) * pow(1.0 - clamp(dot(eye, n), 0.0, 1.0), 5.0);
         let amount = view.effects.w * select(max(0.52 * wet, slick), 1.0, water) * fresnel;
-        if (scene) { reflected = amount * mirrorLight(s.clip.xy, s.p, n); }
+        let groundFilm = !water && s.n.z > 0.9 && view.ground.z > 0.0;
+        if (view.grade.w >= 3.0 && (scene || groundFilm)) {
+            let film = normalize(mix(n,s.n,select(0.75*(1.0-slick),0.0,scene)));
+            let width = select(max(0.003,mix(0.05,0.003,slick)+coarse*(1.0-slick)),
+                0.0015+0.02*view.weather.drift.w*view.weather.drift.w,scene) + 0.006*view.weather.surface.z;
+            reflected = amount * photoReflection(s.clip.xy,s.p,eye,film,width,scene);
+        } else if (scene) { reflected = amount * mirrorLight(s.clip.xy, s.p, n); }
         else {
             // The film evens out the grain of the ground below it.
             let film = normalize(mix(n, s.n, 0.75 * view.ground.z * (1.0 - slick)));
@@ -1681,7 +1758,11 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
                 ground = wetLight(s.clip.xy, s.p, reflect(-eye, film), rough);
             }
             var sky = vec3f(0);
-            if (ground.a < 1.0) { sky = skyLight(reflect(-eye, n), s.p.z, 12, grain(s.clip.xy)); }
+            if (ground.a < 1.0) {
+                let r = reflect(-eye, n);
+                if (view.grade.w > 0.0) { sky = skyEnvironment(r, 4.0 * material.params.x); }
+                else { sky = skyLight(r, s.p.z, 12, grain(s.clip.xy)); }
+            }
             reflected = amount * mix(sky, ground.rgb, ground.a);
         }
         material.color *= 1.0 - amount;
@@ -1696,19 +1777,18 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
     let around = aroundWalls(s.p, n);
     let direct = directional(material, n, fuzz) * ((1.0 - 0.3 * shade) * sunny * mix(1.0, crease, 0.4)) + reflected + sheen
         + around.rgb * material.color * (1.0 - material.params.y);
-    let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
     if (isPanel(s) || single) { glow = windowGlow; }
     if (bark || creased || isBlend(s)) { glow = vec3f(0); }
-    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
-    let transmission = visibilityThroughAir(s.p);
-    return Shaded(direct, fill, localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6)), glow, material.color * around.a, transmission, airColor(normalize(s.p - view.eye.xyz)));
+    let fill = probeFill(s.p, n, surfaceSky(n)) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
+    let air = cameraAir(s.p,normalize(s.p - view.eye.xyz));
+    return Shaded(direct, fill, localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6)), glow, material.color * around.a, air.w, air.rgb);
 }
 
 fn litColor(light: Shaded) -> vec4f {
     let color = light.direct + light.fill + light.localLights + light.glow;
-    if (view.weather.fog.w == 0.0) { return vec4f(color, 1); }
+    if (light.transmission == 1.0) { return vec4f(color, 1); }
     return vec4f(mix(light.air, color, light.transmission), 1);
 }
 
@@ -1915,9 +1995,19 @@ fn cardSeed(outward: vec2f) -> u32 {
 /// Metres per second. The pace is steady, so that a change of the wind does not move gusts that are on their way.
 const GUSTS: vec2f = vec2f(4.789, 1.437);
 
+fn windAxis() -> vec2f {
+    if (view.grade.w == 0.0) { return vec2f(1,0.3); }
+    let velocity = view.weather.layer.xy;
+    return velocity / max(length(velocity),0.0001);
+}
+
+fn gustTravel() -> vec2f {
+    return select(GUSTS,view.weather.layer.xy,view.grade.w>0.0);
+}
+
 /// Gusts that travel over the land with the wind, about -0.7 to 0.7.
 fn gust(at: vec2f) -> f32 {
-    let run = at - GUSTS * view.extra.z;
+    let run = at - gustTravel() * view.extra.z;
     return mottling(run * vec2f(0.055, 0.03)) + 0.4 * mottling(run * 0.16);
 }
 
@@ -1931,7 +2021,7 @@ fn swayed(p: vec3f, at: vec3f, style: u32, tip: f32) -> vec3f {
         // Stems bend over in a gust, and more so at their tips.
         let wave = sin(time * 1.3 + at.x * 0.07 + at.y * 0.05) + 0.4 * sin(time * 3.7 + p.x + p.z);
         let lean = wind * (0.25 + 0.7 * gust(at.xy) + 0.05 * wave) * high * min(1.0, 0.35 + 0.4 * high);
-        return p + vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.2));
+        return p + vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.2));
     }
     // The wood stands still, so a spray stays on its twig and only its outer end swings. There is more wind
     // higher up, and bare twigs catch little of it. From afar nobody could see it.
@@ -1939,8 +2029,8 @@ fn swayed(p: vec3f, at: vec3f, style: u32, tip: f32) -> vec3f {
     if (tip * reach <= 0.0) { return p; }
     let caught = tip * reach * high / (high + 4.0) * mix(0.3, 1.0, fullness(style, plant(at)));
     let flutter = 0.24 * sin(time * 2.9 + dot(p, vec3f(0.9, 0.7, 1.1)));
-    let lean = 0.34 * wind * caught * (0.4 + 1.1 * mottling((p.xy - GUSTS * time) * 0.09) + flutter);
-    return p + lean * vec3f(1.0, 0.3, -0.35);
+    let lean = 0.34 * wind * caught * (0.4 + 1.1 * mottling((p.xy - gustTravel() * time) * 0.09) + flutter);
+    return p + lean * vec3f(windAxis(), -0.35);
 }
 
 struct LeafShadow {
@@ -1962,9 +2052,16 @@ struct LeafShadow {
     return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at), cardSeed(n));
 }
 
+// An independent, stratified coverage threshold for a finite-aperture exposure.
+fn leafThreshold(pixel: vec2f) -> f32 {
+    if (view.spotShadow.w == 0.0) { return 0.5; }
+    let key = vec2u(pixel);
+    return fract(view.spotShadow.w + jitter((key.x * 1597334677u) ^ (key.y * 3812015801u)));
+}
+
 @fragment fn leafShadow(s: LeafShadow) {
     let width = max(length(dpdx(s.card)), length(dpdy(s.card)));
-    if (leafCover(s.tag - CARDS, s.card, s.plant, s.seed, width, 1.0).alpha < 0.5) { discard; }
+    if (leafCover(s.tag - CARDS, s.card, s.plant, s.seed, width, 1.0).alpha < leafThreshold(s.clip.xy)) { discard; }
 }
 
 /// How far a plant is in a change of the season. Staggered plants start one after another and end together.
@@ -2188,7 +2285,10 @@ fn leafColor(style: u32, base: vec3f, whole: vec2f, hue: vec2f, part: f32) -> ve
     return mix(accent, color, part);
 }
 
-fn shadedLeaves(s: Surface, cover: Cover, crown: vec3f) -> Shaded {
+// The pixel centre can be outside a triangle that covers an MSAA sample.
+// Do not let extrapolated negative light enter sqrt or the indirect buffer.
+fn shadedLeaves(s: Surface, cover: Cover, interpolated: vec3f) -> Shaded {
+    let crown = max(interpolated, vec3f(0));
     let tag = s.effect.w >> 3u;
     let kind = cover.part;
     let spray = cardShape(tag) == SPRAY;
@@ -2223,12 +2323,13 @@ fn shadedLeaves(s: Surface, cover: Cover, crown: vec3f) -> Shaded {
         let shine = min(behind, sqrt(crown.x)) * clouds * clamp(kind, 0.0, 1.0);
         // Light that passes through a leaf takes on more of its colour.
         let filtered = color / max(dot(color, vec3f(0.3, 0.6, 0.1)), 0.001);
-        direct = color / 3.141593 * view.direct.xyz * (open * front + shine * through * filtered);
+        direct = color / 3.141593 * surfaceSun() * (open * front + shine * through * filtered);
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5);
-    var fill = ambient * crown.y * view.ambient.xyz;
-    if (probeGrid.center.w > 0.0) { fill = probeFill(s.p, n, ambient * view.ambient.xyz) * crown.y; }
-    return Shaded(direct, fill * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
+    var fill = surfaceSky(n) * crown.y;
+    if (probeGrid.center.w > 0.0) { fill = probeFill(s.p, n, surfaceSky(n)) * crown.y; }
+    let air = cameraAir(s.p,ray);
+    return Shaded(direct, fill * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, air.w, air.rgb);
 }
 
 /// The shape behind a card tag.
@@ -2248,7 +2349,7 @@ fn leafPixel(s: Surface, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> v
     let tag = s.effect.w >> 3u;
     // Without several samples a leaf covers a pixel completely or not at all.
     let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
-    if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
+    if (cover.alpha < select(leafThreshold(s.clip.xy), 0.04, soft)) { discard; }
     return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.alpha, soft));
 }
 
@@ -2256,7 +2357,7 @@ fn leafSplit(s: Surface, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> S
     cutout(s);
     let tag = s.effect.w >> 3u;
     let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
-    if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
+    if (cover.alpha < select(leafThreshold(s.clip.xy), 0.04, soft)) { discard; }
     let out = splitColor(s, true, shadedLeaves(s, cover, crown));
     return Split(vec4f(out.color.rgb, select(1.0, cover.alpha, soft)), out.surface);
 }
@@ -2311,10 +2412,10 @@ struct Blade {
     let wind = view.weather.drift.w;
     if (wind > 0.0) {
         // Gusts run over the land and small waves over the patch. Each blade trembles on its own, and snow holds it down.
-        let run = place.xy - view.extra.z * vec2f(2.4, 0.7);
+        let run = place.xy - view.extra.z * select(vec2f(2.4, 0.7),gustTravel()*0.5,view.grade.w>0.0);
         let push = 0.35 + 0.9 * gust(at.xy) + 0.35 * mottling(run * 0.8) + 0.12 * sin(view.extra.z * 3.7 + own * 21.0 + at.x);
         let lean = wind * push * high * params.x * (1.0 - 0.7 * snow);
-        place += vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.05));
+        place += vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.05));
     }
     let random = unpack4x8unorm(scrambled((effect.y * 0x9e3779b9u) ^ bitcast<u32>(at.x) ^ (bitcast<u32>(at.y) << 7u)));
     let finish = tagOf(withOwnVariant(effect.w, 0u));
@@ -2341,17 +2442,17 @@ struct Blade {
     if (any(view.direct.xyz > vec3f(0))) {
         let toward = clamp(dot(ray, l), 0.0, 1.0);
         let through = 0.55 * tip * toward * toward * toward * toward;
-        direct = shade / 3.141593 * view.direct.xyz * ((max(0.0, (dot(normal, l) + 0.2) / 1.2) + through) * open * sunlight(place, up, up, false) * cloudShade(place));
+        direct = shade / 3.141593 * surfaceSun() * ((max(0.0, (dot(normal, l) + 0.2) / 1.2) + through) * open * sunlight(place, up, up, false) * cloudShade(place));
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), normal.z * 0.5 + 0.5);
     let around = aroundWalls(place, up);
-    let fill = probeFill(place, normal, ambient * view.ambient.xyz) * shade * open * around.a;
+    let fill = probeFill(place, normal, surfaceSky(normal)) * shade * open * around.a;
     let s = Surface(vec4f(0), place, normal, shade, vec2f(0.9, 0), vec4u(0), vec2f(0));
-    let clear = visibilityThroughAir(place);
-    let air = airColor(ray);
+    let air = cameraAir(place, ray);
+    let clear = air.w;
     let split = view.shelter.z > 0.0;
     let light = direct + around.rgb * shade * open + localLight(s, normal, 0.0, 0.0) + select(fill, vec3f(0), split);
-    return Blade(view.vp * vec4f(place, 1), mix(air, light, clear), place, vec4f(shade * open * around.a * clear, normal.z * 0.5 + 0.5));
+    return Blade(view.vp * vec4f(place, 1), mix(air.rgb, light, clear), place, vec4f(shade * open * around.a * clear, normal.z * 0.5 + 0.5));
 }
 
 @fragment fn shadeBlades(b: Blade) -> @location(0) vec4f { return vec4f(b.color, 1); }
@@ -2379,16 +2480,18 @@ fn cutBlade(b: Blade) { cutout(Surface(b.clip, b.p, vec3f(0), vec3f(0), vec2f(0)
 fn viewRay(pixel: vec2f) -> vec3f {
     let ndc = pixel * view.weather.drift.xy * vec2f(1, -1) + vec2f(-1, 1);
     let rows = transpose(view.vp);
-    return rows[3].xyz
-        + rows[0].xyz * (ndc.x / dot(rows[0].xyz, rows[0].xyz))
-        + rows[1].xyz * (ndc.y / dot(rows[1].xyz, rows[1].xyz));
+    let shift = view.spotShadow.yz;
+    let x = rows[0].xyz + shift.x * rows[3].xyz;
+    let y = rows[1].xyz + shift.y * rows[3].xyz;
+    return rows[3].xyz + x * ((ndc.x + shift.x) / dot(x, x)) + y * ((ndc.y + shift.y) / dot(y, y));
 }
 
 fn background(p: vec4f) -> vec4f {
     let ray = normalize(viewRay(p.xy));
+    if (view.grade.w > 0.0) { return vec4f(thinSky(ray), 1); }
     // A later pass may add the clouds.
     let steps = select(40, 0, view.air.z > 0.0);
-    return vec4f(mix(airColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy)), view.display.w), 1);
+    return vec4f(mix(legacyAirColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy)), view.display.w), 1);
 }
 
 @fragment fn skyColor(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -2440,9 +2543,10 @@ fn jitter(value: u32) -> f32 { return f32(scrambled(value) >> 8u) / 16777216.0; 
     let rate = select(2.0, 0.25, snow);
     let fallProgress = fract(air.drift.z * rate + jitter(seed ^ 0x1f123bb5u));
     let offset = vec2f(jitter(seed ^ 0xe6a04c23u), jitter(seed ^ 0x98b361c1u));
-    let wind = air.drift.w * select(1.1, 2.4, snow);
+    var wind = vec2f(air.drift.w * select(1.1, 2.4, snow), 0);
+    if (view.grade.w > 0.0) { wind = wx.wind.xy / rate; }
     var center = (vec3f(cell) + vec3f(offset, 1.0 - fallProgress)) * stepSize;
-    center.x += wind * (fallProgress - 0.5);
+    center += vec3f(wind * (fallProgress - 0.5), 0);
     if (snow) { center.y += 0.32 * sin((fallProgress + offset.x) * 6.2831853); }
 
     let d = distance(origin, center);
@@ -2457,14 +2561,17 @@ fn jitter(value: u32) -> f32 { return f32(scrambled(value) >> 8u) / 16777216.0; 
     var along = vec2f(0, 1);
     var halfLength = width;
     if (!snow) {
-        let velocity = view.vp * vec4f(vec3f(wind, 0, -stepSize.z) * rate, 0);
+        let velocity = view.vp * vec4f(vec3f(wind, -stepSize.z) * rate, 0);
         let speed = (velocity.xy - clip.xy * (velocity.w / clip.w)) / pixel;
         let magnitude = length(speed);
         if (magnitude > 0.001) { along = speed / magnitude; }
         halfLength += min(18.0, 0.009 * magnitude);
     }
     let delta = corner.x * width * vec2f(along.y, -along.x) + corner.y * halfLength * along;
-    let light = vec3f(0.72, 0.84, 0.98) * (vec3f(0.15) + view.ambient.xyz);
+    var light = vec3f(0.72, 0.84, 0.98) * (vec3f(0.15) + view.ambient.xyz);
+    if (view.grade.w > 0.0) {
+        light = 1.5 * skyIrradiance(vec3f(0,0,1)) + surfaceSun() * (0.075 * projectedSun(center));
+    }
     return Drop(clip + vec4f(delta * pixel, 0, 0), corner,
         vec4f(light, fade * select(0.42, 0.91, snow)));
 }

@@ -106,7 +106,7 @@ fn sunThrough(origin: vec3f) -> f32 {
 }
 
 fn plainFill(up: f32) -> vec3f {
-    return mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), up * 0.5 + 0.5) * view.ambient.xyz;
+    return surfaceSky(vec3f(0, 0, up));
 }
 
 @compute @workgroup_size(4, 4, 4) fn light(@builtin(global_invocation_id) id: vec3u) {
@@ -124,7 +124,7 @@ fn plainFill(up: f32) -> vec3f {
     if (any(view.direct.xyz > vec3f(0))) {
         let toward = max(dot(n, view.sun.xyz), 0.0) + 0.25 * round;
         if (toward > 0.0) {
-            sum = view.direct.xyz * (toward / 3.141593 * sunThrough(middle + n * 1.5 + view.sun.xyz * 0.5 * round));
+            sum = surfaceSun() * cloudShade(p) * (toward / 3.141593 * sunThrough(middle + n * 1.5 + view.sun.xyz * 0.5 * round));
         }
     }
     let plain = plainFill(n.z);
@@ -137,6 +137,7 @@ fn plainFill(up: f32) -> vec3f {
 
 /// The sky that matches the plain fill of an open place.
 fn skyAlong(z: f32) -> vec3f {
+    if (view.grade.w > 0.0) { return skyIrradiance(vec3f(0, 0, z)); }
     return (vec3f(0.255, 0.28, 0.31) + vec3f(0.1725, 0.255, 0.345) * z) * view.ambient.xyz;
 }
 

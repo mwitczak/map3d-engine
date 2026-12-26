@@ -114,7 +114,8 @@ contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> })
 // Derived struct readers also accept positional arrays. Wire extensions
 // require named fields so that a reordered wire schema can never rebind data.
 macro_rules! named_record {
-    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+    ($(#[$attr_struct:meta])* $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$attr_struct])*
         #[derive(Clone, Debug, Serialize)]
         #[serde(rename_all = "camelCase")]
         pub struct $name { $($(#[$attr])* pub $field: $ty),* }
@@ -552,7 +553,53 @@ fn probes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GiProbes>, D:
     d.deserialize_any(Switch)
 }
 
-named_record!(RenderEffects {
+// Retain presence on the wire, including explicit zeroes. V2 rejects legacy
+// atmosphere effects even when the value happens to be the V1 default.
+macro_rules! render_effects {
+    ($($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)?) => {
+        named_record!(RenderEffects {
+            #[serde(default)] clouds: f32,
+            #[serde(default)] cloud_depth: f32,
+            #[serde(default)] fog_glow: f32,
+            $($(#[$attr])* $field: $ty,)*
+        });
+        named_record!(EffectInput {
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            clouds: Option<f32>,
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            cloud_depth: Option<f32>,
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            fog_glow: Option<f32>,
+            $($(#[$attr])* $field: $ty,)*
+        });
+        impl EffectInput {
+            fn decode(self, physical: bool) -> Result<RenderEffects, &'static str> {
+                if physical && (self.clouds.is_some() || self.cloud_depth.is_some()
+                    || self.fog_glow.is_some() || self.volumetrics.is_some()) {
+                    return Err("legacy weather effect in dynamics V2");
+                }
+                Ok(RenderEffects {
+                    clouds: self.clouds.unwrap_or_default(),
+                    cloud_depth: self.cloud_depth.unwrap_or_default(),
+                    fog_glow: self.fog_glow.unwrap_or_default(),
+                    $($field: self.$field,)*
+                })
+            }
+        }
+        impl RenderEffects {
+            fn encode(self, physical: bool) -> EffectInput {
+                EffectInput {
+                    clouds: (!physical).then_some(self.clouds),
+                    cloud_depth: (!physical).then_some(self.cloud_depth),
+                    fog_glow: (!physical).then_some(self.fog_glow),
+                    $($field: self.$field,)*
+                }
+            }
+        }
+    };
+}
+
+render_effects! {
     #[serde(default = "lens_tilt")] tilt: f32,
     #[serde(default = "focus_band")] focus_band: f32,
     #[serde(default)] srgb_input: bool,
@@ -564,8 +611,6 @@ named_record!(RenderEffects {
     #[serde(default)] relief: f32,
     #[serde(default)] reflections: f32,
     #[serde(default)] sky: f32,
-    #[serde(default)] clouds: f32,
-    #[serde(default)] cloud_depth: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     mirror: Option<f32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -589,7 +634,6 @@ named_record!(RenderEffects {
     #[serde(default)] wall_bounce: f32,
     /// How much of their reach blades of grass keep.
     #[serde(default = "neutral")] ground_cover: f32,
-    #[serde(default)] fog_glow: f32,
     #[serde(default = "neutral")] precipitation: f32,
     #[serde(default = "neutral")] waves: f32,
     #[serde(default = "enabled")] wire_aa: bool,
@@ -607,7 +651,7 @@ named_record!(RenderEffects {
     volumetrics: Option<Volumetrics>,
     #[serde(default, deserialize_with = "probes", skip_serializing_if = "Option::is_none")]
     gi_probes: Option<GiProbes>,
-});
+}
 
 impl Default for RenderEffects {
     fn default() -> Self {
@@ -745,23 +789,141 @@ impl Particle {
     }
 }
 
-named_record!(FrameDynamics {
-    version: u32,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    environment: Option<Environment>,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    effects: Option<RenderEffects>,
-    #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
-    /// Local X and Y rotations in radians, applied after scaling and before yaw.
-    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
-    tilts: BTreeMap<String, [f32; 2]>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    lights: Vec<LocalLight>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    decals: Vec<Decal>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    particles: Vec<Particle>,
-});
+// The in-memory environment remains directly usable by all the V1 passes.
+// Keep the original SI inputs separate for replay and for the optical path.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "wire::FrameDynamics", into = "wire::FrameDynamics")]
+pub struct FrameDynamics {
+    pub version: u32,
+    pub environment: Option<Environment>,
+    pub effects: Option<RenderEffects>,
+    pub signals: BTreeMap<String, Signals>,
+    pub tilts: BTreeMap<String, [f32; 2]>,
+    pub lights: Vec<LocalLight>,
+    pub decals: Vec<Decal>,
+    pub particles: Vec<Particle>,
+    pub medium: Option<Box<crate::Medium>>,
+}
+
+impl Default for FrameDynamics {
+    fn default() -> Self {
+        Self {
+            version: 1, environment: None, effects: None, signals: BTreeMap::new(),
+            tilts: BTreeMap::new(), lights: vec![], decals: vec![], particles: vec![], medium: None,
+        }
+    }
+}
+
+impl FrameDynamics {
+    pub fn medium(&self) -> Option<&crate::Medium> { self.medium.as_deref() }
+
+    /// Switch a native frame to physical weather and synchronize precipitation and surface controls.
+    pub fn set_medium(&mut self, medium: crate::Medium) -> crate::Result<()> {
+        if !medium.valid() { return Err("invalid physical medium".into()); }
+        let e = self.environment.as_mut().ok_or("physical weather requires an environment")?;
+        medium.apply(e);
+        e.clouds = None;
+        e.height_fog = None;
+        self.version = 2;
+        self.medium = Some(Box::new(medium));
+        Ok(())
+    }
+}
+
+mod wire {
+    use super::*;
+
+    named_record!(Environment {
+        sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
+        wetness: f32,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        rain: Option<f32>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        snow: Option<f32>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        medium: Option<crate::Medium>,
+        /// Standing water on level wet surfaces, from none to most of the ground.
+        #[serde(default)] puddles: f32,
+        /// Ice in the same hollows, and frost on all open ground that takes snow or water.
+        #[serde(default)] ice_cover: f32,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        moon: Option<Moon>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        atmosphere: Option<Atmosphere>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        height_fog: Option<HeightFog>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        seasons: Option<SeasonWeights>,
+        /// Clouds with a volume, in place of the `clouds` effect.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        clouds: Option<CloudDeck>,
+    });
+    named_record!(FrameDynamics {
+        version: u32,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        environment: Option<Environment>,
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        effects: Option<EffectInput>,
+        #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
+        /// Local X and Y rotations in radians, applied after scaling and before yaw.
+        #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+        tilts: BTreeMap<String, [f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lights: Vec<LocalLight>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        decals: Vec<Decal>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        particles: Vec<Particle>,
+    });
+
+}
+
+impl TryFrom<wire::FrameDynamics> for FrameDynamics {
+    type Error = &'static str;
+    fn try_from(data: wire::FrameDynamics) -> Result<Self, Self::Error> {
+        let wire::FrameDynamics { version, environment, effects, signals, tilts, lights, decals, particles } = data;
+        let mut medium = None;
+        let environment = if let Some(e) = environment {
+            medium = e.medium.map(Box::new);
+            let mut env = Environment {
+                sun_azimuth: e.sun_azimuth, sun_elevation: e.sun_elevation,
+                daylight: e.daylight, night: e.night, wetness: e.wetness,
+                rain: e.rain.unwrap_or_default(), snow: e.snow.unwrap_or_default(),
+                puddles: e.puddles, ice_cover: e.ice_cover, moon: e.moon, seasons: e.seasons,
+                atmosphere: e.atmosphere, height_fog: e.height_fog, clouds: e.clouds,
+            };
+            if let Some(m) = &medium {
+                if version != 2 || e.rain.is_some() || e.snow.is_some() || env.atmosphere.is_some()
+                    || env.height_fog.is_some() || env.clouds.is_some() {
+                    return Err("medium requires dynamics V2 without legacy weather");
+                }
+                m.apply(&mut env);
+            } else if version == 1 && (e.rain.is_none() || e.snow.is_none()) {
+                return Err("V1 environment requires rain and snow");
+            }
+            Some(env)
+        } else { None };
+        if version == 2 && medium.is_none() { return Err("unsupported dynamics version without medium"); }
+        let effects = effects.map(|fx| fx.decode(version == 2)).transpose()?;
+        Ok(Self { version, environment, effects, signals, tilts, lights, decals, particles, medium })
+    }
+}
+
+impl From<FrameDynamics> for wire::FrameDynamics {
+    fn from(data: FrameDynamics) -> Self {
+        let FrameDynamics { version, environment, effects, signals, tilts, lights, decals, particles, medium } = data;
+        let environment = environment.map(|e| wire::Environment {
+            sun_azimuth: e.sun_azimuth, sun_elevation: e.sun_elevation,
+            daylight: e.daylight, night: e.night, wetness: e.wetness,
+            rain: (version == 1).then_some(e.rain), snow: (version == 1).then_some(e.snow),
+            puddles: e.puddles, ice_cover: e.ice_cover, moon: e.moon, seasons: e.seasons,
+            atmosphere: e.atmosphere.filter(|_| version == 1), height_fog: e.height_fog, clouds: e.clouds,
+            medium: medium.map(|m| *m),
+        });
+        let effects = effects.map(|fx| fx.encode(version == 2));
+        Self { version, environment, effects, signals, tilts, lights, decals, particles }
+    }
+}
 
 named_record!(FrameInput {
     tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor>,
@@ -793,7 +955,19 @@ impl Frame {
             }
         }
         if let Some(data) = dynamics {
-            if data.version != 1 { return Err("unsupported dynamics version".into()); }
+            match (data.version, data.medium()) {
+                (1, None) => (),
+                (2, Some(m)) if data.environment.is_some() => {
+                    if !m.valid() { return Err("invalid physical medium".into()); }
+                    let e = data.environment.as_ref().unwrap();
+                    if !m.matches(e) { return Err("inconsistent physical environment".into()); }
+                    if data.effects.as_ref().is_some_and(|fx| fx.clouds != 0. || fx.cloud_depth != 0.
+                        || fx.fog_glow != 0. || fx.volumetrics.is_some()) {
+                        return Err("legacy weather effect in dynamics V2".into());
+                    }
+                }
+                _ => return Err("unsupported dynamics version".into()),
+            }
             if data.effects.as_ref().is_some_and(|fx| !fx.valid()) {
                 return Err("invalid render effects".into());
             }

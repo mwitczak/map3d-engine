@@ -86,7 +86,7 @@ impl Tracker {
 }
 
 /// A half float. Very small numbers become zero.
-fn half(v: f32) -> u16 {
+pub(super) fn half(v: f32) -> u16 {
     let bits = v.to_bits();
     let sign = (bits >> 16 & 0x8000) as u16;
     let magnitude = (bits & 0x7fff_ffff) + 0x1000;

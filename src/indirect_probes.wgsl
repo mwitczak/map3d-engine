@@ -5,7 +5,9 @@ fn placeInWorld(p: vec2i, z: f32, turn: mat3x3f) -> vec3f { return view.eye.xyz 
 
 fn turnToWorld() -> mat3x3f {
     let rows = transpose(view.vp);
-    return mat3x3f(normalize(rows[0].xyz), -normalize(rows[1].xyz), normalize(rows[3].xyz));
+    let shift = view.spotShadow.yz;
+    return mat3x3f(normalize(rows[0].xyz + shift.x * rows[3].xyz),
+        -normalize(rows[1].xyz + shift.y * rows[3].xyz), rows[3].xyz);
 }
 
 /// The even light on a surface that faces `n` in the image.

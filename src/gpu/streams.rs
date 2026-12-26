@@ -141,6 +141,7 @@ pub(super) struct Inputs<'a> {
     pub light_cells: &'a Buffer,
     pub probes: &'a super::Probes,
     pub detail: &'a super::Detail,
+    pub optics: &'a super::optics::Optics,
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +155,7 @@ pub(super) struct Style {
     pub rare: Rare,
 }
 
+#[derive(Clone)]
 pub(super) struct Pipelines {
     mesh: Pipeline,
     /// Land, unless meshes look alike to this pass.
@@ -320,7 +322,7 @@ impl Pipelines {
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind).as_slice(), kind.reads(),
+                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, inputs.optics, Self::cards(inputs.cards, kind).as_slice(), kind.reads(),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }

@@ -1,11 +1,18 @@
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
+#[path = "../src/gpu/source.rs"]
+mod source;
+use source::WORLD;
+
 #[test]
 fn validate_all_shader_entry_points() {
+    let trace = [WORLD, include_str!("../src/gi_trace.wgsl")].concat();
     for (source, entries) in [
-        (concat!(include_str!("../src/world.wgsl"), include_str!("../src/detail.wgsl"), include_str!("../src/gi_probes.wgsl")), &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
+        (WORLD, &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
             "shadeSplit", "shadeSplitCut", "horizon", "skyColor", "skySplit", "fall", "dropColor", "dropSplit"][..]),
-        (concat!(include_str!("../src/world.wgsl"), include_str!("../src/detail.wgsl"), include_str!("../src/gi_probes.wgsl"), include_str!("../src/gi_trace.wgsl")),
+        (source::PLANTS, &["shadeWood", "shadeSpray", "shadePicture", "shadeCanopy"][..]),
+        (source::LEGACY_AIR, &["lightAir", "lightClouds", "composeAir"][..]),
+        (trace.as_str(),
             &["voxelize", "settle", "light", "forget", "trace"][..]),
         (include_str!("../src/lens.wgsl"), &["fullscreen", "contactPass", "linearOutput", "encodedOutput"][..]),
         (include_str!("../src/bloom.wgsl"), &["fullscreen", "extract", "spread"][..]),

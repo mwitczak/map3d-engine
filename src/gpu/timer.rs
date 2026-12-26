@@ -3,17 +3,22 @@ use wgpu::*;
 
 /// The timed parts of a frame, in drawing order.
 #[derive(Clone, Copy)]
-pub(super) enum Part { RootMap, Shadow, Probes, Mirror, Scene, Light, Clouds, Volumetrics, Bloom, Contact, Focus, Exposure, Photo }
+pub(super) enum Part {
+    AtmosphereLut, CloudShadow, SkyEnvironment, RootMap, Shadow, Probes, Mirror, Scene, Light,
+    WeatherDepth, FogGrid, Clouds, CloudHistory, WeatherResolve, WeatherOverlay, Volumetrics,
+    Bloom, Contact, Focus, Exposure, Photo,
+}
 
-pub(crate) const PARTS: usize = 13;
+pub(crate) const PARTS: usize = Part::Photo as usize + 1;
 const BYTES: u64 = 2 * 8 * PARTS as u64;
 /// Results on their way at once. A result takes a few frames, and a slow frame must not miss its turn.
 const SLOTS: usize = 6;
 /// Results to keep for a host that never asks for them.
 const KEPT: usize = 600;
 
-/// The number of a frame, counted from one, and the milliseconds of its parts.
-pub(crate) type Measured = (u64, [f64; PARTS]);
+/// The number of a frame, counted from one, milliseconds per part and elapsed GPU
+/// time between the outermost timestamps. Gaps count only towards the latter.
+pub(crate) type Measured = (u64, [f64; PARTS], f64);
 
 #[derive(Default)]
 struct State {
@@ -61,6 +66,18 @@ impl Timer {
 
     pub fn latest(&self) -> Option<[f64; PARTS]> { self.state.lock().ok()?.latest }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn buffer_bytes(&self) -> u64 {
+        self.resolved.size() + self.readable.iter().map(Buffer::size).sum::<u64>()
+    }
+
+    /// The final pixel readback can complete before the timestamp maps.
+    /// Failed maps retire their slot too, so no host needs to wait for them.
+    #[cfg(target_arch = "wasm32")]
+    pub fn pending(&self) -> bool {
+        self.state.lock().is_ok_and(|state| state.busy.contains(&true))
+    }
+
     /// The results since the last call, oldest first.
     pub fn take(&self) -> Vec<Measured> { self.state.lock().map(|mut s| s.results.drain(..).collect()).unwrap_or_default() }
 
@@ -96,14 +113,31 @@ impl Timer {
         drop(state);
         let (state, buffer, period) = (self.state.clone(), self.readable[slot].clone(), self.period);
         self.readable[slot].slice(..).map_async(MapMode::Read, move |result| {
+            // wgpu 24 records the range when mapping starts. WebGPU unmap
+            // clears it even after a rejection. Native unmap reports an error
+            // for an idle buffer, so retire a failed native slot permanently.
+            #[cfg(not(target_arch = "wasm32"))]
+            if result.is_err() { return; }
             let times = result.is_ok().then(|| {
-                let times = elapsed(bytemuck::cast_slice(&buffer.slice(..).get_mapped_range()), drawn, period);
-                buffer.unmap();
-                times
+                let bytes = buffer.slice(..).get_mapped_range();
+                let stamps = bytemuck::cast_slice(&bytes);
+                (frame, elapsed(stamps, drawn, period), span(stamps, drawn, period))
             });
-            if let Ok(mut state) = state.lock() { state.arrive(slot, times.map(|t| (frame, t))); }
+            buffer.unmap();
+            if let Ok(mut state) = state.lock() { state.arrive(slot, times); }
         });
     }
+}
+
+fn span(stamps: &[u64], drawn: [bool; PARTS], period: f64) -> f64 {
+    let (mut first, mut last) = (u64::MAX, 0u64);
+    for (i, active) in drawn.into_iter().enumerate() {
+        if active {
+            first = first.min(stamps[2 * i]);
+            last = last.max(stamps[2 * i + 1]);
+        }
+    }
+    last.saturating_sub(first) as f64 * period * 1e-6
 }
 
 fn indices(part: Part, first: bool, last: bool) -> [Option<u32>; 2] {
@@ -131,24 +165,27 @@ mod tests {
         let mut expected = [0.; PARTS];
         expected[0] = 5.;
         assert_eq!(elapsed(&stamps, drawn, 2.), expected);
+        stamps[4..6].copy_from_slice(&[4_000_000, 6_000_000]);
+        assert_eq!(span(&stamps, drawn, 2.), 10.);
+        assert_eq!(span(&stamps, [false; PARTS], 2.), 0.);
     }
 
     #[test]
     fn a_part_of_several_passes_is_stamped_once_at_each_end() {
         let stamps: Vec<_> = (0..3).map(|i| indices(Part::Light, i == 0, i == 2)).collect();
-        assert_eq!(stamps, [[Some(10), None], [None, None], [None, Some(11)]]);
+        assert_eq!(stamps, [[Some(16), None], [None, None], [None, Some(17)]]);
         let names = [Part::RootMap, Part::Probes, Part::Clouds, Part::Volumetrics, Part::Bloom];
-        assert_eq!(names.map(|p| p as usize), [0, 2, 6, 7, 8], "the order of the names in the SDK");
+        assert_eq!(names.map(|p| p as usize), [3, 5, 11, 15, 16], "the order of the names in the SDK");
         assert_eq!(indices(Part::Photo, true, true), [Some(2 * PARTS as u32 - 2), Some(2 * PARTS as u32 - 1)]);
     }
 
     #[test]
     fn every_result_keeps_its_frame_and_a_failed_one_frees_its_buffer() {
         let mut state = State { busy: [true; SLOTS], ..Default::default() };
-        state.arrive(2, Some((7, [1.; PARTS])));
+        state.arrive(2, Some((7, [1.; PARTS], 2.)));
         state.arrive(0, None);
         assert_eq!((state.busy[0], state.busy[1], state.busy[2], state.latest), (false, true, false, Some([1.; PARTS])));
-        for frame in 8..8 + KEPT as u64 { state.arrive(1, Some((frame, [2.; PARTS]))); }
+        for frame in 8..8 + KEPT as u64 { state.arrive(1, Some((frame, [2.; PARTS], 3.))); }
         assert_eq!((state.results.len(), state.results[0].0, state.latest), (KEPT, 8, Some([2.; PARTS])), "the oldest results make room");
     }
 }

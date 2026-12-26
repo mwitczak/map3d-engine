@@ -88,7 +88,7 @@ fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
 
 /// The share of ambient light that reaches a pixel.
 fn contactAt(p: vec2i, d: f32) -> f32 {
-    if (!contact || d >= 1.0) { return 1.0; }
+    if (!contact || view.grade.w >= 2.0 || d >= 1.0) { return 1.0; }
     if (halfContact) {
         let coord = (vec2f(p) + vec2f(1)) / (2.0 * vec2f(textureDimensions(contactMap)));
         return textureSampleLevel(contactMap, linearClamp, coord, 0.0).r;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as sdk from '../sdk/index.js';
+import { canvasLimiter } from '../sdk/tiers.js';
 
 const {
   QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
@@ -32,7 +33,7 @@ test('four profiles come in a fixed order with the same fields', () => {
   }
 });
 
-test('no cost falls from one tier to the next, and every step costs more', () => {
+test('only the ultra output cap falls, while sampling and scene costs rise', () => {
   for (const [lower, higher] of pairs) {
     let raised = 0;
     const compare = (a, b, name) => {
@@ -40,7 +41,10 @@ test('no cost falls from one tier to the next, and every step costs more', () =>
       if (Number(b) > Number(a)) raised++;
     };
     for (const section of ['renderer', 'effects'])
-      for (const key of Object.keys(lower[section])) compare(lower[section][key], higher[section][key], key);
+      for (const key of Object.keys(lower[section])) {
+        if (higher.name === 'ultra' && key === 'maxPixels') assert.equal(higher.renderer.maxPixels, 1920 * 1080);
+        else compare(lower[section][key], higher[section][key], key);
+      }
     for (const key of ['radius', 'memoryBudgetBytes', 'vertexLimit', 'maxConcurrent', 'uploadBudgetMs'])
       compare(lower.streaming[key], higher.streaming[key], key);
     lower.streaming.levels.forEach((level, i) => {
@@ -287,7 +291,7 @@ test('recommendTierShift is pure and rejects bad input', () => {
 test('tierCanvasSize limits ratio, pixels and sides', () => {
   assert.deepEqual(tierCanvasSize('high', 800, 600, 3), { width: 1600, height: 1200, ratio: 2 });
   assert.deepEqual(tierCanvasSize('medium', 800, 600), { width: 800, height: 600, ratio: 1 });
-  assert.deepEqual(tierCanvasSize('ultra', 1920, 1080, 2), { width: 3840, height: 2160, ratio: 2 });
+  assert.deepEqual(tierCanvasSize('ultra', 1920, 1080, 2), { width: 1920, height: 1080, ratio: 1 });
   assert.deepEqual(tierCanvasSize('low', 0, 600), { width: 0, height: 0, ratio: 0 });
   for (const tier of listTiers())
     for (const [w, h] of [[390, 844], [1180, 820], [1921, 1079], [5120, 1440], [20_000, 30]]) {
@@ -407,4 +411,40 @@ test('createTileStreamer loads the whole grid of every tier', async () => {
     assert.ok(details.has('near') && [...details].every(name => options.levels.some(level => level.name === name)));
     streamer.dispose();
   }
+});
+
+test('ultra caps both sides even with an overridden pixel budget', () => {
+  const tier = resolveTier('ultra', { renderer: { maxPixels: 7680 * 4320 } });
+  assert.equal(tierRendererOptions(tier).clamp1080p, true);
+  assert.equal(tierRendererOptions('high').clamp1080p, undefined);
+  for (const [w, h, x, y] of [[5120, 1440, 1920, 540], [1440, 2560, 607, 1080],
+      [540, 2160, 270, 1080], [5120, 1, 1920, 1], [800, 0, 0, 0], [1, 1, 1, 1]]) {
+    const { width, height, ratio } = tierCanvasSize(tier, w, h);
+    assert.deepEqual([width, height], [x, y]);
+    assert.ok(Number.isFinite(ratio));
+  }
+});
+
+test('direct canvas resize and repeated draws preserve pixel lenses and metric focus', () => {
+  const canvas = { width: 3840, height: 2160 };
+  const limit = canvasLimiter(canvas);
+  const frame = everything();
+  for (let draw = 0; draw < 2; draw++) {
+    const scaled = sdk.scaleLens(frame, limit());
+    assert.deepEqual(canvas, { width: 1920, height: 1080 });
+    assert.equal(scaled.camera.blur, 2);
+    assert.equal(scaled.camera.focus, frame.camera.focus);
+    assert.equal(scaled.dynamics.effects.depthOfField.radius, 3);
+  }
+  canvas.width = 0;
+  assert.equal(limit(), 0);
+  assert.equal(canvas.height, 1080);
+  canvas.width = 7680;
+  frame.dynamics.effects.depthOfField = { focus: 24 };
+  assert.deepEqual(sdk.scaleLens(frame, limit()).dynamics.effects.depthOfField, { radius: 2, focus: 24 });
+  assert.deepEqual(canvas, { width: 1920, height: 270 });
+  Object.assign(canvas, { width: 800, height: 600 });
+  assert.equal(sdk.scaleLens(frame, limit()), frame);
+  assert.equal(frame.camera.blur, 4);
+  assert.deepEqual(frame.dynamics.effects.depthOfField, { focus: 24 });
 });

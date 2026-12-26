@@ -24,6 +24,39 @@ pub(super) struct Detail {
     pub wall_light: WallLight,
 }
 
+/// Retain live handles when the first request for a material comes from a still.
+/// Clones share the underlying GPU allocation.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) struct SavedDetail {
+    views: [TextureView; 2],
+    baked: bool,
+    roots: Roots,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl SavedDetail {
+    pub fn new(detail: &Detail) -> Self {
+        Self { views: detail.views.clone(), baked: detail.baked, roots: detail.roots.clone() }
+    }
+
+    pub fn added_bytes(&self, detail: &Detail) -> u64 {
+        let mut bytes = detail.roots.added_bytes(&self.roots);
+        if detail.baked && !self.baked {
+            let pixels = (0..LEVELS).map(|lod| (SIZE >> lod).pow(2)).sum::<u32>();
+            bytes += u64::from(pixels) * u64::from(2 * LAYERS + NOISES) * 4;
+        }
+        bytes
+    }
+
+    pub fn restore(self, detail: &mut Detail) {
+        detail.views = self.views;
+        detail.baked = self.baked;
+        // A shared root texture may describe the exposure camera. Keep
+        // its corresponding centre so the next live draw refreshes it.
+        if detail.roots.view() != self.roots.view() { detail.roots = self.roots; }
+    }
+}
+
 fn texture(device: &Device, size: u32, layers: u32, levels: u32, usage: TextureUsages) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some("surface detail"), size: Extent3d { width: size, height: size, depth_or_array_layers: layers },
