@@ -35,6 +35,7 @@ struct View {
     bokeh: vec4f,
     grade: vec4f,
     roots: vec4f,
+    wallLight: array<vec4f, 2>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;

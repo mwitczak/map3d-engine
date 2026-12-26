@@ -19,6 +19,35 @@ test('packTile puts the weights of a blend at the end', () => {
   assert.equal(plain.byteLength, 8 + length + 2 * (3 * 12 + 3 * 4));
 });
 
+test('packTile puts light at the end and checks its cells', () => {
+  const light = { at: [-3, 7], columns: 3, rows: 1, ground: [1.5, null, -2], walls: Array.from({ length: 9 }, (_, i) => i), sky: Array(36).fill(128) };
+  const plain = packTile(tile()), packed = packTile({ ...tile(), light }), view = new DataView(packed);
+  const start = 8 + view.getUint32(4, true) + plain.byteLength - 8 - new DataView(plain).getUint32(4, true);
+  assert.equal(packed.byteLength, start + 12 + 48);
+  assert.deepEqual([0, 4, 8].map(i => view.getFloat32(start + i, true)), [1.5, NaN, -2]);
+  assert.deepEqual([...new Uint8Array(packed, start + 12)], [...light.walls, ...light.sky, 0, 0, 0]);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(packed, 8, view.getUint32(4, true))));
+  assert.deepEqual(header.light, { at: [-3, 7], columns: 3, rows: 1 });
+  for (const [bad, message] of [[{ columns: 4 }, /every cell/], [{ sky: Array(35).fill(1) }, /every cell/], [{ ground: [1, 2, NaN] }, /Invalid ground/],
+    [{ walls: Array(9).fill(256) }, /Invalid light/], [{ walls: Array(9).fill(0.5) }, /Invalid light/]])
+    assert.throws(() => packTile({ ...tile(), light: { ...light, ...bad } }), message);
+});
+
+test('packTile puts creases after the weights', () => {
+  const creases = [[-1, 5, 99, Infinity], [0, 4, 99, 1], [3, 1, 99, 0]];
+  const wall = { ...tile().meshes[0], id: 'a/wall', creases };
+  const both = { ...tile({ material: 'soil', weights: [0, 0.25, 1] }), id: 'a' };
+  both.meshes.unshift(wall);
+  const packed = packTile(both), view = new DataView(packed);
+  const read = (from, count) => Array.from({ length: count }, (_, i) => view.getFloat32(from + 4 * i, true));
+  assert.deepEqual(read(packed.byteLength - 48, 12), creases.flat());
+  assert.deepEqual(read(packed.byteLength - 60, 3), [0, 0.25, 1]);
+  const pack = wrong => () => packTile({ id: 'a', instances: [], meshes: [{ ...wall, creases: wrong }] });
+  assert.throws(pack(creases.slice(1)), /one crease per vertex in a\/wall/);
+  assert.throws(pack([[0, 0, 0], creases[1], creases[2]]), /four distances in a\/wall/);
+  for (const wrong of [NaN, null, '1']) assert.throws(pack([[0, wrong, 0, 0], creases[1], creases[2]]), /Invalid crease in a\/wall/, String(wrong));
+});
+
 test('packTile rejects weights that do not fit', () => {
   for (const weights of [[0, 1], [0, 1, 1, 1]]) assert.throws(() => packTile(tile({ material: 'soil', weights })), /one weight per vertex in a\/edge/);
   for (const wrong of [-0.1, 1.1, NaN, null, '1']) assert.throws(() => packTile(tile({ material: 'soil', weights: [0, wrong, 1] })), /weight/, String(wrong));

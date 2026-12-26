@@ -1,15 +1,25 @@
-use crate::{Instance, Mesh, MeshBlend, Tile};
+use crate::{Instance, Mesh, MeshBlend, Tile, TileLight};
+use crate::contract::LIGHT_LAYERS;
 use crate::contract::named_record;
 use serde::{Deserialize, Serialize};
 
 const TAG: &[u8] = b"M3T1";
 
-named_record!(Header { id: String, meshes: Vec<Entry>, instances: Vec<Instance> });
+named_record!(Header {
+    id: String, meshes: Vec<Entry>, instances: Vec<Instance>,
+    /// The size of the light. Its cells come last.
+    #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
+    light: Option<Cells>,
+});
+named_record!(Cells { at: [i32; 2], columns: u32, rows: u32 });
 named_record!(Entry {
     id: String, material: String, vertices: usize, indices: usize,
     /// The second material of a blend. Its weights follow the indices of all meshes.
     #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
     blend: Option<String>,
+    /// Whether the mesh has creases. They follow the weights of all meshes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    creases: bool,
 });
 
 fn take<'a>(rest: &mut &'a [u8], count: usize, size: usize) -> crate::Result<&'a [u8]> {
@@ -39,7 +49,7 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
             return Err("invalid packed position".into());
         }
         meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new(),
-            blend: entry.blend.map(|material| MeshBlend { material, weights: Vec::new() }) });
+            blend: entry.blend.map(|material| MeshBlend { material, weights: Vec::new() }), creases: entry.creases.then(Vec::new) });
         counts.push(entry.indices);
     }
     for (mesh, count) in meshes.iter_mut().zip(counts) {
@@ -51,8 +61,22 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         blend.weights = take(&mut rest, mesh.vertices.len(), 4)?.chunks_exact(4)
             .map(|w| f32::from_le_bytes(word(w))).collect();
     }
+    for mesh in &mut meshes {
+        let Some(creases) = &mut mesh.creases else { continue };
+        *creases = take(&mut rest, mesh.vertices.len(), 16)?.chunks_exact(16)
+            .map(|c| [0, 4, 8, 12].map(|i| f32::from_le_bytes(word(&c[i..])))).collect();
+    }
+    let light = header.light.map(|Cells { at, columns, rows }| {
+        let count = (columns as usize).checked_mul(rows as usize).ok_or("truncated packed tile")?;
+        let ground = take(&mut rest, count, 4)?.chunks_exact(4).map(|z| f32::from_le_bytes(word(z)))
+            .map(|z| (!z.is_nan()).then_some(z)).collect();
+        let walls = take(&mut rest, count, 3)?.to_vec();
+        let sky = take(&mut rest, count, 3 * LIGHT_LAYERS)?.to_vec();
+        take(&mut rest, count % 4, 1)?;
+        crate::Result::Ok(TileLight { at, columns, rows, ground, walls, sky })
+    }).transpose()?;
     if !rest.is_empty() { return Err("trailing packed data".into()); }
-    Ok(Tile { id: header.id, meshes, instances: header.instances })
+    Ok(Tile { id: header.id, meshes, instances: header.instances, light })
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]

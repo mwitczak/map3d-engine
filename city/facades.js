@@ -7,7 +7,7 @@ import {
   isBlindWall,
 } from './relief.js';
 import { inferredRoof } from './roofs.js';
-import { GeometryLimitError, MAX_INDICES, hash, quad, spend, surface } from './shape.js';
+import { GeometryLimitError, MAX_INDICES, OPEN, creased, hash, hollows, quad, reach, spend, surface } from './shape.js';
 
 /** Most windows of one panel of a window grid, across and up. */
 const PANEL_SPAN = 16;
@@ -42,14 +42,14 @@ function occupancy(column, floor) {
  * buildings and the streets around it. Without `near` there are only windows.
  * `wallMaterial` is what shows between the windows of a panel.
  */
-export function facades(meshes, rings, id, building, base, height, style, budget, seed, context, near, wallMaterial, roofFlat = false) {
+export function facades(meshes, rings, id, building, base, height, style, budget, seed, context, near, wallMaterial, roofFlat = false, around = { ground: base, over: () => Infinity }) {
   const b = building;
   const glass = surface(id + '/windows', style.glazing);
   const lit = style.occupied && surface(id + '/occupied/windows', style.occupied.glazing);
   const key = JSON.stringify([1, seed, b.key, String(b.part ?? 0), 'occupancy']);
   const facadeSeed = hash(key);
   let edge = 0;
-  const trim = surface(id + '/trim', style.trim);
+  const trim = creased(id + '/trim', style.trim);
   const balconies = surface(id + '/balconies', style.trim);
   const inferred = inferredRoof(b, style);
   // A large block: of general use, with a guessed roof that its storeys make flat.
@@ -60,6 +60,8 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     (b.kind === 'generic' || b.kind === 'apartments' || b.kind === 'house');
   const facadeEntry = name => (Object.hasOwn(style.facades, name) ? style.facades[name] : undefined);
   const cornice = near && b.cornice ? surface(id + '/cornice', facadeEntry('cornice') ?? style.trim) : undefined;
+  // A mesh of its own, since these boxes have no creases and the trim needs them for each vertex.
+  const signs = near && b.shopfront && !cornice ? surface(id + '/signs', style.trim) : undefined;
   const railing = near && b.balconies && typeof b.balconies === 'object' && b.balconies.style === 'railing'
     ? surface(id + '/railing', facadeEntry('railing') ?? style.trim)
     : undefined;
@@ -78,10 +80,10 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     : undefined;
   // Panels of equal windows, one mesh for each grid of the style.
   const grid = style.windowGrid
-    ? surface(id + '/window-grid', style.windowGrid + '/' + wallMaterial)
+    ? creased(id + '/window-grid', style.windowGrid + '/' + wallMaterial)
     : undefined;
   const archedGrid = grid && arch && style.archedWindowGrid
-    ? surface(id + '/arched/window-grid', style.archedWindowGrid + '/' + wallMaterial)
+    ? creased(id + '/arched/window-grid', style.archedWindowGrid + '/' + wallMaterial)
     : undefined;
   // Panels stand where single windows do, so the trim moves out to show before them,
   // and what stays single moves out to show before the trim.
@@ -112,7 +114,7 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     ribbon
   );
   const tooFine = () => new RangeError(`${budget.where}: too far from the scene centre to tell the sides of a window apart`);
-  function facade(a, z, front, outerRing) {
+  function facade(a, z, front, outerRing, left, right) {
     const face = edge++;
     if (b.blindWalls && isBlindWall(a, z, base, base + height, context)) return;
     const dx = z[0] - a[0], dy = z[1] - a[1];
@@ -122,6 +124,15 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     /** A place `u` along the wall, `d` out of it and `h` above the ground floor. */
     const at = (u, d, h) => [a[0] + (u * dx + d * dy) / length, a[1] + (u * dy - d * dx) / length, base + h];
     const panel = (m, l, r, d, lo, hi) => quad(m, at(l, d, lo), at(r, d, lo), at(r, d, hi), at(l, d, hi));
+    const overhang = around.over(a, z);
+    /** The same for a surface with creases. */
+    const creasedPanel = (m, l, r, d, lo, hi) => {
+      panel(m, l, r, d, lo, hi);
+      for (const [u, h] of [[l, lo], [r, lo], [r, hi], [l, hi]]) {
+        const top = base + h;
+        m.creases.push([reach(top - around.ground), reach(overhang - top), left ? reach(u) : OPEN, right ? reach(length - u) : OPEN]);
+      }
+    };
     const bay = length / bays;
     const half = ribbon ? bay * 0.48 : style.windowWidth / 2;
     const projecting = near && b.balconies !== false && bays >= 2 &&
@@ -131,13 +142,14 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     if (bays * floors * 6 > MAX_INDICES) throw new GeometryLimitError(`${budget.where}: too many windows on one wall`);
     spend(budget, 6 * bands);
     if (hasTrim) {
-      panel(trim, 0, length, trimOffset, 0, Math.min(0.52, style.sillHeight));
+      creasedPanel(trim, 0, length, trimOffset, 0, Math.min(0.52, style.sillHeight));
       if (!cornice) {
-        panel(trim, 0, length, trimOffset, height - 0.2, height);
+        creasedPanel(trim, 0, length, trimOffset, height - 0.2, height);
         if (historic || block) {
           const ledge = height - 0.14;
           quad(trim, at(0, 0.19, ledge), at(length, 0.19, ledge), at(length, 0, ledge), at(0, 0, ledge));
-          for (let k = 1; k < floors; k++) panel(trim, 0, length, trimOffset, k * storey - 0.12, k * storey + 0.09);
+          trim.creases.push(...Array(4).fill([OPEN, OPEN, OPEN, OPEN]));
+          for (let k = 1; k < floors; k++) creasedPanel(trim, 0, length, trimOffset, k * storey - 0.12, k * storey + 0.09);
         }
       }
     }
@@ -185,7 +197,7 @@ export function facades(meshes, rings, id, building, base, height, style, budget
         const span = Math.min(0.39 * bay, 1.6 * half);
         if (b.balconies) {
           addDetailedBalcony(
-            { balconies, railing, bayWall: bayWall ?? balconies, cornice: cornice ?? bayWall ?? trim, glass: pane },
+            { balconies, railing, bayWall: bayWall ?? balconies, cornice: cornice ?? bayWall, glass: pane },
             at, u, half, span, floor, storey, reach, balconyMode, budget
           );
           continue;
@@ -203,7 +215,7 @@ export function facades(meshes, rings, id, building, base, height, style, budget
     }
     if (b.shopfront && near && !b.openGround && !(b.minHeight > 0) && outerRing && (front || wallFacesStreet(a, z, context))) {
       addShopfront(
-        { cornice: cornice ?? trim, awning, awningAlt, awningTrim, shopLit },
+        { cornice: cornice ?? signs, awning, awningAlt, awningTrim, shopLit },
         at, length, bays, storey, b.shopfront, facadeSeed + face, budget
       );
     }
@@ -223,7 +235,7 @@ export function facades(meshes, rings, id, building, base, height, style, budget
         const l = (j + 0.5) * bay - half, r = (next - 0.5) * bay + half;
         const low = k * storey + style.sillHeight;
         const high = (above - 1) * storey + style.sillHeight + style.windowHeight;
-        panel(mesh, l, r, OPENING_OFFSET, low, high);
+        creasedPanel(mesh, l, r, OPENING_OFFSET, low, high);
         // Two places that no triangle uses: the far corner of the first window
         // and the near corner of the one a column and a row further.
         mesh.vertices.push(
@@ -231,13 +243,18 @@ export function facades(meshes, rings, id, building, base, height, style, budget
           at(next - j > 1 ? l + bay : l + 2 * half, OPENING_OFFSET,
             low + (above - k > 1 ? storey : style.windowHeight))
         );
+        mesh.creases.push([OPEN, OPEN, OPEN, OPEN], [OPEN, OPEN, OPEN, OPEN]);
       }
     }
   }
-  for (const ring of rings)
-    for (let i = 0; i < ring.length; i++)
-      facade(ring[i], ring[(i + 1) % ring.length], ring === rings[0] && i === frontEdge, ring === rings[0]);
-  for (const m of [glass, lit, arch, litArch, grid, archedGrid, trim, cornice, balconies, railing, bayWall, canopy, steps, awning, awningAlt, awningTrim, shopLit]) {
+  for (const ring of rings) {
+    const inner = hollows(ring);
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      facade(ring[i], ring[j], ring === rings[0] && i === frontEdge, ring === rings[0], inner[i], inner[j]);
+    }
+  }
+  for (const m of [glass, lit, arch, litArch, grid, archedGrid, trim, signs, cornice, balconies, railing, bayWall, canopy, steps, awning, awningAlt, awningTrim, shopLit]) {
     if (m?.indices.length) meshes.push(m);
   }
 }

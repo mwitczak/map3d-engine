@@ -1,5 +1,5 @@
 use crate::geometry::{Bounds, GpuVertex, Rare, instances::{Draw, Instances, Pose}};
-use crate::Result;
+use crate::{tiles::Passage, Result};
 use glam::Vec3;
 use std::{mem::size_of, ops::Range};
 use wgpu::*;
@@ -47,7 +47,7 @@ impl Streams {
         Self { buffer, vertices: 0 }
     }
 
-    fn bind(&self, pass: &mut RenderPass, shadow: bool) {
+    pub fn bind(&self, pass: &mut RenderPass, shadow: bool) {
         let attr = (self.vertices * POSITION) as u64;
         pass.set_vertex_buffer(0, self.buffer.slice(..attr));
         if !shadow {
@@ -130,7 +130,7 @@ pub(super) struct Inputs<'a> {
     /// The far, near and spot shadow maps and the shelter map, or nothing for the passes that draw them.
     pub shadows: Option<[&'a TextureView; 4]>,
     /// The scene in level water and in wet ground.
-    pub mirrors: [&'a TextureView; 2],
+    pub mirrors: &'a TextureView,
     /// The card styles of the scene, for leaf cards only.
     pub cards: &'a Buffer,
     /// The window grids of the scene.
@@ -156,6 +156,8 @@ pub(super) struct Style {
 
 pub(super) struct Pipelines {
     mesh: Pipeline,
+    /// Land, unless meshes look alike to this pass.
+    ground: Option<Pipeline>,
     model: Pipeline,
     cutout: Option<Pipeline>,
     wire: Option<Pipeline>,
@@ -168,7 +170,30 @@ pub(super) struct Pipelines {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Mesh, Model, Cutout, Wire, Blades }
+pub(super) enum Kind { Mesh, Ground, Model, Cutout, Wire, Blades }
+
+/// Bindings of the world that a shader reads.
+pub(super) enum Reads {
+    All,
+    /// Light and air only: those of leaves.
+    Light,
+    /// The same and the light between buildings: those of blades.
+    Ground,
+}
+
+impl Kind {
+    fn reads(self) -> Reads {
+        match self { Self::Cutout => Reads::Light, Self::Blades => Reads::Ground, _ => Reads::All }
+    }
+
+    /// What the shaders of the world leave in for this kind.
+    pub fn constants(self, rare: Rare) -> [(&'static str, bool); 7] {
+        let ground = self == Self::Ground;
+        [("wallSurfaces", self == Self::Mesh), ("landSurfaces", matches!(self, Self::Ground | Self::Model)),
+            ("plainWindows", matches!(self, Self::Mesh | Self::Model)), ("barkSurfaces", ground && rare.logs || self == Self::Model && rare.bark),
+            ("blendSurfaces", ground), ("rockBlends", ground && rare.rock), ("mixedWeather", ground && rare.weather)]
+    }
+}
 
 fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
     let pos = VertexBufferLayout {
@@ -192,22 +217,23 @@ fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
 impl Pipelines {
     pub fn new(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style) -> Self {
         let create = |kind| Self::create(device, shader, inputs, style, kind);
-        Self { mesh: create(Kind::Mesh), model: create(Kind::Model), cutout: None, wire: None, blades: None, cover: 0., shadow: inputs.shadows.is_none(), style }
+        let shadow = inputs.shadows.is_none();
+        Self { mesh: create(Kind::Mesh), ground: (!shadow).then(|| create(Kind::Ground)), model: create(Kind::Model), cutout: None, wire: None, blades: None, cover: 0., shadow, style }
     }
 
     /// A set for a pass of its own, without leaf cards. It gets the vertex shader and layout of each kind.
     pub fn custom(create: impl Fn(&'static str, &[VertexBufferLayout]) -> Pipeline) -> Self {
         Self {
-            mesh: create("vs", &layouts(false, Kind::Mesh)), model: create("vsModel", &layouts(false, Kind::Model)),
+            mesh: create("vs", &layouts(false, Kind::Mesh)), ground: None, model: create("vsModel", &layouts(false, Kind::Model)),
             cutout: None, wire: None, blades: None, cover: 0., shadow: false,
-            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, rock: true, weather: true } },
+            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true } },
         }
     }
 
     /// The same pipelines with other resources.
     pub fn with_groups(&self, group: impl Fn(&RenderPipeline) -> BindGroup) -> Self {
         let copy = |(pipeline, _): &Pipeline| (pipeline.clone(), group(pipeline));
-        Self { mesh: copy(&self.mesh), model: copy(&self.model), cutout: None, wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style }
+        Self { mesh: copy(&self.mesh), ground: self.ground.as_ref().map(copy), model: copy(&self.model), cutout: None, wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style }
     }
 
     /// Leaf cards need their own shaders. Build them once a scene has any.
@@ -234,9 +260,10 @@ impl Pipelines {
         let rare = self.style.rare.or(rare);
         if self.style.rare == rare || self.shadow { return; }
         let bark = rare.bark != self.style.rare.bark;
+        let land = Rare { bark, ..rare } != Rare { bark, ..self.style.rare };
         self.style.rare = rare;
-        self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh);
-        // Models cannot blend.
+        // Walls have none of them, and models have only bark.
+        if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground)); }
         if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model); }
     }
 
@@ -254,6 +281,7 @@ impl Pipelines {
     /// Point the shaders at new textures.
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {
         for ((pipeline, group), kind) in [(&mut self.mesh, Kind::Mesh), (&mut self.model, Kind::Model)].into_iter()
+            .chain(self.ground.as_mut().map(|p| (p, Kind::Ground)))
             .chain(self.cutout.as_mut().map(|p| (p, Kind::Cutout)))
             .chain(self.wire.as_mut().map(|p| (p, Kind::Wire)))
             .chain(self.blades.as_mut().map(|p| (p, Kind::Blades))) {
@@ -265,7 +293,7 @@ impl Pipelines {
     pub fn twin(&self, device: &Device, camera: &Buffer, cards: &Buffer) -> Self {
         let copy = |(pipeline, _): &Pipeline, kind| (pipeline.clone(), Self::caster_group(device, pipeline, camera, cards, kind));
         Self {
-            mesh: copy(&self.mesh, Kind::Mesh), model: copy(&self.model, Kind::Model),
+            mesh: copy(&self.mesh, Kind::Mesh), ground: None, model: copy(&self.model, Kind::Model),
             cutout: self.cutout.as_ref().map(|p| copy(p, Kind::Cutout)), wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style,
         }
     }
@@ -286,7 +314,7 @@ impl Pipelines {
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind), kind == Kind::Blades,
+                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, Self::cards(inputs.cards, kind), kind.reads(),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }
@@ -295,8 +323,8 @@ impl Pipelines {
     fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
         let shadow = inputs.shadows.is_none();
         let entry = match (shadow, kind) {
-            (true, Kind::Mesh | Kind::Wire | Kind::Blades) => "shadow", (true, Kind::Model) => "shadowModel",
-            (true, Kind::Cutout) => "shadowLeaves", (false, Kind::Mesh) => "vs",
+            (true, Kind::Mesh | Kind::Ground | Kind::Wire | Kind::Blades) => "shadow", (true, Kind::Model) => "shadowModel",
+            (true, Kind::Cutout) => "shadowLeaves", (false, Kind::Mesh | Kind::Ground) => "vs",
             (false, Kind::Model) => "vsModel", (false, Kind::Cutout) => "vsLeaves",
             (false, Kind::Wire) => "vsWire", (false, Kind::Blades) => "vsBlades",
         };
@@ -313,7 +341,7 @@ impl Pipelines {
             (_, true, false) => Some("shadeSplit"), (_, true, true) => Some("shadeSplitCut"),
         };
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
-            [kind == Kind::Cutout, kind == Kind::Wire, kind == Kind::Mesh], &layouts(shadow, kind));
+            kind, &layouts(shadow, kind));
         let group = Self::group(device, &pipeline, inputs, kind);
         (pipeline, group)
     }
@@ -337,29 +365,45 @@ impl Pipelines {
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
                     visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) {
+        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false)), visible, eye, None);
+    }
+
+    /// The same with a passage that is kept free. Whatever reaches into it takes the pipelines beside it, since
+    /// a shader that can leave out pixels slows down everything that it draws.
+    pub fn draw_around<'a>(&self, pass: &mut RenderPass, shared: &Streams,
+                           items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool)>,
+                           visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) {
         let mut active = None;
-        let draws = items.into_iter().flat_map(|(streams, instances, range)|
-            instances.draws(range, visible, eye, self.cover).map(move |d| (streams, d)));
-        for (streams, draw) in draws {
+        let near = |b: &Bounds| passage.is_some_and(|(_, p)| p.meets(b));
+        let draws = items.into_iter().flat_map(|(streams, instances, range, inside)|
+            instances.draws(range, visible, near, eye, self.cover).map(move |(draw, near)| (streams, draw, near || inside)));
+        for (streams, draw, cut) in draws {
+            let set = passage.filter(|_| cut).map_or(self, |(set, _)| set);
             let kind = match draw {
-                Draw::Mesh(_) => Kind::Mesh, Draw::Model(..) => Kind::Model, Draw::Cutout(..) => Kind::Cutout, Draw::Blades(..) => Kind::Blades,
+                Draw::Ground(_) if self.ground.is_some() => Kind::Ground,
+                Draw::Mesh(_) | Draw::Ground(_) => Kind::Mesh,
+                // A pass that leaves out crowns leaves out whole trees.
+                Draw::Wood(..) if self.cutout.is_none() => continue,
+                Draw::Model(..) | Draw::Wood(..) => Kind::Model, Draw::Cutout(..) => Kind::Cutout, Draw::Blades(..) => Kind::Blades,
             };
+            let mesh = matches!(kind, Kind::Mesh | Kind::Ground);
             let narrow = self.shadow && kind != Kind::Cutout;
-            let binding = (kind, std::ptr::from_ref(streams));
-            if active.map(|(kind, _)| kind) != Some(kind) {
+            let binding = (kind, cut, std::ptr::from_ref(streams));
+            if active.map(|(kind, cut, _)| (kind, cut)) != Some((kind, cut)) {
                 let (pipeline, group) = match kind {
-                    Kind::Mesh => &self.mesh,
-                    Kind::Model => &self.model,
-                    Kind::Cutout => match &self.cutout { Some(p) => p, None => continue },
-                    Kind::Blades => match &self.blades { Some(p) => p, None => continue },
+                    Kind::Mesh => &set.mesh,
+                    Kind::Ground => match &set.ground { Some(p) => p, None => continue },
+                    Kind::Model => &set.model,
+                    Kind::Cutout => match &set.cutout { Some(p) => p, None => continue },
+                    Kind::Blades => match &set.blades { Some(p) => p, None => continue },
                     Kind::Wire => continue,
                 };
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);
-                if kind != Kind::Mesh { shared.bind(pass, narrow); }
+                if !mesh { shared.bind(pass, narrow); }
             }
             if active != Some(binding) {
-                if kind == Kind::Mesh {
+                if mesh {
                     streams.bind(pass, narrow);
                 } else {
                     pass.set_vertex_buffer(if narrow { 1 } else { 2 }, streams.buffer.slice(streams.poses()..));
@@ -367,8 +411,8 @@ impl Pipelines {
                 active = Some(binding);
             }
             match draw {
-                Draw::Mesh(vertices) => pass.draw(vertices, 0..1),
-                Draw::Model(vertices, poses) | Draw::Cutout(vertices, poses) | Draw::Blades(vertices, poses) => pass.draw(vertices, poses),
+                Draw::Mesh(vertices) | Draw::Ground(vertices) => pass.draw(vertices, 0..1),
+                Draw::Model(vertices, poses) | Draw::Wood(vertices, poses) | Draw::Cutout(vertices, poses) | Draw::Blades(vertices, poses) => pass.draw(vertices, poses),
             }
         }
     }

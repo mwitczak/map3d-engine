@@ -18,7 +18,7 @@ fn source(pack: &Value, priority: i32) -> Source {
 }
 
 fn panel(material: &str) -> Mesh {
-    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], blend: None }
+    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], blend: None, creases: None }
 }
 
 fn scene(packs: Vec<Source>, mesh: Mesh) -> Scene {
@@ -172,9 +172,9 @@ fn packed_and_json_panels_give_the_same_geometry() {
     assert_eq!(bake(packed).unwrap(), json);
 }
 
-/// A wall with three columns and two rows of windows, as one panel or as single windows.
+/// A wall with three columns and two rows of windows, as one panel or as single windows, or without them.
 #[cfg(not(target_arch = "wasm32"))]
-fn facade(grid: bool, lit: bool, rain: bool) -> Vec<u8> {
+fn facade(windows: Option<bool>, lit: bool, rain: bool) -> Vec<u8> {
     let quad = |id: String, material: &str, [x, z]: [f32; 2], [w, h]: [f32; 2], y: f32| {
         json!({"id": id, "material": material, "indices": [0, 1, 2, 0, 2, 3],
             "vertices": [[x, y, z], [x + w, y, z], [x + w, y, z + h], [x, y, z + h]]})
@@ -188,9 +188,9 @@ fn facade(grid: bool, lit: bool, rain: bool) -> Vec<u8> {
         "windowGrids": {"windows": {"glazing": "glass"}}});
     if lit { city["windowGrids"]["windows"]["occupied"] = json!({"glazing": "warm", "fraction": 1}); }
     let mut meshes = vec![quad("wall".into(), "stone", [0., 0.], [12., 6.5], 0.)];
-    if grid {
+    if windows == Some(true) {
         meshes.push(serde_json::to_value(panel("windows/stone")).unwrap());
-    } else {
+    } else if windows == Some(false) {
         let glass = if lit { "warm" } else { "glass" };
         meshes.extend((0..6).map(|i| quad(format!("w{i}"), glass,
             [1. + 4. * (i % 3) as f32, 1. + 3. * (i / 3) as f32], [2., 1.5], -0.045)));
@@ -218,13 +218,22 @@ fn facade(grid: bool, lit: bool, rain: bool) -> Vec<u8> {
 #[ignore = "needs a GPU"]
 fn a_panel_looks_like_single_windows() {
     for (lit, rain) in [(false, false), (true, false), (false, true)] {
-        let (single, grid) = (facade(false, lit, rain), facade(true, lit, rain));
-        let other = facade(true, !lit, rain);
+        let (single, grid) = (facade(Some(false), lit, rain), facade(Some(true), lit, rain));
+        let (other, bare) = (facade(Some(true), !lit, rain), facade(None, lit, rain));
         // The share of pixels whose colour differs by more than a rounding step.
         // Edges are left out, since only a panel smooths the rims of its panes.
         let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 6);
+        let at = |image: &[u8], i: usize| -> [u8; 4] { image[4 * i..][..4].try_into().unwrap() };
+        // Every window has a room of its own, so only their outlines and their mean brightness can agree.
+        let glass: Vec<_> = (0..480 * 270).filter(|&i| !near(&at(&single, i), &at(&bare, i))).collect();
+        let light = |image: &[u8]| glass.iter().map(|&i| at(image, i)[..3].iter().map(|c| f32::from(*c)).sum::<f32>()).sum::<f32>() / (3 * glass.len()) as f32;
+        let (one, all, others) = (light(&single), light(&grid), light(&other));
+        println!("mean light {one} {all} against {others}");
+        assert!((one - all).abs() < 25., "lit {lit}, rain {rain}: {one} {all}");
+        if lit { assert!((one - all).abs() < 0.3 * (one - others).abs(), "lit {lit}, rain {rain}: {one} {all} {others}"); }
+        let outline = |image: &[u8]| -> Vec<u8> { (0..480 * 270).flat_map(|i| if near(&at(image, i), &at(&bare, i)) { [0; 4] } else { [255; 4] }).collect() };
+        let (single, grid, other) = (outline(&single), outline(&grid), bare.iter().map(|_| 0).collect::<Vec<u8>>());
         let apart = |a: &[u8], b: &[u8]| {
-            let at = |image: &[u8], i: usize| -> [u8; 4] { image[4 * i..][..4].try_into().unwrap() };
             let flat = (481..480 * 269 - 1).filter(|&i| [i - 1, i + 1, i - 480, i + 480].iter().all(|&j| near(&at(a, i), &at(a, j))));
             let (mut all, mut differ) = (0, 0);
             for i in flat {
@@ -235,7 +244,8 @@ fn a_panel_looks_like_single_windows() {
         };
         let (same, control) = (apart(&single, &grid), apart(&single, &other));
         println!("lit {lit}, rain {rain}: {same} against {control}");
-        assert!(same < 0.002, "lit {lit}, rain {rain}: {same} of the pixels differ");
+        // Here and there a room has the colour of the wall, and then its outline has a gap.
+        assert!(same < 0.005, "lit {lit}, rain {rain}: {same} of the pixels differ");
         assert!(control > 0.1, "lit {lit}, rain {rain}: the control differs only at {control}");
     }
 }

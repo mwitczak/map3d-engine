@@ -12,8 +12,8 @@ fn scene(meshes: Value, instances: Value) -> Scene {
     let post = |bottom: f32| json!({ "parts": [{ "shape": "box", "material": "earth", "center": [0, 0, bottom + 1.5], "size": [0.6, 0.6, 3], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 }] });
     let pack = json!({
         "format": 1, "id": "land", "version": "1",
-        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "stone": material([0.2, 0.2, 0.2]), "tar": material([0.2, 0.2, 0.2]), "pale": material([0.7, 0.7, 0.7]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
-        "finishes": { "earth": "soil", "turf": "grass", "stone": "rock", "tar": "asphalt", "pale": "rock" },
+        "materials": { "earth": material([0.2, 0.2, 0.2]), "turf": material([0.7, 0.7, 0.7]), "stone": material([0.2, 0.2, 0.2]), "tar": material([0.2, 0.2, 0.2]), "pale": material([0.7, 0.7, 0.7]), "lime": material([0.6, 0.6, 0.6]), "glass": material([0.2, 0.2, 0.2]), "sheet": material([0.2, 0.2, 0.2]), "metal": { "color": [0.7, 0.7, 0.7], "roughness": 0.4, "metallic": 1 } },
+        "finishes": { "earth": "soil", "turf": "grass", "stone": "rock", "tar": "asphalt", "pale": "rock", "lime": "plaster", "glass": "window" },
         "models": { "post": post(0.), "beam": post(3.) },
         "weather": { "wet": ["earth"], "snow": ["turf"] },
     }).to_string();
@@ -40,7 +40,12 @@ fn above(scene: Scene, at: [f32; 2], high: f32, effects: Value) -> Image {
     weathered(scene, at, high, effects, json!({}))
 }
 
-fn weathered(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather: Value) -> Image {
+fn weathered(scene: Scene, at: [f32; 2], high: f32, effects: Value, weather: Value) -> Image {
+    picture(scene, at, high, effects, weather).chunks_exact(4).map(|p| f32::from(p[1])).collect()
+}
+
+/// The same in all channels.
+fn picture(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather: Value) -> Vec<u8> {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
         "camera": { "eye": [x, y, high], "target": [x, y, 0], "up": [0, 1, 0], "fovY": 0.4, "near": 0.1, "far": 2000, "focus": high, "blur": 0 },
@@ -57,7 +62,7 @@ fn weathered(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather:
     let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
     let mut data = vec![0; reader.output_buffer_size()];
     reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| f32::from(p[1])).collect()
+    data
 }
 
 fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
@@ -252,5 +257,173 @@ fn up_close_the_higher_ground_wins_and_from_afar_the_blend_is_even() {
             let come = (light(both[i]) - light(turf[i])) / (light(earth[i]) - light(turf[i]));
             assert!((come - (i as f32 + 0.5) / 8.).abs() < 0.12, "{detail}: {come} in strip {i}");
         }
+    }
+}
+
+/// A house of 8 by 8 metres without a roof, with or without creases, and the ground around it.
+fn house(creases: bool) -> Value {
+    let mut meshes = ground(None, LEVEL);
+    let ring = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.]];
+    for i in 0..4 {
+        let ([a, b], [c, d]) = (ring[i], ring[(i + 1) % 4]);
+        let mut wall = json!({ "id": format!("a/wall{i}"), "material": "metal", "indices": [0, 1, 2, 0, 2, 3],
+            "vertices": [[a, b, -1.], [c, d, -1.], [c, d, 6.], [a, b, 6.]] });
+        if creases { wall["creases"] = json!([[-1, 7, 99, 99], [-1, 7, 99, 99], [6, 0, 99, 99], [6, 0, 99, 99]]); }
+        meshes.as_array_mut().unwrap().push(wall);
+    }
+    meshes
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn ground_darkens_along_walls_with_creases() {
+    // North of the house, 24 metres up, where a pixel covers 4 cm. The sun stands in the south-west.
+    let place = [0., 6.];
+    let row = |shade: &Image, north: f32| {
+        let y = (SIZE as f32 / 2. - (north - 6.) * SIZE as f32 / (2. * 24. * 0.2f32.tan())) as usize;
+        part(shade, [SIZE / 4, SIZE * 3 / 4], [y - 2, y + 2])
+    };
+    let with = shade(house(true), json!([]), place, 24., false);
+    let [near, further, far] = [4.25, 5., 7.].map(|north| row(&with, north));
+    assert!(near > 0.1 && near < 0.7, "{near} {further} {far}");
+    assert!(further < 0.7 * near && far.abs() < 0.01, "{near} {further} {far}");
+    let without = shade(house(false), json!([]), place, 24., false);
+    assert!(without.iter().all(|s| s.abs() < 0.01));
+}
+
+/// A wall in the shade from ten metres north of it, 12 metres wide and 6 metres high.
+fn wall(creases: Option<[[f32; 4]; 4]>) -> Image {
+    let mut mesh = json!({ "id": "a/wall", "material": "tar", "indices": [0, 1, 2, 0, 2, 3],
+        "vertices": [[6, 0, 0], [-6, 0, 0], [-6, 0, 6], [6, 0, 6]] });
+    if let Some(creases) = creases { mesh["creases"] = json!(creases); }
+    let frame: Frame = serde_json::from_value(json!({
+        "tick": 0, "seconds": 0, "actors": [],
+        "camera": { "eye": [0, 14, 3], "target": [0, 0, 3], "up": [0, 0, 1], "fovY": 0.4, "near": 0.1, "far": 200, "focus": 14, "blur": 0 },
+    })).unwrap();
+    let dynamics: FrameDynamics = serde_json::from_value(json!({
+        "version": 1, "signals": {}, "effects": { "srgbInput": true, "tilt": 0 },
+        "environment": { "sunAzimuth": 3.1, "sunElevation": 0.9, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0 },
+    })).unwrap();
+    let mut png = Vec::new();
+    save_image(scene(json!([mesh]), json!([])), &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png).unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut data).unwrap();
+    data.chunks_exact(4).map(|p| f32::from(p[1])).collect()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn walls_darken_towards_their_creases_only() {
+    let plain = wall(None);
+    // Seen from the north, the left end of the wall is on the left of the picture.
+    let dark = wall(Some([[0., 6., 0., 99.], [0., 6., 12., 99.], [6., 0., 12., 99.], [6., 0., 0., 99.]]));
+    let share = |x: [f32; 2], z: [f32; 2]| {
+        let pixel = SIZE as f32 / (2. * 14. * 0.2f32.tan());
+        let columns = x.map(|x| (SIZE as f32 / 2. + x * pixel) as usize);
+        let rows = [z[1], z[0]].map(|z| (SIZE as f32 / 2. - (z - 3.) * pixel) as usize);
+        1. - part(&dark, columns, rows) / part(&plain, columns, rows)
+    };
+    let open = share([0., 2.], [2.5, 3.5]);
+    assert!(open.abs() < 0.06, "{open}");
+    // The picture shows 2.8 metres to each side of the middle.
+    for (name, x, z) in [("ground", [0., 2.], [0.2, 0.4]), ("overhang", [0., 2.], [5.6, 5.8])] {
+        let near = share(x, z);
+        assert!(near > open + 0.05, "{name}: {near} {open}");
+    }
+    let none = wall(Some([[99.; 4]; 4]));
+    assert!(plain.iter().zip(&none).all(|(a, b)| (a - b).abs() <= 2.));
+}
+
+/// A square of one material seen from above, with the same creases at each corner or without any.
+fn slab(material: &str, corners: [[f32; 3]; 4], creases: Option<[f32; 4]>) -> Vec<u8> {
+    let mut meshes = ground(None, corners);
+    meshes[0]["material"] = json!(material);
+    if let Some(creases) = creases { meshes[0]["creases"] = json!(vec![creases; 4]); }
+    picture(scene(meshes, json!([])), [0., 0.], 24., json!({}), json!({}))
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn level_plaster_does_not_weather() {
+    let plain = slab("lime", LEVEL, None);
+    let creased = slab("lime", LEVEL, Some([99.; 4]));
+    let most = plain.iter().zip(&creased).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(most <= Some(1), "{most:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn glass_in_a_roof_looks_like_a_plain_sheet() {
+    let sloped = LEVEL.map(|[x, y, _]| [x, y, 0.4 * y]);
+    for corners in [LEVEL, sloped] {
+        let [glass, sheet] = ["glass", "sheet"].map(|material| slab(material, corners, None));
+        let most = glass.iter().zip(&sheet).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(1), "{most:?}");
+    }
+}
+
+/// A plaster wall in the shade, 40 metres wide and 12 metres high, and what weathering makes of it.
+fn weather_on_a_wall(away: f32) -> f32 {
+    let look = |creases: Value| {
+        let mut mesh = json!({ "id": "a/wall", "material": "lime", "indices": [0, 1, 2, 0, 2, 3],
+            "vertices": [[20, 0, 0], [-20, 0, 0], [-20, 0, 12], [20, 0, 12]] });
+        if creases.is_array() { mesh["creases"] = creases; }
+        let half = 4. / away;
+        let frame: Frame = serde_json::from_value(json!({
+            "tick": 0, "seconds": 0, "actors": [],
+            "camera": { "eye": [0, away, 6], "target": [0, 0, 6], "up": [0, 0, 1], "fovY": 2. * half.atan(), "near": 1, "far": 4000, "focus": away, "blur": 0 },
+        })).unwrap();
+        let dynamics: FrameDynamics = serde_json::from_value(json!({
+            "version": 1, "signals": {}, "effects": { "srgbInput": true, "tilt": 0 },
+            "environment": { "sunAzimuth": 3.1, "sunElevation": 0.9, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0 },
+        })).unwrap();
+        pixels(scene(json!([mesh]), json!([])), &frame, &dynamics, if away > 100. { 20 } else { SIZE as u32 })
+    };
+    let (plain, worn) = (look(json!(null)), look(json!(vec![[99.; 4]; 4])));
+    let most = plain.iter().zip(&worn).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    f32::from(most)
+}
+
+fn pixels(scene: Scene, frame: &Frame, dynamics: &FrameDynamics, size: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    save_image(scene, frame, Some(dynamics), ImageOptions { width: size, height: size, indirect_light: false }, &mut png).unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut data).unwrap();
+    data
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn walls_weather_up_close_and_are_even_from_afar() {
+    let (near, far) = (weather_on_a_wall(20.), weather_on_a_wall(600.));
+    assert!(near > 4., "{near}");
+    assert!(far <= 1., "{far}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn both_halves_of_a_window_show_the_same_room() {
+    let row = |indices: [usize; 6]| {
+        let windows = (0..8).map(|i| {
+            let x = 8. - 2. * i as f32;
+            json!({ "id": format!("a/window{i}"), "material": "glass", "indices": indices,
+                "vertices": [[x, 0, 1], [x - 1.4, 0, 1], [x - 1.4, 0, 2.6], [x, 0, 2.6]] })
+        }).collect::<Vec<_>>();
+        let frame: Frame = serde_json::from_value(json!({
+            "tick": 0, "seconds": 0, "actors": [],
+            "camera": { "eye": [3, 14, 2], "target": [0, 0, 2], "up": [0, 0, 1], "fovY": 1, "near": 0.1, "far": 200, "focus": 14, "blur": 0 },
+        })).unwrap();
+        let dynamics: FrameDynamics = serde_json::from_value(json!({
+            "version": 1, "signals": {}, "effects": { "srgbInput": true, "tilt": 0 },
+            "environment": { "sunAzimuth": 3.1, "sunElevation": 0.6, "daylight": 0.2, "night": 0.9, "wetness": 0, "rain": 0, "snow": 0 },
+        })).unwrap();
+        pixels(scene(json!(windows), json!([])), &frame, &dynamics, SIZE as u32)
+    };
+    let usual = row([0, 1, 2, 0, 2, 3]);
+    for other in [[0, 1, 2, 2, 3, 0], [1, 2, 0, 3, 0, 2], [2, 0, 1, 2, 3, 0]] {
+        let most = usual.iter().zip(&row(other)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most <= Some(1), "{other:?}: {most:?}");
     }
 }

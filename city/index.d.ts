@@ -1,4 +1,4 @@
-import type { ArchitectureStyle, BridgeStyle, Instance, Mesh, RailStyle, Point, StreetStyle, Tile } from '@map3d/engine';
+import type { ArchitectureStyle, BridgeStyle, Instance, Material, Mesh, RailStyle, Point, StreetStyle, Tile, TileLight } from '@map3d/engine';
 
 /** A place in scene metres, X east and Y north. */
 export type Place = [x: number, y: number];
@@ -357,6 +357,26 @@ export class Buildings {
     /** Most indices to make before a GeometryLimitError. Default 6000000. */
     limit?: number;
   }): Mesh[];
+  /** What these buildings and their neighbours do to the light on a tile, for its `light`: how much of the sky they hide,
+   * and the colour of the walls around each place. `bounds` are the least x and y of the tile, then the greatest x and y.
+   * Give every building within 56 m of the tile, as one of its own or as a neighbour, so that both sides of a border
+   * agree. Nothing if there is none. A tile spans at most 2560 m. */
+  light(bounds: [x0: number, y0: number, x1: number, y1: number], options?: {
+    /** Colours of the walls by material, such as the `materials` of a pack. Other walls count as light plaster. */
+    materials?: Record<string, Pick<Material, 'color'>>;
+    /** What else hides the sky, such as bridges and stands. */
+    solids?: Solid[];
+  }): TileLight | undefined;
+}
+
+/** A closed upright body between two heights. The light treats it as solid down to the ground, which lies at `base`.
+ * Places more than 5 m inside a wide one get what comes in below `top` from its sides, as under a bridge. */
+export interface Solid {
+  outer: Place[];
+  holes?: Place[][];
+  base: number;
+  top: number;
+  color?: Point;
 }
 
 /** The meshes would need more indices than `limit`. */

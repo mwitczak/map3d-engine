@@ -4,6 +4,7 @@ import init, {
 import {
   tileRing, nearReach, selectDetail, estimateTileBytes, createTileStreamer as createStreamer,
 } from './streaming.js';
+import { createFrameLog } from './timing.js';
 
 export { tileRing, nearReach, selectDetail, estimateTileBytes };
 export { createFrameTimer } from './timing.js';
@@ -16,8 +17,9 @@ export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 
 
 let ready;
 const canvases = new WeakSet();
-const TILE = new Set(['id', 'meshes', 'instances']);
-const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend']);
+const TILE = new Set(['id', 'meshes', 'instances', 'light']);
+const LIGHT = new Set(['at', 'columns', 'rows', 'ground', 'walls', 'sky']);
+const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend', 'creases']);
 const BLEND = new Set(['material', 'weights']);
 const FRAME = new Set(['tick', 'seconds', 'camera', 'actors', 'dynamics']);
 const CAMERA = new Set(['eye', 'target', 'up', 'fovY', 'near', 'far', 'focus', 'blur', 'cutaway']);
@@ -87,29 +89,46 @@ export function packTile(tile) {
   return encodeTile(tile, false);
 }
 
-function encodeTile({ id, meshes, instances }, plain) {
+/** Values to a cell of light: walls, then the sky at four heights. */
+const LIGHT_BYTES = [3, 12];
+
+function lightCells({ columns, rows, ground, walls, sky }) {
+  const cells = columns * rows;
+  if (!Number.isInteger(cells) || ground.length !== cells || walls.length !== LIGHT_BYTES[0] * cells || sky.length !== LIGHT_BYTES[1] * cells)
+    throw new TypeError('Expected the light of every cell');
+  return cells;
+}
+
+function encodeTile({ id, meshes, instances, light }, plain) {
   checkTileId(id);
-  let points = 0, count = 0, weights = 0;
-  const entries = meshes.map(({ id, material, vertices, indices, blend }) => {
+  const cells = light ? lightCells(light) : 0;
+  let points = 0, count = 0, weights = 0, edges = 0;
+  const entries = meshes.map(({ id, material, vertices, indices, blend, creases }) => {
     points += vertices.length;
     count += indices.length;
     if (blend) {
       if (blend.weights.length !== vertices.length) throw new TypeError('Expected one weight per vertex in ' + id);
       weights += vertices.length;
     }
-    return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material };
+    if (creases) {
+      if (creases.length !== vertices.length) throw new TypeError('Expected one crease per vertex in ' + id);
+      edges += vertices.length;
+    }
+    return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material, creases: creases ? true : undefined };
   });
-  const header = new TextEncoder().encode(JSON.stringify({ id, meshes: entries, instances }));
+  const header = new TextEncoder().encode(JSON.stringify({
+    id, meshes: entries, instances, light: light && { at: light.at, columns: light.columns, rows: light.rows },
+  }));
   const length = Math.ceil(header.length / 4) * 4;
   if (length > 0xffffffff) throw new RangeError('Packed tile header too large');
-  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * (count + weights));
+  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * (count + weights) + 16 * edges + 4 * cells + Math.ceil(15 * cells / 4) * 4);
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   bytes.set([0x4d, 0x33, 0x54, 0x31]);
   view.setUint32(4, length, true);
   bytes.set(header, 8);
   bytes.fill(0x20, 8 + header.length, 8 + length);
-  let p = 8 + length, i = p + 12 * points, w = i + 4 * count;
+  let p = 8 + length, i = p + 12 * points, w = i + 4 * count, c = w + 4 * weights;
   for (const mesh of meshes) {
     for (let j = 0; j < mesh.vertices.length; j++) {
       let point = mesh.vertices[j];
@@ -138,6 +157,26 @@ function encodeTile({ id, meshes, instances }, plain) {
       view.setFloat32(w, weight, true);
       w += 4;
     }
+    for (const crease of mesh.creases ?? []) {
+      if (crease?.length !== 4) throw new TypeError('Expected four distances in ' + mesh.id);
+      for (let k = 0; k < 4; k++) {
+        const away = crease[k];
+        if (typeof away !== 'number' || Number.isNaN(away)) throw new RangeError('Invalid crease in ' + mesh.id);
+        view.setFloat32(c, away, true);
+        c += 4;
+      }
+    }
+  }
+  if (light) {
+    for (const z of light.ground) {
+      if (z !== null && !Number.isFinite(Math.fround(z))) throw new RangeError('Invalid ground in the light of ' + id);
+      view.setFloat32(c, z ?? NaN, true);
+      c += 4;
+    }
+    for (const values of [light.walls, light.sky]) for (const v of values) {
+      if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Invalid light in ' + id);
+      bytes[c++] = v;
+    }
   }
   return buffer;
 }
@@ -146,7 +185,7 @@ function tileData(id, value) {
   const binary = value && Object.hasOwn(value, 'packed');
   const text = value && Object.hasOwn(value, 'json');
   if (binary || text) {
-    if ((binary && text) || Object.hasOwn(value, 'meshes') || Object.hasOwn(value, 'instances'))
+    if ((binary && text) || ['meshes', 'instances', 'light'].some(name => Object.hasOwn(value, name)))
       throw new TypeError('Expected one tile representation');
     if (value.id !== id) throw new Error('Tile ID changed during serialization');
     if (binary) {
@@ -161,11 +200,12 @@ function tileData(id, value) {
     return json;
   }
   if (record(value, TILE) && value.id === id && array(value.instances) &&
-      array(value.meshes) && value.meshes.length) {
+      array(value.meshes) && value.meshes.length && (value.light === undefined || record(value.light, LIGHT))) {
     const meshes = value.meshes.slice();
     if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices)
-        && (m.blend === undefined || (record(m.blend, BLEND) && array(m.blend.weights))))) {
-      return new Uint8Array(encodeTile({ id, meshes, instances: value.instances }, true));
+        && (m.blend === undefined || (record(m.blend, BLEND) && array(m.blend.weights)))
+        && (m.creases === undefined || array(m.creases)))) {
+      return new Uint8Array(encodeTile({ id, meshes, instances: value.instances, light: value.light }, true));
     }
   }
   const json = JSON.stringify(value);
@@ -210,7 +250,7 @@ function enableHeadroom(context) {
   }
 }
 
-const PARTS = ['shadow', 'probes', 'mirror', 'scene', 'light', 'clouds', 'volumetrics', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
+const PARTS = ['rootMap', 'shadow', 'probes', 'mirror', 'scene', 'light', 'clouds', 'volumetrics', 'bloom', 'contact', 'focus', 'exposure', 'photo'];
 
 function checkLutSize(size) {
   if (!Number.isInteger(size) || size < 2 || size > 64) throw new RangeError('Expected a colour table size in 2..64');
@@ -304,6 +344,7 @@ export async function createRenderer(canvas, {
     if (lost) throw lost;
     return renderer;
   }
+  const log = timings ? createFrameLog(PARTS) : undefined;
   const pending = new Map();
   let poseBuffer = new Float32Array(14);
   async function update(labels, build, replace, { signal } = {}) {
@@ -319,10 +360,14 @@ export async function createRenderer(canvas, {
     let spent = 0, unreported = 0;
     let upload;
     function measure(work) {
-      if (!sliced && !onUploadEnd) return work();
+      if (!sliced && !onUploadEnd && !log) return work();
       const start = performance.now();
       try { return work(); }
-      finally { spent += performance.now() - start; }
+      finally {
+        const ms = performance.now() - start;
+        spent += ms;
+        log?.upload(ms);
+      }
     }
     async function pause() {
       const elapsed = spent;
@@ -373,7 +418,11 @@ export async function createRenderer(canvas, {
       check();
       const ready = upload;
       upload = undefined;
-      measure(() => current.commit_tile(ready));
+      measure(() => {
+        const start = performance.now();
+        current.commit_tile(ready);
+        log?.tiles('commit', ids, start);
+      });
     } finally {
       if (upload) measure(() => upload.free());
       for (const id of ids) if (pending.get(id) === ids) pending.delete(id);
@@ -402,13 +451,22 @@ export async function createRenderer(canvas, {
       const times = live().timings();
       return times ? Object.fromEntries(PARTS.map((part, i) => [part, times[i]])) : null;
     },
+    frameLog() {
+      const current = live();
+      if (!log) return [];
+      log.measured(current.measured());
+      return log.records();
+    },
     tileMemory() {
       if (!renderer) throw new Error('Renderer disposed');
       const [liveBytes, peakBytes, budgetRejections] = renderer.tile_memory();
       return { liveBytes, peakBytes, budgetRejections };
     },
     load(scene) {
-      live().load(JSON.stringify(scene));
+      const current = live();
+      const start = performance.now();
+      current.load(JSON.stringify(scene));
+      log?.tiles('load', scene.tiles.map(tile => tile.id), start);
       pending.clear();
     },
     async addTile(tile, options) { return update([tile?.id], () => tile, false, options); },
@@ -417,7 +475,11 @@ export async function createRenderer(canvas, {
     removeTile(id) {
       checkTileId(id);
       pending.delete(id);
-      return live().remove_tile(id);
+      const current = live();
+      const start = performance.now();
+      const removed = current.remove_tile(id);
+      if (removed) log?.tiles('remove', [id], start);
+      return removed;
     },
     draw(frame) {
       const current = live();
@@ -425,6 +487,7 @@ export async function createRenderer(canvas, {
       // canvas before entering wgpu. Do not take a different renderer's device.
       const config = context.getConfiguration?.();
       if (config && config.device !== device) throw new Error('GPU canvas in use');
+      const began = performance.now();
       const storage = poseBuffer;
       poseBuffer = undefined;
       let packed;
@@ -440,9 +503,12 @@ export async function createRenderer(canvas, {
         }
         activeSamples = samples;
         activePeak = hdr && supported ? displayPeak : 1;
-        return packed
+        const entered = performance.now();
+        const drawn = packed
           ? current.draw_packed(json, packed.data.subarray(0, packed.count), activePeak)
           : current.draw(json, activePeak);
+        if (drawn) log?.frame(began, performance.now() - entered);
+        return drawn;
       } finally {
         if (storage) poseBuffer = packed?.data ?? storage;
         observe();

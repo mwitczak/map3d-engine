@@ -51,6 +51,10 @@ contract!(Mesh {
     id: String, material: String, vertices: Vec<Point>, indices: Vec<u32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     blend: Option<MeshBlend>,
+    /// Metres from each vertex down to the ground, up to an overhang and to walls that meet this one on its left and
+    /// on its right, as seen from outside. `NO_CREASE` or more stands for none.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    creases: Option<Vec<[f32; 4]>>,
 });
 contract!(Instance {
     id: String, model: String, at: Point, yaw: f32, scale: Point,
@@ -59,7 +63,38 @@ contract!(Instance {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     tilt: Option<[f32; 2]>,
 });
-contract!(Tile { id: String, meshes: Vec<Mesh>, instances: Vec<Instance> });
+/// Heights above the ground that hold the light of a cell.
+pub(crate) const LIGHT_LAYERS: usize = 4;
+// What buildings do to the light around them, in cells of 2.5 metres that count from the origin of the scene.
+contract!(TileLight {
+    /// The south-western cell, as the number of cells to the east and to the north of the origin.
+    at: [i32; 2],
+    columns: u32, rows: u32,
+    /// Height of the ground in each cell, row by row from the south. Nothing where no building is near.
+    ground: Vec<Option<f32>>,
+    /// Colour of the walls around each cell, 0 to 255 for each channel.
+    walls: Vec<u8>,
+    /// For each cell and each of the heights 0.5, 3.5, 9.5 and 21.5 metres: the open share of the sky from 0 to 255, then
+    /// how much more of it is open towards east and north, with 128 for zero and 1 and 255 for -1 and 1.
+    sky: Vec<u8>,
+});
+
+impl TileLight {
+    pub(crate) fn check(&self) -> crate::Result<()> {
+        let count = self.columns as usize * self.rows as usize;
+        let sides = [self.columns, self.rows].iter().all(|v| (1..=1024).contains(v));
+        let near = self.at.iter().all(|v| v.unsigned_abs() <= 1_000_000);
+        let level = self.ground.iter().flatten().all(|z| z.is_finite() && z.abs() <= 1e5);
+        if sides && near && level && self.ground.len() == count && self.walls.len() == 3 * count
+            && self.sky.len() == 3 * LIGHT_LAYERS * count { Ok(()) } else { Err("invalid tile light".into()) }
+    }
+}
+
+contract!(Tile {
+    id: String, meshes: Vec<Mesh>, instances: Vec<Instance>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    light: Option<TileLight>,
+});
 contract!(Scene {
     format: u32, generator: u32, seed: u32, packs: Vec<Source>,
     #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
@@ -195,7 +230,8 @@ named_record!(WeatherStyle {
     snow: Vec<String>,
 });
 
-/// Optional procedural detail. The discriminants match the GPU material tags.
+/// Optional procedural detail. Below 32 the discriminants are the tags that vertices hold. Finishes from 65 on are
+/// variants: their vertices hold the tag of a related finish and the number of the variant, which starts at 1.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
@@ -208,8 +244,36 @@ pub enum Finish {
     Wire = 32,
     /// Shares the tag of timber. A mark on the vertices tells them apart.
     Bark = 33,
-    /// Shares the tag of grain, with a mark on the vertices of meshes. Parts of models look like grain.
-    Soil = 34,
+    Meadow = 65, Lawn = 66, Crops = 67, Wetland = 68, Stubble = 69, ForestFloor = 70, Soil = 71,
+    Gravel = 72, Dirt = 73, WornAsphalt = 74, Cobblestone = 75, PavingBlocks = 76,
+    WeatheredConcrete = 77, WeatheredPlaster = 78, WeatheredBrick = 79,
+    Corrugated = 80, RoofingFelt = 81, Planks = 82,
+}
+
+impl Finish {
+    /// The tag that vertices hold: that of the finish, or of the one that it falls back to without surface detail.
+    pub(crate) fn tag(self) -> u8 {
+        match self {
+            Self::Bark | Self::Planks => Self::Timber as u8,
+            Self::Meadow | Self::Lawn | Self::Crops | Self::Wetland => Self::Grass as u8,
+            Self::Stubble | Self::ForestFloor | Self::Soil | Self::Gravel | Self::Dirt => Self::Grain as u8,
+            Self::WornAsphalt => Self::Asphalt as u8,
+            Self::Cobblestone | Self::PavingBlocks => Self::Paving as u8,
+            Self::WeatheredConcrete | Self::RoofingFelt => Self::Concrete as u8,
+            Self::WeatheredPlaster => Self::Plaster as u8,
+            Self::WeatheredBrick => Self::Brick as u8,
+            Self::Corrugated => Self::StandingSeam as u8,
+            other => other as u8,
+        }
+    }
+
+    /// The number of a variant, or 0 for a finish with a tag of its own.
+    pub(crate) fn variant(self) -> u8 { (self as u8).saturating_sub(64) }
+
+    /// Whether the pattern has rows that can be turned.
+    pub(crate) fn has_rows(self) -> bool {
+        matches!(self, Self::Crops | Self::Stubble | Self::Cobblestone | Self::PavingBlocks | Self::Planks)
+    }
 }
 
 /// How a card is cut into leaves. The discriminants match the shader.
@@ -296,6 +360,10 @@ contract!(PackInput {
     weather: Option<WeatherStyle>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     finishes: BTreeMap<String, Finish>,
+    /// The way of the rows of a finish, in degrees to the left of east on the ground and of level on a wall.
+    /// The renderer rounds it to an eighth of half a turn.
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    rows: BTreeMap<String, f32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     min_engine: Option<String>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
@@ -511,8 +579,14 @@ named_record!(RenderEffects {
     #[serde(default)] soft_shadows: f32,
     #[serde(default)] ground_variation: f32,
     #[serde(default)] crown_shading: f32,
+    /// How blue the light of a clear sky makes the shade by day.
+    #[serde(default = "neutral")] shade_tint: f32,
     /// How dark the ground gets around what stands on it.
     #[serde(default)] ground_contact: f32,
+    /// How dark streets, courtyards and walls get where buildings hide the sky.
+    #[serde(default)] wall_shelter: f32,
+    /// How much sunlight walls and ground send on to what stands around them.
+    #[serde(default)] wall_bounce: f32,
     /// How much of their reach blades of grass keep.
     #[serde(default = "neutral")] ground_cover: f32,
     #[serde(default)] fog_glow: f32,
@@ -542,7 +616,7 @@ impl Default for RenderEffects {
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
-            soft_shadows: 0., ground_variation: 0., crown_shading: 0., ground_contact: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., shade_tint: neutral(), ground_contact: 0., wall_shelter: 0., wall_bounce: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
             lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None,
         }
     }
@@ -559,7 +633,7 @@ impl RenderEffects {
             && (1.0..=8.0).contains(&self.precipitation)
             && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
-                self.crown_shading, self.ground_contact, self.ground_cover, self.fog_glow, self.lut].into_iter()
+                self.crown_shading, self.shade_tint, self.ground_contact, self.wall_shelter, self.wall_bounce, self.ground_cover, self.fog_glow, self.lut].into_iter()
                 .all(|v| (0.0..=1.0).contains(&v))
             && self.depth_of_field.as_ref().is_none_or(DepthOfField::valid)
             && self.auto_exposure.as_ref().is_none_or(AutoExposure::valid)

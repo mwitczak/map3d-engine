@@ -1,5 +1,5 @@
 import { earcut } from './earcut.js';
-import { quad, spend, split, surface } from './shape.js';
+import { OPEN, quad, reach, spend, split, surface } from './shape.js';
 
 /**
  * Axes and extents of a roof over a counter-clockwise outline. A direction of
@@ -123,11 +123,23 @@ export function cover(mesh, rings, roof) {
   }
 }
 
-/** One wall from `bottom` up to the roof. */
-export function wall(mesh, a, b, bottom, roof) {
+/**
+ * One wall from `bottom` up to the roof. `near` tells the height of the ground and of an overhang,
+ * and whether another wall meets this one at either end.
+ */
+export function wall(mesh, a, b, bottom, roof, near) {
   const { eaves, planes } = roof;
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const overhang = near.over(a, b);
+  const face = (...corners) => {
+    quad(mesh, ...corners);
+    for (const [x, y, z] of corners) {
+      const u = Math.hypot(x - a[0], y - a[1]);
+      mesh.creases.push([reach(z - near.ground), reach(overhang - z), near.left ? reach(u) : OPEN, near.right ? reach(length - u) : OPEN]);
+    }
+  };
   if (!planes.length) {
-    quad(mesh, [...a, bottom], [...b, bottom], [...b, eaves], [...a, eaves]);
+    face([...a, bottom], [...b, bottom], [...b, eaves], [...a, eaves]);
     return;
   }
   for (const f of planes) {
@@ -146,7 +158,7 @@ export function wall(mesh, a, b, bottom, roof) {
     if (hi <= lo) continue;
     const at = u => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
     const l = at(lo), r = at(hi);
-    quad(mesh, [...l, bottom], [...r, bottom], [...r, eaves + f(r)], [...l, eaves + f(l)]);
+    face([...l, bottom], [...r, bottom], [...r, eaves + f(r)], [...l, eaves + f(l)]);
   }
 }
 

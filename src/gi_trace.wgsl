@@ -19,10 +19,7 @@ const PHASES = 4u;
 @group(0) @binding(26) var<storage, read_write> sent: array<vec4f>;
 /// Mean and slopes of each probe in full precision, so that slow changes do not get stuck.
 @group(0) @binding(27) var<storage, read_write> history: array<array<vec4f, 4>>;
-@group(0) @binding(28) var newMean: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(29) var newRed: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(30) var newGreen: texture_storage_3d<rgba16float, write>;
-@group(0) @binding(31) var newBlue: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(28) var newVolumes: texture_storage_3d<rgba16float, write>;
 
 fn within(c: vec3i) -> bool { return all(c >= vec3i(0)) && all(c < VOXELS); }
 fn voxelIndex(c: vec3i) -> u32 { return u32(c.x + VOXELS.x * (c.y + VOXELS.y * c.z)); }
@@ -37,7 +34,7 @@ fn widest(v: vec3f) -> u32 {
     // Derivatives have to come before the first return.
     let size = footprint(s);
     let ray = abs(vec3f(view.vp[0].z, view.vp[1].z, view.vp[2].z));
-    if (widest(abs(s.n)) != widest(ray) || ((s.effect.w >> 3u) & 31u) >= CARDS) { return; }
+    if (widest(abs(s.n)) != widest(ray) || ((s.effect.w >> 3u) & 56u) == CARDS) { return; }
     // Slightly behind the surface, so that one on the border of two voxels never switches between them.
     let c = vec3i(floor(s.p / probeGrid.shape.x - 0.25 * s.n)) - probeGrid.low.xyz;
     if (!within(c)) { return; }
@@ -150,10 +147,14 @@ fn rayDirection(i: i32) -> vec3f {
 }
 
 fn publish(at: vec3i, probe: array<vec4f, 4>) {
-    textureStore(newMean, at, probe[0]);
-    textureStore(newRed, at, probe[1]);
-    textureStore(newGreen, at, probe[2]);
-    textureStore(newBlue, at, probe[3]);
+    var values = probe;
+    for (var i = 0; i < 4; i++) {
+        let first = i * PROBE_SLICES + 1;
+        textureStore(newVolumes, vec3i(at.xy, first + at.z), values[i]);
+        // The slices beyond both ends let the lookup blend across them.
+        if (at.z == 0) { textureStore(newVolumes, vec3i(at.xy, first + PROBES.z), values[i]); }
+        if (at.z == PROBES.z - 1) { textureStore(newVolumes, vec3i(at.xy, first - 1), values[i]); }
+    }
 }
 
 /// Without any trust the first light on the voxels comes from the plain sky.

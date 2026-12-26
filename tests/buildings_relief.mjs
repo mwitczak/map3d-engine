@@ -104,6 +104,20 @@ test('balcony modes (solid, railing, bay) and disable flag behave cleanly', () =
   assert.equal(Boolean(find(off, '/balconies')), false);
 });
 
+test('chimneys and dormers of turned houses have square corners', () => {
+  const turn = ([x, y]) => [x * 0.8 - y * 0.6, x * 0.6 + y * 0.8];
+  const house = { key: 'turned', outer: box(0, 0, 18, 10).map(turn), levels: 4, roof: { shape: 'gabled' }, roofDetails: { chimneys: true, dormers: true } };
+  const meshes = new Buildings({ buildings: [house] }, style).meshes('t');
+  for (const role of ['/chimneys', '/caps', '/dormers']) {
+    const { vertices } = find(meshes, role);
+    for (let i = 0; i < vertices.length; i += 24) {
+      const apart = (a, b) => Math.hypot(...[0, 1, 2].map(k => vertices[i + a][k] - vertices[i + b][k]));
+      // The lid of a box is its fifth face.
+      assert.ok(Math.abs(apart(16, 18) - apart(17, 19)) < 1e-9, `${role} ${i / 24}: ${apart(16, 18)} and ${apart(17, 19)}`);
+    }
+  }
+});
+
 test('flat roof penthouses, HVAC, skylights and parapet respect courtyard holes and detail levels', () => {
   const outer = box(0, 0, 32, 24), hole = box(10, 8, 12, 8);
   const b = {

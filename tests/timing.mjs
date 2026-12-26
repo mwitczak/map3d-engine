@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { createFrameTimer } from '../sdk/timing.js';
+import { createFrameLog, createFrameTimer } from '../sdk/timing.js';
 
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not near ${expected}`);
 
@@ -151,4 +151,37 @@ test('the default clock measures real work', () => {
   timer.measure('spin', () => { const end = performance.now() + 2; while (performance.now() < end); });
   timer.frame();
   assert.ok(timer.stats().phases.spin.last >= 2);
+});
+
+test('the frame log joins gaps, tile changes and late GPU times', () => {
+  let time = 100;
+  const log = createFrameLog(['scene', 'photo'], { window: 3, now: () => time });
+  const draw = (ms, engine) => { const at = time; time += ms; log.frame(at, engine); };
+  draw(4, 3);
+  time += 10;
+  log.upload(6);
+  const at = time;
+  time += 2;
+  log.tiles('commit', ['a'], at);
+  log.upload(2);
+  draw(5, 4);
+  log.measured([1, 20, 1]);
+  let [first, second] = log.records();
+  assert.deepEqual([first.frame, first.interval, first.cpu, first.tiles], [1, 0, { draw: 4, engine: 3, upload: 0 }, []]);
+  assert.deepEqual(first.gpu, { scene: 20, photo: 1 });
+  assert.deepEqual([second.frame, second.at, second.interval, second.cpu], [2, 116, 16, { draw: 5, engine: 4, upload: 8 }]);
+  assert.deepEqual([second.tiles, second.gpu], [[{ type: 'commit', ids: ['a'], at: 114, ms: 2 }], null]);
+  draw(1, 1);
+  draw(1, 1);
+  // The first frame has left the log. Its result, if it came again, belongs to nobody.
+  log.measured([1, 9, 9, 2, 30, 2, 4, 40, 3]);
+  const records = log.records();
+  assert.deepEqual(records.map(r => [r.frame, r.gpu?.scene ?? null, r.tiles.length]), [[2, 30, 1], [3, null, 0], [4, 40, 0]]);
+  assert.equal(records[0], second);
+});
+
+test('a frame log without frames ignores results', () => {
+  const log = createFrameLog(['scene']);
+  log.measured([1, 5]);
+  assert.deepEqual(log.records(), []);
 });

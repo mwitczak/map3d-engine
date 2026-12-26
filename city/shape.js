@@ -13,6 +13,28 @@ export function quad(mesh, a, b, c, d) {
   mesh.indices.push(i, i + 1, i + 2, i, i + 2, i + 3);
 }
 
+/** A distance that stands for nothing in the way, in `creases`. */
+export const OPEN = 99;
+
+/**
+ * A distance to something that is there. The renderer takes 40 metres and more for nothing, and a triangle
+ * that has only one such corner would lose its shade within a step.
+ */
+export const reach = away => away === Infinity ? OPEN : Math.min(away, 39.9);
+
+/** A surface that knows for each vertex what hides the sky from it. */
+export const creased = (id, material) => ({ ...surface(id, material), creases: [] });
+
+/** Whether the ring turns back at each of its corners, so that two walls face each other there. */
+export function hollows(ring) {
+  return ring.map((p, i) => {
+    const a = ring.at(i - 1), b = ring[(i + 1) % ring.length];
+    const ux = p[0] - a[0], uy = p[1] - a[1], vx = b[0] - p[0], vy = b[1] - p[1];
+    const u = Math.hypot(ux, uy), v = Math.hypot(vx, vy);
+    return u > 0.3 && v > 0.3 && ux * vy - uy * vx < -0.35 * u * v;
+  });
+}
+
 const lerp = (a, b, t) => (t === 1 ? b : a + (b - a) * t);
 
 /** Cuts a ring where `plane` equals `edge` into the part below and the part above. */

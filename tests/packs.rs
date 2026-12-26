@@ -16,7 +16,7 @@ fn island() -> Scene {
     let mut east = west.instances.pop().unwrap();
     east.model = "cactus".into();
     east.variation = 0.4;
-    scene.tiles.push(Tile { id: "east".into(), meshes: vec![], instances: vec![east] });
+    scene.tiles.push(Tile { id: "east".into(), meshes: vec![], instances: vec![east], light: None });
     scene
 }
 
@@ -55,6 +55,25 @@ fn minimum_engine_version_is_optional_and_compared_numerically() {
 }
 
 #[test]
+fn only_finishes_with_rows_can_turn_them() {
+    use serde_json::{json, Value};
+    let mut scene = island();
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    let mut read = |finish: &str, rows: Value| {
+        pack["finishes"]["sand"] = json!(finish);
+        pack["rows"] = rows;
+        scene.packs[0] = source(&pack.to_string(), 1);
+        read_pack(&scene.packs[0])
+    };
+    for finish in ["crops", "stubble", "cobblestone", "pavingBlocks", "planks"] {
+        assert_eq!(read(finish, json!({ "sand": -30 })).unwrap().rows["sand"], -30.);
+    }
+    for (finish, rows) in [("meadow", json!({ "sand": 10 })), ("crops", json!({ "missing": 10 })), ("crops", json!({ "sand": "10" })), ("crops", Value::Null)] {
+        assert!(read(finish, rows.clone()).is_err(), "{finish} {rows}");
+    }
+}
+
+#[test]
 fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     use serde_json::{json, Value};
     let mut scene = island();
@@ -63,7 +82,9 @@ fn finishes_are_optional_local_and_do_not_change_baked_geometry() {
     let styles = read_pack(&scene.packs[0]).unwrap().finishes;
     assert_eq!(styles["sand"], Finish::Grain);
     assert_eq!(styles["leaf"], Finish::Foliage);
-    for finish in ["concrete", "asphalt", "timber", "bark", "soil", "water", "evergreen", "rock", "sea"] {
+    for finish in ["concrete", "asphalt", "timber", "bark", "soil", "water", "evergreen", "rock", "sea", "meadow", "lawn", "crops", "wetland",
+        "stubble", "forestFloor", "gravel", "dirt", "wornAsphalt", "cobblestone", "pavingBlocks", "weatheredConcrete", "weatheredPlaster",
+        "weatheredBrick", "corrugated", "roofingFelt", "planks"] {
         pack["finishes"]["sand"] = json!(finish);
         scene.packs[0] = source(&pack.to_string(), 1);
         assert!(read_pack(&scene.packs[0]).is_ok());

@@ -1,10 +1,10 @@
-import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground } from '@map3d/city';
+import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground, type Solid } from '@map3d/city';
 import {
   Tiles, attach, attachOrbit, boat, broadleafTree, cameraFrom, car, chaseStep, clearTerrain, convoy, deciduous, finish, fleet, flock, lightbar,
   model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
   type Orbit,
 } from '@map3d/kit';
-import { bake, createFrameTimer, createLut, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene } from '@map3d/engine';
+import { bake, createFrameTimer, createLut, createRenderer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
 
 export async function draw(canvas: HTMLCanvasElement, pack: string) {
   const renderer = await createRenderer(canvas, { samples: 4, indirectLight: true });
@@ -45,6 +45,11 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     crossings: [{ at: [10,-8] }],
   };
   const ground: Ground = flatGround([-50,-50], [50,50]);
+  const bridge: Solid = { outer: [[20,-20],[28,-20],[28,20],[20,20]], base: 4, top: 6 };
+  if (architecture) {
+    const light: TileLight | undefined = new Buildings(city, architecture).light([-50,-50,50,50], { materials: woods.materials, solids: [bridge] });
+    if (light) scene.tiles[0].light = light;
+  }
   if (streets) scene.tiles[0].meshes.push(...new Streets(city, streets).meshes('quarter', { ground, margin: 60, detail: 'middle' }));
   const { bridges, rail } = await readPack(scene.packs[0]);
   if (rail && streets) {

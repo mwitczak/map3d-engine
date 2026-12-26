@@ -1,17 +1,17 @@
 //! Where trunks, posts and shrubs stand, seen from straight above. The ground reads it to grow darker around them.
 
-use super::{Frustum, TileBuffer};
+use super::{timer::{Part, Timer}, Frustum, TileBuffer};
 use crate::{geometry::instances::Foot, Camera};
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
 /// Texels to a side, and the metres that they cover. The shader holds the second number too.
-const SIZE: u32 = 512;
-const SPAN: f32 = 96.;
+const SIZE: u32 = 1024;
+const SPAN: f32 = 192.;
 /// The map moves in steps of whole texels, so that nothing on it shifts against the ground.
 const STEP: f32 = 6.;
 /// The map lies this far ahead of the camera, since nothing behind it shows.
-const AHEAD: f32 = 24.;
+const AHEAD: f32 = 48.;
 /// Occlusion, then the height of the foot above that of the map.
 const FORMAT: TextureFormat = TextureFormat::Rg16Float;
 
@@ -21,6 +21,16 @@ pub(super) struct Roots {
     maker: Option<(RenderPipeline, Buffer, BindGroup)>,
     /// The middle of the map as it was drawn last.
     drawn: Option<Vec3>,
+}
+
+/// The feet of a tile, which stay on the GPU as long as the tile does.
+pub(super) fn buffer(device: &Device, queue: &Queue, feet: &[Foot]) -> Buffer {
+    let buffer = device.create_buffer(&BufferDescriptor {
+        label: Some("feet"), size: size_of_val(feet) as u64, mapped_at_creation: false,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+    });
+    queue.write_buffer(&buffer, 0, bytemuck::cast_slice(feet));
+    buffer
 }
 
 fn texture(device: &Device, size: u32) -> TextureView {
@@ -92,36 +102,29 @@ impl Roots {
         true
     }
 
-    /// Draw the map if its middle moved on or the scene changed.
-    pub fn draw<'a>(&mut self, device: &Device, queue: &Queue, encoder: &mut CommandEncoder,
-                    at: Vec3, tiles: impl Iterator<Item = &'a TileBuffer>) {
-        let Some((pipeline, place, group)) = self.maker.as_ref().filter(|_| self.drawn != Some(at)) else { return };
+    /// Draw the map if its middle moved on or the scene changed. True means that it was drawn.
+    pub fn draw<'a>(&mut self, queue: &Queue, encoder: &mut CommandEncoder,
+                    at: Vec3, tiles: impl Iterator<Item = &'a TileBuffer>, timer: Option<&Timer>) -> bool {
+        let Some((pipeline, place, group)) = self.maker.as_ref().filter(|_| self.drawn != Some(at)) else { return false };
         let half = 0.5 * SPAN;
-        let mut feet = Vec::<Foot>::new();
-        for tile in tiles {
-            feet.extend(tile.instances.feet.iter().filter(|f| f.near(at, half)));
-        }
         queue.write_buffer(place, 0, bytemuck::cast_slice(&[at.x, at.y, at.z, half]));
-        let buffer = (!feet.is_empty()).then(|| device.create_buffer(&BufferDescriptor {
-            label: Some("roots"), size: size_of_val(&feet[..]) as u64, mapped_at_creation: false,
-            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
-        }));
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("roots"), color_attachments: &[Some(RenderPassColorAttachment {
                 view: &self.view, resolve_target: None,
                 ops: Operations { load: LoadOp::Clear(Color { r: 0., g: -1000., b: 0., a: 0. }), store: StoreOp::Store },
-            })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
+            })], depth_stencil_attachment: None,
+            timestamp_writes: timer.and_then(|t| t.pass(Part::RootMap, true, true)), occlusion_query_set: None,
         });
         // Without feet the pass only clears the map.
-        if let Some(buffer) = &buffer {
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&feet));
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        for (buffer, count) in tiles.filter_map(|tile| tile.feet.as_ref()) {
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..4, 0..feet.len() as u32);
+            pass.draw(0..4, 0..*count);
         }
         drop(pass);
         self.drawn = Some(at);
+        true
     }
 }
 
@@ -143,10 +146,10 @@ mod tests {
             let [x, y] = [i as f32 * 1.7 - 90., 60. - i as f32 * 0.9];
             let (s, c) = (i as f32 * 0.37).sin_cos();
             let at = middle(&camera([x, y, 5.], [x + 50. * c, y + 50. * s, 4.]));
-            // What the shader still shades: 52 metres from the eye, 40 degrees to each side.
+            // What the shader still shades: 120 metres from the eye, 40 degrees to each side.
             for turn in [-0.7f32, 0., 0.7] {
                 let (ts, tc) = (i as f32 * 0.37 + turn).sin_cos();
-                let far = Vec3::new(x + 52. * tc, y + 52. * ts, 0.);
+                let far = Vec3::new(x + 120. * tc, y + 120. * ts, 0.);
                 assert!((far - at).truncate().abs().max_element() < 0.5 * SPAN, "{i} {far} {at}");
             }
             assert_eq!([at.x % STEP, at.y % STEP], [0., 0.]);

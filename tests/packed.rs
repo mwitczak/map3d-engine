@@ -118,3 +118,46 @@ fn weights_of_a_blend_follow_the_indices() {
     assert!(!serde_json::to_string(&plain.meshes[0]).unwrap().contains("blend"));
     assert_eq!(unpack_tile(&bytes[..bytes.len() - 4]).unwrap_err(), "truncated packed tile");
 }
+
+#[test]
+fn creases_follow_the_weights() {
+    let mut bytes = envelope(r#"{"id":"a","meshes":[
+        {"id":"a/wall","material":"felt","vertices":3,"indices":3,"creases":true},
+        {"id":"a/edge","material":"felt","vertices":3,"indices":3,"blend":"clay"}
+    ],"instances":[]}"#);
+    for _ in 0..2 { bytes.extend([0f32; 9].iter().flat_map(|x| x.to_le_bytes())); }
+    for _ in 0..2 { bytes.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes())); }
+    bytes.extend([0f32, 0.5, 1.].iter().flat_map(|w| w.to_le_bytes()));
+    let creases = [[-1f32, 5., 99., 2.], [0., 4., 99., 1.], [3., 1., 99., 0.]];
+    bytes.extend(creases.as_flattened().iter().flat_map(|c| c.to_le_bytes()));
+    let tile = serde_json::to_value(unpack_tile(&bytes).unwrap()).unwrap();
+    assert_eq!(tile["meshes"][0]["creases"], serde_json::json!(creases));
+    assert_eq!(tile["meshes"][1]["blend"]["weights"], serde_json::json!([0., 0.5, 1.]));
+    assert!(tile["meshes"][1].get("creases").is_none());
+    assert_eq!(unpack_tile(&bytes[..bytes.len() - 4]).unwrap_err(), "truncated packed tile");
+}
+
+#[test]
+fn light_comes_last_and_its_cells_are_checked() {
+    let mut bytes = envelope(r#"{"id":"a","meshes":[],"instances":[],"light":{"at":[-3,7],"columns":3,"rows":1}}"#);
+    for z in [1.5f32, f32::NAN, -2.] { bytes.extend(z.to_le_bytes()); }
+    let (walls, sky): (Vec<u8>, Vec<u8>) = ((0..9).collect(), (100..136).collect());
+    bytes.extend(walls.iter().chain(&sky));
+    // 45 bytes, up to a multiple of four.
+    bytes.extend([0; 3]);
+    let tile = unpack_tile(&bytes).unwrap();
+    let light = serde_json::json!({ "at": [-3, 7], "columns": 3, "rows": 1, "ground": [1.5, null, -2.], "walls": walls, "sky": sky });
+    assert_eq!(serde_json::to_value(&tile).unwrap()["light"], light);
+    for end in 0..bytes.len() { assert!(unpack_tile(&bytes[..end]).is_err(), "{end}"); }
+    let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+    let plain = bake(scene.clone()).unwrap();
+    scene.tiles.push(tile);
+    // Light is no geometry.
+    assert_eq!(bake(scene.clone()).unwrap(), plain);
+    for (field, bad) in [("columns", serde_json::json!(4)), ("rows", serde_json::json!(0)), ("ground", serde_json::json!([1e9, 0, 0])), ("sky", serde_json::json!([1]))] {
+        let mut wrong = light.clone();
+        wrong[field] = bad;
+        scene.tiles.last_mut().unwrap().light = Some(serde_json::from_value(wrong).unwrap());
+        assert_eq!(bake(scene.clone()).unwrap_err(), "invalid tile light", "{field}");
+    }
+}

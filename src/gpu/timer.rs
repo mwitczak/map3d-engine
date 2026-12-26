@@ -1,25 +1,43 @@
-use std::sync::{Arc, Mutex};
+use std::{collections::VecDeque, sync::{Arc, Mutex}};
 use wgpu::*;
 
 /// The timed parts of a frame, in drawing order.
 #[derive(Clone, Copy)]
-pub(super) enum Part { Shadow, Probes, Mirror, Scene, Light, Clouds, Volumetrics, Bloom, Contact, Focus, Exposure, Photo }
+pub(super) enum Part { RootMap, Shadow, Probes, Mirror, Scene, Light, Clouds, Volumetrics, Bloom, Contact, Focus, Exposure, Photo }
 
-pub(crate) const PARTS: usize = 12;
+pub(crate) const PARTS: usize = 13;
 const BYTES: u64 = 2 * 8 * PARTS as u64;
+/// Results on their way at once. A result takes a few frames, and a slow frame must not miss its turn.
+const SLOTS: usize = 6;
+/// Results to keep for a host that never asks for them.
+const KEPT: usize = 600;
+
+/// The number of a frame, counted from one, and the milliseconds of its parts.
+pub(crate) type Measured = (u64, [f64; PARTS]);
 
 #[derive(Default)]
 struct State {
-    /// The read buffer belongs to an earlier frame until its result arrives.
-    busy: bool,
+    /// The read buffers that belong to an earlier frame until its result arrives.
+    busy: [bool; SLOTS],
     latest: Option<[f64; PARTS]>,
+    results: VecDeque<Measured>,
 }
 
-/// Measures GPU time per part. It skips frames while a result is on its way.
+impl State {
+    fn arrive(&mut self, slot: usize, result: Option<Measured>) {
+        self.busy[slot] = false;
+        let Some(result) = result else { return };
+        self.latest = Some(result.1);
+        if self.results.len() == KEPT { self.results.pop_front(); }
+        self.results.push_back(result);
+    }
+}
+
+/// Measures GPU time per part. It skips a frame only while every read buffer waits for a result.
 pub(super) struct Timer {
     set: QuerySet,
     resolved: Buffer,
-    readable: Buffer,
+    readable: [Buffer; SLOTS],
     period: f64,
     state: Arc<Mutex<State>>,
 }
@@ -35,7 +53,7 @@ impl Timer {
                 label: Some("timings"), ty: QueryType::Timestamp, count: 2 * PARTS as u32,
             }),
             resolved: buffer("timings", BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC),
-            readable: buffer("timings read", BufferUsages::COPY_DST | BufferUsages::MAP_READ),
+            readable: std::array::from_fn(|_| buffer("timings read", BufferUsages::COPY_DST | BufferUsages::MAP_READ)),
             period: f64::from(queue.get_timestamp_period()),
             state: Arc::default(),
         })
@@ -43,8 +61,11 @@ impl Timer {
 
     pub fn latest(&self) -> Option<[f64; PARTS]> { self.state.lock().ok()?.latest }
 
-    /// Reserve this frame, unless the result of an earlier one is still on its way.
-    pub fn start(&self) -> bool { self.state.lock().is_ok_and(|s| !s.busy) }
+    /// The results since the last call, oldest first.
+    pub fn take(&self) -> Vec<Measured> { self.state.lock().map(|mut s| s.results.drain(..).collect()).unwrap_or_default() }
+
+    /// A free read buffer for this frame.
+    pub fn start(&self) -> Option<usize> { self.state.lock().ok()?.busy.iter().position(|busy| !busy) }
 
     /// Timestamps for a pass. A part of several passes starts with its first and ends with its last.
     /// Those in between get nothing, because WebGPU rejects a pass that asks for timestamps and writes none.
@@ -61,29 +82,26 @@ impl Timer {
             ComputePassTimestampWrites { query_set, beginning_of_pass_write_index, end_of_pass_write_index })
     }
 
-    pub fn resolve(&self, encoder: &mut CommandEncoder, drawn: [bool; PARTS]) {
+    pub fn resolve(&self, encoder: &mut CommandEncoder, slot: usize, drawn: [bool; PARTS]) {
         for part in (0..PARTS as u32).filter(|&i| drawn[i as usize]) {
             // Resolved data starts at multiples of 256 bytes, so each part is moved into place.
             encoder.resolve_query_set(&self.set, 2 * part..2 * part + 2, &self.resolved, 0);
-            encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readable, u64::from(part) * 16, 16);
+            encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readable[slot], u64::from(part) * 16, 16);
         }
     }
 
-    pub fn read(&self, drawn: [bool; PARTS]) {
+    pub fn read(&self, slot: usize, frame: u64, drawn: [bool; PARTS]) {
         let Ok(mut state) = self.state.lock() else { return };
-        state.busy = true;
+        state.busy[slot] = true;
         drop(state);
-        let (state, buffer, period) = (self.state.clone(), self.readable.clone(), self.period);
-        self.readable.slice(..).map_async(MapMode::Read, move |result| {
+        let (state, buffer, period) = (self.state.clone(), self.readable[slot].clone(), self.period);
+        self.readable[slot].slice(..).map_async(MapMode::Read, move |result| {
             let times = result.is_ok().then(|| {
                 let times = elapsed(bytemuck::cast_slice(&buffer.slice(..).get_mapped_range()), drawn, period);
                 buffer.unmap();
                 times
             });
-            if let Ok(mut state) = state.lock() {
-                state.busy = false;
-                state.latest = times.or(state.latest);
-            }
+            if let Ok(mut state) = state.lock() { state.arrive(slot, times.map(|t| (frame, t))); }
         });
     }
 }
@@ -118,8 +136,19 @@ mod tests {
     #[test]
     fn a_part_of_several_passes_is_stamped_once_at_each_end() {
         let stamps: Vec<_> = (0..3).map(|i| indices(Part::Light, i == 0, i == 2)).collect();
-        assert_eq!(stamps, [[Some(8), None], [None, None], [None, Some(9)]]);
-        assert_eq!([Part::Probes, Part::Clouds, Part::Volumetrics, Part::Bloom].map(|p| p as usize), [1, 5, 6, 7], "the order of the names in the SDK");
+        assert_eq!(stamps, [[Some(10), None], [None, None], [None, Some(11)]]);
+        let names = [Part::RootMap, Part::Probes, Part::Clouds, Part::Volumetrics, Part::Bloom];
+        assert_eq!(names.map(|p| p as usize), [0, 2, 6, 7, 8], "the order of the names in the SDK");
         assert_eq!(indices(Part::Photo, true, true), [Some(2 * PARTS as u32 - 2), Some(2 * PARTS as u32 - 1)]);
+    }
+
+    #[test]
+    fn every_result_keeps_its_frame_and_a_failed_one_frees_its_buffer() {
+        let mut state = State { busy: [true; SLOTS], ..Default::default() };
+        state.arrive(2, Some((7, [1.; PARTS])));
+        state.arrive(0, None);
+        assert_eq!((state.busy[0], state.busy[1], state.busy[2], state.latest), (false, true, false, Some([1.; PARTS])));
+        for frame in 8..8 + KEPT as u64 { state.arrive(1, Some((frame, [2.; PARTS]))); }
+        assert_eq!((state.results.len(), state.results[0].0, state.latest), (KEPT, 8, Some([2.; PARTS])), "the oldest results make room");
     }
 }

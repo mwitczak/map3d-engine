@@ -1,12 +1,15 @@
 // Appended to world.wgsl. Surfaces from baked textures instead of the patterns there.
 
-/// Brightness over 2, then height.
+/// Two layers of smooth noise around 0.5, which are always there. Then brightness over 2 and height for each material.
 @group(0) @binding(32) var detailColor: texture_2d_array<f32>;
 /// Slope along both axes, roughness and pores, each around 0.5.
 @group(0) @binding(33) var detailShape: texture_2d_array<f32>;
 @group(0) @binding(34) var detailWrap: sampler;
 /// What stands on the ground around the camera, from straight above: how much sky it hides and the height of its foot.
 @group(0) @binding(35) var rootMap: texture_2d<f32>;
+/// Light around buildings, in cells that repeat across the world. The first slice holds the ground and the colour of the walls,
+/// the others the open share of the sky and its lean along X and Y at four heights.
+@group(0) @binding(36) var wallCells: texture_3d<f32>;
 
 struct Detail {
     color: vec3f,
@@ -18,24 +21,72 @@ struct Detail {
     pores: f32,
 }
 
-/// Layer, metres per tile, strength of the large pattern and brightness from afar, by finish.
-/// The last one is what `pattern` tends to, so that both looks agree in the distance.
-/// Soil takes the row of foliage, which has no textures.
-const DETAIL = array<vec4f, 12>(vec4f(0), vec4f(0, 2.5, 0.7, 0.91), vec4f(1, 1, 0, 0.95), vec4f(1, 1, 0, 0.95),
-    vec4f(2, 1.2, 0, 0.95), vec4f(3, 1.5, 0, 0.95), vec4f(4, 3, 0.9, 1), vec4f(5, 3, 1.0, 0.96), vec4f(9, 3.6, 0.9, 0.95),
-    vec4f(6, 2.5, 1.0, 0.99), vec4f(0), vec4f(7, 2.4, 0.7, 0.97));
-/// Width and height of one brick, tile, sheet or slab, its joint in metres and how much single ones differ.
-const UNITS = array<vec4f, 12>(vec4f(0), vec4f(0), vec4f(0.29, 0.095, 0.01, 0.24), vec4f(0.26, 0.34, 0.01, 0.2),
-    vec4f(0.62, 2.4, 0.03, 0.06), vec4f(0.5, 0.5, 0.01, 0.18), vec4f(0), vec4f(0), vec4f(0), vec4f(0), vec4f(0),
-    vec4f(2.4, 1.2, 0.02, 0.08));
-/// How much darker or brighter the joints are, by finish.
-const JOINTS = array<f32, 12>(0, 0, 0.32, -0.42, 0.4, -0.42, 0, 0, 0, 0, 0, -0.2);
+/// The layers of noise and their widths in metres. The wide one holds patches of 14 to 50 m in R and of 3.5 m in G. The close one
+/// holds tufts of 0.8 m in R, two nets of cracks in G and B, as 2 per metre away from them, and tufts of 0.5 m in A.
+const WIDE: i32 = 0;
+const CLOSE: i32 = 1;
+const WIDE_TILE: f32 = 256.0;
+const CLOSE_TILE: f32 = 24.0;
+/// The layers before the first material.
+const NOISES: i32 = 2;
 
-/// Steepness of the texture, by finish. Its own slopes are true to nature, but lie too flat to be seen from eye level.
-const STEEPNESS = array<f32, 12>(1, 1, 1, 1, 1, 1, 1.3, 2, 2.3, 1.6, 1, 1);
+/// Smooth noise around zero from a texture, at a place and with a pixel counted in its tiles.
+/// It has no direction, so the wider side of a pixel sets the level, and small patches fade out by themselves.
+fn variation(layer: i32, at: vec2f, pixel: f32) -> vec4f {
+    return textureSampleLevel(detailColor, detailWrap, at, layer, log2(max(256.0 * pixel, 1.0))) - vec4f(0.5);
+}
+
+/// How a finish uses the textures.
+struct Recipe {
+    /// Layer, metres per tile, strength of the smooth stains and brightness from afar.
+    /// The last one is what `pattern` tends to, so that both looks agree in the distance.
+    look: vec4f,
+    /// Width and height of one brick, tile, sheet or slab, its joint in metres and how much single ones differ.
+    unit: vec4f,
+    /// How much darker or brighter the joints are, the steepness of the texture and 1 for patterns with rows, which are never
+    /// turned at random. True slopes lie too flat to be seen from eye level. The last one tells whether wear keeps to the
+    /// hollows (below 0) or to what stands high (above 0).
+    lay: vec4f,
+    /// What wear and damp do to the colour, and how strongly.
+    wear: vec4f,
+}
+const PLAIN = Recipe(vec4f(0), vec4f(0), vec4f(0), vec4f(0));
+/// By finish: the tags 0 to 11, then the variants.
+const RECIPES = array<Recipe, 30>(
+    PLAIN,
+    Recipe(vec4f(0, 2.5, 0.22, 0.91), vec4f(0), vec4f(0, 1.7, 0, -0.4), vec4f(0.80, 0.79, 0.76, 0.25)), // plaster
+    Recipe(vec4f(1, 1, 0.16, 0.95), vec4f(0.29, 0.095, 0.01, 0.24), vec4f(0.32, 1.6, 0, 0.3), vec4f(0.74, 0.76, 0.80, 0.25)), // brick
+    Recipe(vec4f(1, 1, 0.3, 0.95), vec4f(0.42, 0.34, 0.008, 0.2), vec4f(-0.3, 1.3, 0, -0.5), vec4f(0.66, 0.72, 0.68, 0.3)), // tiles
+    Recipe(vec4f(2, 1.2, 0.08, 0.95), vec4f(0.62, 2.4, 0.03, 0.06), vec4f(0.4, 1, 0, 0), vec4f(0.84, 0.82, 0.78, 0.25)), // standingSeam
+    Recipe(vec4f(3, 1.5, 0.03, 0.95), vec4f(0.5, 0.5, 0.01, 0.18), vec4f(-0.42, 1, 0, -0.4), vec4f(0.80, 0.80, 0.76, 0.06)), // paving
+    Recipe(vec4f(4, 3, 0.22, 1), vec4f(0), vec4f(0, 1.3, 0, -0.5), vec4f(0.80, 0.79, 0.78, 0.4)), // grain
+    Recipe(vec4f(5, 3, 0.26, 0.96), vec4f(0), vec4f(0, 1.4, 0, 0.5), vec4f(1.24, 1.10, 0.92, 0.4)), // grass
+    PLAIN, // foliage
+    Recipe(vec4f(6, 2.5, 0.2, 0.99), vec4f(0), vec4f(0, 1.6, 0, 0.3), vec4f(1.12, 1.11, 1.08, 0.3)), // asphalt
+    PLAIN, // timber
+    Recipe(vec4f(7, 2.4, 0.18, 0.97), vec4f(2.4, 1.2, 0.02, 0.08), vec4f(-0.2, 1, 0, -0.3), vec4f(0.82, 0.82, 0.80, 0.3)), // concrete
+    Recipe(vec4f(10, 4, 0.4, 0.96), vec4f(0), vec4f(0, 1.2, 0, 0.6), vec4f(1.26, 1.12, 0.92, 0.5)), // meadow
+    Recipe(vec4f(11, 2.4, 0.16, 0.96), vec4f(0), vec4f(0, 1, 0, 0.4), vec4f(1.14, 1.06, 0.88, 0.35)), // lawn
+    Recipe(vec4f(12, 3, 0.18, 0.96), vec4f(0), vec4f(0, 1.1, 1, -0.5), vec4f(0.86, 0.80, 0.78, 0.45)), // crops
+    Recipe(vec4f(13, 4, 0.24, 0.96), vec4f(0), vec4f(0, 1.3, 0, -0.7), vec4f(0.62, 0.70, 0.70, 0.55)), // wetland
+    Recipe(vec4f(14, 3, 0.2, 1), vec4f(0), vec4f(0, 1.2, 1, -0.6), vec4f(0.80, 0.77, 0.76, 0.45)), // stubble
+    Recipe(vec4f(15, 3, 0.26, 1), vec4f(0), vec4f(0, 1.2, 0, -0.5), vec4f(0.74, 0.84, 0.66, 0.5)), // forestFloor
+    Recipe(vec4f(9, 3.6, 0.3, 0.95), vec4f(0), vec4f(0, 2.3, 0, -0.5), vec4f(0.76, 0.74, 0.74, 0.45)), // soil
+    Recipe(vec4f(16, 1.6, 0.18, 1), vec4f(0), vec4f(0, 1.2, 0, -0.6), vec4f(0.80, 0.77, 0.72, 0.4)), // gravel
+    Recipe(vec4f(17, 3, 0.28, 1), vec4f(0), vec4f(0, 1.4, 0, -0.7), vec4f(0.72, 0.70, 0.69, 0.5)), // dirt
+    Recipe(vec4f(18, 4, 0.24, 0.99), vec4f(0), vec4f(0, 1.6, 0, 0.5), vec4f(1.2, 1.18, 1.13, 0.4)), // wornAsphalt
+    Recipe(vec4f(19, 2, 0.2, 0.95), vec4f(0), vec4f(0, 1.5, 1, -0.7), vec4f(0.76, 0.80, 0.66, 0.45)), // cobblestone
+    Recipe(vec4f(20, 1.2, 0.2, 0.95), vec4f(0), vec4f(0, 1.2, 1, -0.6), vec4f(0.80, 0.81, 0.74, 0.35)), // pavingBlocks
+    Recipe(vec4f(21, 2.4, 0.3, 0.97), vec4f(2.4, 1.2, 0.02, 0.1), vec4f(-0.25, 1.2, 0, -0.4), vec4f(0.68, 0.70, 0.66, 0.45)), // weatheredConcrete
+    Recipe(vec4f(22, 3, 0.3, 0.91), vec4f(0), vec4f(0, 1.7, 0, -0.6), vec4f(0.74, 0.76, 0.78, 0.45)), // weatheredPlaster
+    Recipe(vec4f(23, 1, 0.3, 0.95), vec4f(0.29, 0.095, 0.012, 0.36), vec4f(0.22, 1.8, 0, 0.4), vec4f(0.62, 0.64, 0.66, 0.45)), // weatheredBrick
+    Recipe(vec4f(24, 1.14, 0.16, 0.95), vec4f(0), vec4f(0, 1.5, 1, -0.4), vec4f(0.92, 0.76, 0.64, 0.4)), // corrugated
+    Recipe(vec4f(25, 2, 0.3, 0.97), vec4f(1, 7.5, 0.016, 0.08), vec4f(-0.24, 1.2, 0, -0.5), vec4f(0.90, 1.0, 0.74, 0.4)), // roofingFelt
+    Recipe(vec4f(26, 2.4, 0.16, 1), vec4f(0), vec4f(0, 1.3, 1, -0.4), vec4f(0.80, 0.82, 0.86, 0.35)), // planks
+);
 
 fn isDetailed(tag: u32) -> bool {
-    return view.air.w > 0.0 && ((tag >= 1u && tag <= 11u && tag != 8u && tag != 10u) || tag == SOIL);
+    return view.air.w > 0.0 && ((tag >= 1u && tag <= 11u && tag != 8u && tag != 10u) || tag > VARIANTS);
 }
 
 /// Which part of a texture lies around one corner of a grid: the turn in XY and where it starts in ZW.
@@ -64,17 +115,25 @@ fn cornersAt(at: vec2f) -> Corners {
     return Corners(cell + first, cell + vec2f(1.0 + upper) - first - last, clamp(3.0 * share - 1.0, 0.0, 0.5));
 }
 
-fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
-    let tag = min(finish, 8u + 4u * u32(finish != SOIL));
-    let look = DETAIL[tag];
-    let unit = UNITS[tag];
+/// `turned` counts eighths of half a turn, for patterns with rows.
+fn detailed(finish: u32, turned: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
+    let recipe = RECIPES[min(select(finish, finish - 20u, finish > VARIANTS), 29u)];
+    let tag = family(finish);
+    let look = recipe.look;
+    let unit = recipe.unit;
     // Ground keeps one plan over all facets of a terrain. Only steep sides, such as kerbs, turn with their surface.
-    let ground = tag >= 5u && tag <= 9u;
+    let ground = (tag >= 5u && tag <= 9u) || tag == SOIL;
     var u = vec3f(1, 0, 0);
     var v = vec3f(0, 1, 0);
     if (abs(n.z) <= select(0.995, 0.7, ground)) {
         u = normalize(vec3f(-n.y, n.x, 0));
         v = cross(n, u);
+    }
+    if (turned > 0u) {
+        let angle = f32(turned & 7u) * 0.39269908;
+        let along = cos(angle) * u + sin(angle) * v;
+        v = cos(angle) * v - sin(angle) * u;
+        u = along;
     }
     let at = vec2f(dot(p, u), dot(p, v));
     let dx = vec2f(dot(size.dx, u), dot(size.dx, v));
@@ -98,7 +157,7 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
         let cell = floor(q);
         let own = vec2f(cellNoise(cell), cellNoise(cell + vec2f(13, 61)));
         let single = 1.0 - smoothstep(0.4, 1.2, max(w.x, w.y));
-        tone = JOINTS[tag] * joint + unit.w * own.x * single;
+        tone = recipe.lay.x * joint + unit.w * own.x * single;
         rough = 0.15 * joint + 0.12 * own.y * single;
         // Every unit shows another part of the texture, which hides that it repeats.
         place += own * look.y;
@@ -107,9 +166,9 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
         slope = 0.22 * sign(edge) * (vec2f(1) - smoothstep(vec2f(0), reach, abs(edge))) * (0.012 / reach);
         if (tag == 4u) { slope = vec2f(-slope.x, 0); }
         if (tag == 3u) {
-            let clear = vec2f(1) - smoothstep(vec2f(0.3), vec2f(1), w);
-            tone += 0.21 * (fract(q.y) - 0.5) * clear.y + 0.07 * cos(q.x * 6.2831853) * clear.x;
-            slope.x += 0.12 * sin(q.x * 6.2831853) * clear.x;
+            let tile = roofTile(q, w);
+            tone += tile.x;
+            slope = 0.4 * slope + tile.yz;
         }
         if (tag == 5u) { slope += 0.05 * own.yx * single; }
     }
@@ -120,7 +179,7 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
     let step = mat2x2f(dx * scale, dy * scale);
     place *= scale;
     var spot = place;
-    if (unit.x == 0.0) {
+    if (unit.x == 0.0 && recipe.lay.z == 0.0) {
         // Ground has no repeats. Every few metres it shows another part of the texture, turned another way.
         next = cornersAt(place);
         let part = partAt(next.first);
@@ -128,7 +187,7 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
         spot = turn * place + part.zw;
     }
     var steps = turn * step;
-    var color = textureSampleGrad(detailColor, detailWrap, spot, layer, steps[0], steps[1]);
+    var color = textureSampleGrad(detailColor, detailWrap, spot, layer + NOISES, steps[0], steps[1]);
     var shape = textureSampleGrad(detailShape, detailWrap, spot, layer, steps[0], steps[1]);
     // The slopes turn back with their part.
     var bent = (shape.xy - vec2f(0.5)) * turn;
@@ -138,23 +197,24 @@ fn detailed(finish: u32, p: vec3f, n: vec3f, size: Footprint) -> Detail {
         spot = turn * place + part.zw;
         steps = turn * step;
         // A mean of two parts is flatter than each of them. This gives the contrast back.
-        let mixed = mix(color, textureSampleGrad(detailColor, detailWrap, spot, layer, steps[0], steps[1]), next.share);
+        let mixed = mix(color, textureSampleGrad(detailColor, detailWrap, spot, layer + NOISES, steps[0], steps[1]), next.share);
         color = max(vec4f(0), vec4f(0.5) + inverseSqrt(1.0 - 2.0 * next.share * (1.0 - next.share)) * (mixed - vec4f(0.5)));
         // The rest fades out right at the border. Another sample would cost more than anyone can see of it.
         let own = min(1.0, 4.0 - 8.0 * next.share);
         bent *= own;
         shape = mix(vec4f(0.5, 0.5, 0.5, 0.4), shape, own);
     }
-    if (look.z > 0.0) {
-        // The same texture again, turned and seven times as large, adds stains. It is bent over a few hundred metres,
-        // so that these do not repeat either.
-        let turned = mat2x2f(0.8, 0.6, -0.6, 0.8) * (0.137 * scale);
-        let large = textureSampleGrad(detailColor, detailWrap, turned * at + 0.4 * sin(at.yx * vec2f(0.031, 0.023)), layer, turned * dx, turned * dy).a - 0.5;
-        tone += look.z * large;
-        rough -= 0.25 * large;
-    }
-    slope += STEEPNESS[tag] * bent;
-    return Detail(look.w * 2.0 * color.rgb * max(0.0, 1.0 + tone), normalize(n - view.effects.z * (slope.x * u + slope.y * v)),
+    // Smooth stains of one to three metres. Their shapes have nothing in common with those of the grain, and unlike a large copy
+    // of it they stay calm from any distance.
+    let broad = variation(CLOSE, (at + 2.0 * sin(at.yx * vec2f(0.031, 0.023))) / (3.0 * CLOSE_TILE), size.size.x / (3.0 * CLOSE_TILE));
+    let stain = 0.8 * broad.r + 0.6 * broad.a;
+    tone += look.z * stain;
+    rough -= 0.12 * stain;
+    // Wear and damp spread from the hollows, or from what stands high, further in some places than in others.
+    let worn = smoothstep(-0.3, 0.45, 1.3 * broad.a - 0.7 * broad.r + recipe.lay.w * 2.0 * (color.a - 0.5));
+    let aged = mix(vec3f(1), recipe.wear.rgb, recipe.wear.w * (worn - 0.35));
+    slope += recipe.lay.y * bent;
+    return Detail(look.w * 2.0 * color.rgb * aged * max(0.0, 1.0 + tone), normalize(n - view.effects.z * (slope.x * u + slope.y * v)),
         rough + shape.z - 0.5, color.a, shape.w);
 }
 
@@ -232,7 +292,7 @@ fn barkLook(s: Surface, size: Footprint) -> BarkLook {
     var rough = 0.0;
     if (view.air.w > 0.0) {
         let scale = 1.0 / BARK_TILE;
-        let color = textureSampleGrad(detailColor, detailWrap, at * scale, 8, size.across * scale, size.down * scale);
+        let color = textureSampleGrad(detailColor, detailWrap, at * scale, 8 + NOISES, size.across * scale, size.down * scale);
         let shape = textureSampleGrad(detailShape, detailWrap, at * scale, 8, size.across * scale, size.down * scale);
         tone = 2.0 * color.g;
         slope = 3.0 * (shape.xy - vec2f(0.5));

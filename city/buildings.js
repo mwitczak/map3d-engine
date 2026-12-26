@@ -1,10 +1,11 @@
-import { checkCity, checkDetail, checkLimit, checkName, checkOnly, checkSeed, checkStyle } from './check.js';
+import { checkCity, checkDetail, checkLight, checkLimit, checkName, checkOnly, checkSeed, checkStyle } from './check.js';
 import { facades } from './facades.js';
 import { STREET_REACH } from './frontage.js';
+import { LIGHT_REACH, PLAIN, cellsOf, fits, lightAround } from './light.js';
 import { addColonnade, addEaves, addRoofDetails, addSoffit, addStationCanopy } from './relief.js';
 import { chimneys, cover, inferredRoof, roofProfile, wall } from './roofs.js';
 import { Near } from './near.js';
-import { MAX_INDICES, hash, spend, surface } from './shape.js';
+import { MAX_INDICES, creased, hash, hollows, spend, surface } from './shape.js';
 
 /**
  * A ring without repeated places, counter-clockwise as an exterior and clockwise
@@ -74,6 +75,35 @@ function measure(entry, style) {
   }];
 }
 
+/** An overhang of this depth in metres shades a wall as `creases` expect. Shorter ones seem farther up. */
+const FULL_OVERHANG = 0.35;
+
+/** Height of the ground around the walls of one entry and, for each wall, that of a cornice or eaves above it. */
+function shelters(b, profile, base, bottom, wallBottom, facadeBase) {
+  const under = (z, depth) => z + 1.5 * Math.max(0, FULL_OVERHANG - depth);
+  // On a slope the ground meets the walls between the floor and the lowest place around them.
+  let cornice = Infinity, eaves = Infinity;
+  const ground = wallBottom > base ? -Infinity : (base + Math.min(base, bottom + 1)) / 2;
+  if (b.cornice) {
+    const { depth = 0.28, height = 0.22 } = b.cornice === true ? {} : b.cornice;
+    cornice = under(profile.eaves - Math.min(height, (profile.eaves - facadeBase) * 0.35), depth);
+  }
+  if (b.eaves && profile.planes.length) eaves = under(profile.eaves - 0.14, b.eaves === true ? 0.36 : b.eaves);
+  // A gable rises past the eaves, so only a cornice runs along it.
+  const rises = p => Math.min(...profile.planes.map(f => f(p))) > 0.08;
+  const over = (p, q) => profile.planes.length && [p, q, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]].some(rises)
+    ? cornice : Math.min(cornice, eaves);
+  return { ground, over };
+}
+
+const entry = (map, name) => (name !== undefined && Object.hasOwn(map, name) ? map[name] : undefined);
+
+/** Material of the walls of an entry. */
+function wallMaterial(b, style, seed) {
+  const key = hash(JSON.stringify([1, seed, b.key, 'facade']));
+  return entry(style.facades, b.facade) ?? style.wallPalette[key % style.wallPalette.length];
+}
+
 /** Adds the meshes of one measured entry. `context` is missing when facades are left out. */
 function block(meshes, id, { building, shell, rings, profile, base, bottom }, style, budget, seed, context, detail) {
   const b = building;
@@ -82,13 +112,11 @@ function block(meshes, id, { building, shell, rings, profile, base, bottom }, st
     addStationCanopy(meshes, id, rings, shell, profile, base, bottom, b.canopy, style, detail, budget);
     return;
   }
-  const entry = (map, name) => (name !== undefined && Object.hasOwn(map, name) ? map[name] : undefined);
   const palette = inferredRoof(b, style)?.palette;
   let finish = entry(style.roofMaterials, b.roof.material);
   if (!finish && palette && profile.planes.length)
     finish = palette[hash(JSON.stringify([1, seed, b.roof.group ?? b.key, 'roof'])) % palette.length];
-  const wallKey = hash(JSON.stringify([1, seed, b.key, 'facade']));
-  const wallMat = entry(style.facades, b.facade) ?? style.wallPalette[wallKey % style.wallPalette.length];
+  const wallMat = wallMaterial(b, style, seed);
 
   let wallBottom = bottom;
   let facadeBase = base;
@@ -108,9 +136,15 @@ function block(meshes, id, { building, shell, rings, profile, base, bottom }, st
   const roof = surface(id + '/roof', finish ?? (profile.planes.length ? style.pitchedRoof : style.flatRoof));
   cover(roof, rings, profile);
   if (!roof.indices.length) return;
-  const walls = surface(id + '/walls', wallMat);
-  for (const ring of rings)
-    for (let i = 0; i < ring.length; i++) wall(walls, ring[i], ring[(i + 1) % ring.length], wallBottom, profile);
+  const walls = creased(id + '/walls', wallMat);
+  const around = shelters(b, profile, base, bottom, wallBottom, facadeBase);
+  for (const ring of rings) {
+    const inner = hollows(ring);
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      wall(walls, ring[i], ring[j], wallBottom, profile, { ...around, left: inner[i], right: inner[j] });
+    }
+  }
   if (!walls.indices.length) return;
   spend(budget, walls.indices.length + roof.indices.length);
   meshes.push(walls, roof);
@@ -128,7 +162,7 @@ function block(meshes, id, { building, shell, rings, profile, base, bottom }, st
 
   const facadeHeight = profile.eaves - facadeBase;
   if (context && b.windows !== false && facadeHeight > 0.2) {
-    facades(meshes, rings, id, b, facadeBase, facadeHeight, style, budget, seed, context, near, walls.material, !profile.planes.length);
+    facades(meshes, rings, id, b, facadeBase, facadeHeight, style, budget, seed, context, near, walls.material, !profile.planes.length, around);
   }
   if (detail !== 'far' && b.roofDetails) {
     addRoofDetails(meshes, id, profile, shell, rings.slice(1), b, style, walls.material, roof.material, detail, budget);
@@ -192,5 +226,27 @@ export class Buildings {
       block(meshes, `${name}/${key}/${part}`, volume, this.#style, budget, this.#seed, context, level);
     }
     return meshes;
+  }
+
+  /** The light that these buildings and their neighbours leave on a tile, for its `light`. Nothing if none is near. */
+  light(bounds, options = {}) {
+    const { materials = {}, solids = [] } = options;
+    checkLight(bounds, materials, solids);
+    const cells = cellsOf(bounds);
+    if (!fits(cells)) throw new RangeError('A tile of light has 1 to 1024 cells of 2.5 m to a side');
+    const extra = solids.flatMap(({ outer, holes = [], base, top, color = PLAIN }) => {
+      const shell = outline(outer, true);
+      return shell.length ? [{ rings: [shell, ...holes], box: boxOf(shell), base, top: () => top, color }] : [];
+    });
+    const reach = LIGHT_REACH + 8;
+    const near = this.#near.around(bounds, reach).filter(({ building }) => !building.canopy).map(({ building, rings, box, base, profile }) => {
+      const { planes, eaves } = profile;
+      const top = planes.length ? p => eaves + Math.max(0, Math.min(...planes.map(f => f(p)))) : () => eaves;
+      return { rings, box, base, top, color: entry(materials, wallMaterial(building, this.#style, this.#seed))?.color ?? PLAIN };
+    });
+    const [x0, y0, x1, y1] = bounds;
+    const touches = ({ box }) => box[0] <= x1 + reach && box[2] >= x0 - reach && box[1] <= y1 + reach && box[3] >= y0 - reach;
+    const all = [...near, ...extra.filter(touches)];
+    return all.length ? lightAround(cells, all) : undefined;
   }
 }

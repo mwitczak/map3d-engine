@@ -34,6 +34,38 @@ impl Frustum {
     }
 }
 
+/// The space between the camera and what it looks at, which a cutaway keeps free of whatever stands in it.
+#[derive(Clone, Copy)]
+pub(crate) struct Passage {
+    from: Vec3,
+    to: Vec3,
+    radius: f32,
+}
+
+impl Passage {
+    /// The shader cuts up to this many radii from the line between the two, less and less towards the end.
+    const EDGE: f32 = 1.35;
+
+    pub fn new(center: Vec3, radius: f32, eye: Vec3) -> Self { Self { from: center, to: eye, radius: Self::EDGE * radius } }
+
+    /// Whether the shader could cut anything in a box. It never cuts below the middle of what is looked at.
+    pub fn meets(&self, b: &Bounds) -> bool {
+        if b.min.x > b.max.x || b.max.z <= self.from.z { return false; }
+        let (low, high) = (b.min - self.radius, b.max + self.radius);
+        let step = self.to - self.from;
+        let (mut start, mut end) = (0f32, 1f32);
+        for i in 0..3 {
+            if step[i].abs() < 1e-6 {
+                if self.from[i] < low[i] || self.from[i] > high[i] { return false; }
+                continue;
+            }
+            let (s, t) = ((low[i] - self.from[i]) / step[i], (high[i] - self.from[i]) / step[i]);
+            (start, end) = (start.max(s.min(t)), end.min(s.max(t)));
+        }
+        start <= end
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Casters { planes: Vec<Vec4> }
 
@@ -90,8 +122,9 @@ struct Resident<B> {
 }
 
 impl<B> Resident<B> {
-    fn parts<'a>(&'a self, range: Range<u32>, clip: &'a Frustum,
-                 casters: &'a Casters) -> impl Iterator<Item = Range<u32>> + 'a {
+    /// The second value tells what `near` says about the blocks of a part.
+    fn parts<'a>(&'a self, range: Range<u32>, clip: &'a Frustum, casters: &'a Casters,
+                 near: impl Fn(&Bounds) -> bool + 'a) -> impl Iterator<Item = (Range<u32>, bool)> + 'a {
         let mut at = range.start;
         std::iter::from_fn(move || {
             let meets = |at: u32| {
@@ -101,8 +134,11 @@ impl<B> Resident<B> {
             let after = |at: u32| ((at / BLOCK + 1) * BLOCK).min(range.end);
             while at < range.end && !meets(at) { at = after(at); }
             let start = at;
-            while at < range.end && meets(at) { at = after(at); }
-            (start < at).then_some(start..at)
+            if start >= range.end { return None; }
+            let near_at = |at: u32| near(&self.blocks[(at / BLOCK) as usize]);
+            let same = near_at(start);
+            while at < range.end && meets(at) && near_at(at) == same { at = after(at); }
+            Some((start..at, same))
         })
     }
 }
@@ -344,14 +380,30 @@ impl<B> TileStore<B> {
     /// pass's own clip volume. A shadow pass must test its light, not the camera.
     pub fn visible<'a>(&'a self, clip: &'a Frustum,
                        casters: &'a Casters) -> impl Iterator<Item = (&'a B, Range<u32>)> + 'a {
+        self.sorted(clip, casters, None).map(|(tile, range, _)| (tile, range))
+    }
+
+    /// The same, and whether a part reaches into the passage.
+    pub fn sorted<'a>(&'a self, clip: &'a Frustum, casters: &'a Casters,
+                      passage: Option<Passage>) -> impl Iterator<Item = (&'a B, Range<u32>, bool)> + 'a {
         self.draws().filter(move |(tile, _)| clip.meets(&tile.bounds) && casters.include(&tile.bounds))
             .flat_map(move |(tile, range)| {
-                tile.parts(range, clip, casters).map(move |part| (&tile.buffer, part))
+                let passage = passage.filter(|p| p.meets(&tile.bounds));
+                tile.parts(range, clip, casters, move |b| passage.is_some_and(|p| p.meets(b)))
+                    .map(move |(part, near)| (&tile.buffer, part, near))
             })
     }
 
+    pub fn buffers(&self) -> impl Iterator<Item = &B> { self.tiles.values().map(|tile| &tile.buffer) }
+
     pub fn visible_tiles<'a>(&'a self, clip: &'a Frustum) -> impl Iterator<Item = &'a B> + 'a {
         self.tiles.values().filter(move |tile| clip.meets(&tile.bounds)).map(|tile| &tile.buffer)
+    }
+
+    /// The same tiles. The second value tells whether one reaches into the passage.
+    pub fn sorted_tiles<'a>(&'a self, clip: &'a Frustum, passage: Option<Passage>) -> impl Iterator<Item = (&'a B, bool)> + 'a {
+        self.tiles.values().filter(move |tile| clip.meets(&tile.bounds))
+            .map(move |tile| (&tile.buffer, passage.is_some_and(|p| p.meets(&tile.bounds))))
     }
 
     pub fn heights(&self, clip: &Frustum) -> (f32, f32) {
@@ -410,6 +462,27 @@ mod tests {
     use crate::Mesh;
 
     #[test]
+    fn only_what_reaches_into_the_passage_can_be_cut() {
+        let eye = Vec3::new(0., -40., 30.);
+        let passage = Passage::new(Vec3::new(0., 0., 1.), 3., eye);
+        let at = |x: f32, y: f32, z: f32, half: f32| passage.meets(&Bounds { min: Vec3::new(x, y, z) - half, max: Vec3::new(x, y, z) + half });
+        assert!(at(0., -20., 15., 1.) && at(5., -20., 15., 1.5), "beside the line, within its radius");
+        assert!(!at(12., -20., 15., 1.) && !at(0., 20., 5., 1.) && !at(0., -60., 45., 1.));
+        assert!(!at(0., 0., -4., 4.5), "the ground below the middle stays");
+        assert!(at(0., 0., 0., 400.));
+        assert!(!passage.meets(&Bounds::EMPTY));
+        // Whatever the shader cuts lies in a box that meets the passage.
+        for i in 0..2000 {
+            let r = |k: u32| (i as f32 * 12.9898 + k as f32 * 78.233).sin() * 43758.547 % 1.;
+            let p = Vec3::new(20. * r(0), -20. + 30. * r(1), 15. + 25. * r(2));
+            let (axis, delta) = (eye - Vec3::Z, p - Vec3::Z);
+            let t = delta.dot(axis) / axis.length_squared();
+            let cut = t > 0. && t < 1. && p.z > 1. && (delta - axis * t).length() < 3. * 1.35;
+            assert!(!cut || at(p.x, p.y, p.z, 0.01), "{p}");
+        }
+    }
+
+    #[test]
     fn lights_follow_material_priority_and_transactional_tile_ownership() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let source = |text: String, priority| crate::Source {
@@ -450,10 +523,10 @@ mod tests {
 
     fn piece(id: &str, keys: &[&str]) -> Tile {
         let meshes = keys.iter().map(|&name| crate::Mesh {
-            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2], blend: None,
+            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2], blend: None, creases: None,
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
         }).collect();
-        Tile { id: id.into(), meshes, instances: vec![] }
+        Tile { id: id.into(), meshes, instances: vec![], light: None }
     }
 
     fn draws(store: &TileStore<i32>) -> Vec<(i32, Range<u32>)> {
@@ -791,7 +864,7 @@ mod tests {
     fn only_a_successful_edit_swaps_the_selected_buffer() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let tile = Tile {
-            id: "second".into(), meshes: vec![], instances: vec![scene.tiles[0].instances.pop().unwrap()],
+            id: "second".into(), meshes: vec![], instances: vec![scene.tiles[0].instances.pop().unwrap()], light: None,
         };
         let mut store = TileStore::load(scene, |_| Ok(1)).unwrap();
         let add = store.prepare(tile.clone(), Edit::Add, |_| Ok(2)).unwrap();
@@ -811,18 +884,18 @@ mod tests {
     }
 
     fn row(count: u32) -> [Tile; 2] {
-        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![], blend: None };
-        let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![] };
+        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![], blend: None, creases: None };
+        let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![], light: None };
         for i in 0..count {
             let x = i as f32;
             let points = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]];
             mesh.indices.extend([0, 1, 2].map(|k| mesh.vertices.len() as u32 + k));
             mesh.vertices.extend(points);
             parts.meshes.push(Mesh {
-                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2], blend: None,
+                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2], blend: None, creases: None,
             });
         }
-        [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![] }, parts]
+        [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![], light: None }, parts]
     }
 
     #[test]
@@ -831,7 +904,7 @@ mod tests {
         scene.tiles = row(BLOCK + 100).into();
         let mut wedge = scene.tiles[1].meshes[100].clone();
         wedge.id.push('a');
-        scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![] });
+        scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![], light: None });
         let store = TileStore::load(scene, Ok).unwrap();
         assert!(store.ranges().any(|(_, r)| r.start % BLOCK != 0));
         let far = BLOCK as f32;

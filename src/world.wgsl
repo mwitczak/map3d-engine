@@ -40,11 +40,13 @@ struct View {
     bokeh: vec4f,
     grade: vec4f,
     roots: vec4f,
+    wallLight: array<vec4f, 2>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
 @group(0) @binding(2) var comparison: sampler_comparison;
-@group(0) @binding(3) var mirrored: texture_2d<f32>;
+/// The scene in level water, then in wet ground.
+@group(0) @binding(3) var mirrored: texture_2d_array<f32>;
 @group(0) @binding(4) var smoothly: sampler;
 
 /// One card style from a pack. Four weights stand for spring, summer, autumn and winter.
@@ -82,8 +84,33 @@ const BARK: u32 = 512u;
 /// Marks a blend of two materials in `effect.x`. Then `effect.y` holds the colour of the second one and `effect.z`
 /// its roughness, with its finish above 8 bits. `uv.x` grows from 0 to 1 towards it.
 const MIXED: u32 = 1024u;
-/// The tag of ploughed earth: that of grain with a sixth bit. Vertices hold only five, so they carry a mark.
+/// Vertices hold a tag below 32 and the number of a variant, which starts at 1. Here a variant has the tag 31 + number.
+const VARIANTS: u32 = 31u;
+/// The tag of ploughed earth, which has plain patterns of its own.
 const SOIL: u32 = 38u;
+/// The finish whose plain pattern, weather and season a variant shares, from tag 32 on.
+const FAMILY = array<u32, 18>(7, 7, 7, 7, 6, 6, 38, 6, 6, 9, 5, 5, 11, 1, 2, 4, 11, 10);
+fn family(tag: u32) -> u32 {
+    if (tag <= VARIANTS) { return tag; }
+    return FAMILY[min(tag - VARIANTS - 1u, 17u)];
+}
+/// `flags` hold three bits for light and weather, six for the tag and three for the way of its rows.
+fn tagOf(flags: u32) -> u32 { return (flags >> 3u) & 63u; }
+/// The flags of a vertex with its variant and the turn of its rows from one byte.
+fn withVariant(flags: u32, mark: u32) -> u32 {
+    let v = mark & 31u;
+    return select((flags & 7u) | ((VARIANTS + v) << 3u) | ((mark >> 5u) << 9u), flags, v == 0u);
+}
+/// The same where the bit for light tells whether the tag is the number of a variant.
+fn withOwnVariant(flags: u32, turn: u32) -> u32 {
+    return select(flags, (flags & 6u) | ((VARIANTS + ((flags >> 3u) & 31u)) << 3u), (flags & 1u) != 0u) | (turn << 9u);
+}
+/// Pipelines leave out what they never draw. Walls know their creases, hold window panels or have rooms behind glass.
+override wallSurfaces: bool = true;
+/// Water, the sea and rock.
+override landSurfaces: bool = true;
+/// Windows without a room, such as those of a tram.
+override plainWindows: bool = true;
 /// Bark repeats after this many metres, and a whole number of times around a stem.
 const BARK_TILE: f32 = 1.2;
 /// Pipelines that never draw bark leave its code out.
@@ -96,7 +123,13 @@ override rockBlends: bool = true;
 /// Whether weather can treat the two differently. Pipelines without such blends leave out that as well.
 override mixedWeather: bool = true;
 fn isBlend(s: Surface) -> bool { return blendSurfaces && s.effect.x == MIXED; }
-fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK; }
+fn isPanel(s: Surface) -> bool { return wallSurfaces && s.effect.x >= GRID && s.effect.x < BARK; }
+/// Marks a wall that knows its creases in `effect.x`. Then `uv` holds the metres down to the ground and up to an
+/// overhang, `params` those to a wall on the left and on the right, and `effect.y` the roughness and metallic.
+const CREASED: u32 = 2048u;
+fn isCreased(s: Surface) -> bool { return wallSurfaces && s.effect.x == CREASED; }
+/// Metres to a crease that is not there.
+const NO_CREASE: f32 = 1000.0;
 @group(0) @binding(6) var<uniform> grids: array<WindowGrid, 8>;
 @group(0) @binding(7) var<storage, read> lightData: array<LocalLight>;
 @group(0) @binding(8) var<storage, read> lightCells: array<u32>;
@@ -104,7 +137,6 @@ fn isPanel(s: Surface) -> bool { return s.effect.x >= GRID && s.effect.x < BARK;
 @group(0) @binding(10) var spotShadowMap: texture_depth_2d;
 /// The highest surface over each place, seen from straight above.
 @group(0) @binding(11) var shelterMap: texture_depth_2d;
-@group(0) @binding(12) var wetMirror: texture_2d<f32>;
 
 struct Surface {
     @builtin(position) clip: vec4f,
@@ -136,20 +168,38 @@ fn direction(e: vec2f) -> vec3f {
         let packed = u32(round(params.y * 65535.0));
         // Across the panel `uv` counts panes, from the left and lower edges.
         s.uv = vec2f(f32(code & 1u), f32((code >> 1u) & 1u)) * (counts / share + vec2f(1));
-        s.params.y = f32(packed >> 8u) / 255.0;
-        s.effect = vec4u(GRID | (code >> 2u), effect.x | (effect.y << 8u) | (effect.z << 16u), packed & 255u, effect.w);
+        let first = u32(round(params.x * 65535.0));
+        // Only the height above the ground differs between corners, so the metallic goes with the variant and the seed.
+        s.params = vec2f(f32(first >> 8u) / 255.0, creaseAway(first & 255u));
+        s.effect = vec4u(GRID | (code >> 2u), effect.x | (effect.y << 8u) | (effect.z << 16u), packed, withVariant(effect.w, (packed >> 8u) & 31u));
+    } else if (code == 249u) {
+        // Both halves of a window start at a corner that they share, so they agree on a number for it.
+        let k = bitcast<vec3u>(vec3i(floor(p * 8.0)));
+        s.effect.z |= (1u + (scrambled((k.x * 0x8da6b343u) ^ (k.y * 0xd8163841u) ^ (k.z * 0xcb1ab31fu)) >> 9u)) << 8u;
     }
-    // Meshes have no foot, so nothing on them is close to the ground.
-    if (code == 253u) { s.effect.w |= (SOIL - 6u) << 3u; }
-    if (code == 251u || code == 252u) {
+    if (code == 250u) {
+        let first = u32(round(params.x * 65535.0));
+        s.uv = vec2f(creaseAway(effect.x), creaseAway(effect.y));
+        s.params = vec2f(creaseAway(effect.z), creaseAway(first & 255u));
+        s.effect = vec4u(CREASED, (first >> 8u) | (u32(round(params.y * 65535.0)) & 0xff00u), 0u, s.effect.w);
+    }
+    if (code >= 64u && code < 128u) {
         let packed = vec2u(round(params * 65535.0));
         s.params = vec2f(f32(packed.x >> 8u) / 255.0, 0);
         s.uv = vec2f(f32(packed.y >> 8u) / 255.0, 0);
-        s.effect = vec4u(MIXED, effect.x | (effect.y << 8u) | (effect.z << 16u), (packed.x & 255u) | ((packed.y & 255u) << 8u),
-            effect.w | select(0u, (SOIL - 6u) << 3u, code == 251u));
+        s.effect = vec4u(MIXED, effect.x | (effect.y << 8u) | (effect.z << 16u), (packed.x & 255u)
+                | ((((packed.y & 3u) << 1u) | (((packed.y >> 2u) & 63u) << 3u) | (((code >> 3u) & 7u) << 9u)) << 8u),
+            withOwnVariant(effect.w, code & 7u));
     }
+    // Meshes have no foot, so nothing on them is close to the ground.
     if (code == 254u) { return barked(s, effect.xyz, vec2f(1), courses(p, s.n), -1e6, 0u); }
     return s;
+}
+
+/// Metres to a crease from one byte, finest close to it.
+fn creaseAway(code: u32) -> f32 {
+    let t = f32(code) / 254.0;
+    return select(42.0 * t * t - 2.0, NO_CREASE, code == 255u);
 }
 
 /// `place` is the share of the way around a stem, its girth in steps of 2 cm and the way along it in decimetres.
@@ -167,7 +217,10 @@ fn barked(s: Surface, place: vec3u, scale: vec2f, flatly: vec2f, foot: f32, tree
 
 fn surfaceAt(p: vec3f, n: vec3f, color: vec3f, params: vec2f, effect: vec4u) -> Surface {
     let uv = vec2f(f32((effect.w >> 3u) & 1u), f32((effect.w >> 4u) & 1u));
-    return Surface(view.vp * vec4f(p, 1), p, n, linearColor(color), params, effect, uv);
+    // The metallic takes the high byte and the variant the low one.
+    let packed = u32(round(params.y * 65535.0));
+    return Surface(view.vp * vec4f(p, 1), p, n, linearColor(color), vec2f(params.x, f32(packed >> 8u) / 255.0),
+        vec4u(effect.xyz, withVariant(effect.w, packed & 255u)), uv);
 }
 
 fn linearColor(color: vec3f) -> vec3f {
@@ -438,6 +491,22 @@ fn courses(p: vec3f, n: vec3f) -> vec2f {
     return vec2f(dot(p, along), dot(p, cross(n, along)));
 }
 
+/// Width and height of a roof tile. It has two rolls, so that these run on from row to row while the joints alternate.
+const ROOF_TILE: vec2f = vec2f(0.42, 0.34);
+
+/// Brightness around zero and slope of a roof tile, at a place counted in tiles. `w` is the size of a pixel in tiles.
+fn roofTile(q: vec2f, w: vec2f) -> vec3f {
+    let clear = vec2f(1) - smoothstep(vec2f(0.35), vec2f(0.95), w * vec2f(2, 1));
+    let turn = q.x * 12.566371;
+    let up = fract(q.y);
+    // The next row lies on top of each tile and shades it. Its own lower edge stands up and catches the light.
+    let under = smoothstep(0.74, 1.0, up) - 0.13;
+    let lip = 1.0 - smoothstep(0.03, 0.16, up) - 0.095;
+    // Hollows are wider than rolls.
+    let tone = clear.x * (0.15 * cos(turn) + 0.05 * cos(2.0 * turn)) + clear.y * (0.16 * lip - 0.5 * under);
+    return vec3f(tone, -0.34 * clear.x * (sin(turn) + 0.4 * sin(2.0 * turn)), -0.07 * clear.y);
+}
+
 fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     var xy = p.xy;
     if (tag <= 4u || tag == 10u || tag == 11u) { xy = courses(p, n); }
@@ -451,7 +520,7 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
         else { speckle = cellNoise(floor(xy * 9.0)) * fine; }
     }
     let fleck = mottling(xy * 0.69) * broad;
-    if (tag == 1u) { return 0.91 + fleck * 0.21 + speckle * 0.12; }
+    if (tag == 1u) { return 0.91 + fleck * 0.25 + speckle * 0.16; }
     if (tag == 6u) { return 1.0 + fleck * 0.14 + speckle * 0.28; }
     if (tag == 9u) {
         let chips = cellNoise(floor(xy * 37.0)) * (1.0 - smoothstep(0.012, 0.04, pixel));
@@ -486,7 +555,7 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
 
     var size = vec2f(0.5, 0.5);
     if (tag == 2u) { size = vec2f(0.29, 0.095); }
-    if (tag == 3u) { size = vec2f(0.26, 0.34); }
+    if (tag == 3u) { size = ROOF_TILE; }
     if (tag == 4u) { size = vec2f(0.62, 2.4); }
     var q = xy / size;
     if (tag == 2u || tag == 3u) { q.x += 0.5 * (floor(q.y) % 2.0); }
@@ -497,7 +566,7 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     let joint = 1.0 - smoothstep(0.005 - width, 0.005 + width, dist);
     var relief = cellNoise(floor(q)) * 0.18 - joint * 0.42;
     if (tag == 2u) { relief += joint * 0.74; }
-    if (tag == 3u) { relief += 0.21 * (fract(q.y) - 0.5) + 0.07 * cos(q.x * 6.2831853); }
+    if (tag == 3u) { relief += roofTile(q, vec2f(pixel) / size).x + 0.3 * mottling(xy * 0.31); }
     if (tag == 4u) {
         let seam = 1.0 - smoothstep(0.01, 0.02 + width, edge.x);
         relief += seam * 0.62 * (1.0 - smoothstep(0.15, 0.5, pixel));
@@ -505,21 +574,26 @@ fn pattern(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> f32 {
     return 0.95 + 0.17 * fleck + 0.14 * speckle + relief * fade;
 }
 
+/// How much of the patches a variant takes, from tag 32 on. What is mown, sown or laid is more even than what grows.
+const PATCHED = array<f32, 18>(1.8, 0.6, 0.8, 1.1, 0.9, 1, 1, 0.8, 0.9, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+
 /// Patches from a few metres to a hundred metres across, the same with and without baked detail.
 /// Grass and gravel turn dry or lush, earth moist or pale, and asphalt wears. Adds to the roughness in W.
-fn groundPatches(tag: u32, p: vec2f, pixel: f32) -> vec4f {
-    let bend = vec2f(mottling(p * 0.021), mottling(p.yx * 0.021 + 7.0)) * 1.6;
-    let near = mottling(p * 0.29 - bend);
-    let patches = mottling(p * 0.017 + bend * 0.5) + 0.7 * mottling(p * 0.071 + bend) + 0.45 * near;
+fn groundPatches(finish: u32, p: vec2f, pixel: f32) -> vec4f {
+    let tag = family(finish);
+    let wide = variation(WIDE, p / WIDE_TILE, pixel / WIDE_TILE);
+    // The same picture again, turned and three times as large, so that no repeat shows from the air.
+    let far = variation(WIDE, mat2x2f(0.8, 0.6, -0.6, 0.8) * p * (0.31 / WIDE_TILE), pixel * (0.31 / WIDE_TILE)).r;
+    let near = wide.g;
+    let patches = 1.7 * (0.8 * wide.r + 0.6 * far) + 0.45 * near;
     let dry = smoothstep(-0.42, 0.42, patches);
     var tint = mix(vec3f(0.74), vec3f(1.22), dry);
     var rough = 0.0;
     if (tag == 7u) {
         // Tufts of straw stand in the lush grass, and green ones in the dry.
-        var tufts = 0.0;
-        if (pixel < 0.8) { tufts = mottling(p * 1.3 + 3.0 * bend) * (1.0 - smoothstep(0.25, 0.8, pixel)); }
-        let straw = smoothstep(-0.36, 0.36, patches + 0.75 * tufts);
-        tint = mix(vec3f(0.56, 0.73, 0.56), vec3f(1.50, 1.24, 1.14), straw);
+        let tufts = variation(CLOSE, p / CLOSE_TILE, pixel / CLOSE_TILE).r;
+        let straw = smoothstep(-0.42, 0.42, patches + 0.45 * tufts);
+        tint = mix(vec3f(0.62, 0.77, 0.60), vec3f(1.44, 1.22, 1.08), straw);
         rough = 0.12 * straw - 0.1;
     } else if (tag == SOIL) {
         // Humus and moisture darken the hollows, and the sun bleaches what lies high.
@@ -527,18 +601,21 @@ fn groundPatches(tag: u32, p: vec2f, pixel: f32) -> vec4f {
         rough = 0.16 * dry - 0.14;
     } else if (tag == 9u) {
         // Tar bleaches unevenly. Seams and cracks run through the older parts.
-        tint = mix(vec3f(0.80, 0.81, 0.83), vec3f(1.17, 1.16, 1.13), dry) * (1.0 - 0.16 * smoothstep(0.17, 0.21, near));
+        tint = mix(vec3f(0.80, 0.81, 0.83), vec3f(1.17, 1.16, 1.13), dry) * (1.0 - 0.16 * smoothstep(0.15, 0.22, near));
         rough = 0.08 - 0.16 * dry;
         if (pixel < 0.12) {
-            let q = p + 0.5 * vec2f(mottling(p * 1.7), mottling(p.yx * 1.7 + 3.0));
-            let away = min(abs(mottling(q * 0.23 + 11.0)) / 0.23, abs(mottling(q.yx * 0.57 - 5.0)) / 0.57 + 0.05 * (1.0 - dry));
+            // Metres to the two nets of cracks, which the texture holds up to a quarter of a metre.
+            let nets = 0.5 * abs(variation(CLOSE, p / CLOSE_TILE, pixel / CLOSE_TILE).gb);
+            let away = min(nets.x, nets.y + 0.05 * (1.0 - dry));
             let width = 0.014 + 0.7 * pixel;
             let seam = (1.0 - smoothstep(0.3 * width, width, away)) * min(1.0, 0.02 / width) * (1.0 - smoothstep(0.04, 0.12, pixel));
             tint *= 1.0 - 0.6 * seam;
             rough -= 0.2 * seam;
         }
     }
-    return mix(vec4f(1, 1, 1, 0), vec4f(tint, rough), view.look.y);
+    var share = view.look.y;
+    if (finish > VARIANTS) { share *= PATCHED[min(finish - VARIANTS - 1u, 17u)]; }
+    return mix(vec4f(1, 1, 1, 0), vec4f(tint, rough), min(share, 1.0));
 }
 
 /// Height through the bent layers of a cliff, in layers.
@@ -632,7 +709,7 @@ fn detailedNormal(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> vec3f {
     if ((tag >= 2u && tag <= 5u) || tag >= 10u) {
         var pitch = vec2f(0.5);
         if (tag == 2u) { pitch = vec2f(0.29, 0.095); }
-        if (tag == 3u) { pitch = vec2f(0.26, 0.34); }
+        if (tag == 3u) { pitch = ROOF_TILE; }
         if (tag == 4u) { pitch = vec2f(0.62, 2.4); }
         if (tag == 10u) { pitch = vec2f(2.4, 0.19); }
         if (tag == 11u) { pitch = vec2f(2.4, 1.2); }
@@ -641,7 +718,7 @@ fn detailedNormal(tag: u32, p: vec3f, n: vec3f, pixel: f32) -> vec3f {
         let edge = (fract(q + vec2f(0.5)) - vec2f(0.5)) * pitch;
         let extent = max(0.012, pixel);
         slope = 0.22 * sign(edge) * (vec2f(1) - smoothstep(vec2f(0), vec2f(extent), abs(edge)));
-        if (tag == 3u) { slope.x += 0.12 * sin(q.x * 6.2831853); }
+        if (tag == 3u) { slope = 0.4 * slope + roofTile(q, vec2f(pixel) / pitch).yz; }
         if (tag == 4u) { slope.x = -slope.x; }
         if (tag == 10u) { slope.x = 0.0; }
     } else if (tag == 1u || tag == 6u || tag == 9u) {
@@ -876,7 +953,7 @@ fn mirrorLight(pixel: vec2f, p: vec3f, n: vec3f) -> vec3f {
     var sum = vec3f(0);
     for (var i = -2; i <= 2; i++) {
         let tap = at + vec2f(shift.x, shift.y + f32(i) * rough);
-        sum += textureSampleLevel(mirrored, smoothly, clamp(tap, vec2f(0.002), vec2f(0.998)), 0.0).rgb;
+        sum += textureSampleLevel(mirrored, smoothly, clamp(tap, vec2f(0.002), vec2f(0.998)), 0, 0.0).rgb;
     }
     return sum * 0.2;
 }
@@ -961,7 +1038,7 @@ fn wetLight(pixel: vec2f, p: vec3f, ray: vec3f, rough: f32) -> vec4f {
     var sum = vec3f(0);
     for (var i = 0; i < 8; i++) {
         let tap = at + vec2f(0, (f32(i) - 3.5 + start) * 0.25 * spread);
-        sum += textureSampleLevel(wetMirror, smoothly, clamp(tap, vec2f(0.002), vec2f(0.998)), 0.0).rgb;
+        sum += textureSampleLevel(mirrored, smoothly, clamp(tap, vec2f(0.002), vec2f(0.998)), 1, 0.0).rgb;
     }
     return vec4f(sum * 0.125, trust);
 }
@@ -998,19 +1075,141 @@ fn paneCover(t: f32, share: f32, width: f32) -> f32 {
     return clamp((stripes(t + 0.5 * w, share) - stripes(t - 0.5 * w, share)) / w, 0.0, 1.0);
 }
 
-struct Panes {
+/// The window that a pixel lies on.
+struct Opening {
+    /// Place from 0 to 1, from the lower left corner, and the size in metres.
+    at: vec2f,
+    size: vec2f,
+    /// Size of a pixel along both sides in metres.
+    pixel: vec2f,
     color: vec3f,
     params: vec2f,
     glow: vec3f,
+    arch: bool,
+    /// Four numbers from 0 to 1 that stay with this window.
+    own: vec4f,
+    /// How much of the pixel lies on it.
     cover: f32,
+}
+
+struct Glazed {
+    color: vec3f,
+    params: vec2f,
+    /// What the glass mirrors, and light from the room.
+    sheen: vec3f,
+    glow: vec3f,
+    /// The share of the sun that the wall around the window lets through.
+    sunny: f32,
+}
+
+/// How far glass lies behind the face of the wall, in metres.
+const RECESS: f32 = 0.13;
+
+/// How much of a pixel a bar covers that reaches `half` metres to each side of its middle.
+fn barCover(away: f32, half: f32, pixel: f32) -> f32 {
+    let w = max(pixel, 0.004);
+    return clamp((half - away) / w + 0.5, 0.0, 1.0) * min(1.0, 2.0 * half / w);
+}
+
+/// Metres from the edge of an opening, positive inside. Arched ones end in a flat arc.
+fn openingEdge(q: vec2f, size: vec2f, arch: bool) -> vec2f {
+    let x = q.x / size.x - 0.5;
+    let top = size.y * select(1.0, 0.69 + 0.31 * sqrt(max(0.0, 1.0 - 4.0 * x * x)), arch);
+    return vec2f(min(q.x, size.x - q.x), min(q.y, top - q.y));
+}
+
+/// A window that lies back in its wall: casing and sill, frame and bars, and a room with curtains or a blind behind glass.
+fn glazed(o: Opening, n: vec3f, p: vec3f) -> Glazed {
+    let along = vec3f(-n.y, n.x, 0);
+    let v = normalize(view.eye.xyz - p);
+    let nv = max(dot(v, n), 0.1);
+    let pixel = max(o.pixel.x, o.pixel.y);
+    let detail = 1.0 - smoothstep(0.12, 0.4, pixel);
+    // Wide windows belong to newer buildings, which have dark frames and few curtains.
+    let wide = smoothstep(2.1, 2.5, o.size.x);
+    let casing = vec2f(0.055, 0.08);
+    let inner = max(o.size - vec2f(2.0, 1.0) * casing - vec2f(0, casing.x), vec2f(0.1));
+    let m = o.at * o.size - casing;
+    let face = openingEdge(m, inner, o.arch);
+    let hole = clamp(min(face.x / max(o.pixel.x, 0.004), face.y / max(o.pixel.y, 0.004)) + 0.5, 0.0, 1.0);
+
+    // The same place on the glass, seen past the edges of the wall.
+    let q = m - vec2f(dot(v, along), v.z) * (min(RECESS, 0.2 * min(inner.x, inner.y)) / nv);
+    let edge = openingEdge(q, inner, o.arch);
+    let seen = clamp(min(edge.x / max(o.pixel.x, 0.004), edge.y / max(o.pixel.y, 0.004)) + 0.5, 0.0, 1.0);
+    let columns = max(1.0, round(inner.x / mix(0.72, 1.15, wide)));
+    let pitch = inner.x / columns;
+    let k = clamp(round(q.x / pitch), 1.0, max(1.0, columns - 1.0));
+    var bars = max(barCover(edge.x - 0.025, 0.03, o.pixel.x), barCover(edge.y - 0.025, 0.03, o.pixel.y));
+    if (columns > 1.0) { bars = max(bars, barCover(abs(q.x - k * pitch), 0.027, o.pixel.x)); }
+    if (inner.y > 1.1 && wide < 1.0) { bars = max(bars, (1.0 - wide) * barCover(abs(q.y - 0.68 * inner.y), 0.022, o.pixel.y)); }
+
+    // Lintel and jambs keep light from the glass.
+    let hidden = 0.62 * exp2(-max(edge.y + select(9.0, 0.0, q.y > 0.5 * inner.y), 0.0) / 0.1) + 0.34 * exp2(-max(edge.x, 0.0) / 0.07);
+    let shade = clamp(1.0 - hidden, 0.2, 1.0);
+    let l = view.sun.xyz;
+    let facing = dot(n, l);
+    var sunny = 1.0;
+    if (facing > 0.0) {
+        let entry = openingEdge(q + vec2f(dot(l, along), l.z) * (RECESS / max(facing, 0.05)), inner, o.arch);
+        sunny = smoothstep(-0.02, 0.02 + pixel, min(entry.x, entry.y));
+    }
+
+    // The room: dark, with curtains, a blind or nothing.
+    let t = q / inner;
+    let kind = o.own.x + 0.25 * wide;
+    let cream = mix(vec3f(0.60, 0.54, 0.43), vec3f(0.42, 0.47, 0.50), o.own.y);
+    let folds = 0.8 + 0.2 * cos(q.x * 46.0 + 9.0 * o.own.y) * (1.0 - smoothstep(0.02, 0.07, o.pixel.x));
+    var cloth = 0.0;
+    if (kind < 0.36) { cloth = 0.85 * smoothstep(0.0, 0.05, abs(t.x - 0.5) - 0.12 - 0.24 * o.own.y) * folds; }
+    else if (kind < 0.58) { cloth = 0.92 * smoothstep(-0.01, 0.01, t.y - 0.25 - 0.5 * o.own.y); }
+    else if (kind < 0.7) { cloth = 0.42 * folds; }
+    let room = mix(0.32 * o.color, vec3f(0.050, 0.043, 0.037), 0.55) * (0.5 + 0.6 * t.y * (1.0 - t.y) + 0.45 * o.own.z);
+    let behind = mix(room, 0.6 * cream, cloth);
+
+    // Glass mirrors the sky towards the horizon, and what stands on the ground below it. No two panes hang quite alike.
+    let tilt = 0.16 * (o.own.zw - vec2f(0.5));
+    let up = -v.z + 2.0 * nv * tilt.y + 0.45 * (t.y - 0.5) + 0.1 * sin(3.0 * t.x + 6.0 * o.own.w);
+    let air = view.weather.fog.rgb;
+    let sky = mix(0.2 * air + 0.05 * max(l.z, 0.0) * view.direct.xyz, air * mix(vec3f(1.05, 1.03, 1.0), vec3f(0.30, 0.52, 0.95), clamp(up, 0.0, 1.0)), smoothstep(-0.75, 0.2, up));
+    let grazing = 1.0 - nv;
+    let mirrored = 0.09 + 0.6 * grazing * grazing * grazing * grazing;
+
+    // Rooms differ in brightness and in the colour of their lamps. Few are cold.
+    let lamp = mix(vec3f(1.12, 0.93, 0.70), vec3f(0.72, 1.02, 1.55), smoothstep(0.80, 0.93, o.own.z)) * mix(0.5, 2.6, o.own.w * o.own.w);
+    let lampAt = (t - vec2f(0.3 + 0.4 * o.own.y, 0.78)) * vec2f(1.0, 1.25);
+    let pool = (0.5 + 1.15 / (1.0 + 7.0 * dot(lampAt, lampAt))) * mix(vec3f(1), vec3f(0.62, 0.52, 0.42), cloth);
+
+    let frame = mix(vec3f(0.48, 0.455, 0.40), vec3f(0.055, 0.06, 0.066), wide);
+    let stone = vec3f(0.44, 0.40, 0.33);
+    let clear = seen * (1.0 - bars);
+    let jamb = stone * mix(0.42, 0.8, step(0.0, -q.y));
+    let sill = 1.0 - smoothstep(-0.02, 0.02, m.y);
+    var color = mix(jamb, mix(behind * (1.0 - mirrored), frame, bars) * shade, seen);
+    color = mix(stone * (0.86 + 0.42 * sill), color, hole);
+    // Far away only the mean is left.
+    let mean = mix(behind * (1.0 - mirrored), frame, 0.2) * 0.86;
+    let share = mix(0.72, clear * hole, detail);
+    var glow = o.glow * lamp * mix(vec3f(0.86), pool, detail) * share;
+    glow += o.glow * lamp * (0.16 * detail * hole * (1.0 - share));
+    return Glazed(mix(mean, color, detail), mix(vec2f(0.8, 0), o.params * vec2f(1, 0.35), share), sky * (mirrored * share * mix(1.0, shade, 0.6)), glow,
+        mix(0.85, mix(1.0, sunny, hole), detail));
 }
 
 fn paneGlow(glass: Glass) -> vec3f {
     return glass.glow.rgb * select(1.0, view.direct.w, glass.glow.w > 0.0);
 }
 
-/// The glass of a window panel at one pixel. `size` is that of `footprint`.
-fn panes(s: Surface, size: vec4f) -> Panes {
+/// The length in the world that one step of `uv` stands for, across and up a wall.
+fn openingScale(n: vec3f, area: Footprint) -> vec2f {
+    let along = vec3f(-n.y, n.x, 0);
+    let across = length(vec2f(dot(area.dx, along), dot(area.dy, along)));
+    return vec2f(across, length(vec2f(area.dx.z, area.dy.z))) / max(area.size.zw, vec2f(1e-6));
+}
+
+/// The window that a pixel of a window panel lies on.
+fn panes(s: Surface, area: Footprint) -> Opening {
+    let size = area.size;
     let grid = grids[s.effect.x - GRID];
     let packed = s.effect.y;
     let counts = vec2f(f32(packed & 15u), f32((packed >> 4u) & 15u));
@@ -1020,15 +1219,16 @@ fn panes(s: Surface, size: vec4f) -> Panes {
     let place = clamp(s.uv - cell / share, vec2f(0), vec2f(1));
     let width = size.zw * share;
     let cover = paneCover(t.x, share.x, width.x) * paneCover(t.y, share.y, width.y);
-    let own = jitter((s.effect.z * 0x9e3779b9u) ^ (u32(cell.x) * 0x8da6b343u) ^ (u32(cell.y) * 0xd8163841u));
+    let seed = ((s.effect.z & 255u) * 0x9e3779b9u) ^ (u32(cell.x) * 0x8da6b343u) ^ (u32(cell.y) * 0xd8163841u);
+    let own = jitter(seed);
     let fraction = grid.lit.form.z;
     // With more than one bay in a pixel the light is the average of its panes.
     let on = mix(select(0.0, 1.0, own < fraction), fraction, smoothstep(0.5, 1.5, max(width.x, width.y)));
     let color = mix(linearColor(grid.dark.color.rgb), linearColor(grid.lit.color.rgb), on);
     let params = mix(vec2f(grid.dark.color.w, grid.dark.form.x), vec2f(grid.lit.color.w, grid.lit.form.x), on);
-    let glass = glazing(place, size.y, color, grid.dark.form.y > 0.0);
-    let glow = mix(paneGlow(grid.dark), paneGlow(grid.lit), on) * glass.a;
-    return Panes(glass.rgb, mix(vec2f(0.8, 0), params, glass.a), glow, cover);
+    let scale = openingScale(s.n, area);
+    return Opening(place, scale, size.zw * scale, color, params, mix(paneGlow(grid.dark), paneGlow(grid.lit), on), grid.dark.form.y > 0.0,
+        unpack4x8unorm(scrambled(seed + 1u)), cover);
 }
 
 /// What a pixel covers. `dx` and `dy` are the steps in the world to its neighbours.
@@ -1078,12 +1278,13 @@ fn fuzziness(tag: u32, color: vec3f) -> f32 {
 }
 
 /// Windows and the sea get their colour elsewhere, and rock is left black for `rockColor`.
-fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> Look {
+fn dressed(finish: u32, turn: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> Look {
     let pixel = area.size.x;
-    let fine = isDetailed(tag);
+    let fine = isDetailed(finish);
+    let tag = family(finish);
     var look = Look(color, rough, s.n, 0.0, 0.38, 0.0, 0.0, fuzziness(tag, color), fine);
     if (fine) {
-        let detail = detailed(tag, s.p, s.n, area);
+        let detail = detailed(finish, turn, s.p, s.n, area);
         look.normal = detail.normal;
         look.color *= detail.color;
         look.rough = clamp(rough + detail.rough, 0.16, 1.0);
@@ -1104,7 +1305,7 @@ fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> L
         look.relief = clamp(2.2 * (value - 0.97), -0.5, 0.5);
     }
     if (view.look.y > 0.0 && (tag == 6u || tag == 7u || tag == 9u || tag == SOIL)) {
-        let patches = groundPatches(tag, s.p.xy, pixel);
+        let patches = groundPatches(finish, s.p.xy, pixel);
         look.color *= patches.rgb;
         look.rough = clamp(look.rough + patches.w, 0.16, 1.0);
         look.uneven = true;
@@ -1117,28 +1318,30 @@ fn dressed(tag: u32, color: vec3f, rough: f32, s: Surface, area: Footprint) -> L
 struct Under { color: vec3f, rough: f32, flags: u32 }
 
 fn underneath(s: Surface) -> Under {
-    let finish = s.effect.z >> 8u;
-    return Under(linearColor(unpack4x8unorm(s.effect.y).rgb), f32(s.effect.z & 255u) / 255.0,
-        (finish & 0xfeu) | ((finish & 1u) * ((SOIL - 6u) << 3u)));
+    return Under(linearColor(unpack4x8unorm(s.effect.y).rgb), f32(s.effect.z & 255u) / 255.0, s.effect.z >> 8u);
 }
 
 /// The lobes in which two materials reach into each other. Pixels too wide for them see their average, zero.
 fn blendTufts(p: vec2f, pixel: f32) -> f32 {
     if (pixel >= 0.45) { return 0.0; }
-    return 0.9 * (1.0 - smoothstep(0.1, 0.45, pixel)) * mottling(p * 1.9 + 5.0);
+    return 0.9 * (1.0 - smoothstep(0.1, 0.45, pixel)) * variation(CLOSE, p / CLOSE_TILE, pixel / CLOSE_TILE).a;
 }
 
 /// Smaller tufts, for two materials with one finish, whose reliefs are the same.
 fn smallTufts(p: vec2f, pixel: f32) -> f32 {
     if (pixel >= 0.09) { return 0.0; }
-    return (1.0 - smoothstep(0.02, 0.09, pixel)) * (0.7 * mottling(p * 6.7 - 2.0) + 0.45 * mottling(p * 21.0));
+    let scale = 3.7 / CLOSE_TILE;
+    return (1.0 - smoothstep(0.02, 0.09, pixel)) * 0.9 * variation(CLOSE, p * scale, pixel * scale).a;
 }
 
 /// The most that one ground can stand above another in a blend.
 const MOST_LEAD: f32 = 0.6;
 
 /// Ground that breaks off instead of thinning out: plaster to paving, asphalt, concrete and rock.
-fn breaksOff(tag: u32) -> bool { return (tag >= 1u && tag <= 5u) || tag == 9u || tag == 11u || tag == 14u; }
+fn breaksOff(finish: u32) -> bool {
+    let tag = family(finish);
+    return (tag >= 1u && tag <= 5u) || tag == 9u || tag == 11u || tag == 14u;
+}
 
 /// Height of rock in a blend, from its ledges and lumps.
 fn rockRelief(p: vec3f, pixel: f32) -> f32 {
@@ -1158,11 +1361,11 @@ fn blendCover(weight: f32, pixel: f32, tufts: f32, lead: f32, edge: f32) -> f32 
 }
 
 /// Width of the root map in metres.
-const ROOTS_SPAN: f32 = 96.0;
+const ROOTS_SPAN: f32 = 192.0;
 
-/// How much of the sky a trunk, a post or a shrub hides from the ground beside it.
+/// How much of the sky a wall, a trunk, a post or a shrub hides from the ground beside it.
 fn rootShade(p: vec3f) -> f32 {
-    let near = 1.0 - smoothstep(34.0, 52.0, distance(p, view.eye.xyz));
+    let near = 1.0 - smoothstep(84.0, 120.0, distance(p, view.eye.xyz));
     let away = (p.xy - view.roots.xy) / ROOTS_SPAN;
     if (near <= 0.0 || any(abs(away) >= vec2f(0.495))) { return 0.0; }
     let foot = textureSampleLevel(rootMap, smoothly, vec2f(0.5) + away * vec2f(1, -1), 0.0).rg;
@@ -1170,7 +1373,100 @@ fn rootShade(p: vec3f) -> f32 {
     return near * view.roots.w * foot.r * (1.0 - smoothstep(0.5, 1.3, abs(p.z - view.roots.z - foot.g)));
 }
 
-fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
+/// How much light from all sides reaches a wall past the ground, an overhang and the walls that meet it.
+fn creaseLight(away: vec4f) -> f32 {
+    let ground = 0.46 * exp2(-max(away.x, 0.0) / 0.42);
+    let t = max(away.y, 0.0);
+    // Above a cornice the wall is free again.
+    let above = select(0.56 * (1.0 - t / sqrt(t * t + 0.16)), 0.0, away.y < -0.3);
+    let sides = 0.36 * exp2(-max(away.zw, vec2f(0)) / 0.5);
+    return (1.0 - ground) * (1.0 - above) * (1.0 - sides.x) * (1.0 - sides.y);
+}
+
+/// Width in metres after which the light around buildings repeats, and slices of its texture.
+const WALL_LIGHT_SPAN: f32 = 960.0;
+const WALL_LIGHT_SLICES: f32 = 5.0;
+
+/// Light that buildings add to a place and the share of the light from all sides that they leave.
+fn aroundWalls(p: vec3f, n: vec3f) -> vec4f {
+    let shelter = view.wallLight[0].w;
+    let bounce = view.wallLight[1].w;
+    if (shelter == 0.0 && bounce == 0.0) { return vec4f(0, 0, 0, 1); }
+    let away = abs(p.xy - view.wallLight[0].xy);
+    let distance = max(away.x, away.y);
+    var share = 1.0 - smoothstep(380.0, 440.0, distance);
+    // Light probes know the same things better.
+    if (probeGrid.center.w > 0.0) { share *= 1.0 - probeShare(p) * probeGrid.center.w; }
+    if (share <= 0.0) { return vec4f(0, 0, 0, 1); }
+    // Beside a wall the cells in front of it count, not those inside the building.
+    let at = (p.xy + 1.6 * n.xy) / WALL_LIGHT_SPAN;
+    let place = textureSampleLevel(wallCells, probeWrap, vec3f(at, 0.5 / WALL_LIGHT_SLICES), 0.0);
+    let high = max(p.z - place.x - view.wallLight[0].z, 0.0);
+    // A roof looks at the first height that lies above it for certain.
+    let layer = clamp(log2(1.0 + high / 3.0) + max(n.z, 0.0) * smoothstep(1.0, 2.2, high), 0.0, 3.0);
+    let sky = textureSampleLevel(wallCells, probeWrap, vec3f(at, (1.5 + layer) / WALL_LIGHT_SLICES), 0.0).xyz;
+    let open = clamp(sky.x + 0.785 * dot(n.xy, sky.yz), 0.0, 1.0);
+    // What hides the sky is wall. Its share, and how high it rises towards the sun and across from it.
+    let walls = 1.0 - sky.x;
+    let level = max(length(view.sun.xy), 0.05);
+    let lean = dot(sky.yz, view.sun.xy) / level;
+    let climb = view.sun.z / level;
+    let sides = clamp(vec2f(walls - lean, walls + lean), vec2f(0.02), vec2f(0.98));
+    let rise = sides / sqrt(1.0 - sides * sides);
+    // The sun reaches the upper part of the wall across, above the shadow of the one before it.
+    let lit = clamp(1.0 - (rise.x - 2.0 * climb) / rise.y, 0.0, 1.0);
+    let facing = level * max(walls / 3.1416 + 0.25 * lean, 0.0) / 3.1416;
+    // Light that met several walls has lost part of its colour.
+    let paint = linearColor(place.yzw);
+    let color = mix(vec3f(dot(paint, vec3f(0.3, 0.6, 0.1))), paint, 0.6) * (1.0 + 0.4 * walls);
+    let ground = 0.15 * smoothstep(rise.x - 0.4, rise.x + 0.4, climb) * min(8.0 * walls, 1.0) * max(view.sun.z, 0.0) / 3.1416;
+    // Light from sunlit walls comes with the sun, so it falls on what faces away from the sun.
+    let toward = clamp(0.75 - 0.6 * dot(n.xy, view.sun.xy), 0.1, 1.4);
+    let light = color * (facing * lit * toward) + ground * 0.5 * (1.0 - n.z) * vec3f(1.1, 1.0, 0.88);
+    // Streetlights fill narrow places at night, so that they keep more of their even light.
+    let most = mix(0.7, 0.5, view.direct.w);
+    return vec4f(1.25 * light * view.direct.xyz * (bounce * share), 1.0 - shelter * share * most * (1.0 - open));
+}
+
+/// Two reasons for the same shade. The weaker one counts for half, since both hide partly the same sky.
+fn eitherShade(a: f32, b: f32) -> f32 { return min(a, b) * mix(1.0, max(a, b), 0.5); }
+
+fn isWeathering(tag: u32) -> bool { return tag == 1u || tag == 2u || tag == 11u; }
+
+/// What rain does to a wall: splashes of dirt above the ground, streaks below an overhang and uneven bleaching.
+/// From afar the marks are smaller than a pixel and only their mean, a plain wall, is left.
+fn weatheredWall(p: vec3f, n: vec3f, away: vec4f, pixel: f32) -> vec3f {
+    let near = 1.0 - smoothstep(0.09, 0.28, pixel);
+    // A level surface, such as a ledge, has no direction along it.
+    if (near <= 0.0 || abs(n.z) > 0.9) { return vec3f(1); }
+    let x = dot(p.xy, normalize(vec2f(-n.y, n.x)));
+    let uneven = variation(CLOSE, vec2f(x, 0.7 * p.z) / CLOSE_TILE, pixel / CLOSE_TILE).r;
+    let run = 1.3 * variation(CLOSE, vec2f(2.3 * x, 0.12 * p.z) / CLOSE_TILE, 2.3 * pixel / CLOSE_TILE).a;
+    var color = vec3f(1.0 + near * (0.09 * run + 0.10 * uneven));
+    if (away.x > -2.5 && away.x < 1.6) {
+        let splash = 1.0 - smoothstep(0.05, 0.95, away.x + 0.7 * uneven + 0.3 * run);
+        color *= mix(vec3f(1), vec3f(0.68, 0.63, 0.55), 0.55 * near * splash);
+    }
+    if (away.y < 5.0) {
+        let streak = smoothstep(-0.05, 0.5, run) * exp2(-max(away.y, 0.0) / 0.9);
+        color *= mix(vec3f(1), vec3f(0.66, 0.65, 0.63), 0.6 * near * streak);
+    }
+    return color;
+}
+
+fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
+    var s = input;
+    // Metres to the ground, an overhang and walls on the left and on the right.
+    var away = vec4f(NO_CREASE);
+    let creased = isCreased(input);
+    if (creased) {
+        away = vec4f(input.uv, input.params);
+        s.params = vec2f(f32(input.effect.y & 255u), f32(input.effect.y >> 8u)) / 255.0;
+        s.uv = vec2f(0);
+    } else if (isPanel(input)) {
+        away.x = input.params.y;
+        s.params.y = f32(input.effect.z >> 13u) / 7.0;
+    }
     let size = area.size;
     let pixel = size.x;
     let panelPixel = size.y;
@@ -1185,7 +1481,8 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
     // Whether the finish changes the roughness.
     var uneven = bark || isPanel(s);
     let flags = s.effect.w;
-    var tag = flags >> 3u;
+    var tag = tagOf(flags);
+    var turn = flags >> 9u;
     // How much of the second material of a blend shows.
     var blended = 0.0;
     if (bark) {
@@ -1210,25 +1507,26 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
                 rough = mix(rough, under.rough, blended);
             } else {
                 // Where one side covers the pixel, however high the other stands, only its finish is needed.
-                edge = select(0.2, 0.08, breaksOff(flags >> 3u) || breaksOff(under.flags >> 3u));
+                edge = select(0.2, 0.08, breaksOff(tag) || breaksOff(tagOf(under.flags)));
                 blended = step(1.0, blendCover(s.uv.x, pixel, tufts, -MOST_LEAD, edge));
                 double = blended == 0.0 && blendCover(s.uv.x, pixel, tufts, MOST_LEAD, edge) > 0.0;
                 if (blended == 1.0) {
-                    tag = under.flags >> 3u;
+                    tag = tagOf(under.flags);
+                    turn = under.flags >> 9u;
                     color = under.color;
                     rough = under.rough;
                 }
             }
             uneven = true;
         }
-        var look = dressed(tag, color, rough, s, area);
+        var look = dressed(tag, turn, color, rough, s, area);
         if (double) {
-            let other = dressed(under.flags >> 3u, under.color, under.rough, s, area);
+            let other = dressed(tagOf(under.flags), under.flags >> 9u, under.color, under.rough, s, area);
             var lead = other.relief - look.relief;
             if (rockBlends) {
                 // Rock gets its look below. On either side it stands out by its ledges.
-                let first = (flags >> 3u) == 14u;
-                if (first || (under.flags >> 3u) == 14u) { lead += select(1.0, -1.0, first) * rockRelief(s.p, pixel); }
+                let first = tagOf(flags) == 14u;
+                if (first || tagOf(under.flags) == 14u) { lead += select(1.0, -1.0, first) * rockRelief(s.p, pixel); }
             }
             blended = blendCover(s.uv.x, pixel, tufts, lead, edge);
             look = Look(mix(look.color, other.color, blended), mix(look.rough, other.rough, blended), normalize(mix(look.normal, other.normal, blended)),
@@ -1244,8 +1542,8 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         fuzz = look.fuzz;
         uneven = uneven || look.uneven;
     }
-    let sea = (s.effect.w >> 3u) == 15u && front && s.n.z > 0.0;
-    let water = sea || ((s.effect.w >> 3u) == 12u && front && s.n.z > 0.0);
+    let sea = landSurfaces && tag == 15u && front && s.n.z > 0.0;
+    let water = sea || (landSurfaces && tag == 12u && front && s.n.z > 0.0);
     var swell = vec3f(0);
     if (water && view.effects.w > 0.0) {
         if (sea) {
@@ -1256,12 +1554,36 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         }
     }
     var lit = 1.0;
-    if (tag >= 16u && tag < 24u) {
+    var windowGlow = vec3f(0);
+    var sheen = vec3f(0);
+    var sunny = 1.0;
+    if ((creased || isPanel(s)) && isWeathering(family(tag))) { material.color *= weatheredWall(s.p, s.n, away, pixel); }
+    let single = wallSurfaces && (tag & 56u) == 16u && s.effect.z > 255u;
+    if (single || isPanel(s)) {
+        var o: Opening;
+        if (single) {
+            let scale = openingScale(s.n, area);
+            let night = select(1.0, view.direct.w, (flags & 1u) != 0u);
+            o = Opening(s.uv, scale, size.zw * scale, s.color, s.params, vec3f(vec3u(s.effect.xy, s.effect.z & 255u)) * (8.0 / 255.0) * night,
+                tag >= 20u, unpack4x8unorm(scrambled(s.effect.z >> 8u)), 1.0);
+        } else {
+            o = panes(s, area);
+        }
+        let glass = glazed(o, s.n, s.p);
+        material.color = mix(material.color, glass.color, o.cover);
+        material.params = mix(material.params, glass.params, o.cover);
+        // The relief of the wall ends at the glass.
+        normal = normalize(mix(normal, s.n, o.cover));
+        windowGlow = o.cover * glass.glow;
+        sheen = o.cover * glass.sheen;
+        sunny = mix(1.0, glass.sunny, o.cover);
+    } else if (plainWindows && tag >= 16u && tag < 24u) {
+        // The windows of a model, such as a tram, have no room behind them.
         let glass = glazing(s.uv, panelPixel, s.color, tag >= 20u);
         material.color = glass.rgb;
         material.params = mix(vec2f(0.8, 0), s.params, glass.a);
         lit = glass.a;
-    } else if ((flags >> 3u) == 14u || (rockBlends && isBlend(s) && (underneath(s).flags >> 3u) == 14u)) {
+    } else if (landSurfaces && (tagOf(flags) == 14u || (rockBlends && isBlend(s) && tagOf(underneath(s).flags) == 14u))) {
         // One call serves both sides of a blend. Within `dressed` it would slow down all other ground.
         var base = s.color;
         var share = 1.0;
@@ -1269,23 +1591,12 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
             // Values kept from above would slow it down as well, so read the second material again.
             let second = underneath(s);
             if ((second.flags >> 3u) == (flags >> 3u)) { base = mix(base, second.color, blended); }
-            else if ((flags >> 3u) == 14u) { share = 1.0 - blended; }
+            else if (tagOf(flags) == 14u) { share = 1.0 - blended; }
             else { base = second.color; share = blended; }
         }
         material.color += share * rockColor(s.p, s.n, pixel, base);
-    } else if (tag == 15u) {
+    } else if (landSurfaces && tag == 15u) {
         if (view.effects.w > 0.0) { material.color = seaColor(s.p.xy, pixel, s.color, swell.z); }
-    }
-    var cover = 0.0;
-    var windowGlow = vec3f(0);
-    if (isPanel(s)) {
-        let pane = panes(s, size);
-        cover = pane.cover;
-        material.color = mix(material.color, pane.color, cover);
-        material.params = mix(material.params, pane.params, cover);
-        // The relief of the wall ends at the glass.
-        normal = normalize(mix(normal, s.n, cover));
-        windowGlow = cover * pane.glow;
     }
     var shade = 0.0;
     if (view.roots.w > 0.0 && front && s.n.z > 0.5 && s.uv.x > -0.5 && !bark && !water && !isPanel(s)) {
@@ -1380,15 +1691,19 @@ fn shaded(s: Surface, front: bool, area: Footprint) -> Shaded {
         }
     }
     // The body hides much of the sky, and some of the light that comes from a lamp or a low sun.
-    let direct = directional(material, n, fuzz) * (1.0 - 0.3 * shade) + reflected;
+    var crease = 1.0;
+    if (wallSurfaces) { crease = creaseLight(away); }
+    let around = aroundWalls(s.p, n);
+    let direct = directional(material, n, fuzz) * ((1.0 - 0.3 * shade) * sunny * mix(1.0, crease, 0.4)) + reflected + sheen
+        + around.rgb * material.color * (1.0 - material.params.y);
     let ambient = mix(vec3f(0.14,0.11,0.08), vec3f(0.37,0.45,0.54), n.z*0.5+0.5);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     // A panel holds its layout where other surfaces hold radiance.
-    if (isPanel(s)) { glow = windowGlow; }
-    if (bark || isBlend(s)) { glow = vec3f(0); }
-    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color * (1.0 - 0.75 * shade);
+    if (isPanel(s) || single) { glow = windowGlow; }
+    if (bark || creased || isBlend(s)) { glow = vec3f(0); }
+    let fill = probeFill(s.p, n, ambient * view.ambient.xyz) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
     let transmission = visibilityThroughAir(s.p);
-    return Shaded(direct, fill, localLight(material, n, wet, slick) * (1.0 - 0.3 * shade), glow, material.color, transmission, airColor(normalize(s.p - view.eye.xyz)));
+    return Shaded(direct, fill, localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6)), glow, material.color * around.a, transmission, airColor(normalize(s.p - view.eye.xyz)));
 }
 
 fn litColor(light: Shaded) -> vec4f {
@@ -1533,31 +1848,29 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
                     @location(4) effect: vec4u, @location(5) at: vec3f,
                     @location(6) scale: vec3f, @location(7) q: vec4f,
                     @location(8) tint: vec4u) -> Leaf {
-    var s = placed(p, n, color, params, effect, at, scale, q, tint);
+    let style = (effect.w >> 3u) - CARDS;
+    let own = (u32(round(color.a * 255.0)) & 1u) != 0u;
+    let rgb = select(color.rgb * (vec3f(tint.xyz) / 65535.0), color.rgb, own);
     var open = vec3f(1, 1, 0);
-    let tag = effect.w >> 3u;
-    if (tag >= CARDS) {
-        s.p = swayed(s.p, at, tag - CARDS, params.x);
-        s.clip = view.vp * vec4f(s.p, 1);
-        s.uv = plant(at);
-        s.n = normalize(rotated(q, direction(n)));
-        if (view.volume.z > 0.0 && effect.y > 0u) {
-            let size = vec3f(effect.xyz) * vec3f(effect.xyz) * (64.0 / 65025.0);
-            let place = (p - vec3f(0, 0, size.x)) / size.yyz;
-            let sun = rotated(vec4f(-q.xyz, q.w), view.sun.xyz) / (size.yyz * scale);
-            let leaves = 0.15 + 0.85 * fullness(tag - CARDS, s.uv);
-            var light = crownLight(place, normalize(sun), leaves);
-            // The outermost leaves catch the sun in several layers, which sets the lit side off from the depth.
-            // Each spray is darker towards its twig, where its own leaves and the next sprays cover it.
-            light.x *= 1.0 + 0.6 * leaves * light.x * light.x;
-            light.y *= 1.0 + leaves * mix(-0.38, 0.16, params.x);
-            open = vec3f(mix(vec2f(1), light.xy, view.volume.z), light.z / length(sun));
-            // A crown is lit as one round body. In its middle the cards still face their own way.
-            let outward = rotated(q, place / (size.yyz * scale)) * size.y * scale.x;
-            s.n = normalize(mix(s.n, 0.35 * s.n + outward, view.volume.z) + vec3f(0, 0, 0.0001));
-        }
+    let place = swayed(rotated(q, p * scale) + at, at, style, params.x);
+    let tree = plant(at);
+    var normal = normalize(rotated(q, direction(n)));
+    if (view.volume.z > 0.0 && effect.y > 0u) {
+        let size = vec3f(effect.xyz) * vec3f(effect.xyz) * (64.0 / 65025.0);
+        let inside = (p - vec3f(0, 0, size.x)) / size.yyz;
+        let sun = rotated(vec4f(-q.xyz, q.w), view.sun.xyz) / (size.yyz * scale);
+        let leaves = 0.15 + 0.85 * fullness(style, tree);
+        var light = crownLight(inside, normalize(sun), leaves);
+        // The outermost leaves catch the sun in several layers, which sets the lit side off from the depth.
+        // Each spray is darker towards its twig, where its own leaves and the next sprays cover it.
+        light.x *= 1.0 + 0.6 * leaves * light.x * light.x;
+        light.y *= 1.0 + leaves * mix(-0.38, 0.16, params.x);
+        open = vec3f(mix(vec2f(1), light.xy, view.volume.z), light.z / length(sun));
+        // A crown is lit as one round body. In its middle the cards still face their own way.
+        let outward = rotated(q, inside / (size.yyz * scale)) * size.y * scale.x;
+        normal = normalize(mix(normal, 0.35 * normal + outward, view.volume.z) + vec3f(0, 0, 0.0001));
     }
-    return Leaf(s.clip, s.p, s.n, s.color, s.params, s.effect, s.uv, open, cardSeed(n));
+    return Leaf(view.vp * vec4f(place, 1), place, normal, linearColor(rgb), params, effect, tree, open, cardSeed(n));
 }
 
 struct Leaf {
@@ -1645,13 +1958,13 @@ struct LeafShadow {
     var place = rotated(q, p * scale) + at;
     let tag = effect.w >> 3u;
     // Blades bend far enough to take their shadow with them.
-    if (tag >= CARDS && cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS, params.x); }
+    if (cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS, params.x); }
     return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at), cardSeed(n));
 }
 
 @fragment fn leafShadow(s: LeafShadow) {
     let width = max(length(dpdx(s.card)), length(dpdy(s.card)));
-    if (s.tag >= CARDS && leafCover(s.tag - CARDS, s.card, s.plant, s.seed, width, 1.0).alpha < 0.5) { discard; }
+    if (leafCover(s.tag - CARDS, s.card, s.plant, s.seed, width, 1.0).alpha < 0.5) { discard; }
 }
 
 /// How far a plant is in a change of the season. Staggered plants start one after another and end together.
@@ -1918,8 +2231,8 @@ fn shadedLeaves(s: Surface, cover: Cover, crown: vec3f) -> Shaded {
     return Shaded(direct, fill * color, localLight(s, n, 0.0, 0.0) , vec3f(0), color, visibilityThroughAir(s.p), airColor(ray));
 }
 
-/// The shape behind a card tag. Any answer will do for the other parts of a plant.
-fn cardShape(tag: u32) -> u32 { return u32(cards[max(tag, CARDS) - CARDS].form.x); }
+/// The shape behind a card tag.
+fn cardShape(tag: u32) -> u32 { return u32(cards[tag - CARDS].form.x); }
 
 /// Size of a pixel on the card in X. Y fades a spray that is seen from its edge.
 fn leafWidth(s: Surface) -> vec2f {
@@ -1929,40 +2242,39 @@ fn leafWidth(s: Surface) -> vec2f {
     return vec2f(max(length(dpdx(s.params)), length(dpdy(s.params))), edge);
 }
 
-fn leafPixel(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> vec4f {
+/// Leaves have shaders of their own. The wood that they grow on is drawn like other models.
+fn leafPixel(s: Surface, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> vec4f {
     cutout(s);
     let tag = s.effect.w >> 3u;
-    if (tag < CARDS) { return litColor(shaded(s, outside(front), size)); }
     // Without several samples a leaf covers a pixel completely or not at all.
     let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
     if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
     return vec4f(litColor(shadedLeaves(s, cover, crown)).rgb, select(1.0, cover.alpha, soft));
 }
 
-fn leafSplit(s: Surface, front: bool, size: Footprint, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> Split {
+fn leafSplit(s: Surface, width: vec2f, crown: vec3f, seed: u32, soft: bool) -> Split {
     cutout(s);
     let tag = s.effect.w >> 3u;
-    if (tag < CARDS) { return splitColor(s, front, shaded(s, front, size)); }
     let cover = leafCover(tag - CARDS, s.params, s.uv, seed, width.x, width.y);
     if (cover.alpha < select(0.5, 0.04, soft)) { discard; }
     let out = splitColor(s, true, shadedLeaves(s, cover, crown));
     return Split(vec4f(out.color.rgb, select(1.0, cover.alpha, soft)), out.surface);
 }
 
-@fragment fn shadeLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return leafPixel(s, front, footprint(s), leafWidth(s), crown, seed, false);
+@fragment fn shadeLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32) -> @location(0) vec4f {
+    return leafPixel(s, leafWidth(s), crown, seed, false);
 }
 
-@fragment fn shadeSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return leafPixel(s, front, footprint(s), leafWidth(s), crown, seed, true);
+@fragment fn shadeSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32) -> @location(0) vec4f {
+    return leafPixel(s, leafWidth(s), crown, seed, true);
 }
 
-@fragment fn shadeSplitLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> Split {
-    return leafSplit(s, front, footprint(s), leafWidth(s), crown, seed, false);
+@fragment fn shadeSplitLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32) -> Split {
+    return leafSplit(s, leafWidth(s), crown, seed, false);
 }
 
-@fragment fn shadeSplitSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32, @builtin(front_facing) front: bool) -> Split {
-    return leafSplit(s, front, footprint(s), leafWidth(s), crown, seed, true);
+@fragment fn shadeSplitSoftLeaves(s: Surface, @location(6) crown: vec3f, @location(7) @interpolate(flat) seed: u32) -> Split {
+    return leafSplit(s, leafWidth(s), crown, seed, true);
 }
 
 struct Blade {
@@ -2005,10 +2317,11 @@ struct Blade {
         place += vec3f(lean, 0.3 * lean, -0.4 * lean * lean / max(high, 0.05));
     }
     let random = unpack4x8unorm(scrambled((effect.y * 0x9e3779b9u) ^ bitcast<u32>(at.x) ^ (bitcast<u32>(at.y) << 7u)));
-    let tag = effect.w >> 3u;
+    let finish = tagOf(withOwnVariant(effect.w, 0u));
+    let tag = family(finish);
     // The foot has the colour of the ground below it, with the same patches and season.
     var ground = linearColor(color.rgb * (vec3f(tint.xyz) / 65535.0));
-    if (tag == 7u && view.look.y > 0.0) { ground *= groundPatches(tag, place.xy, 0.05).rgb; }
+    if (tag == 7u && view.look.y > 0.0) { ground *= groundPatches(finish, place.xy, 0.05).rgb; }
     if (tag == 7u || tag == 8u) { ground = seasonal(tag, place.xyz, ground); }
     let tip = params.x;
     var shade = ground * mix(vec3f(0.8), mix(vec3f(0.95, 1.05, 0.8), vec3f(1.75, 1.62, 1.25), random.x), tip);
@@ -2031,13 +2344,14 @@ struct Blade {
         direct = shade / 3.141593 * view.direct.xyz * ((max(0.0, (dot(normal, l) + 0.2) / 1.2) + through) * open * sunlight(place, up, up, false) * cloudShade(place));
     }
     let ambient = mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), normal.z * 0.5 + 0.5);
-    let fill = probeFill(place, normal, ambient * view.ambient.xyz) * shade * open;
+    let around = aroundWalls(place, up);
+    let fill = probeFill(place, normal, ambient * view.ambient.xyz) * shade * open * around.a;
     let s = Surface(vec4f(0), place, normal, shade, vec2f(0.9, 0), vec4u(0), vec2f(0));
     let clear = visibilityThroughAir(place);
     let air = airColor(ray);
     let split = view.shelter.z > 0.0;
-    let light = direct + localLight(s, normal, 0.0, 0.0) + select(fill, vec3f(0), split);
-    return Blade(view.vp * vec4f(place, 1), mix(air, light, clear), place, vec4f(shade * open * clear, normal.z * 0.5 + 0.5));
+    let light = direct + around.rgb * shade * open + localLight(s, normal, 0.0, 0.0) + select(fill, vec3f(0), split);
+    return Blade(view.vp * vec4f(place, 1), mix(air, light, clear), place, vec4f(shade * open * around.a * clear, normal.z * 0.5 + 0.5));
 }
 
 @fragment fn shadeBlades(b: Blade) -> @location(0) vec4f { return vec4f(b.color, 1); }

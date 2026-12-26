@@ -181,6 +181,11 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
     if pack.finishes.keys().any(|id| id.is_empty() || !pack.materials.contains_key(id)) {
         return Err("unknown finish material".into());
     }
+    for (id, turn) in &pack.rows {
+        if !turn.is_finite() || !pack.finishes.get(id).is_some_and(|f| f.has_rows()) {
+            return Err(format!("material {id} has no rows to turn"));
+        }
+    }
     for (id, style) in &pack.cards {
         if id.is_empty() || !pack.materials.contains_key(id) { return Err("unknown card material".into()); }
         if pack.finishes.contains_key(id) || pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(id)) {
@@ -261,8 +266,8 @@ pub(crate) struct Effects {
     pub wires: BTreeSet<String>,
     /// Materials with the finish `bark`, whose tag is that of timber.
     pub barks: BTreeSet<String>,
-    /// Materials with the finish `soil`, whose tag is that of grain.
-    pub soils: BTreeSet<String>,
+    /// The number of the variant for finishes without a tag of their own, with the turn of its rows above 5 bits.
+    pub variants: BTreeMap<String, u8>,
     /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
     /// Window grids by name, in the order of their places in the shader.
@@ -284,19 +289,19 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut flags = BTreeMap::<String, u8>::new();
         let mut pack_wires = BTreeSet::new();
         let mut non_wire_finishes = BTreeSet::new();
-        let (mut barks, mut soils) = (BTreeSet::new(), BTreeSet::new());
+        let (mut barks, mut variants) = (BTreeSet::new(), BTreeMap::new());
         for (id, finish) in pack.finishes {
             if finish == Finish::Wire {
                 pack_wires.insert(id.clone());
                 flags.entry(id).or_default();
             } else {
                 non_wire_finishes.insert(id.clone());
-                let tag = match finish {
-                    Finish::Bark => { barks.insert(id.clone()); Finish::Timber }
-                    Finish::Soil => { soils.insert(id.clone()); Finish::Grain }
-                    other => other,
-                };
-                flags.insert(id, (tag as u8) << 3);
+                if finish == Finish::Bark { barks.insert(id.clone()); }
+                if finish.variant() > 0 {
+                    let turn = pack.rows.get(&id).map_or(0, |a| (a / 22.5).round().rem_euclid(8.) as u8 % 8);
+                    variants.insert(id.clone(), finish.variant() | turn << 5);
+                }
+                flags.insert(id, finish.tag() << 3);
             }
         }
         if let Some(rail) = &pack.rail {
@@ -311,7 +316,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
         let mut leaves = pack.cards;
         for (id, value) in pack.materials {
             let wire_flag = pack_wires.remove(&id);
-            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id), soils.remove(&id));
+            let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id), variants.remove(&id));
             if id.is_empty() || scene.materials.contains_key(&id) ||
                 materials.insert((source.priority, id), (value, effect)).is_some() {
                 return Err("material conflict".into());
@@ -335,10 +340,12 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark, is_soil))) in materials {
-        for (marked, all) in [(is_bark, &mut effects.barks), (is_soil, &mut effects.soils)] {
-            if marked { all.insert(id.clone()); } else { all.remove(&id); }
-        }
+    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant))) in materials {
+        if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
+        match variant {
+            Some(v) => effects.variants.insert(id.clone(), v),
+            None => effects.variants.remove(&id),
+        };
         if let Some(e) = emitter {
             effects.emitters.insert(id.clone(), e);
         } else {

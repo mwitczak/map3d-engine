@@ -26,10 +26,22 @@ pub(crate) struct Foot {
 }
 
 impl Foot {
-    /// Whether it may darken the ground within `half` metres of a place.
-    pub fn near(&self, at: Vec3, half: f32) -> bool {
-        let wide = self.half[0].hypot(self.half[1]) + self.radius + 2.5;
-        (self.at[0] - at.x).abs() < half + wide && (self.at[1] - at.y).abs() < half + wide
+    /// The foot of a wall from one of its triangles: a strip behind the edge that ends at or below the ground.
+    pub(super) fn of_wall(corners: [Point; 3], away: [[f32; 4]; 3]) -> Option<Self> {
+        let i = (0..3).find(|&i| away[i][0] <= 0. && away[(i + 1) % 3][0] <= 0.)?;
+        let [a, b, c] = [0, 1, 2].map(|j| Vec3::from(corners[(i + j) % 3]));
+        let along = (b - a).truncate();
+        let long = along.length();
+        // Floors and slopes are not walls.
+        let steep = (b - a).cross(c - a).try_normalize()?.z.abs() < 0.3;
+        if !steep || long < 0.2 { return None; }
+        let (x, y) = (along.x / long, along.y / long);
+        // Outside is to the right of the way from the first corner to the second.
+        let middle = 0.5 * (a + b) - WALL * Vec3::new(y, -x, 0.);
+        Some(Self {
+            at: [middle.x, middle.y, middle.z - 0.5 * (away[i][0] + away[(i + 1) % 3][0])],
+            half: [0.5 * long, WALL], radius: 0., turn: [x, y], strength: WALL_STRENGTH,
+        })
     }
 
     fn placed(&self, state: &InstanceState) -> Self {
@@ -44,6 +56,11 @@ impl Foot {
         }
     }
 }
+
+/// Half the depth of the strip behind a wall that stands for its building.
+const WALL: f32 = 0.5;
+/// A wall hides half of the sky from the ground right below it, and more where two of them meet.
+const WALL_STRENGTH: f32 = 0.85;
 
 /// Solid parts leave a foot where they cross this height above the origin of their model.
 const FOOT: f32 = 0.2;
@@ -123,12 +140,13 @@ pub(super) struct Prototype {
     levels: Arc<[Level]>,
 }
 
-/// The vertices to draw from a distance, and whether they hold leaf cards.
+/// The vertices to draw from a distance.
 #[derive(Clone, Debug)]
 struct Level {
     from: f32,
+    /// Everything except leaf cards, then the leaf cards. One of them may be empty.
     range: Range<u32>,
-    cutout: bool,
+    cards: Range<u32>,
     /// How far blades reach. Everything else has no end.
     reach: Option<f32>,
 }
@@ -152,6 +170,7 @@ impl Models {
             if corners > remaining { continue; }
             remaining -= corners;
             let start = vertices.len();
+            let mut cards = Vec::new();
             let mut lamps = Vec::new();
             let mut min_height = f32::INFINITY;
             let reach = lib.reach.get(name).copied();
@@ -174,7 +193,7 @@ impl Models {
                 code |= u8::from(bark) << 7;
                 for (index, &face) in triangles.iter().enumerate() {
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
-                    let face = Face { part: p, transform, corners: face, index, outward, bark, reach: reach.unwrap_or_default() };
+                    let face = Face { part: p, transform, corners: face, index, outward, bark, variant: lib.variant(&p.material), reach: reach.unwrap_or_default() };
                     let [a, b, c] = face.points();
                     let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
                     let height = (b-a).cross(c-a).length() / longest;
@@ -184,13 +203,18 @@ impl Models {
                     face.add(&mut vertices, mat, Vec3::ONE, effect)?;
                 }
                 for v in &mut vertices[begin..] { v.color[3] = code; }
+                let solid = vertices.len() > begin;
+                // Cards have shaders of their own, so they come after all other parts.
+                if vertices.last().is_some_and(|v| v.effect[3] & CUTOUT == CUTOUT) { cards.extend(vertices.drain(begin..)); }
                 if let Some(e) = emitter {
-                    if e.reach > 0. && e.radiance != [0.; 3] && vertices.len() > begin {
+                    if e.reach > 0. && e.radiance != [0.; 3] && solid {
                         lamps.push((transform.transform_point3(Vec3::ZERO), e.clone()));
                     }
                 }
                 Ok(())
             });
+            let first = vertices.len() as u32;
+            vertices.append(&mut cards);
             if result.is_err() || vertices.len() == start {
                 vertices.truncate(start);
                 continue;
@@ -205,8 +229,7 @@ impl Models {
                 windows,
                 lamps,
                 levels: [Level {
-                    from: 0., range: start as u32..vertices.len() as u32,
-                    cutout: vertices[start..].iter().any(|v| v.effect[3] & CUTOUT == CUTOUT),
+                    from: 0., range: start as u32..first, cards: first..vertices.len() as u32,
                     reach,
                 }].into(),
             });
@@ -236,7 +259,7 @@ impl Models {
 
     pub fn any_blades(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.reach.is_some())) }
 
-    pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.cutout)) }
+    pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| !l.cards.is_empty())) }
 
     pub(super) fn for_pose(&self, state: &InstanceState) -> Option<&Prototype> {
         let model = self.0.get(state.model)?;
@@ -286,6 +309,14 @@ pub(crate) struct Instances {
     pub bounds: Bounds,
     /// Where what stands still meets the ground.
     pub feet: Vec<Foot>,
+    /// What the tile says about the light around its buildings.
+    pub light: Option<crate::TileLight>,
+    /// Where the shaders of mesh vertices change: the end of each stretch and whether it holds walls.
+    pub stretches: Vec<(u32, bool)>,
+}
+
+impl Instances {
+    pub fn with_light(light: Option<&crate::TileLight>) -> Self { Self { light: light.cloned(), ..Self::default() } }
 }
 
 impl Default for Bounds {
@@ -294,9 +325,14 @@ impl Default for Bounds {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Draw {
+    /// Buildings: walls that know their creases, window panels and rooms, and whatever small lies between them.
     Mesh(Range<u32>),
+    /// Land: ground, blends, water and rock.
+    Ground(Range<u32>),
     Model(Range<u32>, Range<u32>),
-    /// A model with leaf cards, whose shape is cut out by the shader.
+    /// The wood of a model with leaf cards.
+    Wood(Range<u32>, Range<u32>),
+    /// Leaf cards, whose shape is cut out by the shader.
     Cutout(Range<u32>, Range<u32>),
     /// Blades of grass, which the shader sinks into the ground far from the camera.
     Blades(Range<u32>, Range<u32>),
@@ -313,6 +349,7 @@ impl Instances {
     pub(super) fn clear(&mut self) {
         self.poses.clear();
         self.batches.clear();
+        self.stretches.clear();
         self.corners = 0;
         self.bounds = Bounds::EMPTY;
     }
@@ -366,23 +403,26 @@ impl Instances {
     // touched by an instance contains its entire box. Draw it at its first
     // logical vertex, including when a visible span ends inside the model.
     // Blades keep the share `cover` of their reach.
+    // `near` picks out models. The second value tells what it said, and is never true for meshes.
     pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
-                     eye: Option<Vec3>, cover: f32)
-        -> impl Iterator<Item = Draw> + 'a {
+                     near: impl Fn(&Bounds) -> bool + 'a, eye: Option<Vec3>, cover: f32)
+        -> impl Iterator<Item = (Draw, bool)> + 'a {
         let mut at = range.start;
         let mut i = self.batches.partition_point(|b| b.logical.end <= at);
+        let mut leaves = None;
         std::iter::from_fn(move || {
+            if leaves.is_some() { return leaves.take(); }
             while at < range.end {
                 let Some(batch) = self.batches.get(i) else {
                     let offset = self.corners as u32;
                     let mesh = at - offset..range.end - offset;
                     at = range.end;
-                    return Some(Draw::Mesh(mesh));
+                    return Some((Draw::Mesh(mesh), false));
                 };
                 if at < batch.logical.start {
                     let start = at;
                     at = range.end.min(batch.logical.start);
-                    return Some(Draw::Mesh(start - batch.preceding..at - batch.preceding));
+                    return Some((Draw::Mesh(start - batch.preceding..at - batch.preceding), false));
                 }
                 let pose = |v: u32| batch.first_pose + (v - batch.logical.start).div_ceil(batch.model.len() as u32);
                 let start = pose(at);
@@ -392,16 +432,76 @@ impl Instances {
                 if start < end && visible(&batch.bounds) {
                     let away = eye.map_or(0., |e| e.distance(e.clamp(batch.bounds.min, batch.bounds.max)));
                     let level = batch.levels.iter().rfind(|l| l.from <= away).unwrap_or(&batch.levels[0]);
+                    let near = near(&batch.bounds);
                     if let Some(reach) = level.reach {
                         if away >= reach * cover { continue; }
-                        return Some(Draw::Blades(level.range.clone(), start..end));
+                        return Some((Draw::Blades(level.range.clone(), start..end), near));
                     }
-                    let draw = if level.cutout { Draw::Cutout } else { Draw::Model };
-                    return Some(draw(level.range.clone(), start..end));
+                    if level.cards.is_empty() { return Some((Draw::Model(level.range.clone(), start..end), near)); }
+                    let cards = (Draw::Cutout(level.cards.clone(), start..end), near);
+                    if level.range.is_empty() { return Some(cards); }
+                    leaves = Some(cards);
+                    return Some((Draw::Wood(level.range.clone(), start..end), near));
                 }
             }
             None
+        }).flat_map(|(draw, near)| {
+            let mesh = if let Draw::Mesh(range) = &draw { Some(range.clone()) } else { None };
+            let other = mesh.is_none().then_some((draw, near));
+            mesh.into_iter().flat_map(|range| self.stretch(range)).map(|draw| (draw, false)).chain(other)
         })
+    }
+
+    /// Cut a range of mesh vertices where the shaders change.
+    fn stretch(&self, range: Range<u32>) -> impl Iterator<Item = Draw> + '_ {
+        let mut at = range.start;
+        let mut i = self.stretches.partition_point(|(end, _)| *end <= at);
+        std::iter::from_fn(move || {
+            if at >= range.end { return None; }
+            let (end, walls) = self.stretches.get(i).copied().unwrap_or((u32::MAX, true));
+            i += 1;
+            let part = at..range.end.min(end);
+            at = part.end;
+            Some(if walls { Draw::Mesh(part) } else { Draw::Ground(part) })
+        })
+    }
+}
+
+/// What the shaders of a mesh vertex have to know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Need { Walls, Land, Neither }
+
+/// Finds the stretches of mesh vertices that share a pipeline.
+#[derive(Default)]
+pub(super) struct Stretches(Vec<(u32, Need)>);
+
+impl Stretches {
+    /// Add vertices up to `end`, all with the same need.
+    pub fn push(&mut self, end: usize, need: Need) {
+        match self.0.last_mut() {
+            Some(last) if last.1 == need => last.0 = end as u32,
+            _ => self.0.push((end as u32, need)),
+        }
+    }
+
+    /// Both pipelines draw plain surfaces. A long stretch of them goes to the ground, whose shader is the shorter
+    /// one, and a short one stays with what comes before it, since every change of the pipeline takes time.
+    pub fn finish(self) -> Vec<(u32, bool)> {
+        let mut out = Vec::<(u32, bool)>::new();
+        let mut from = 0;
+        for (end, need) in self.0 {
+            let walls = match (need, out.last()) {
+                (Need::Walls, _) => true,
+                (Need::Neither, Some(&(_, walls))) if end - from < BLOCK => walls,
+                _ => false,
+            };
+            match out.last_mut() {
+                Some(last) if last.1 == walls => last.0 = end,
+                _ => out.push((end, walls)),
+            }
+            from = end;
+        }
+        out
     }
 }
 
@@ -441,13 +541,13 @@ mod tests {
         assert_eq!(gpu.instances.poses.len(), 17);
         let model = 0..vertices.len() as u32;
         let end = gpu.count() as u32;
-        assert_eq!(gpu.instances.draws(0..end, |_| true, None, 1.).collect::<Vec<_>>(), [
-            Draw::Model(model.clone(), 0..1), Draw::Mesh(0..6), Draw::Model(model.clone(), 1..17),
+        assert_eq!(gpu.instances.draws(0..end, |_| true, |_| false, None, 1.).map(|(draw, _)| draw).collect::<Vec<_>>(), [
+            Draw::Model(model.clone(), 0..1), Draw::Ground(0..6), Draw::Model(model.clone(), 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20., None, 1.).collect::<Vec<_>>(), [
-            Draw::Mesh(0..6), Draw::Model(model, 1..17),
+        assert_eq!(gpu.instances.draws(0..end, |b| b.max.x > 20., |_| false, None, 1.).map(|(draw, _)| draw).collect::<Vec<_>>(), [
+            Draw::Ground(0..6), Draw::Model(model, 1..17),
         ]);
-        assert_eq!(gpu.instances.draws(0..end, |_| false, None, 1.).collect::<Vec<_>>(), [Draw::Mesh(0..6)]);
+        assert_eq!(gpu.instances.draws(0..end, |_| false, |_| false, None, 1.).map(|(draw, _)| draw).collect::<Vec<_>>(), [Draw::Ground(0..6)]);
         let mut indices = Vec::new();
         for (i, block) in cpu.vertices.chunks(BLOCK as usize).enumerate() {
             let b = gpu.blocks[i];
@@ -457,11 +557,55 @@ mod tests {
                 assert!(p.cmple(b.max + Vec3::splat(1e-5)).all());
             }
             let start = i as u32 * BLOCK;
-            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true, None, 1.) {
+            for draw in gpu.instances.draws(start..(start + BLOCK).min(end), |_| true, |_| false, None, 1.).map(|(draw, _)| draw) {
                 if let Draw::Model(_, poses) = draw { indices.extend(poses); }
             }
         }
         assert_eq!(indices, (0..17).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn short_plain_stretches_stay_with_their_neighbours_and_long_ones_go_to_the_ground() {
+        let mut stretches = Stretches::default();
+        let long = 2 * BLOCK as usize;
+        let mut end = 0;
+        for (count, need) in [(30, Need::Neither), (60, Need::Walls), (30, Need::Neither), (30, Need::Walls), (30, Need::Walls),
+                              (long, Need::Neither), (90, Need::Land), (30, Need::Neither), (3, Need::Walls)] {
+            end += count;
+            stretches.push(end, need);
+        }
+        let long = long as u32;
+        let stretches = stretches.finish();
+        assert_eq!(stretches, [(30, false), (180, true), (300 + long, false), (303 + long, true)]);
+        let instances = Instances { stretches, ..Default::default() };
+        let cut = |range| instances.draws(range, |_| true, |_| true, None, 1.).collect::<Vec<_>>();
+        assert_eq!(cut(0..303 + long), [(Draw::Ground(0..30), false), (Draw::Mesh(30..180), false),
+            (Draw::Ground(180..300 + long), false), (Draw::Mesh(300 + long..303 + long), false)]);
+        assert_eq!(cut(60..90), [(Draw::Mesh(60..90), false)]);
+        assert_eq!(cut(180..180), []);
+    }
+
+    #[test]
+    fn trees_draw_their_wood_and_their_leaves_with_shaders_of_their_own() {
+        let mut scene = fixture();
+        let wood = scene.models["tower"].parts[0].clone();
+        scene.materials.insert("leaf".into(), scene.materials[&wood.material].clone());
+        let card = Part { shape: Shape::Card, material: "leaf".into(), ..wood.clone() };
+        // Leaves between two pieces of wood still end up behind both.
+        scene.models.insert("tree".into(), Model { parts: vec![wood.clone(), card.clone(), wood], distant: None, reach: None });
+        scene.models.insert("weed".into(), Model { parts: vec![card], distant: None, reach: None });
+        let one = scene.tiles[0].instances[0].clone();
+        scene.tiles[0].meshes.clear();
+        scene.tiles[0].instances = ["tree", "weed"].map(|m| Instance { id: m.into(), model: m.into(), scale: [1.; 3], ..one.clone() }).into();
+        let (mut lib, tiles) = Library::build(scene).unwrap();
+        lib.effects.surfaces.insert("leaf".into(), crate::cards::FIRST << 3);
+        let (models, vertices) = Models::build(&lib);
+        let gpu = sliced(&lib, &tiles[0], &models).unwrap();
+        let drawn = gpu.instances.draws(0..gpu.count() as u32, |_| true, |_| true, None, 1.).collect::<Vec<_>>();
+        let leafy = |range: &Range<u32>| vertices[range.start as usize..range.end as usize].iter().map(|v| v.effect[3] & CUTOUT == CUTOUT).collect::<Vec<_>>();
+        let [(Draw::Wood(wood, _), true), (Draw::Cutout(leaves, _), true), (Draw::Cutout(weed, _), true)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert!(leafy(wood).iter().all(|l| !l) && leafy(leaves).iter().chain(&leafy(weed)).all(|l| *l));
+        assert_eq!(wood.len() + leaves.len() + weed.len(), gpu.count());
     }
 
     #[test]
@@ -480,7 +624,7 @@ mod tests {
         assert!(models.any_blades());
         let gpu = sliced(&lib, tile, &models).unwrap();
         let end = gpu.count() as u32;
-        let drawn = |eye, cover| gpu.instances.draws(0..end, |_| true, Some(eye), cover).map(|draw| match draw {
+        let drawn = |eye, cover| gpu.instances.draws(0..end, |_| true, |_| false, Some(eye), cover).map(|(draw, _)| draw).map(|draw| match draw {
             Draw::Blades(_, poses) => poses.len(),
             other => panic!("{other:?}"),
         }).sum::<usize>();
@@ -504,7 +648,7 @@ mod tests {
         tile.instances.retain(|i| i.model == "tower");
         let (models, _) = Models::build(&lib);
         let gpu = sliced(&lib, tile, &models).unwrap();
-        let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, eye, 1.).map(|d| match d {
+        let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, |_| false, eye, 1.).map(|(draw, _)| draw).map(|d| match d {
             Draw::Model(vertices, _) => vertices.len(), _ => 0,
         }).max().unwrap();
         let (full, light) = (models.0["tower"].range.len(), models.0["block"].range.len());

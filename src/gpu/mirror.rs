@@ -6,13 +6,51 @@ use wgpu::*;
 
 /// The scene seen from below level water or wet ground, at half the output size.
 pub(super) struct Mirror {
-    pub size: Extent3d,
-    pub color: TextureView,
+    color: TextureView,
     pub camera: Buffer,
     pub pipeline: Pipelines,
     pub air: Air,
     half: Extent3d,
     depth: TextureView,
+}
+
+/// What level water and wet ground show, as the two layers of one texture at half the output size.
+pub(super) struct Reflections {
+    pub size: Extent3d,
+    pub view: TextureView,
+    layers: [TextureView; 2],
+}
+
+fn layered(device: &Device, half: Extent3d, layers: u32) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("reflections"), size: Extent3d { depth_or_array_layers: layers, ..half },
+        mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D2, format: HDR,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING, view_formats: &[],
+    })
+}
+
+/// The dimension is given, since a texture with one layer would otherwise become a plain picture.
+fn all(texture: &Texture) -> TextureView {
+    texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
+}
+
+/// One pixel for scenes that reflect nothing. Both layers read it.
+pub(super) fn blank(device: &Device) -> TextureView { all(&layered(device, Extent3d::default(), 1)) }
+
+fn halved(size: Extent3d) -> Extent3d {
+    Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), depth_or_array_layers: 1 }
+}
+
+impl Reflections {
+    pub fn new(device: &Device, size: Extent3d) -> Self {
+        let texture = layered(device, halved(size), 2);
+        let layers = [0, 1].map(|layer| texture.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default()
+        }));
+        Self { size, view: all(&texture), layers }
+    }
+
+    pub fn layer(&self, i: usize) -> &TextureView { &self.layers[i] }
 }
 
 const SKIN: f32 = 0.05;
@@ -21,9 +59,9 @@ const HOLLOW: f32 = 4.;
 
 impl Mirror {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, world: Inputs, shelter: &TextureView,
+    pub fn new(device: &Device, shader: &ShaderModule, size: Extent3d, color: &TextureView, world: Inputs, shelter: &TextureView,
                [cutouts, wires]: [bool; 2], rare: Rare, hollow: bool) -> Self {
-        let half = Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size };
+        let half = halved(size);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("mirror"), size: size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -35,8 +73,8 @@ impl Mirror {
         // A mirrored view draws the sky and leaves out rain and snow.
         let air = Air::new(device, shader, &camera, shelter, HDR, 1, false);
         Self {
-            color: attachment(device, half, HDR, 1), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
-            size, half, camera, pipeline, air,
+            color: color.clone(), depth: attachment(device, half, TextureFormat::Depth32Float, 1),
+            half, camera, pipeline, air,
         }
     }
 

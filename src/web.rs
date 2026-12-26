@@ -116,6 +116,11 @@ impl CanvasRenderer {
 
     pub fn timings(&self) -> Option<Vec<f64>> { self.engine.timings().map(|t| t.to_vec()) }
 
+    /// For every frame whose result arrived since the last call: its number, then the time of each part.
+    pub fn measured(&self) -> Vec<f64> {
+        self.engine.measured().into_iter().flat_map(|(frame, parts)| [frame as f64].into_iter().chain(parts)).collect()
+    }
+
     pub fn set_byte_table(&mut self, size: u32, data: &[u8]) -> Result<(), JsValue> {
         Ok(self.engine.set_table(Some((size, gpu::Table::Bytes(data))))?)
     }

@@ -214,12 +214,13 @@ export function estimateTileBytes(tile) {
     for (const mesh of tile.meshes) {
       const verts = Array.isArray(mesh?.vertices) ? mesh.vertices.length : 0;
       const idx = Array.isArray(mesh?.indices) ? mesh.indices.length : 0;
-      bytes += verts * (mesh?.blend ? 36 : 32) + idx * 4;
+      bytes += verts * (32 + (mesh?.blend ? 4 : 0) + (mesh?.creases ? 16 : 0)) + idx * 4;
     }
   }
   if (Array.isArray(tile.instances)) {
     bytes += tile.instances.length * 64;
   }
+  if (tile.light?.ground) bytes += tile.light.ground.length * 23;
   return Math.max(64, bytes);
 }
 

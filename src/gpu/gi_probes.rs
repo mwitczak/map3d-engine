@@ -228,16 +228,13 @@ impl Tracer {
         let group = |pipeline: &ComputePipeline, entries: &[BindGroupEntry]| device.create_bind_group(&BindGroupDescriptor {
             label: Some("probes"), layout: &pipeline.get_bind_group_layout(0), entries,
         });
-        let targets: [BindGroupEntry; 4] = std::array::from_fn(|i| BindGroupEntry {
-            binding: 28 + i as u32, resource: BindingResource::TextureView(&probes.textures[i]),
-        });
-        let [a, b, c, d] = targets;
+        let target = BindGroupEntry { binding: 28, resource: BindingResource::TextureView(&probes.volumes) };
         let (settle, forget, trace) = (compute("settle"), compute("forget"), compute("trace"));
         Self {
             settle: (settle.clone(), group(&settle, &[entry(23, &counters), entry(24, &solid), entry(25, &facing)])),
-            forget: (forget.clone(), group(&forget, &[a.clone(), b.clone(), c.clone(), d.clone()])),
+            forget: (forget.clone(), group(&forget, &[target.clone()])),
             trace: (trace.clone(), group(&trace, &[entry(0, inputs.camera), entry(17, &probes.grid), entry(24, &solid),
-                entry(25, &facing), entry(26, &sent), entry(27, &history), a, b, c, d])),
+                entry(25, &facing), entry(26, &sent), entry(27, &history), target])),
             light: compute("light"), light_group: None,
             comparison: device.create_sampler(&SamplerDescriptor {
                 compare: Some(CompareFunction::LessEqual),
@@ -263,8 +260,8 @@ impl Tracer {
 }
 
 fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inputs: Inputs, counters: &Buffer) -> BindGroup {
-    super::world_group(device, pipeline, inputs.camera, inputs.shadows, [inputs.blank; 2], inputs.grids,
-        inputs.lights, inputs.light_cells, probes, inputs.detail, Some(entry(23, counters)), false)
+    super::world_group(device, pipeline, inputs.camera, inputs.shadows, inputs.blank, inputs.grids,
+        inputs.lights, inputs.light_cells, probes, inputs.detail, Some(entry(23, counters)), super::Reads::All)
 }
 
 fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }
@@ -273,7 +270,8 @@ fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wg
 /// the probes on or off never changes a pipeline or a bind group.
 pub(super) struct Probes {
     grid: Buffer,
-    textures: [TextureView; 4],
+    /// Four volumes in one texture, each with a slice more at both ends.
+    volumes: TextureView,
     sampler: Sampler,
 }
 
@@ -282,11 +280,11 @@ impl Probes {
         let size = PROBES.as_uvec3();
         Self {
             grid: buffer(device, "probe grid", size_of::<Grid>() as u64, BufferUsages::UNIFORM),
-            textures: std::array::from_fn(|_| device.create_texture(&TextureDescriptor {
-                label: Some("probes"), size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: size.z },
+            volumes: device.create_texture(&TextureDescriptor {
+                label: Some("probes"), size: Extent3d { width: size.x, height: size.y, depth_or_array_layers: 4 * (size.z + 2) },
                 mip_level_count: 1, sample_count: 1, dimension: TextureDimension::D3, format: HDR,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING, view_formats: &[],
-            }).create_view(&Default::default())),
+            }).create_view(&Default::default()),
             sampler: device.create_sampler(&SamplerDescriptor {
                 address_mode_u: AddressMode::Repeat, address_mode_v: AddressMode::Repeat, address_mode_w: AddressMode::Repeat,
                 min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -294,15 +292,9 @@ impl Probes {
         }
     }
 
-    pub fn entries(&self) -> [BindGroupEntry<'_>; 6] {
-        std::array::from_fn(|i| BindGroupEntry {
-            binding: 17 + i as u32,
-            resource: match i {
-                0 => self.grid.as_entire_binding(),
-                5 => BindingResource::Sampler(&self.sampler),
-                _ => BindingResource::TextureView(&self.textures[i - 1]),
-            },
-        })
+    pub fn entries(&self) -> [BindGroupEntry<'_>; 3] {
+        [entry(17, &self.grid), BindGroupEntry { binding: 18, resource: BindingResource::TextureView(&self.volumes) },
+            BindGroupEntry { binding: 22, resource: BindingResource::Sampler(&self.sampler) }]
     }
 }
 

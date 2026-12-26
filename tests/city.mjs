@@ -5,6 +5,7 @@ import { Buildings, GeometryLimitError } from '../city/index.js';
 import { earcut } from '../city/earcut.js';
 import { Near } from '../city/near.js';
 import { hash } from '../city/shape.js';
+import { packTile } from '../sdk/index.js';
 
 const style = {
   wallPalette: ['cream', 'ochre', 'grey'], facades: { brick: 'brick', glass: 'curtain', arch: 'arch', occupiedArch: 'arch-lit' },
@@ -777,4 +778,69 @@ test('bad style settings fail by name', () => {
   for (const windowGrid of [null, '', 'a/b', 3]) bad({ windowGrid }, /Style: windowGrid must be text without a slash/);
   bad({ windowGrid: 'w', archedWindowGrid: 'a/b' }, /Style: archedWindowGrid must be text without a slash/);
   bad({ archedWindowGrid: 'a' }, /Style: archedWindowGrid needs windowGrid/);
+});
+
+test('walls know the ground, eaves, cornices and inner corners around them', () => {
+  const bend = [[0, 0], [12, 0], [12, 5], [6, 5], [6, 10], [0, 10]];
+  const crease = (meshes, id, want) => {
+    const mesh = part(meshes, id), i = mesh.vertices.findIndex(v => v.every((x, k) => Math.abs(x - want[k]) < 1e-6));
+    assert.equal(mesh.creases.length, mesh.vertices.length, id);
+    assert.ok(i >= 0, 'no vertex at ' + want);
+    return mesh.creases[i];
+  };
+  const flat = one(home('a', bend, { roof: { shape: 'flat' }, wallHeight: 6, base: 2, cornice: { depth: 0.35, height: 0.3 } }));
+  for (const mesh of flat) assert.ok(!mesh.creases || mesh.creases.length === mesh.vertices.length, mesh.id);
+  const walls = part(flat, 't/a/0/walls');
+  for (const [i, [x, y, z]] of walls.vertices.entries()) {
+    const [ground, overhang, left, right] = walls.creases[i];
+    close(ground, z - 2);
+    close(overhang, 8 - 0.3 - z);
+    // Only the walls that meet at [6, 5] face each other.
+    if (left < 90 || right < 90) assert.ok((y === 5 && x >= 6) || (x === 6 && y >= 5), [x, y].join());
+    if (x === 6 && y === 5) assert.equal(Math.min(left, right), 0);
+  }
+  assert.ok(walls.creases.some(c => c[2] === 0) && walls.creases.some(c => c[3] === 0));
+
+  // Eaves shade the long walls. Gables rise past them.
+  const gabled = one(home('a', box(0, 0, 16, 8), { roof: { shape: 'gabled', height: 3 }, wallHeight: 6, eaves: 0.5 }));
+  assert.ok(crease(gabled, 't/a/0/walls', [0, 0, -1])[1] < 10, 'the long wall has eaves');
+  const ends = part(gabled, 't/a/0/walls');
+  const ridge = Math.max(...ends.vertices.map(v => v[2]));
+  assert.ok(ends.creases[ends.vertices.findIndex(v => v[2] === ridge)][1] > 90);
+
+  // On a slope the ground lies between the floor and the foot.
+  const slope = one(home('a', box(0, 0, 8, 8), { base: 5, foot: 1, wallHeight: 6 }));
+  const low = part(slope, 't/a/0/walls');
+  close(low.creases[low.vertices.findIndex(v => v[2] === 1)][0], 1 - 3.5);
+});
+
+test('long walls keep a crease at both ends of a triangle', () => {
+  const tower = [[0, 0], [70, 0], [70, 30], [30, 30], [30, 80], [0, 80]];
+  const meshes = one(home('a', tower, { roof: { shape: 'flat' }, wallHeight: 120, cornice: true }));
+  const { creases, vertices } = part(meshes, 't/a/0/walls');
+  for (const [i, [x, y, z]] of vertices.entries()) {
+    const [ground, overhang, left, right] = creases[i];
+    assert.ok(ground < 40 && overhang < 40, 'the ground and a cornice are there at any height');
+    if (z > 45) assert.equal(ground, 39.9);
+    for (const side of [left, right]) assert.ok(side === 99 || side < 40, `${[x, y]}: ${side}`);
+  }
+  // Two walls meet at [30, 30], and each knows it at both ends.
+  assert.equal(creases.filter(c => c[2] < 40).length, 4);
+  assert.equal(creases.filter(c => c[3] < 40).length, 4);
+  const raised = part(one(home('a', box(0, 0, 8, 8), { base: 5, minHeight: 3, wallHeight: 9 })), 't/a/0/walls');
+  assert.ok(raised.creases.every(c => c[0] === 99), 'a raised part stands on no ground');
+});
+
+test('shop signs and bays without a cornice leave the creases of the trim whole', () => {
+  const plain = home('a', box(0, 0, 18, 10), { levels: 4, kind: 'apartments', roof: { shape: 'gabled' } });
+  const bays = { style: 'bay', every: 2, depth: 0.8 };
+  const trim = part(one({ ...plain, balconies: false }), 't/a/0/trim');
+  for (const [more, signs] of [[{ shopfront: true, balconies: false }, 1], [{ balconies: bays }, 0], [{ shopfront: { awnings: true, lit: true }, balconies: bays }, 1]]) {
+    const meshes = one({ ...plain, ...more });
+    for (const mesh of meshes) if (mesh.creases) assert.equal(mesh.creases.length, mesh.vertices.length, mesh.id);
+    assert.ok(packTile({ id: 't', meshes, instances: [] }).byteLength > 0);
+    assert.deepEqual(part(meshes, 't/a/0/trim'), trim);
+    assert.equal(ends(meshes, 'signs').length, signs);
+    assert.equal(ends(meshes, 'bays').length, more.balconies ? 1 : 0);
+  }
 });

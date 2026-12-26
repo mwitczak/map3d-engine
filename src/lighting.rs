@@ -52,6 +52,22 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     sky
 }
 
+/// What the blue of a clear sky does to light from all sides, and the sun to its own. Both keep the brightness.
+const SKY_BLUE: Vec3 = Vec3::new(0.81, 0.985, 1.38);
+const SUN_GOLD: Vec3 = Vec3::new(1.03, 1.0, 0.92);
+
+impl Sky {
+    /// Tell shade from sunlight by colour. Night, a low sun and clouds have one colour for both.
+    pub fn part(&mut self, environment: Option<&Environment>, amount: f32) {
+        let Some(e) = environment else { return };
+        let up = ((e.sun_elevation.sin() - 0.05) / 0.4).clamp(0., 1.);
+        let clear = e.atmosphere.as_ref().map_or(1., |air| air.sun_scale);
+        let share = amount * e.daylight * up * up * (3. - 2. * up) * clear;
+        self.ambient *= Vec3::ONE.lerp(SKY_BLUE, share);
+        self.direct *= Vec3::ONE.lerp(SUN_GOLD, share);
+    }
+}
+
 const CHANNELS: [Trigger; 7] = [Trigger::Night, Trigger::Headlights, Trigger::Taillights,
     Trigger::Brake, Trigger::Reverse, Trigger::Left, Trigger::Right];
 
@@ -250,6 +266,33 @@ impl LightGrid {
 mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn a_clear_sky_turns_shade_blue_and_leaves_night_clouds_and_low_sun_alone() {
+        let input: crate::FrameInput = serde_json::from_str(include_str!("../fixtures/dynamic.json")).unwrap();
+        let mut e = input.dynamics.unwrap().environment.unwrap();
+        (e.sun_elevation, e.daylight, e.night, e.atmosphere) = (1., 1., 0., None);
+        let look = |e: Option<&Environment>, amount| {
+            let mut sky = sky(e);
+            sky.part(e, amount);
+            (sky.ambient, sky.direct)
+        };
+        let light = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let (plain, tinted) = (look(Some(&e), 0.), look(Some(&e), 1.));
+        assert_eq!(plain, (sky(Some(&e)).ambient, sky(Some(&e)).direct));
+        assert!(tinted.0.z / tinted.0.x > 1.5 * plain.0.z / plain.0.x);
+        assert!(tinted.1.z / tinted.1.x < plain.1.z / plain.1.x);
+        assert!((light(tinted.0) / light(plain.0) - 1.).abs() < 0.05);
+        assert!((light(tinted.1) / light(plain.1) - 1.).abs() < 0.05);
+        assert_eq!(look(None, 1.), look(None, 0.));
+        for (elevation, daylight) in [(0.04, 1.), (1., 0.)] {
+            let mut other = e.clone();
+            (other.sun_elevation, other.daylight) = (elevation, daylight);
+            assert_eq!(look(Some(&other), 1.), look(Some(&other), 0.));
+        }
+        e.atmosphere = Some(serde_json::from_value(serde_json::json!({ "fog": 0, "wind": 0, "sunScale": 0, "snowCover": 0 })).unwrap());
+        assert_eq!(look(Some(&e), 1.), look(Some(&e), 0.));
+    }
 
     #[test]
     fn horizon_zenith_and_lunar_directions_are_in_world_coordinates() {

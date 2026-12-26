@@ -129,13 +129,23 @@ and the 11-float output of `bake` unchanged.
 ```
 
 Choose `grain`, `soil`, `grass`, `foliage`, `evergreen`, `water`, `sea`, `rock`, `asphalt`, `timber`, `bark`,
-`concrete`, `plaster`, `brick`, `paving`, `tiles` or
-`standingSeam` for repeating details in world metres. Use these on stationary
+`concrete`, `plaster`, `brick`, `paving`, `tiles`,
+`standingSeam` or one of the [more specific finishes](#more-specific-finishes) for repeating details in world metres. Use these on stationary
 geometry so the surface stays aligned with its pattern across tile boundaries.
 For `window` and `archedWindow`, make each opening one upright rectangle of
 two triangles with consistent winding. Either diagonal works. The renderer
-fits a frame and glazing bars to the rectangle and masks emission behind
-them. The painted arch keeps the rectangular silhouette and shadow.
+fits a casing with a sill, a frame and glazing bars to the rectangle and masks
+emission behind them. The glass lies back in the wall: its lintel and sides
+throw a shadow on it, and it mirrors more of the sky at a low angle. Behind it
+is a dark room, with curtains, a blind or nothing. Openings wider than about 2.3 m
+get dark frames and few curtains. At night rooms differ in brightness and in the
+colour of their lamps, and a few are cold. All this follows from the place of a
+window, so it stays the same from frame to frame. The painted arch keeps the
+rectangular silhouette and shadow. Windows of models, such as those of a
+tram, keep a plain pane.
+
+`tiles` draws interlocking tiles of 0.42 by 0.34 m with two rolls each. The rolls
+run on from row to row, the joints alternate and each row shades the one below.
 
 `rock` draws bent layers, ledges and cracks from world position, so they
 continue across the facets of a cliff. Level parts carry some lichen. The
@@ -152,28 +162,70 @@ place of the instance the bark is damp and dark, with moss on its north side.
 meshes the pattern lies flat on each face, and meshes have no damp foot. Bark
 cannot have an emitter.
 
-`soil` is ploughed earth with clods and crumbs, for the ground meshes of fields
-and beds. Parts of models with it look like `grain`, which suits gravel, sand
-and ripe crops. `asphalt` has fine chips and some worn places.
+`soil` is ploughed earth with clods and crumbs, for fields and beds. `grain`
+suits sand and any other fine loose ground. `asphalt` has fine chips and some worn places.
 
 `sea` suits open water. It combines waves of several lengths and drops each
 one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
 waves need `reflections` and repeat every four seconds.
 
+### More specific finishes
+
+These have a surface of their own with `surfaceDetail`. Without it, and in
+reflections, they look like the finish in the last column, whose weather and seasons they share.
+
+| Finish | Surface | Without detail |
+|---|---|---|
+| `meadow` | Tall mixed plants: straw, herbs and pale flower heads in patches | `grass` |
+| `lawn` | Short, even blades | `grass` |
+| `crops` | Green rows, 25 cm apart, over dark earth | `grass` |
+| `wetland` | Tussocks of reeds and sedge with dark, wet gaps | `grass` |
+| `stubble` | Rows of cut straw with chaff between them | `grain` |
+| `forestFloor` | Fallen leaves and needles with moss | `grain` |
+| `gravel` | Loose stones of two sizes | `grain` |
+| `dirt` | A trodden road: dust, hollows and single stones | `grain` |
+| `wornAsphalt` | Bare stones and nets of cracks | `asphalt` |
+| `cobblestone` | Round stones of about 15 cm with sand and moss in the joints | `paving` |
+| `pavingBlocks` | Concrete blocks of 10 by 20 cm in herringbone | `paving` |
+| `weatheredConcrete` | Run-off, lime, pinholes and hair cracks | `concrete` |
+| `weatheredPlaster` | Damp stains, and places where the top coat has come off | `plaster` |
+| `weatheredBrick` | Soot, salt and chipped faces | `brick` |
+| `corrugated` | Waves of 76 mm with rust that runs down from the laps | `standingSeam` |
+| `roofingFelt` | Sheets of 1 m with mineral grit, wrinkles and marks of standing water | `concrete` |
+| `planks` | Boards of 15 cm with grain, knots and staggered joints | `timber` |
+
+The colour of the material sets the tone, so one finish serves warm and cold plaster, or green and ripe crops.
+
+The optional `rows` dictionary of a pack turns the pattern of `crops`, `stubble`, `cobblestone`, `pavingBlocks`
+and `planks`. It holds degrees by material ID: to the left of east on the ground, and to the left of level on a wall, so 90 gives upright
+boards. The renderer rounds them to steps of 22.5°. Give each direction of a field a material of its own:
+
+```json
+{ "finishes": { "wheat-0": "crops", "wheat-45": "crops" }, "rows": { "wheat-45": 45 } }
+```
+
+All of these work on meshes, on both sides of a [blend](#editing-tiles), on walls with creases and on parts of models.
+The walls around window grids take them too, without `rows`.
+
 ### Baked surface detail
 
 By default finishes are simple patterns that fade out with distance. Set
 `surfaceDetail: true` in the `effects` of a frame to draw `plaster`, `brick`,
-`tiles`, `standingSeam`, `paving`, `grain`, `soil`, `grass`, `asphalt`, `concrete`
-and `bark` with fine grain, stains and varied units from textures. The grain stays visible on streets
+`tiles`, `standingSeam`, `paving`, `grain`, `soil`, `grass`, `asphalt`, `concrete`,
+`bark` and all more specific finishes with fine grain, stains and varied units from textures. The grain stays visible on streets
 seen at a low angle, and joints no longer flicker in the distance. Other
 finishes, and materials without one, look the same with and without it. `spray`
 cards close to the camera get a second layer of leaves behind the first.
 
 - Ground and plaster show no repeats, however large they are. Every few metres
   they take another part of their texture, turned another way. Bricks, tiles,
-  sheets and slabs keep their rows.
+  sheets, slabs and everything else with rows keep them.
+- Every finish has smooth stains of one to three metres besides its fine grain, and wear
+  and damp that gather in its hollows or on its high spots.
+- The contrast of each finish is set, not left to its pattern. From a car on, a meadow
+  varies by 7 to 10 % like in a photo, and nothing turns into static in the distance.
+  `cargo test --test materials -- --include-ignored` measures all finishes at three distances.
 - `relief` still sets the strength of all surface normals. At 0 only colour
   and roughness change.
 - Porous surfaces darken more in the rain than dense ones, and puddles and ice
@@ -182,8 +234,8 @@ cards close to the camera get a second layer of leaves behind the first.
   Reflections in `mirror` and `wetMirror` and the light of `giProbes` use the simple patterns.
 
 The first frame that asks for the detail makes the textures on the GPU. They
-take 6.7 MiB and stay until the renderer is disposed. Without such a frame the
-renderer holds 8 bytes in their place.
+take 18.7 MiB and stay until the renderer is disposed. Without such a frame the
+renderer holds only the 0.7 MiB of smooth noise that ground patches and blends always read.
 
 ### Window grids
 
@@ -636,7 +688,8 @@ without `nearShadowRange` look and cost the same as before.
 metres across, so that large areas do not look the same everywhere. `grass` and
 `grain` turn dry or lush, `soil` dark and moist or pale, and `asphalt` bleaches,
 with thin tar seams that show from nearby. Moist, lush and bleached places are
-also smoother. The patches are the same with and without `surfaceDetail`.
+also smoother. The patches are the same with and without `surfaceDetail`. They come from a texture
+that the GPU fills at start, so they cost a few reads per pixel. What is mown or sown varies less than what grows wild.
 
 Far `grass` glows against a low sun, as light shines through the tips of its
 blades, and so does `grain` in the colour of straw. The glow follows the sunlight
@@ -646,10 +699,18 @@ and under a high sun, in the wet and in winter. Snow covers it.
 `groundContact` from 0 to 1 darkens the ground close around whatever a model
 stands on it with: trunks, posts, the legs of a bench and, more faintly, low
 shrubs. The engine reads the feet from the parts of each model that cross the
-height of its origin, so nothing has to be marked. Only meshes take the shade,
-at the height where the model stands, also on slopes. It follows the camera up
-to 34 m, fades until 52 m and costs one small map that is drawn again when the
-camera moves on. Actors and buildings made of meshes have no feet.
+height of its origin, so nothing has to be marked. Walls made of meshes have
+feet too if they carry [creases](#creases). Only meshes take the shade,
+at the height where the model or wall stands, also on slopes. It follows the camera up
+to 84 m, fades until 120 m and costs one small map that is drawn again when the
+camera moves on. Actors have no feet.
+
+`shadeTint` from 0 to 1 lets the blue of a clear sky colour the shade by day,
+while sunlight gets slightly warmer. Neither changes how bright a scene is by
+more than a few percent. The tint grows with the height of the sun, and
+`daylight`, `atmosphere.sunScale` and clouds that lower it take it away, so
+overcast days, low sun and nights keep their colours. The default is 1, and 0
+gives shade the same white as before. A frame without an `environment` has none.
 
 `precipitation` from 1 to 8 multiplies the number of
 rain drops and snow flakes near the camera. `agx: true` replaces the default
@@ -793,7 +854,10 @@ the whole image sharp.
 | `warmth` | −1 to 1, 0 | Blue to amber balance |
 | `vignette` | 0 to 1, 0 | Darkening toward image corners |
 | `bloom` | 0 to 1, 0 | Spread bright highlights in linear light |
-| `groundContact` | 0 to 1, 0 | Darker ground close around trunks, posts and shrubs |
+| `groundContact` | 0 to 1, 0 | Darker ground close around walls with creases, trunks, posts and shrubs |
+| `wallShelter` | 0 to 1, 0 | Darker streets, courtyards and walls where [buildings hide the sky](#light-between-buildings) |
+| `wallBounce` | 0 to 1, 0 | Light and colour from sunlit walls and ground nearby |
+| `shadeTint` | 0 to 1, 1 | Blue light of a clear sky in the shade by day |
 | `groundCover` | 0 to 1, 1 | How much of their `reach` blades of grass keep |
 | `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
@@ -946,6 +1010,68 @@ follow edits of tiles, wetness, snow and seasons within a few frames. After abou
 The buffers take about 9.5 MiB and exist from the first frame that uses them. The
 lookup textures of about 0.5 MiB always exist.
 
+### Light between buildings
+
+Set `wallShelter` and `wallBounce` in the `effects` of a frame, each from 0 to 1,
+to let the city shape the even light on its surfaces. Both are off by default.
+While both are 0, no pass runs and the image does not change.
+
+| Field | Meaning |
+| --- | --- |
+| `wallShelter` | Streets, lanes, courtyards and walls get darker where buildings hide the sky |
+| `wallBounce` | Sunlit walls and ground send light and colour on to what faces them, over two bounces |
+
+Each tile brings what it needs as its `light`, so the renderer draws nothing for
+this. `@map3d/city` works it out from the buildings, best in the worker that also
+builds the meshes and packs the tile:
+
+```js
+const buildings = new Buildings(city, architecture);
+const tile = {
+  id, instances, meshes: buildings.meshes(id),
+  light: buildings.light([x0, y0, x1, y1], { materials: pack.materials }),
+};
+const packed = packTile(tile);
+```
+
+`city` should hold every building within 56 m of the tile, as `buildings` or as
+`neighbours`. Then both tiles at a border agree. `materials` gives walls their colour, and
+`solids` adds bodies that are no buildings, such as bridges. Their `base` is the height of the ground,
+also below a bridge, where it gets darker towards the middle of a wide deck. The result is undefined where no
+building is near, and a tile without `light` counts as open land. A tile of 250 m
+with 100 houses takes about 20 to 30 ms.
+
+Scenes without the city package can fill `light` themselves. It is a grid of cells of 2.5 m that
+count from the origin of the scene, so that the cells of neighbouring tiles meet:
+
+| Field | Meaning |
+| --- | --- |
+| `at` | The south-western cell, as whole numbers of cells east and north of the origin |
+| `columns`, `rows` | Size of the grid, 1 to 1024 each |
+| `ground` | Height of the ground in each cell, row by row from the south, or null where no building is near |
+| `walls` | Three bytes per cell: the colour of the walls around it, on the scale of material colours |
+| `sky` | Twelve bytes per cell, three for each of the heights 0.5, 3.5, 9.5 and 21.5 m above the ground: the open share of the sky from 0 to 255, then how far it leans to the east and to the north, with 1 for −1, 128 for 0 and 255 for 1 |
+
+The lean is twice the mean of the direction, as a unit vector on the map, over the open
+part of the sky. Beside a long wall it is about 0.6 away from the wall.
+
+The renderer keeps the cells around the camera in a texture of 960 m to a
+side. The effect fades out between 380 and 440 m from the camera target, or from a point 90 m
+ahead of the camera if the target lies further away. A camera that moves by 80 m brings
+a row of 12 blocks of 80 m, six per frame and 40 KiB each. Edited tiles replace their blocks in
+the same way, nearest first. The first frame after `load()` or after a jump writes all blocks at once.
+Nothing else happens in a frame, and a change of the sun costs nothing.
+
+`wallShelter` dims only the even light. Sunlight, lamps and lit windows keep their
+strength, and at night it dims less. It joins `groundContact` and creases
+without counting the same shade twice. `wallBounce` follows the direction and the strength of the sun or
+moon, so it fades with the daylight.
+
+Only what the tiles say takes part. Leaves, vehicles and other actors do not.
+Grass receives the effect and leaf cards do not. Within their area `giProbes` replace it, since they
+know the same walls. With `indirectLight` both work together. The texture takes 5.6 MiB and exists from the
+first frame that uses it. The `low` tier leaves both effects out.
+
 ### Decals and particles
 
 `dynamics.decals` puts flat marks on surfaces and `dynamics.particles` puts round
@@ -1058,7 +1184,7 @@ exception from the observer does not change the result of the edit.
 
 `tileBudgetBytes` limits the sum of resident and pending tile buffer sizes,
 including old buffers during replacement or reload. Each mesh vertex uses
-28 bytes and each shared model pose uses 48 bytes. Models with windows and
+28 bytes, each shared model pose uses 48 bytes and each wall, trunk or post that meets the ground 36 bytes. Models with windows and
 no lighter stand-in, extreme transforms or extra space beyond
 the shared model budget expand into ordinary mesh vertices. The static
 vertex limit always counts expanded geometry. It is 6,000,000 unless
@@ -1068,10 +1194,27 @@ bytes. Set the budget to a positive u32 to add this limit. Zero leaves only
 the static vertex and device limits.
 
 `timings: true` in `createRenderer` measures GPU time. `renderer.timings()`
-returns milliseconds for `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`, `clouds`,
+returns milliseconds for `rootMap` (the map of `groundContact`), `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`, `clouds`,
 `volumetrics`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
-some GPUs, so average many frames and do not expect an exact sum.
+some GPUs, so average many frames and do not expect an exact sum. `rootMap`
+takes time only in frames that draw it again.
+
+With the same option `renderer.frameLog()` returns the last 600 frames. Each
+record joins the time since the frame before, CPU time, changes of the tiles
+and the GPU time of that very frame, so that a long gap can be traced to its cause:
+
+```js
+const log = renderer.frameLog();
+const at = log.reduce((worst, r, i) => r.interval > log[worst].interval ? i : worst, 0);
+console.log(log[at].interval, log[at].tiles, log[at].cpu.upload, log[at - 1]?.cpu.draw, log[at - 1]?.gpu);
+```
+
+`interval` ends where `draw` begins. What fills it is `draw` and the GPU time of
+the record before, and `upload` and `tiles` of the record itself. GPU work can
+fall behind by a few frames, so look at the records before that as well. `gpu` is
+null until its result arrives. Work of the host between two frames is not in
+the log, and neither are copies into GPU buffers, which run outside the timed passes.
 
 `createFrameTimer` measures CPU time in named phases. It keeps the last 240
 frames, or `window`, in buffers of fixed size. A phase gets its buffer at the
@@ -1166,6 +1309,31 @@ only one side of a blend takes that weather, uses slightly slower shaders. They
 are built once, when a tile or the weather first needs them.
 `bake` keeps the colour of the first material.
 
+#### Creases
+
+A wall gets less light where it meets the ground, an overhang or another wall.
+`creases` gives each vertex four distances in metres: down to the ground, up to
+an overhang, and to a wall that meets this one on the left and on the right,
+seen from outside. 40 or more stands for nothing there. Keep distances to what is
+there below 40, also at the far end of a long wall, or its shade ends in a step:
+
+```js
+{ id: 'wall', material: 'plaster', indices: [0, 1, 2, 0, 2, 3],
+  vertices: [[0, 0, 0], [8, 0, 0], [8, 0, 6], [0, 0, 6]],
+  creases: [[0, 5.7, 99, 8], [0, 5.7, 99, 0], [6, -0.3, 99, 0], [6, -0.3, 99, 8]] }
+```
+
+The distances change evenly across a triangle, so a wall needs no further
+vertices. Light from all sides fades towards each crease, and `plaster`, `brick` and
+`concrete` also weather: they bleach unevenly, with dirt above the ground and streaks
+below an overhang. Distances may be
+negative, such as −1 for a wall that starts a metre below the ground. An edge at
+or below the ground is a foot for `groundContact`. The renderer keeps
+distances from −2 m, within about 4 cm close to the crease. `creases` does not go together
+with `blend`. Glass, water, plants, bark, wires and lights ignore it, and a
+window grid reads only the distance to the ground. It costs no vertices and no
+extra pass. `@map3d/city` gives creases to walls and trim.
+
 For large meshes, call `packTile(tile)` in a worker. It needs no GPU or WASM
 initialization. Transfer the resulting buffer with
 `postMessage({ id: tile.id, packed }, [packed])` and pass the message data to
@@ -1180,10 +1348,12 @@ adding it to a tile set. Fields appear in this order, all little-endian.
 |---|---|
 | Tag | The four bytes `M3T1` |
 | Header length | `u32`, in bytes |
-| Header | UTF-8 JSON `{ id, meshes, instances }`. Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. A blended mesh adds `blend` with the ID of its second material |
+| Header | UTF-8 JSON `{ id, meshes, instances }`, with `light: { at, columns, rows }` for a tile with [light](#light-between-buildings). Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. A blended mesh adds `blend` with the ID of its second material, and one with creases adds `creases: true` |
 | Positions | `f32` x, y, z of every vertex, mesh by mesh |
 | Indices | `u32` per index, mesh by mesh, relative to the mesh |
 | Weights | `f32` per vertex of every mesh with `blend`, mesh by mesh |
+| Creases | Four `f32` per vertex of every mesh with `creases`, mesh by mesh |
+| Light | `f32` ground of every cell, NaN for null, then the bytes of `walls` and of `sky`, then zeros up to a multiple of four bytes |
 
 Pad the header with spaces to a multiple of four bytes and include padding in
 the header length. The tile set checks geometry, IDs and materials on insertion.
@@ -1640,6 +1810,9 @@ await renderer.addTile({ id: 'quarter', meshes: buildings.meshes('quarter'), ins
   neighbour newly hides the first windows of a panel. A door keeps the light
   that the package chose, so it can differ from the window in its place at
   `'middle'`.
+- Walls, trim and window panels carry [creases](#creases) for the ground, a
+  cornice or eaves above and inner corners of the outline, so they
+  darken there. On a slope the ground lies between `base` and `foot`.
 - Chimneys stand on buildings of two or more storeys with an assumed roof, if
   `roofMaterials.chimney` is there. A total `height` leaves them out.
 - A wall has at most 12 rows of windows, or `maxWindowRows` of the profile.

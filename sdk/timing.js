@@ -142,3 +142,38 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
   };
   return timer;
 }
+
+/**
+ * What a renderer did for each of its last frames. GPU times arrive a few frames
+ * late and join the record of the frame that they belong to.
+ */
+export function createFrameLog(parts, { window = 600, now = () => performance.now() } = {}) {
+  const records = [];
+  let frame = 0, began = NaN;
+  let upload = 0, tiles = [];
+  return {
+    /** Note a drawn frame that began at `at` and spent `engine` milliseconds in WASM. */
+    frame(at, engine) {
+      records.push({
+        frame: ++frame, at, interval: at - began || 0,
+        cpu: { draw: now() - at, engine, upload }, tiles, gpu: null,
+      });
+      if (records.length > window) records.shift();
+      began = at;
+      upload = 0;
+      tiles = [];
+    },
+    /** Add time that a tile edit took since the last frame. */
+    upload(ms) { upload += ms; },
+    /** Note a change of the resident tiles that began at `at`. */
+    tiles(type, ids, at) { tiles.push({ type, ids: [...ids], at, ms: now() - at }); },
+    /** Take GPU results: for each frame its number, then the time of every part. */
+    measured(values) {
+      for (let i = 0; i < values.length; i += 1 + parts.length) {
+        const record = records[values[i] - records[0]?.frame];
+        if (record) record.gpu = Object.fromEntries(parts.map((part, j) => [part, values[i + 1 + j]]));
+      }
+    },
+    records: () => records.slice(),
+  };
+}

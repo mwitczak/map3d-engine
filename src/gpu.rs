@@ -1,4 +1,4 @@
-use crate::{geometry::{GpuVertex, Library, Rare, TileBuild}, tiles::{Casters, Frustum, TileStore}, Camera, Frame, FrameDynamics, Result, Scene};
+use crate::{geometry::{GpuVertex, Library, Rare, TileBuild}, tiles::{Casters, Frustum, Passage, TileStore}, Camera, Frame, FrameDynamics, Result, Scene};
 use crate::bloom::{self, Bloom};
 use crate::indirect::{self, Indirect};
 use crate::lighting::{self, Light, LightGrid, GRID_CELLS};
@@ -17,21 +17,22 @@ mod grade;
 pub(crate) use grade::Table;
 use grade::Lut;
 mod streams;
-use streams::{Inputs, Pipelines, Streams, Style};
+use streams::{Inputs, Kind, Pipelines, Reads, Streams, Style};
 mod mirror;
 mod shadows;
 pub(crate) use shadows::ShadowSizes;
 use shadows::{spot_projection, spot_texel, sun_projection, NearCascade, Shadows, Shelter};
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod timer;
-pub(crate) use timer::PARTS;
+pub(crate) use timer::{Measured, PARTS};
 use timer::{Part, Timer};
-use mirror::Mirror;
+use mirror::{Mirror, Reflections};
 mod volumetrics;
 use volumetrics::Volumetrics;
 mod decals;
 mod detail;
 mod roots;
+mod wall_light;
 use detail::Detail;
 mod gi_probes;
 use gi_probes::{GiProbes, Probes};
@@ -54,6 +55,7 @@ pub(crate) struct Engine {
     grids: Buffer,
     mirror: Option<Mirror>,
     wet_mirror: Option<Mirror>,
+    reflections: Option<Reflections>,
     /// The rare surfaces on the meshes of all tiles so far.
     rare_tiles: Cell<Rare>,
     /// What the shelter map holds, until the tiles change.
@@ -77,6 +79,8 @@ pub(crate) struct Engine {
     pub tile_budget_bytes: u64,
     pub vertex_limit: usize,
     timer: Option<Timer>,
+    /// Pictures so far.
+    frames: u64,
     pub models: Models,
     shared: Streams,
     actors: Vec<GpuVertex>,
@@ -144,11 +148,14 @@ struct View {
     grade: [f32; 4],
     /// The middle of the map of what stands on the ground, then how dark the ground around it gets.
     roots: [f32; 4],
+    /// The middles of the near and the wide map of the city with their base heights, the strength of the shelter
+    /// and of the reflected light, and the middle of the effect.
+    wall_light: [[f32; 4]; 2],
 }
 
-/// The pictures in level water and in wet ground, or a blank for each that is missing.
-fn mirrored<'a>(water: &'a Option<Mirror>, ground: &'a Option<Mirror>, blank: &'a TextureView) -> [&'a TextureView; 2] {
-    [water, ground].map(|m| m.as_ref().map_or(blank, |m| &m.color))
+/// The pictures in level water and in wet ground, or a blank until there are any.
+fn mirrored<'a>(reflections: &'a Option<Reflections>, blank: &'a TextureView) -> &'a TextureView {
+    reflections.as_ref().map_or(blank, |r| &r.view)
 }
 
 impl View {
@@ -159,7 +166,7 @@ impl View {
             effects: [0.; 4], cutaway: [0.; 4], air: [0.; 4],
             near_vp: [0.; 16], near_sun: [0.; 4], spot_vp: [0.; 16], spot_shadow: [0.; 4],
             shelter_vp: [0.; 16], shelter: [0.; 4], ground_vp: [0.; 16], ground: [0.; 4],
-            bokeh: [0.; 4], grade: [0.; 4], roots: [0.; 4], ..*self
+            bokeh: [0.; 4], grade: [0.; 4], roots: [0.; 4], wall_light: [[0.; 4]; 2], ..*self
         }
     }
 
@@ -264,13 +271,17 @@ pub(crate) struct TileBuffer {
     streams: Streams,
     wires: Option<(Streams, u32)>,
     instances: Instances,
+    /// Where walls, trunks and posts meet the ground, and how many of them there are.
+    feet: Option<(Buffer, u32)>,
+    light: Option<wall_light::Light>,
     live_bytes: Rc<Cell<u64>>,
 }
 
 impl Drop for TileBuffer {
     fn drop(&mut self) {
         let wire_bytes = self.wires.as_ref().map_or(0, |(s, _)| s.buffer.size());
-        self.live_bytes.set(self.live_bytes.get() - self.streams.buffer.size() - wire_bytes);
+        let feet_bytes = self.feet.as_ref().map_or(0, |(b, _)| b.size());
+        self.live_bytes.set(self.live_bytes.get() - self.streams.buffer.size() - wire_bytes - feet_bytes);
     }
 }
 
@@ -402,9 +413,10 @@ fn lens_pass(device: &Device, samples: u32, entry: &str, format: TextureFormat, 
 
 #[allow(clippy::too_many_arguments)]
 fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: bool,
-                  vertex: &str, fragment: Option<&str>, [cutout, wire, blend]: [bool; 3],
+                  vertex: &str, fragment: Option<&str>, kind: Kind,
                   buffers: &[VertexBufferLayout]) -> RenderPipeline {
     let Style { samples, indirect, hollow, rare, .. } = style;
+    let (cutout, wire) = (kind == Kind::Cutout, kind == Kind::Wire);
     let hdr = ColorTargetState {
         format: HDR,
         blend: wire.then_some(BlendState::ALPHA_BLENDING),
@@ -419,8 +431,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
     let targets = if shadow { &[] } else { &targets[..1 + usize::from(indirect)] };
     // Several samples turn the soft edge of a leaf into partial coverage.
     let soft = cutout && !shadow && samples > 1;
-    let constants = [("barkSurfaces".into(), f64::from(cutout || rare.bark && !wire)), ("blendSurfaces".into(), f64::from(blend)),
-        ("rockBlends".into(), f64::from(blend && rare.rock)), ("mixedWeather".into(), f64::from(blend && rare.weather))].into();
+    let constants = kind.constants(rare).map(|(name, on)| (name.to_owned(), f64::from(on))).into();
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(if shadow { "sun" } else if wire { "wire" } else { "world" }), layout: None,
         vertex: VertexState {
@@ -446,8 +457,8 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
 }
 
 fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
-               [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], [mirror, ground]: [&TextureView; 2],
-               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>, blades: bool) -> BindGroup {
+               [shadow_map, near_map, spot_map, shelter]: [&TextureView; 4], mirrors: &TextureView,
+               grids: &Buffer, lights: &Buffer, light_cells: &Buffer, probes: &Probes, detail: &Detail, extra: Option<BindGroupEntry>, reads: Reads) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         compare: Some(CompareFunction::LessEqual),
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
@@ -461,7 +472,7 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
             BindGroupEntry { binding: 1, resource: BindingResource::TextureView(shadow_map) },
             BindGroupEntry { binding: 2, resource: BindingResource::Sampler(&sampler) },
-            BindGroupEntry { binding: 3, resource: BindingResource::TextureView(mirror) },
+            BindGroupEntry { binding: 3, resource: BindingResource::TextureView(mirrors) },
             BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&linear) },
             BindGroupEntry { binding: 6, resource: grids.as_entire_binding() },
             BindGroupEntry { binding: 7, resource: lights.as_entire_binding() },
@@ -469,10 +480,13 @@ fn world_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer,
             BindGroupEntry { binding: 9, resource: BindingResource::TextureView(near_map) },
             BindGroupEntry { binding: 10, resource: BindingResource::TextureView(spot_map) },
             BindGroupEntry { binding: 11, resource: BindingResource::TextureView(shelter) },
-            BindGroupEntry { binding: 12, resource: BindingResource::TextureView(ground) },
         ].into_iter().chain(probes.entries()).chain(detail.entries()).chain(extra)
-            // Blades have neither glass, water nor detail of their own.
-            .filter(|e| !blades || !matches!(e.binding, 3 | 4 | 6 | 11 | 12 | 32..)).collect::<Vec<_>>(),
+            // Leaves and blades have neither glass, water nor detail of their own. Blades take the patches of the ground.
+            .filter(|e| match reads {
+                Reads::All => true,
+                Reads::Light => !matches!(e.binding, 3 | 4 | 6 | 11 | 32..=36),
+                Reads::Ground => !matches!(e.binding, 3 | 4 | 6 | 11 | 33 | 35),
+            }).collect::<Vec<_>>(),
     })
 }
 
@@ -518,10 +532,10 @@ impl Engine {
         let light_cells = storage_buffer(&device, "light cells", ((GRID_CELLS * 2 + 16_384) * size_of::<u32>()) as u64);
         let shadows = Shadows::new(&device, shadow_sizes)?;
         let gi = GiProbes::new(&device);
-        let detail = Detail::new(&device);
-        let blank = attachment(&device, extent(1, 1)?, HDR, 1);
+        let detail = Detail::new(&device, &queue);
+        let blank = mirror::blank(&device);
         let inputs = Inputs {
-            camera: &camera, shadows: Some(shadows.maps()), mirrors: [&blank; 2],
+            camera: &camera, shadows: Some(shadows.maps()), mirrors: &blank,
             cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail,
         };
         let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false, rare: Rare::default() });
@@ -534,13 +548,13 @@ impl Engine {
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref()), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
-            shadow, cutaway, shadows, blank, cards, grids, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
+            shadow, cutaway, shadows, blank, cards, grids, reflections: None, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
             air,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
-            vertex_limit: crate::geometry::MAX_VERTICES, timer: None,
+            vertex_limit: crate::geometry::MAX_VERTICES, timer: None, frames: 0,
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
         })
     }
@@ -553,7 +567,7 @@ impl Engine {
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
             let shader = world_shader(&self.device);
-            let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
+            let mirrors = mirrored(&self.reflections, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
@@ -599,9 +613,12 @@ impl Engine {
              f64::from(self.budget_rejections.get())]
     }
 
-    fn tile_buffer(&self, count: usize, wire_count: usize, instances: Instances) -> Result<TileBuffer> {
+    fn tile_buffer(&self, count: usize, wire_count: usize, mut instances: Instances) -> Result<TileBuffer> {
+        let feet = std::mem::take(&mut instances.feet);
+        let light = instances.light.take().map(wall_light::Light::new);
         let size = streams::size(count, instances.poses.len())
-            + if wire_count > 0 { streams::size(wire_count, 0) } else { 0 };
+            + if wire_count > 0 { streams::size(wire_count, 0) } else { 0 }
+            + size_of_val(&feet[..]) as u64;
         if size > self.device.limits().max_buffer_size {
             return Err("tile exceeds GPU buffer limit".into());
         }
@@ -612,9 +629,10 @@ impl Engine {
         }
         let streams = Streams::new(&self.device, "tile", count, instances.poses.len());
         let wires = (wire_count > 0).then(|| (Streams::new(&self.device, "tile wires", wire_count, 0), wire_count as u32));
+        let feet = (!feet.is_empty()).then(|| (roots::buffer(&self.device, &self.queue, &feet), feet.len() as u32));
         self.tile_bytes.set(total);
         self.peak_tile_bytes.set(self.peak_tile_bytes.get().max(total));
-        Ok(TileBuffer { streams, wires, instances, live_bytes: self.tile_bytes.clone() })
+        Ok(TileBuffer { streams, wires, instances, feet, light, live_bytes: self.tile_bytes.clone() })
     }
 
     /// Build the shaders that a scene needs and the pipelines still lack.
@@ -625,7 +643,7 @@ impl Engine {
         let need_blades = blades && !self.pipeline.has_blades();
         if !(need_cutouts || need_wires || need_rare || need_blades) { return; }
         let shader = world_shader(&self.device);
-        let mirrors = mirrored(&self.mirror, &self.wet_mirror, &self.blank);
+        let mirrors = mirrored(&self.reflections, &self.blank);
         let inputs = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
@@ -649,7 +667,7 @@ impl Engine {
         }
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
             let mirror_inputs = Inputs {
-                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
+                camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
             if need_cutouts { m.support_cutouts(&self.device, &shader, mirror_inputs); }
@@ -679,7 +697,7 @@ impl Engine {
             })?;
             store.commit(pending)?;
         }
-        let rare = self.rare_tiles.get().or(Rare { bark: store.library.has_bare_bark(), ..Rare::default() }).dry();
+        let rare = self.rare_tiles.get().or(Rare { bark: store.library.has_bark(), ..Rare::default() }).dry();
         self.support([models.any_cutout(), store.library.has_wires(), models.any_blades()], rare);
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
@@ -691,6 +709,7 @@ impl Engine {
         self.shared = shared;
         self.scene = Some(store);
         self.detail.roots.forget();
+        self.detail.wall_light.restart();
         self.gi.restart();
         Ok(())
     }
@@ -724,6 +743,7 @@ impl Engine {
     pub fn commit_tile(&mut self, pending: crate::tiles::Pending<TileBuffer>) -> Result<()> {
         self.sheltered = None;
         self.detail.roots.forget();
+        self.detail.wall_light.touch();
         self.gi.touch();
         self.support([false; 3], self.rare_tiles.get().dry());
         self.scene.as_mut().ok_or("load a scene first")?.commit(pending)
@@ -733,6 +753,7 @@ impl Engine {
     pub fn remove_tile(&mut self, id: &str) -> Result<bool> {
         self.sheltered = None;
         self.detail.roots.forget();
+        self.detail.wall_light.touch();
         self.gi.touch();
         self.scene.as_mut().ok_or("load a scene first")?.remove(id)
     }
@@ -791,14 +812,18 @@ impl Engine {
     #[cfg(target_arch = "wasm32")]
     pub fn timings(&self) -> Option<[f64; PARTS]> { self.timer.as_ref()?.latest() }
 
+    /// GPU milliseconds of every frame whose result arrived since the last call.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn measured(&self) -> Vec<Measured> { self.timer.as_ref().map(Timer::take).unwrap_or_default() }
+
     /// Point the shaders of the scene at new textures and buffers.
     fn bind_world(&mut self) {
         let world = Inputs {
-            camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: [&self.blank; 2],
+            camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
         };
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() { m.bind(&self.device, world); }
-        let world = Inputs { mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank), ..world };
+        let world = Inputs { mirrors: mirrored(&self.reflections, &self.blank), ..world };
         self.pipeline.bind(&self.device, world);
         self.cutaway.bind(&self.device, world);
         self.air.bind(&self.device, &self.camera, self.shadows.maps()[3]);
@@ -812,7 +837,7 @@ impl Engine {
         if self.targets.volumetrics.is_some() { return; }
         let maps = self.shadows.maps();
         let world = Inputs {
-            camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
+            camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
         };
         self.targets.volumetrics = Some(passes.targets(&self.device, self.size, world, maps, &self.targets.depth));
@@ -875,24 +900,32 @@ impl Engine {
         }
         let mut rebind = fx.surface_detail && self.detail.bake(&self.device, &self.queue);
         rebind |= fx.ground_contact > 0. && self.detail.roots.provide(&self.device);
+        let enclosed = fx.wall_shelter > 0. || fx.wall_bounce > 0.;
+        rebind |= enclosed && self.detail.wall_light.provide(&self.device);
         let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
         let [puddles, ice] = Weather::ground(environment);
         // Dry ground reflects nothing, so it needs no picture.
         let slick = ice > 0. || environment.is_some_and(|e| e.wetness > 0.);
         let wet_level = fx.wet_mirror.filter(|level| slick && fx.reflections > 0. && c.eye[2] > level + 0.01);
-        for (level, slot, hollow) in [(level, &mut self.mirror, false), (wet_level, &mut self.wet_mirror, true)] {
-            if level.is_none() || slot.as_ref().is_some_and(|m| m.size == self.size) { continue; }
+        // Both mirrors draw into one texture, so a new size ends both, even if only one is in use.
+        if (level.is_some() || wet_level.is_some()) && self.reflections.as_ref().is_some_and(|r| r.size != self.size) {
+            (self.reflections, self.mirror, self.wet_mirror) = (None, None, None);
+        }
+        for (i, (level, slot)) in [(level, &mut self.mirror), (wet_level, &mut self.wet_mirror)].into_iter().enumerate() {
+            if level.is_none() || slot.is_some() { continue; }
             let shader = world_shader(&self.device);
             let maps = self.shadows.maps();
             let inputs = Inputs {
-                camera: &self.camera, shadows: Some(maps), mirrors: [&self.blank; 2],
+                camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail,
             };
-            *slot = Some(Mirror::new(&self.device, &shader, self.size, inputs, maps[3],
-                [self.pipeline.has_cutouts(), self.pipeline.has_wires()], self.pipeline.rare(), hollow));
+            let reflections = self.reflections.get_or_insert_with(|| Reflections::new(&self.device, self.size));
+            *slot = Some(Mirror::new(&self.device, &shader, self.size, reflections.layer(i), inputs, maps[3],
+                [self.pipeline.has_cutouts(), self.pipeline.has_wires()], self.pipeline.rare(), i == 1));
             rebind = true;
         }
         let mut sky = lighting::sky(environment);
+        sky.part(environment, fx.shade_tint);
         sky.ambient += volumetrics::flash(environment, c.target.into());
         let sun = sky.direction;
         let radius = fx.shadow_range.unwrap_or((c.focus * 1.3).clamp(16., 350.));
@@ -934,6 +967,14 @@ impl Engine {
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let reflected = level.map(|level| mirror::view(vp, level));
         let wet_view = wet_level.map(|level| mirror::ground_view(vp, level, c.eye[2]));
+        let everything = Casters::default();
+        let weather = Weather::new(environment, frame.seconds, sky.background, scene.library.weather_seeds(), self.size, fx.precipitation);
+        let slot = self.timer.as_ref().and_then(Timer::start);
+        let timer = self.timer.as_ref().filter(|_| slot.is_some());
+        let mut drawn = [false; PARTS];
+        let wall_light = if enclosed {
+            self.detail.wall_light.update(&self.queue, c, [fx.wall_shelter, fx.wall_bounce], || scene.buffers().filter_map(|tile| tile.light.as_ref()))
+        } else { [[0.; 4]; 2] };
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: Vec3::from(c.eye).extend(focal_pixels).to_array(),
@@ -961,12 +1002,12 @@ impl Engine {
             bokeh: bokeh.unwrap_or_default(),
             grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), 0.],
             roots: roots.map_or([0.; 4], |at| at.extend(fx.ground_contact).to_array()),
+            wall_light,
             cutaway: cutaway(c)?,
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
             light_grid,
-            weather: Weather::new(environment, frame.seconds, sky.background,
-                scene.library.weather_seeds(), self.size, fx.precipitation),
+            weather,
         };
         self.queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniforms));
         for (vp, level, mirror) in [(reflected, level, &self.mirror), (wet_view, wet_level, &self.wet_mirror)] {
@@ -977,7 +1018,9 @@ impl Engine {
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
                 vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, 0.5 * focal], cutaway: [0.; 4], weather,
                 extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
-                volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], roots: [0.; 4], ..uniforms
+                volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], roots: [0.; 4],
+                // Nobody can tell the light between buildings apart in a blurred reflection.
+                wall_light: [[0.; 4]; 2], ..uniforms
             }));
         }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
@@ -990,16 +1033,15 @@ impl Engine {
         let content = self.overlay.prepare(&self.device, &self.queue, c, dynamics,
             overlay::Style { samples: self.samples, indirect: self.indirect.is_some() }, overlay::Inputs {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
-                mirrors: mirrored(&self.mirror, &self.wet_mirror, &self.blank),
+                mirrors: mirrored(&self.reflections, &self.blank),
                 grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
                 probes: &self.gi.probes, detail: &self.detail,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(at) = roots {
-            self.detail.roots.draw(&self.device, &self.queue, &mut encoder, at, scene.visible_tiles(&roots::pillar(at)));
+            drawn[Part::RootMap as usize] = self.detail.roots.draw(&self.queue, &mut encoder, at,
+                scene.visible_tiles(&roots::pillar(at)), timer);
         }
-        let timer = self.timer.as_ref().filter(|t| t.start());
-        let mut drawn = [false; PARTS];
         self.gi.plan(&self.queue, fx.gi_probes.as_ref(), c, &uniforms, if count > 0 { &self.light_grid.lights } else { &[] });
         if let (Some(indirect), Some(targets), true) = (&mut self.indirect, &mut self.targets.indirect, self.gi.active()) {
             indirect.provide_probes(&self.device, &self.camera, &self.targets.hdr, &self.targets.depth, targets, &self.gi.probes.entries());
@@ -1029,7 +1071,6 @@ impl Engine {
         let count = 1 + usize::from(self.indirect.is_some());
         let (colors, continued) = (&colors[..count], &continued[..count]);
         let eye = Vec3::from(c.eye);
-        let everything = Casters::default();
         let view_clip = Frustum::new(vp);
         let light_clip = Frustum::new(light);
         let mut shadows = Vec::with_capacity(4);
@@ -1057,20 +1098,20 @@ impl Engine {
             // No eye: the map outlives this frame, so it holds full detail and no actors.
             shadows.push((&target.casters, &target.map, Frustum::new(wanted.view), Casters::default(), None));
         }
-        let world = if c.cutaway.is_some() { &self.cutaway } else { &self.pipeline };
+        let passage = c.cutaway.as_ref().map(|area| (&self.cutaway, Passage::new(area.center.into(), area.radius, eye)));
         let count = (self.actors.len() + self.poses.corners) as u32;
-        let geometry = |pass: &mut RenderPass, world: &Pipelines, actors: &Pipelines, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
+        let geometry = |pass: &mut RenderPass, set: &Pipelines, passage: Option<(&Pipelines, Passage)>, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
-            world.draw(pass, &self.shared, scene.visible(clip, casters)
-                .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, eye);
+            set.draw_around(pass, &self.shared, scene.sorted(clip, casters, passage.map(|(_, p)| p))
+                .map(|(tile, range, near)| (&tile.streams, &tile.instances, range, near)), visible, eye, passage);
             if eye.is_none() { return; }
-            actors.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
+            set.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
         };
         let last = shadows.len();
         for (i, (casters, map, clip, included, eye)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
-            geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, casters, clip, included, *eye);
+            geometry(&mut depth_pass(&mut encoder, "shadow", &[], map, times), casters, None, clip, included, *eye);
         }
         // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
@@ -1093,13 +1134,15 @@ impl Engine {
             drawn[Part::Scene as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Scene, true, !overlay || self.indirect.is_some()));
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
-            geometry(&mut pass, world, &self.pipeline, &view_clip, &everything, Some(eye));
+            geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
             if fx.sky > 0. { self.air.draw_sky(&mut pass); }
             // Decals belong to the surfaces that reflect light.
             self.overlay.draw_decals(&mut pass);
             // Wires leave no depth, so what lies behind them has to be drawn first.
-            world.draw_wires(&mut pass, scene.visible_tiles(&view_clip)
-                .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
+            for (set, cut) in [(&self.pipeline, false), (&self.cutaway, true)] {
+                set.draw_wires(&mut pass, scene.sorted_tiles(&view_clip, passage.map(|(_, p)| p)).filter(|(_, near)| *near == cut)
+                    .filter_map(|(t, _)| t.wires.as_ref().map(|(s, n)| (s, *n))));
+            }
             if !overlay { self.air.draw_precipitation(&mut pass, &uniforms.weather); }
         }
         // Particles read the depth that they are tested against, so it is read-only.
@@ -1178,9 +1221,11 @@ impl Engine {
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
-        if let Some(timer) = timer { timer.resolve(&mut encoder, drawn); }
+        let timed = timer.zip(slot);
+        if let Some((timer, slot)) = timed { timer.resolve(&mut encoder, slot, drawn); }
         self.queue.submit(Some(encoder.finish()));
-        if let Some(timer) = timer { timer.read(drawn); }
+        self.frames += 1;
+        if let Some((timer, slot)) = timed { timer.read(slot, self.frames, drawn); }
         if shelter.is_some() { self.sheltered = shelter; }
         Ok(())
     }
@@ -1211,7 +1256,51 @@ mod tests {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!(used.into_iter().eq(0..36));
+        // Textures that became one left these free.
+        assert!((0..37).filter(|i| ![12, 19, 20, 21, 29, 30, 31].contains(i)).eq(used));
+    }
+
+    /// Browsers want parentheses between shifts and other operators on bits. The native compiler does not ask for them.
+    fn mixes_bits(source: &str) -> Option<usize> {
+        let mut open = vec![(' ', false)];
+        for (number, line) in source.lines().enumerate() {
+            let text: Vec<char> = line.split("//").next().unwrap().chars().chain([' ', ' ']).collect();
+            let mut i = 0;
+            while i + 2 < text.len() {
+                let (c, next) = (text[i], text[i + 1]);
+                let last = open.last_mut().unwrap();
+                match c {
+                    '(' | '[' => open.push((' ', false)),
+                    ')' | ']' => { open.pop(); }
+                    ',' | ';' | '{' | '}' => *last = (' ', false),
+                    '&' | '|' if next == c => { *last = (' ', false); i += 1; }
+                    '&' | '|' | '^' if next == '=' => *last = (' ', false),
+                    '<' | '>' if next == c && (c == '<' || text[i + 2] == ' ') => {
+                        if last.0 != ' ' { return Some(number + 1); }
+                        last.1 = true;
+                        i += 1;
+                    }
+                    '&' | '|' | '^' if next == ' ' || i + 3 == text.len() => {
+                        if last.1 || (last.0 != ' ' && last.0 != c) { return Some(number + 1); }
+                        last.0 = c;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn operators_on_bits_have_the_parentheses_that_browsers_want() {
+        assert_eq!(["a | b << 8u", "(a | b) << 8u", "a | (b << 8u)", "a & b | c", "a << 1u\n | b", "x |= a << 2u;", "a << 1u && b"].map(mixes_bits),
+            [Some(1), None, None, Some(1), Some(2), None, None]);
+        for (name, source) in [("world", WORLD), ("trace", include_str!("gi_trace.wgsl")), ("volumetrics", include_str!("volumetrics.wgsl")),
+            ("clouds", include_str!("clouds.wgsl")), ("decals", include_str!("decals.wgsl")), ("particles", include_str!("particles.wgsl")),
+            ("lens", include_str!("lens.wgsl")), ("focus", include_str!("focus.wgsl")), ("exposure", include_str!("exposure.wgsl")),
+            ("indirect", indirect::PROBED), ("roots", include_str!("roots.wgsl")), ("bloom", include_str!("bloom.wgsl")),
+            ("detail", include_str!("detail_bake.wgsl"))] { assert_eq!(mixes_bits(source), None, "{name}"); }
     }
 
     #[test]
@@ -1222,6 +1311,7 @@ mod tests {
         assert!(bare.near_vp.iter().chain(&bare.spot_vp).chain(&bare.shelter_vp).chain(&bare.ground_vp).all(|v| *v == 0.));
         for field in [bare.ambient, bare.light_grid, bare.effects, bare.cutaway, bare.air, bare.near_sun, bare.spot_shadow,
             bare.shelter, bare.ground, bare.bokeh, bare.grade, bare.roots] { assert_eq!(field, [0.; 4]); }
+        assert_eq!(bare.wall_light, [[0.; 4]; 2]);
         assert_eq!((bare.direct, bare.display, bare.look), ([0., 0., 0., 1.], view.display, view.look));
     }
 

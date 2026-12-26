@@ -347,6 +347,8 @@ const SWITCHES = [
   ['depthOfField', 'depthOfField'], ['autoExposure', 'autoExposure'], ['bloom', 'bloom'],
   ['volumetrics', 'volumetrics'], ['volumetrics', 'cloudDepth'], ['giProbes', 'giProbes'],
   ['surfaceDetail', 'surfaceDetail'],
+  // Light between buildings needs maps of the city, so it goes with the detail.
+  ['surfaceDetail', 'wallShelter'], ['surfaceDetail', 'wallBounce'],
 ];
 
 function limitEffects(allowed, effects) {

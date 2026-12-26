@@ -7,7 +7,7 @@ use wgpu::*;
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
     pub shadows: [&'a TextureView; 4],
-    pub mirrors: [&'a TextureView; 2],
+    pub mirrors: &'a TextureView,
     pub grids: &'a Buffer,
     pub lights: &'a Buffer,
     pub light_cells: &'a Buffer,
@@ -21,7 +21,7 @@ impl Inputs<'_> {
     fn keep(&self) -> Bound {
         Bound {
             buffers: [self.camera, self.grids, self.lights, self.light_cells].map(Clone::clone),
-            views: self.shadows.into_iter().chain(self.mirrors).chain([self.depth]).chain(self.detail.changing()).cloned().collect(),
+            views: self.shadows.into_iter().chain([self.mirrors]).chain([self.depth]).chain(self.detail.changing()).cloned().collect(),
         }
     }
 }

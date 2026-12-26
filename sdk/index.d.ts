@@ -174,7 +174,7 @@ export type Finish =
   | 'standingSeam'
   | 'paving'
   | 'grain'
-  /** Ploughed earth, for meshes. Parts of models look like `grain`. */
+  /** Ploughed earth. */
   | 'soil'
   | 'grass'
   | 'foliage'
@@ -189,7 +189,25 @@ export type Finish =
   | 'sea'
   | 'window'
   | 'archedWindow'
-  | 'wire';
+  | 'wire'
+  /** With `surfaceDetail` these have surfaces of their own. Without it they look like a related finish above. */
+  | 'meadow'
+  | 'lawn'
+  | 'crops'
+  | 'wetland'
+  | 'stubble'
+  | 'forestFloor'
+  | 'gravel'
+  | 'dirt'
+  | 'wornAsphalt'
+  | 'cobblestone'
+  | 'pavingBlocks'
+  | 'weatheredConcrete'
+  | 'weatheredPlaster'
+  | 'weatheredBrick'
+  | 'corrugated'
+  | 'roofingFelt'
+  | 'planks';
 /** One value per season. The current season weights blend them. */
 export interface Seasonal<T> {
   spring: T;
@@ -259,6 +277,11 @@ export interface Pack {
   weather?: WeatherStyle;
   /** Map material IDs in this source to their surface finish. */
   finishes?: Record<string, Finish>;
+  /**
+   * Turns the rows of `crops`, `stubble`, `cobblestone`, `pavingBlocks` and `planks`, by material ID. Degrees to the
+   * left of east on the ground and of level on a wall, rounded to steps of 22.5.
+   */
+  rows?: Record<string, number>;
   biomes?: Record<string, Biome>;
   regions?: Record<string, RegionalPreset>;
   /** Map material IDs in this source to the look of their `card` parts. A scene holds eight different styles. */
@@ -281,6 +304,13 @@ export interface Mesh {
    * each other in tufts, and from afar they fade evenly. Neither may be metal, water, glass, bark, a wire or a light.
    */
   blend?: { material: string; weights: number[] };
+  /**
+   * What hides the sky from each vertex of a wall: metres down to the ground, up to an overhang, and to a wall that
+   * meets this one on the left and on the right, seen from outside. 40 or more stands for nothing. The wall gets darker
+   * and dirtier there, and with `groundContact` so does the ground at its foot. Not with `blend`, and without effect
+   * on glass, water, plants, bark, wires and lights. A window grid reads only the first number.
+   */
+  creases?: [ground: number, overhang: number, left: number, right: number][];
 }
 export interface Instance {
   id: string;
@@ -296,6 +326,25 @@ export interface Tile {
   id: string;
   meshes: Mesh[];
   instances: Instance[];
+  /** What the buildings do to the light around them, for `wallShelter` and `wallBounce`. Without it the tile counts as open land.
+   * `Buildings.light` of `@map3d/city` makes it. */
+  light?: TileLight;
+}
+/** A grid of cells of 2.5 m, row by row from the south, that count from the origin of the scene. */
+export interface TileLight {
+  /** The south-western cell, as whole numbers of cells east and north of the origin. */
+  at: [number, number];
+  /** 1..1024. */
+  columns: number;
+  /** 1..1024. */
+  rows: number;
+  /** Height of the ground in each cell, or null where no building is near. */
+  ground: (number | null)[];
+  /** Colour of the walls around each cell: three whole numbers 0..255, on the scale of material colours. */
+  walls: number[];
+  /** Twelve whole numbers 0..255 per cell, three for each of the heights 0.5, 3.5, 9.5 and 21.5 m above the ground: the open share
+   * of the sky, then how far it leans to the east and to the north, with 1 for -1, 128 for 0 and 255 for 1. */
+  sky: number[];
 }
 /** A tile, its complete JSON or its packed bytes, for example from a worker. */
 export type TileInput =
@@ -306,6 +355,7 @@ export type TileInput =
       packed?: never;
       meshes?: never;
       instances?: never;
+      light?: never;
     }
   | {
       id: string;
@@ -313,6 +363,7 @@ export type TileInput =
       json?: never;
       meshes?: never;
       instances?: never;
+      light?: never;
     };
 /** Encode in a worker and transfer the buffer. No renderer or WASM initialization needed. */
 export function packTile(tile: Tile): ArrayBuffer;
@@ -445,8 +496,16 @@ export interface RenderEffects {
   softShadows?: number;
   /** Large dry, moist and worn patches on `grass`, `grain`, `soil` and `asphalt`, and tar seams on `asphalt`, 0..1. */
   groundVariation?: number;
-  /** Darker, littered ground close around trunks, posts and shrubs that models stand on it with, 0..1. */
+  /** How blue the light of a clear sky makes the shade by day, 0..1. Clouds, a low sun and the night take it away.
+   * Default 1. 0 leaves shade as neutral as sunlight. Needs an `environment`. */
+  shadeTint?: number;
+  /** Darker, littered ground close around walls with `creases` and around trunks, posts and shrubs that models stand on it with, 0..1. */
   groundContact?: number;
+  /** Darker streets, courtyards and walls where buildings hide the sky, 0..1. Needs the `light` of the tiles and draws
+   * nothing. Default 0. */
+  wallShelter?: number;
+  /** Light and colour that sunlit walls and ground send on to walls and ground around them, 0..1. Needs the same `light`. Default 0. */
+  wallBounce?: number;
   /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
   waves?: number;
   /** Rain and snow density, 1..8. Default 1. */
@@ -618,6 +677,8 @@ export interface Renderer {
   dispose(): void;
 }
 export interface Timings {
+  /** `groundContact`: drawing where trunks, posts and walls stand. Zero while the map stays as it is. */
+  rootMap: number;
   /** All shadow maps and the shelter map together. */
   shadow: number;
   /** `giProbes`. Zero while their light is settled. */
@@ -642,6 +703,27 @@ export interface Timings {
   /** Simple blur, colour, tone curve and `lut`. */
   photo: number;
 }
+/** One drawn frame. Work between two frames belongs to the later one. */
+export interface FrameRecord {
+  /** Drawn frames since the renderer opened, from 1. */
+  frame: number;
+  /** When `draw` began, on the clock of `performance.now()`. */
+  at: number;
+  /** Milliseconds since `draw` began for the frame before. Zero for the first one. */
+  interval: number;
+  cpu: {
+    /** The whole call of `draw`. */
+    draw: number;
+    /** The part of `draw` inside WASM: culling, buffers and commands for the GPU. */
+    engine: number;
+    /** Tile edits since the frame before, including their commits. */
+    upload: number;
+  };
+  /** Changes of the resident tiles since the frame before. */
+  tiles: { type: 'commit' | 'remove' | 'load'; ids: string[]; at: number; ms: number }[];
+  /** Null until the result arrives a few frames later, and where the browser has no timestamp queries. */
+  gpu: Timings | null;
+}
 export interface StreamingRenderer extends Renderer {
   /** Active geometry sample count. */
   readonly samples: 1 | 4;
@@ -656,6 +738,8 @@ export interface StreamingRenderer extends Renderer {
   /** GPU milliseconds of a recent frame. Null before the first result, without the `timings`
    * option, or where the browser has no timestamp queries. */
   timings(): Timings | null;
+  /** The last 600 frames, oldest first, with the `timings` option. Empty without it. */
+  frameLog(): FrameRecord[];
   /** Requested tile bytes, high-water mark and explicit byte-budget rejections since opening. */
   tileMemory(): {
     liveBytes: number;
@@ -688,7 +772,7 @@ export function createRenderer(
     tileBudgetBytes?: number;
     /** Most vertices in all tiles, counting every instance in full, 1..48000000. Default 6000000. */
     vertexLimit?: number;
-    /** Measure GPU time per part of a frame for `renderer.timings()`. Default false. */
+    /** Measure frames for `renderer.timings()` and `renderer.frameLog()`. Default false. */
     timings?: boolean;
     /** Soft CPU time slice in ms. Decoding, single instances and commits remain atomic. */
     uploadBudgetMs?: number;

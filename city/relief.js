@@ -9,7 +9,7 @@ function orientedBox(mesh, cx, cy, z0, w, d, h, ux, uy, budget) {
   const bl = [cx - wx - nx, cy - wy - ny];
   const br = [cx + wx - nx, cy + wy - ny];
   const fr = [cx + wx + nx, cy + wy + ny];
-  const fl = [cx - wx + nx, cy + wy + ny];
+  const fl = [cx - wx + nx, cy - wy + ny];
   const z1 = z0 + h;
   quad(mesh, [...fl, z0], [...fr, z0], [...fr, z1], [...fl, z1]);
   quad(mesh, [...br, z0], [...bl, z0], [...bl, z1], [...br, z1]);

@@ -483,6 +483,27 @@ export function checkLimit(limit, where = 'Buildings') {
   if (!(typeof limit === 'number' && limit >= 0)) fail(where, 'limit must be a number that is not negative');
 }
 
+const isColor = c => Array.isArray(c) && c.length === 3 && c.every(v => Number.isFinite(v) && v >= 0);
+const solidRules = { outer: list, holes: list, base: number, top: number, color: [isColor, 'three numbers that are not negative'] };
+
+export function checkLight(bounds, materials, solids) {
+  const where = 'Buildings.light';
+  if (!Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(Number.isFinite) || bounds[0] >= bounds[2] || bounds[1] >= bounds[3])
+    fail(where, 'bounds must be the least x and y, then the greatest x and y');
+  if (!isObject(materials)) fail(where, 'materials must be an object');
+  for (const [name, material] of Object.entries(materials))
+    if (!isColor(material?.color)) fail(where, `materials.${name} must have a color of three numbers that are not negative`);
+  if (!Array.isArray(solids)) fail(where, 'solids must be a list');
+  solids.forEach((solid, i) => {
+    const at = `Solid ${i}`;
+    fields(solid, solidRules, at);
+    for (const name of ['outer', 'base', 'top']) if (solid[name] === undefined) fail(at, `${name} is missing`);
+    places(solid.outer, at, 'outer');
+    (solid.holes ?? []).forEach((hole, j) => places(hole, at, `holes[${j}]`));
+    if (solid.top < solid.base) fail(at, 'top lies below base');
+  });
+}
+
 export function checkDetail(detail, facades) {
   if (detail === undefined) return;
   if (facades !== undefined) fail('Buildings', 'give detail or facades, not both');

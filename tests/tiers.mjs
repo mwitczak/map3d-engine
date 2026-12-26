@@ -305,6 +305,7 @@ const everything = () => {
     shadowRange: 400, softShadows: 0.5, reflections: 0.6, mirror: 0, bloom: 0.2,
     clouds: 0.5, cloudDepth: 0.8, saturation: 1.1, nearShadowRange: 55, wetMirror: 0, weatherShelter: 150,
     depthOfField: { radius: 6 }, autoExposure: {}, lut: 0.5, volumetrics: { density: 0.002 }, giProbes: true, surfaceDetail: true, wireAa: true,
+    wallShelter: 0.9, wallBounce: 0.6,
   };
   frame.dynamics.lights = Array.from({ length: 200 }, (_, i) => ({ at: [200 - i, 0, 0], radiance: [1, 1, 1], reach: 5 }));
   frame.camera.target = [0, 0, 0];
@@ -323,6 +324,7 @@ test('limitFrame removes costs and keeps the look', () => {
   assert.deepEqual(medium.dynamics.effects, {
     shadowRange: 180, softShadows: 0.5, reflections: 0.6, bloom: 0.2, clouds: 0.5, saturation: 1.1,
     nearShadowRange: 30, weatherShelter: 60, autoExposure: {}, lut: 0.5, surfaceDetail: true, wireAa: true, groundCover: 0.7,
+    wallShelter: 0.9, wallBounce: 0.6,
   });
   const { giProbes, ...rest } = frame.dynamics.effects;
   assert.deepEqual(limitFrame('high', frame).dynamics.effects, { ...rest, shadowRange: 250, nearShadowRange: 40, weatherShelter: 100 });

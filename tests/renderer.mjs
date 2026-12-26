@@ -15,6 +15,12 @@ async function rejects(action, expected) {
 const scene = await (await fetch('./hello.json')).json();
 const frame = await (await fetch('./frame.json')).json();
 const dynamic = await (await fetch('./dynamic.json')).json();
+/** A tile of light with walls all around, as deep as a courtyard. */
+const cells = 16 * 16;
+const sheltered = {
+  at: [-8, -8], columns: 16, rows: 16, ground: Array(cells).fill(0),
+  walls: Array(cells).fill([200, 120, 90]).flat(), sky: Array(4 * cells).fill([60, 128, 128]).flat(),
+};
 const canvas = document.createElement('canvas');
 canvas.width = 0;
 canvas.height = 540;
@@ -41,7 +47,7 @@ GPUBuffer.prototype.destroy = function () {
 };
 try {
   renderer.load(scene);
-  check(renderer.tileMemory().liveBytes === 6 * 28 + 2 * 48, 'Tile stores one floor and two poses');
+  check(renderer.tileMemory().liveBytes === 6 * 28 + 2 * 48 + 2 * 36, 'Tile stores one floor, two poses and their feet: ' + renderer.tileMemory().liveBytes);
   check(renderer.draw(frame) === false && canvas.width === 0, 'Initial zero width');
   canvas.width = 961;
   check(renderer.draw(frame), 'First presentation');
@@ -458,6 +464,26 @@ try {
   check(lake({}, autumn) !== summer && lake({}, winter) !== lake({}, autumn), 'Leaves turn and fall');
   check(lake({ mirror: 0 }) !== summer && lake() === summer, 'Level water reflects the scene on request');
   check(lake({ mirror: -5 }) === summer, 'Water away from the mirror height reflects the sky');
+  // Both mirrors share one texture. A canvas that changes its size and back with one of them must not spoil the other.
+  const bank = { id: 'bank', material: 'path', vertices: [[-40, -40, 0.02], [0, -40, 0.02], [0, 40, 0.02], [-40, 40, 0.02]], indices: [0, 1, 2, 0, 2, 3] };
+  await planted(leafy, undefined, { load: shore => {
+    shore.tiles[0].meshes.push(bank);
+    renderer.load(shore);
+  } });
+  const mirrors = { water: () => lake({ mirror: 0 }), 'wet ground': () => lake({ wetMirror: 0 }, { wetness: 1, puddles: 1 }) };
+  const reflected = { water: mirrors.water(), 'wet ground': mirrors['wet ground']() };
+  check(reflected.water !== lake() && reflected['wet ground'] !== lake({}, { wetness: 1, puddles: 1 }), 'The lake and its wet bank reflect the scene');
+  const { width } = canvas;
+  for (const [used, idle] of [['wet ground', 'water'], ['water', 'wet ground']]) {
+    for (const name of [used, idle]) check(mirrors[name]() === reflected[name], `The ${name} mirror works before a resize`);
+    for (const size of [517, width]) {
+      canvas.width = size;
+      mirrors[used]();
+    }
+    check(mirrors[used]() === reflected[used], `The ${used} mirror survives a resize and back`);
+    check(mirrors[idle]() === reflected[idle], `The ${idle} mirror survives a resize and back while only ${used} is in use`);
+  }
+  await plant(leafy);
   check(lake({ waves: 0 }) !== summer && lake({ waves: 1 }) === summer, 'Waves calm down on request');
   check(lake({ crownShading: 1 }) !== summer && lake({ crownShading: 0 }) === summer, 'Crowns are shaded on request');
   const haze = { atmosphere: { ...air, fog: 0.6 } };
@@ -635,6 +661,26 @@ try {
     await new Promise(requestAnimationFrame);
   }
   check(!timedDevice.features.has('timestamp-query') || timed.timings().probes > 0, 'Light probes are timed');
+  check(times.rootMap === 0, 'A map that no frame asks for takes no time');
+  const seen = timed.frameLog().at(-1).frame;
+  const enclosed = { ...dynamic, dynamics: { ...dynamic.dynamics, effects: { wallShelter: 1, wallBounce: 1, groundContact: 1 } } };
+  timedDevice.pushErrorScope('validation');
+  const extra = { ...scene.tiles[0], id: 'timed-extra', meshes: [], instances: [], light: sheltered };
+  for (let i = 0; i < 40; i++) {
+    if (i === 20) await timed.addTile(extra);
+    timed.draw(enclosed);
+    await new Promise(requestAnimationFrame);
+  }
+  check(!await timedDevice.popErrorScope(), 'Timings work with the light of tiles and the map of roots');
+  timed.removeTile(extra.id);
+  timed.draw(enclosed);
+  const records = timed.frameLog().filter(r => r.frame > seen);
+  check(records.length === 41 && records.every((r, i) => r.frame === seen + 1 + i && r.cpu.draw >= r.cpu.engine), 'Every frame has a record');
+  check(records[20].tiles[0]?.type === 'commit' && records[20].tiles[0].ids[0] === extra.id && records[20].cpu.upload >= records[20].tiles[0].ms,
+    'A commit belongs to the frame after it');
+  check(records[40].tiles[0]?.type === 'remove', 'So does a removal');
+  check(!timedDevice.features.has('timestamp-query') || (records[0].gpu?.rootMap > 0
+    && records[10].gpu?.rootMap === 0 && records[20].gpu?.rootMap > 0), `The map is timed in the frames that draw it: ${JSON.stringify(records[0].gpu)}`);
 } finally {
   timed.dispose();
 }
@@ -724,7 +770,7 @@ async function checkGround(target, tile, frame) {
     return copy.getImageData(0, 0, canvas.width, canvas.height).data;
   };
   const blend = (...weights) => ({ ...floor, blend: { material: 'clay', weights } });
-  const felt = await show(floor), clay = await show({ ...floor, material: 'clay' }), alone = pixels();
+  const felt = await show(floor), feltPixels = pixels(), clay = await show({ ...floor, material: 'clay' }), alone = pixels();
   check(await show(blend(0, 0, 0, 0)) === felt, 'A blend without weight is its first material');
   await show(blend(1, 1, 1, 1));
   // A blend keeps its roughness in fewer bits.
@@ -736,6 +782,21 @@ async function checkGround(target, tile, frame) {
   check(shaded !== detailed, 'Feet darken blended ground');
   check(await show(floor, { groundContact: 1 }) !== felt, 'Feet darken plain ground');
   check(await show(floor, { groundContact: 0 }) === felt, 'The shade at the feet leaves no trace');
+  const all = { wallShelter: 1, wallBounce: 1 };
+  check(await show(floor, all) === felt, 'A tile without light lies in the open');
+  const [open, light] = [tile, { ...tile, light: sheltered }];
+  tile = light;
+  const dark = await show(floor, all);
+  check(dark !== felt && dark !== await show(floor, { wallShelter: 1 }), 'Buildings hide the sky and send light on');
+  check(await show(floor) === felt, 'Light that no frame asks for changes nothing');
+  tile = open;
+  check(await show(floor, all) === felt, 'The light goes with its tile');
+  check(await show(floor, { wallShelter: 0, wallBounce: 0 }) === felt, 'The light between buildings leaves no trace');
+  const creased = distance => ({ ...floor, creases: floor.vertices.map(() => [distance, 99, 99, 99]) });
+  await show(creased(99));
+  check(pixels().every((v, i) => Math.abs(v - feltPixels[i]) <= 1), 'Creases far away change nothing');
+  check(await show(creased(0.2)) !== felt, 'A surface darkens close to a crease');
+  await rejects(() => target.replaceTile({ ...tile, meshes: [{ ...floor, creases: [[0, 0, 0, 0]] }] }), /one crease per vertex/);
   await rejects(() => target.replaceTile({ ...tile, meshes: [{ ...floor, blend: { material: 'none', weights: [0, 1, 1, 0] } }] }), /invalid blend/);
   await target.replaceTile(tile);
 }
@@ -1005,7 +1066,7 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   const { createTexture } = device;
   let made = 0;
   device.createTexture = function (descriptor) {
-    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers === 10) made++;
+    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers >= 27) made++;
     return createTexture.call(this, descriptor);
   };
   device.pushErrorScope('validation');
