@@ -1,0 +1,185 @@
+{
+  "osm": {
+    "time": "2026-12-27T02:58:35Z",
+    "digest": "1d893d98c644d9054b0a382d1e02ca1e1d18518ef2684a7f1c2be78ffa866fb6"
+  },
+  "yardRule": "65a4c16eb5e5944d789f0714f4aa7c290f58012af81eb84b7f742460138cbb39",
+  "samples": [
+    {
+      "name": "centre-0",
+      "time": "2026-12-27T04:00:13",
+      "digest": "c355b020a9a9c747d7343c2fa36bf222519bd579248fecce6c37f905e9683bf2",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 103,
+      "parcels": 75,
+      "mapped": 19,
+      "yards": 12,
+      "pairs": 46,
+      "baseline": {
+        "correct": 41,
+        "wrong": 3,
+        "missing": 2
+      },
+      "plots": {
+        "correct": 41,
+        "wrong": 3,
+        "missing": 2
+      }
+    },
+    {
+      "name": "centre-1",
+      "time": "2026-12-27T04:00:16",
+      "digest": "a896b50c84a6d542b946c86731d33b91b1d2068b381498aa821f872ae7ba56cf",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 123,
+      "parcels": 131,
+      "mapped": 18,
+      "yards": 15,
+      "pairs": 69,
+      "baseline": {
+        "correct": 47,
+        "wrong": 20,
+        "missing": 2
+      },
+      "plots": {
+        "correct": 56,
+        "wrong": 11,
+        "missing": 2
+      }
+    },
+    {
+      "name": "centre-2",
+      "time": "2026-12-27T04:00:16",
+      "digest": "b89ad24db5ad7bdb0699f0ae262fef72f8bcbddb6b9a61dbd42680dd160dfd08",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 171,
+      "parcels": 141,
+      "mapped": 18,
+      "yards": 13,
+      "pairs": 67,
+      "baseline": {
+        "correct": 55,
+        "wrong": 9,
+        "missing": 3
+      },
+      "plots": {
+        "correct": 59,
+        "wrong": 5,
+        "missing": 3
+      }
+    },
+    {
+      "name": "southeast-0",
+      "time": "2026-12-27T04:00:16",
+      "digest": "776d8a13f268ea18a76d9b2060fe87fc624ce104656578614b58488f34188459",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 0,
+      "parcels": 0,
+      "mapped": 21,
+      "yards": 0,
+      "pairs": 0,
+      "baseline": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      },
+      "plots": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      }
+    },
+    {
+      "name": "southeast-1",
+      "time": "2026-12-27T04:00:17",
+      "digest": "eacd65773292a585f69a5b701bfe54c2c0a66f0409b50dd5345573565014f424",
+      "degenerate": 0,
+      "multipart": 1,
+      "buildings": 138,
+      "parcels": 315,
+      "mapped": 9,
+      "yards": 0,
+      "pairs": 0,
+      "baseline": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      },
+      "plots": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      }
+    },
+    {
+      "name": "southeast-2",
+      "time": "2026-12-27T04:00:17",
+      "digest": "645f00839ae3a25a12a4c2b30ca03b27d4875dc6d940efee73c1fe0916979b27",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 146,
+      "parcels": 181,
+      "mapped": 10,
+      "yards": 7,
+      "pairs": 30,
+      "baseline": {
+        "correct": 27,
+        "wrong": 0,
+        "missing": 3
+      },
+      "plots": {
+        "correct": 27,
+        "wrong": 0,
+        "missing": 3
+      }
+    },
+    {
+      "name": "plains-0",
+      "time": "2026-12-27T04:00:18",
+      "digest": "99982a34fd66bfaac28bddd496f55919a14d599299b25f30ae7cd50723e0448a",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 427,
+      "parcels": 150,
+      "mapped": 8,
+      "yards": 0,
+      "pairs": 0,
+      "baseline": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      },
+      "plots": {
+        "correct": 0,
+        "wrong": 0,
+        "missing": 0
+      }
+    },
+    {
+      "name": "plains-1",
+      "time": "2026-12-27T04:00:19",
+      "digest": "cd13841f226d1d30b74608025b60985a8487215e3db9369052cd7b57bd14246b",
+      "degenerate": 0,
+      "multipart": 0,
+      "buildings": 13,
+      "parcels": 209,
+      "mapped": 5,
+      "yards": 1,
+      "pairs": 1,
+      "baseline": {
+        "correct": 1,
+        "wrong": 0,
+        "missing": 0
+      },
+      "plots": {
+        "correct": 1,
+        "wrong": 0,
+        "missing": 0
+      }
+    }
+  ]
+}

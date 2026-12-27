@@ -87,9 +87,7 @@ pub struct Atlas {
     pub assets: Vec<Asset>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SourceRef { pub sha256: String, pub priority: i32 }
+pub use crate::SourceRef;
 
 /// Pins everything that decides how plants look and where they stand. It stays outside the scene.
 #[derive(Clone, Debug, Deserialize, Serialize)]

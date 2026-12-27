@@ -3,5 +3,7 @@
   "version": "0.4.0",
   "type": "module",
   "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
-  "files": ["index.js", "index.d.ts", "streaming.js", "timing.js", "capture.js", "wasm/map3d_engine.js", "wasm/map3d_engine_bg.wasm", "tiers.js"]
+  "files": ["index.js", "index.d.ts", "buildings.d.ts", "site.js", "building-view.js", "building-builder.js",
+    "building-tasks.js", "building-stream.js", "streaming.js", "timing.js", "capture.js",
+    "wasm/map3d_engine.js", "wasm/map3d_engine_bg.wasm", "tiers.js"]
 }

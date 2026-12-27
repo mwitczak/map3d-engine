@@ -1,0 +1,85 @@
+{
+  "pack": {
+    "format": 1, "id": "quay", "version": "1.0.0", "minEngine": "0.4.0", "models": {},
+    "materials": {
+      "render": { "color": [0.83,0.75,0.57], "roughness": 0.9, "metallic": 0 },
+      "blue": { "color": [0.24,0.45,0.52], "roughness": 0.88, "metallic": 0.05 },
+      "tile": { "color": [0.55,0.18,0.09], "roughness": 0.8, "metallic": 0 },
+      "slate": { "color": [0.18,0.25,0.28], "roughness": 0.7, "metallic": 0.2 },
+      "glass": { "color": [0.2,0.27,0.33], "roughness": 0.24, "metallic": 0.15 }
+    },
+    "finishes": { "render": "plaster", "blue": "plaster", "tile": "tiles", "slate": "standingSeam", "glass": "window" },
+    "windowGrids": { "port": { "glazing": "glass" } },
+    "architecture": {
+      "wallPalette": ["render","blue"], "facades": {}, "roofMaterials": {}, "flatRoof": "slate", "pitchedRoof": "tile",
+      "glazing": "glass", "trim": "render", "balconyKinds": [], "balconyEvery": 3, "balconyDepth": 1,
+      "bayWidth": 3.5, "storeyHeight": 3.5, "windowWidth": 1.6, "windowHeight": 1.8, "sillHeight": 0.9, "roofSlope": 0.52
+    }
+  },
+  "program": {
+    "format": 1, "randomKey": 817, "vocabulary": ["type", "areaDm2", "roof.form", "levels10"], "thresholds": {},
+    "contexts": [
+      { "id": "waterfront", "rank": 0, "randomKey": 23, "base": 1, "template": "harbour",
+        "eligible": { "op": "present", "field": "areaDm2" }, "terms": [] }
+    ],
+    "classes": [
+      { "id": "loft", "rank": 1, "randomKey": 58, "base": 3, "template": "courtyard",
+        "eligible": { "op": "present", "field": "areaDm2" },
+        "terms": [{ "when": { "op": "range", "field": "levels10", "value": [20,50] }, "points": 3 }] },
+      { "id": "shed", "rank": 2, "randomKey": 67, "base": 12, "template": "shed",
+        "eligible": { "op": "eq", "field": "type", "value": "warehouse" }, "terms": [] }
+    ],
+    "groups": [{ "id": "pier", "randomKey": 4, "mode": "patch", "member": { "op": "present", "field": "areaDm2" },
+      "patchSizeCm": 8000, "inheritance": { "architecture.wall": 1000 } }],
+    "palettes": { "harbour": [{ "randomKey": 11, "weight": 4, "value": "render" }, { "randomKey": 23, "weight": 1, "value": "blue" }] },
+    "roofForms": { "gambrel": { "shape": "gabled", "break": { "run1000": 210, "rise1000": 650 } }, "flat": { "shape": "flat" } },
+    "equipmentMaterials": { "solar": "glass", "window": "glass", "stack": "tile", "dormer": "render", "service": "slate" },
+    "templates": {
+      "courtyard": {
+        "id": "courtyard", "randomKey": 1, "storeyHeightCm": [330,360], "levelRange": [3,4], "maxRows": 12,
+        "roofs": [{ "weight": 1, "randomKey": 42, "value": { "form": "hipped", "riseCm": [270,340], "materialSet": "tile",
+          "eavesCm": 20, "parapetCm": 25, "break": { "run1000": 200, "rise1000": 680 } } }],
+        "walls": [{ "weight": 1, "randomKey": 31, "value": "harbour" }],
+        "bands": [
+          { "faces": ["street","rear"], "floors": { "first": 0 }, "nominalBayCm": 350, "marginCm": 35, "repeat": "section", "align": "center",
+            "pattern": [
+              { "role": "recess", "widthCm": 390, "attachment": "inset", "opening": { "widthCm": 205, "heightCm": 230, "sillCm": 25, "grid": "port" } },
+              { "role": "balcony", "widthCm": 350, "attachment": "deck", "opening": { "widthCm": 165, "heightCm": 215, "sillCm": 35, "grid": "port" } },
+              { "role": "window", "widthCm": 310, "opening": { "widthCm": 165, "heightCm": 180, "sillCm": 75, "grid": "port" } }
+            ] },
+          { "faces": ["court","end","side"], "floors": { "first": 0 }, "nominalBayCm": 320, "marginCm": 20, "repeat": "fit", "align": "center",
+            "pattern": [{ "role": "window", "widthCm": 320, "opening": { "widthCm": 140, "heightCm": 175, "sillCm": 75, "grid": "port" } }] }
+        ],
+        "attachments": [
+          { "id": "inset", "randomKey": 1, "op": "recess", "anchor": "bay", "sizeCm": [320,120,280], "maxCount": 60, "probability1000": 1000, "material": "blue", "priority": 20, "minimumDetail": "middle", "clearanceCm": 10 },
+          { "id": "deck", "randomKey": 2, "op": "balcony", "anchor": "bay", "sizeCm": [260,95,95], "firstFloor": 1, "maxCount": 60, "probability1000": 1000, "material": "render", "priority": 15, "minimumDetail": "middle", "clearanceCm": 10 },
+          { "id": "belt", "randomKey": 3, "op": "band", "anchor": "floor", "sizeCm": [100,14,18], "maxCount": 50, "probability1000": 1000, "material": "blue", "priority": 5, "minimumDetail": "near", "clearanceCm": 0 },
+          { "id": "chimney", "randomKey": 4, "op": "stack", "anchor": "ridge", "sizeCm": [65,55,120], "maxCount": 2, "probability1000": 1000, "material": "tile", "priority": 10, "minimumDetail": "middle", "clearanceCm": 25 },
+          { "id": "dormer", "randomKey": 5, "op": "dormer", "anchor": "slope", "sizeCm": [135,90,145], "maxCount": 2, "probability1000": 1000, "material": "render", "secondaryMaterial": "glass", "priority": 9, "minimumDetail": "middle", "clearanceCm": 15 }
+        ]
+      },
+      "shed": {
+        "id": "shed", "randomKey": 2, "storeyHeightCm": [580,620], "levelRange": [1,1], "maxRows": 2,
+        "roofs": [{ "weight": 1, "randomKey": 73, "value": { "form": "flat", "materialSet": "slate", "eavesCm": 0, "parapetCm": 45 } }],
+        "walls": [{ "weight": 1, "randomKey": 53, "value": "blue" }],
+        "bands": [
+          { "faces": ["street"], "floors": { "first": 0, "last": 0 }, "nominalBayCm": 520, "repeat": "fit", "align": "center", "marginCm": 35,
+            "pattern": [{ "role": "door", "widthCm": 520, "attachment": "awning", "opening": { "widthCm": 365, "heightCm": 390, "sillCm": 5, "glass": "slate" } }] }
+        ],
+        "attachments": [
+          { "id": "awning", "randomKey": 1, "op": "canopy", "anchor": "bay", "sizeCm": [420,180,22], "maxCount": 8, "probability1000": 1000, "material": "render", "priority": 20, "minimumDetail": "near", "clearanceCm": 5 },
+          { "id": "air", "randomKey": 2, "op": "roofBox", "anchor": "roof", "sizeCm": [180,120,95], "maxCount": 4, "probability1000": 1000, "material": "render", "priority": 15, "minimumDetail": "middle", "clearanceCm": 35 },
+          { "id": "light", "randomKey": 3, "op": "roofLight", "anchor": "roof", "sizeCm": [220,110,15], "maxCount": 8, "probability1000": 1000, "material": "glass", "priority": 10, "minimumDetail": "middle", "clearanceCm": 35 }
+        ]
+      }
+    }
+  },
+  "city": {
+    "buildings": [
+      { "key": "port/1", "outer": [[0,0],[34,0],[34,24],[0,24]], "holes": [[[10,7],[10,17],[24,17],[24,7]]], "levels": 3 },
+      { "key": "port/2", "outer": [[40,0],[72,0],[72,15],[40,15]], "kind": "warehouse", "levels": 1 },
+      { "key": "port/3", "outer": [[78,0],[104,0],[104,12],[78,12]], "levels": 3, "minHeight": 3, "roof": { "shape": "gambrel" } }
+    ],
+    "streets": [{ "line": [[-5,-8],[110,-8]] }]
+  }
+}

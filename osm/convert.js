@@ -1,4 +1,5 @@
-import { mapBuilding } from './buildings.js';
+import { mapBuilding, mapBuildingEvidence } from './buildings.js';
+import { partCoverage, sortComponents } from './components.js';
 import { areaKind, mapBarrier, mapTree, mapWaterway } from './land.js';
 import { boxOf, cleanRing, doubleArea, inside, innerPlace, joinRings, placeName, polygonsOf, shrink } from './rings.js';
 import { isRoundabout, mapCalming, mapCrossing, mapPath, mapStreet, mapTrack } from './roads.js';
@@ -10,6 +11,7 @@ const STEP = 0.25;
 const COVERED = 0.6;
 
 const numbered = (key, i) => (i ? `${key}_${i}` : key);
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
 /** Elements by type and number, with geometry in metres. */
 class Source {
@@ -162,8 +164,11 @@ function partTags(tags, whole) {
   return result;
 }
 
-function buildingsOf(source, visible, ground) {
+function buildingsOf(source, visible, ground, evidence) {
   const wholes = [], parts = [];
+  const threshold = evidence?.partCoverage ?? COVERED;
+  if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1)
+    throw new RangeError('OSM: partCoverage must be a fraction in (0, 1]');
   // A way can repeat the building of the relation around it.
   const repeated = new Set();
   for (const type of ['relation', 'way']) {
@@ -172,10 +177,17 @@ function buildingsOf(source, visible, ground) {
       const list = tags['building:part'] && tags['building:part'] !== 'no' ? parts : wholes;
       if (repeated.has(id) && type === 'way' && list === wholes) continue;
       if (!mapBuilding(tags)) continue;
-      source.polygons(element).forEach((polygon, i) => {
-        const shape = { ...polygon, tags, key: numbered(type[0] + id, i), box: boxOf(polygon.outer), parts: [] };
+      const polygons = source.polygons(evidence && element.wholePolygons ? { ...element, polygons: element.wholePolygons } : element);
+      if (evidence) {
+        if (element.clipped && !element.wholePolygons) throw new RangeError('Missing whole building ' + type + '/' + id);
+        sortComponents(polygons);
+      }
+      polygons.forEach((polygon, i) => {
+        const sourceKey = type + '/' + id;
+        const identity = polygons.length > 1 ? sourceKey + '/component/' + i : sourceKey;
+        const shape = { ...polygon, tags, sourceKey, identity, key: numbered(type[0] + id, i), box: boxOf(polygon.outer), parts: [] };
         shape.size = Math.abs(doubleArea(polygon.outer));
-        if (!visible(shape.box)) return;
+        if (!evidence && !visible(shape.box)) return;
         list.push(shape);
         if (type === 'relation' && list === wholes)
           for (const m of element.members ?? []) if (m.type === 'way' && m.role !== 'inner') repeated.add(m.ref);
@@ -183,19 +195,24 @@ function buildingsOf(source, visible, ground) {
     }
   }
   const alone = [];
+  if (evidence) {
+    wholes.sort((a, b) => compare(a.identity, b.identity));
+    parts.sort((a, b) => compare(a.identity, b.identity));
+  }
   for (const part of parts) {
     const [x, y] = innerPlace(part.outer);
     let home;
     for (const whole of wholes) {
       const [west, south, east, north] = whole.box;
       if (x < west || x > east || y < south || y > north || (home && home.size <= whole.size)) continue;
-      if (inside(whole.outer, x, y)) home = whole;
+      if (inside(whole.outer, x, y) && !(evidence && whole.holes.some(h => inside(h, x, y)))) home = whole;
     }
     if (home) home.parts.push(part);
     else alone.push(part);
   }
 
-  function building({ outer, holes, key }, tags, part) {
+  function building(shape, tags, part) {
+    const { outer, holes, key, identity, parent, sourceKey } = shape;
     const fields = mapBuilding(tags);
     const heights = ground ? outer.map(([x, y]) => ground(x, y)).filter(Number.isFinite) : [];
     const lift = fields.base ?? 0;
@@ -204,16 +221,26 @@ function buildingsOf(source, visible, ground) {
       place.base = round((heights.length ? Math.max(...heights) : 0) + lift);
       place.foot = lift ? place.base : round(Math.min(...heights) - 1);
     }
+    if (evidence) {
+      const facts = mapBuildingEvidence(tags, evidence.register?.[sourceKey] ?? evidence.register?.[parent?.sourceKey]);
+      place.evidence = { ...facts, key: identity, sourceKey,
+        ...(parent && { parent: parent.identity, part: identity, parentOutline: { outer: parent.outer, holes: parent.holes } }),
+        ...(heights.length && { baseCm: Math.round(Math.max(...heights) * 100), footCm: Math.round(Math.min(...heights) * 100) - 100 }),
+      };
+    }
     return { key, ...(part ? { part } : {}), outer, ...(holes.length ? { holes } : {}), ...fields, ...place };
   }
   return [
     ...wholes.flatMap(whole => {
-      const pieces = whole.parts.map(part => ({ ...part, key: whole.key, tags: partTags(part.tags, whole.tags) }));
-      const low = pieces.filter(part => !mapBuilding(part.tags).base).reduce((sum, part) => sum + part.size, 0);
-      const all = low >= COVERED * whole.size ? pieces : [whole, ...pieces];
+      if (evidence && ![whole, ...whole.parts].some(p => visible(p.box))) return [];
+      const pieces = whole.parts.map(part => ({ ...part, parent: whole, key: whole.key, tags: partTags(part.tags, whole.tags) }));
+      const low = pieces.filter(part => !mapBuilding(part.tags).base);
+      const replace = evidence ? partCoverage(whole, low) >= threshold :
+        low.reduce((sum, part) => sum + part.size, 0) >= COVERED * whole.size;
+      const all = replace ? pieces : [whole, ...pieces];
       return all.map((shape, i) => building(shape, shape.tags, i));
     }),
-    ...alone.map(part => building(part, part.tags, 0)),
+    ...alone.filter(part => visible(part.box)).map(part => building(part, part.tags, 0)),
   ];
 }
 
@@ -235,7 +262,7 @@ export function osmToCity(data, options = {}) {
 
   const ways = [], crossingLines = [];
   const city = {
-    buildings: buildingsOf(source, visible, ground),
+    buildings: buildingsOf(source, visible, ground, options.evidence),
     streets: [], paths: [], crossings: [], roundabouts: [], calming: [], tunnels: [], tracks: [], areas: [], waterways: [], barriers: [],
   };
   const trees = [];

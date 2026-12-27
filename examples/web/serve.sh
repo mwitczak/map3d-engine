@@ -8,16 +8,19 @@ sdk="$site/node_modules/@map3d/engine"
 PATH="$PWD/target/tools/bin:$PATH" scripts/build-wasm.sh
 mkdir -p "$sdk/wasm"
 cp sdk/wasm/* "$sdk/wasm/"
-cp sdk/*.js sdk/index.d.ts sdk/package.json "$sdk/"
+cp sdk/*.js sdk/*.d.ts sdk/package.json "$sdk/"
 mkdir -p "$site/node_modules/@map3d/kit"
 cp kit/* "$site/node_modules/@map3d/kit/"
 mkdir -p "$site/node_modules/@map3d/city"
 cp city/* "$site/node_modules/@map3d/city/"
+mkdir -p "$site/node_modules/@map3d/osm" "$site/node_modules/@map3d/buildings-pl"
+cp osm/*.js osm/*.d.ts osm/package.json "$site/node_modules/@map3d/osm/"
+cp buildings-pl/*.js buildings-pl/*.d.ts buildings-pl/*.json "$site/node_modules/@map3d/buildings-pl/"
 
-cp fixtures/hello.json fixtures/frame.json examples/web/first.ts "$site/"
+cp fixtures/hello.json fixtures/frame.json fixtures/harbour.json examples/web/first.ts "$site/"
 cp examples/web/first.html "$site/index.html"
 cp examples/web/index.html "$site/island.html"
-for demo in viewer island bielawa village poznan; do
+for demo in viewer island bielawa village poznan buildings; do
   mkdir -p "$site/$demo"
   cp "examples/$demo"/* "$site/$demo/"
 done

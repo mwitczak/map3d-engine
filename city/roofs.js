@@ -1,17 +1,20 @@
 import { earcut } from './earcut.js';
 import { OPEN, quad, reach, spend, split, surface } from './shape.js';
+import { broken, wingProfile } from './wings.js';
 
 /**
  * Axes and extents of a roof over a counter-clockwise outline. A direction of
  * the slope comes before `across`, then the shared ridge, then the longest edge.
  */
-export function roofFrame(outer, direction, acrossEdge, ridge) {
-  let front = 0, length = 0, ux = 1, uy = 0;
+export function roofFrame(outer, direction, acrossEdge, ridge, surveyed = false) {
+  let front = 0, length = 0, longest = 0, ux = 1, uy = 0;
   for (let i = 0; i < outer.length; i++) {
     const a = outer[i], b = outer[(i + 1) % outer.length];
     const dx = b[0] - a[0], dy = b[1] - a[1];
     const d = Math.hypot(dx, dy);
-    if (d > length) {
+    const weight = surveyed ? Math.round(dx * 100) ** 2 + Math.round(dy * 100) ** 2 : d;
+    if (weight > longest) {
+      longest = weight;
       front = i;
       length = d;
       ux = dx / d;
@@ -53,17 +56,19 @@ export function inferredRoof({ roof }, style) {
 }
 
 /** Eaves height, roof planes (heights above the eaves) and the longest edge of one building. */
-export function roofProfile(outer, building, style, base) {
+export function roofProfile(outer, building, style, base, rings = [outer, ...(building.holes ?? [])]) {
   const inferred = inferredRoof(building, style);
   const r = building.roof;
   const frame = roofFrame(
     outer,
     r.direction === undefined ? undefined : -r.direction,
     r.orientation === 'across',
-    r.ridge
+    r.ridge,
+    !!building.layout && r.orientation !== undefined
   );
   const { front, length, ux, uy, along, across, u0, u1, v0, v1, width, span } = frame;
-  const height = Math.max(2, building.height ?? building.wallHeight ?? building.levels * style.storeyHeight);
+  const resolved = !!building.layout;
+  const height = Math.max(resolved ? 0 : 2, building.height ?? building.wallHeight ?? building.levels * style.storeyHeight);
   const flatFrame = { ux, uy, u0, u1, v0, v1, width, span, rise: 0, shape: 'flat' };
   const flat = { eaves: base + height, planes: [], front, frame: flatFrame };
   if (inferred && building.levels >= inferred.flatFromLevel) return flat;
@@ -76,25 +81,48 @@ export function roofProfile(outer, building, style, base) {
   const total = building.height !== undefined;
   const rise = Math.min(
     r.height ?? Math.min(inferred?.maxRise ?? 8, slope * run),
-    total ? height - 2 : Infinity
+    total ? height - (resolved ? (building.minHeight ?? 0) : 2) : Infinity
   );
   if (!(rise > 0)) return flat;
   const eaves = flat.eaves - (total ? rise : 0);
+  const top = { ux, uy, u0, u1, v0, v1, width, span, rise, shape };
+  if ((r.wings ?? resolved) && !r.ridge?.extent && r.direction === undefined && r.orientation === undefined &&
+      ['gabled', 'hipped', 'halfHipped'].includes(shape)) {
+    const wings = wingProfile(rings, frame, shape, rise, r.break, r.height === undefined ? slope : Infinity);
+    if (wings) return { eaves: flat.eaves - (total ? wings.rise : 0), planes: [wings.height], wings, front,
+      frame: { ...top, rise: wings.rise } };
+  }
   const planes = [p => ((v1 - across(p)) / run) * rise];
   if (!single) planes.push(p => ((across(p) - v0) / run) * rise);
   if (!single && shape !== 'gabled') {
-    const end = shape === 'hipped' ? Math.min(run, span / 2) : span / 2;
-    planes.push(p => ((u1 - along(p)) / end) * rise, p => ((along(p) - u0) / end) * rise);
+    const end = shape === 'hipped' || shape === 'halfHipped' ? Math.min(run, span / 2) : span / 2;
+    const low = shape === 'halfHipped' ? 0.55 * rise : 0;
+    planes.push(p => low + ((u1 - along(p)) / end) * rise, p => low + ((along(p) - u0) / end) * rise);
     if (shape === 'dome') {
       const lower = planes.splice(0);
       for (const f of lower) planes.push(p => f(p) * 1.65, p => rise * 0.5 + f(p) * 0.5);
     }
   }
-  return { eaves, planes, front, frame: { ux, uy, u0, u1, v0, v1, width, span, rise, shape } };
+  return { eaves, planes: broken(planes, rise, r.break), front, frame: top, resolved: resolved || !!r.break };
+}
+
+function fan(mesh, points) {
+  const start = mesh.vertices.length;
+  const [x, y] = points[0];
+  for (let i = 2; i < points.length; ++i) {
+    const [a, b] = points[i - 1], [c, d] = points[i];
+    if ((a - x) * (d - y) - (b - y) * (c - x) <= 1e-10) continue;
+    mesh.indices.push(start, start + i - 1, start + i);
+  }
+  if (mesh.indices.at(-1) >= start) mesh.vertices.push(...points);
 }
 
 /** Fills the mesh with the roof surface: the lowest of the planes over the outline. */
 export function cover(mesh, rings, roof) {
+  if (roof.wings) {
+    for (const facet of roof.wings.facets) fan(mesh, facet.map(([x, y, z]) => [x, y, z + roof.eaves]));
+    return;
+  }
   const points = [], holes = [];
   for (const ring of rings) {
     if (points.length) holes.push(points.length);
@@ -107,8 +135,10 @@ export function cover(mesh, rings, roof) {
     mesh.indices = indices;
     return;
   }
-  for (let i = 0; i < indices.length; i += 3) {
-    const triangle = indices.slice(i, i + 3).map(j => points[j]);
+  // Clip a convex plan as one face. This avoids an artificial diagonal through each roof plane.
+  const convex = roof.resolved && !holes.length && !hollowsOrReflex(points);
+  for (let i = 0; i < indices.length; i += convex ? indices.length : 3) {
+    const triangle = convex ? points : indices.slice(i, i + 3).map(j => points[j]);
     for (const f of planes) {
       let face = triangle;
       for (const other of planes) {
@@ -116,11 +146,22 @@ export function cover(mesh, rings, roof) {
         if (face.length < 3) break;
       }
       if (face.length < 3) continue;
+      if (roof.resolved) {
+        fan(mesh, face.map(p => [p[0], p[1], eaves + f(p)]));
+        continue;
+      }
       const start = mesh.vertices.length;
       for (const p of face) mesh.vertices.push([p[0], p[1], eaves + f(p)]);
       for (let j = 2; j < face.length; j++) mesh.indices.push(start, start + j - 1, start + j);
     }
   }
+}
+
+function hollowsOrReflex(points) {
+  return points.some(([x, y], i) => {
+    const [u, v] = points.at(i - 1), [s, t] = points[(i + 1) % points.length];
+    return (x - u) * (t - y) < (y - v) * (s - x);
+  });
 }
 
 /**
@@ -132,12 +173,24 @@ export function wall(mesh, a, b, bottom, roof, near) {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const overhang = near.over(a, b);
   const face = (...corners) => {
+    if (near.cut) {
+      near.cut(...corners);
+      return;
+    }
     quad(mesh, ...corners);
     for (const [x, y, z] of corners) {
       const u = Math.hypot(x - a[0], y - a[1]);
       mesh.creases.push([reach(z - near.ground), reach(overhang - z), near.left ? reach(u) : OPEN, near.right ? reach(length - u) : OPEN]);
     }
   };
+  if (roof.wings) {
+    const points = roof.wings.boundary(a, b);
+    for (let i = 1; i < points.length; ++i) {
+      const l = points[i - 1], r = points[i];
+      face([...l, bottom], [...r, bottom], [...r, eaves + roof.wings.height(r)], [...l, eaves + roof.wings.height(l)]);
+    }
+    return;
+  }
   if (!planes.length) {
     face([...a, bottom], [...b, bottom], [...b, eaves], [...a, eaves]);
     return;
@@ -158,6 +211,9 @@ export function wall(mesh, a, b, bottom, roof, near) {
     if (hi <= lo) continue;
     const at = u => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
     const l = at(lo), r = at(hi);
+    // At a hip corner two computed planes can differ by a rounding error.
+    // The encoder sees identical f32 endpoints and cannot draw that sliver.
+    if (roof.resolved && Math.fround(l[0]) === Math.fround(r[0]) && Math.fround(l[1]) === Math.fround(r[1])) continue;
     face([...l, bottom], [...r, bottom], [...r, eaves + f(r)], [...l, eaves + f(l)]);
   }
 }

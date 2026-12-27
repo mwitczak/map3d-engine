@@ -1,5 +1,20 @@
 /** How far windows stand out of their wall. */
 export const OPENING_OFFSET = 0.045;
+
+/** Free spans of a canonical face at one vertical interval, in metres along it. */
+export function exposedSpans(face, length, bottom, top) {
+  if (face.role === 'party') return [];
+  const hidden = [...face.coveredIntervals];
+  for (const o of face.obstructions) if (o.bottom < top && o.top > bottom) hidden.push(o.interval);
+  const spans = [];
+  let from = 0;
+  for (const [a, b] of hidden.sort((a, b) => a[0] - b[0])) {
+    if (a > from) spans.push([from, Math.min(length, a)]);
+    from = Math.max(from, b);
+  }
+  if (from < length) spans.push([from, length]);
+  return spans;
+}
 /** Streets farther than this from an entrance are not faced. */
 export const STREET_REACH = 26;
 

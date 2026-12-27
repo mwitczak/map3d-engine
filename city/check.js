@@ -1,4 +1,4 @@
-const shapes = ['flat', 'gabled', 'hipped', 'pyramidal', 'dome', 'skillion', 'pitched'];
+const shapes = ['flat', 'gabled', 'hipped', 'pyramidal', 'dome', 'skillion', 'pitched', 'halfHipped'];
 const orientations = ['along', 'across'];
 
 const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -25,6 +25,8 @@ const balconyStyles = ['solid', 'railing', 'bay'];
 const positiveInt = [v => Number.isInteger(v) && v >= 1, 'a whole number from 1'];
 const buildingRules = {
   key,
+  layout: object,
+  evidence: object,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
   outer: list,
   holes: list,
@@ -63,6 +65,8 @@ const roofRules = {
   direction: number,
   orientation: word(orientations),
   ridge: object,
+  break: object,
+  wings: truth,
   material: text,
   group: key,
 };
@@ -112,10 +116,10 @@ function fail(where, message) {
 /** Known fields only, each as its rule says. A field that is undefined counts as left out. */
 function fields(value, rules, where, path = '') {
   if (!isObject(value)) fail(where, `${path.slice(0, -1) || 'value'} must be an object`);
-  for (const [name, v] of Object.entries(value)) {
+  for (const name of Object.keys(value)) {
     if (!Object.hasOwn(rules, name)) fail(where, `unknown field ${path}${name}`);
-    const [valid, expected] = rules[name];
-    if (v !== undefined && !valid(v)) fail(where, `${path}${name} must be ${expected}`);
+    const v = value[name], rule = rules[name];
+    if (v !== undefined && !rule[0](v)) fail(where, `${path}${name} must be ${rule[1]}`);
   }
 }
 
@@ -141,7 +145,7 @@ function checkRidge(ridge, where) {
   }
 }
 
-function checkBuilding(building, at) {
+function checkBuilding(building, at, patterns) {
   if (!isObject(building)) fail(at, 'must be an object');
   const where = isKey(building.key) ? `Building ${JSON.stringify(building.key)}` : at;
   fields(building, buildingRules, where);
@@ -163,12 +167,19 @@ function checkBuilding(building, at) {
   if (building.canopy !== undefined && isObject(building.canopy))
     fields(building.canopy, canopyRules, where, 'canopy.');
   const { levels, height, wallHeight, roof } = building;
+  if (building.layout !== undefined) checkLayout(building, where, patterns);
   if (height !== undefined && wallHeight !== undefined) fail(where, 'give height or wallHeight, not both');
   if (levels === undefined && height === undefined && wallHeight === undefined)
     fail(where, 'levels, height or wallHeight is missing');
   if (roof === undefined) return;
   fields(roof, roofRules, where, 'roof.');
   if (roof.shape === undefined) fail(where, 'roof.shape is missing');
+  if (roof.break !== undefined) {
+    fields(roof.break, { run: positive, rise: positive }, where, 'roof.break.');
+    const { run, rise } = roof.break;
+    if (!(run < rise && rise < 1) || !['hipped', 'gabled'].includes(roof.shape))
+      fail(where, 'roof.break requires a hip or gable with 0 < run < rise < 1');
+  }
   if (roof.ridge === undefined) return;
   if (roof.direction !== undefined || roof.orientation !== undefined)
     fail(where, 'give roof.ridge or roof.direction and roof.orientation, not both');
@@ -179,10 +190,10 @@ export function checkCity(city) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
   if (city.buildings === undefined) fail('City', 'buildings is missing');
-  const seen = new Set(), keys = new Map();
+  const seen = new Set(), keys = new Map(), patterns = new Map();
   for (const name of ['buildings', 'neighbours']) {
     (city[name] ?? []).forEach((building, i) => {
-      checkBuilding(building, `City ${name}[${i}]`);
+      checkBuilding(building, `City ${name}[${i}]`, patterns);
       const id = JSON.stringify([String(building.key), building.part ?? 0]);
       if (seen.has(id))
         fail(`Building ${JSON.stringify(building.key)}`, `part ${building.part ?? 0} is there twice`);
@@ -745,4 +756,127 @@ export function checkDeckOptions(options, tracks) {
   if (!isObject(options)) fail(where, 'the options must be an object');
   fields(options, { cellSize: positive, hysteresis: size, railHeight: size }, where);
   if (tracks && options.railHeight === undefined) fail(where, 'tracks need the railHeight of their style');
+}
+
+const natural = [v => Number.isSafeInteger(v) && v >= 0, 'a whole number from 0'];
+const identifier = [v => typeof v === 'string' && v.length > 0, 'a nonempty name'];
+const roles = ['street', 'rear', 'end', 'side', 'court', 'party'];
+const interval = [r => isPlace(r) && r[0] >= 0 && r[1] > r[0], 'an increasing interval'];
+const layoutRules = {
+  wallMaterial: identifier, roofMaterial: identifier, storeyHeights: list, faces: list, attachments: list, plinth: size,
+  maximumProjection: size, panelSeed: natural, maxRows: positiveInt, parapet: size, seamMaterial: identifier,
+  accentMaterial: identifier, parapetMaterial: identifier,
+};
+const faceRules = { key: identifier, ring: natural, edge: natural, role: word(roles), bands: list, coveredIntervals: list, obstructions: list,
+  grade: [a => Array.isArray(a) && a.length >= 2 && a.length <= 129 && a.every(Number.isFinite), '2 to 129 ground elevations'] };
+const bandRules = {
+  nominalBay: positive, margin: size, floors: object, pattern: list, repeat: word(['fit', 'section', 'once']),
+  align: word(['start', 'center', 'end']), height: positive, material: identifier,
+};
+const bayRules = {
+  role: word(['window', 'entrance', 'stair', 'shop', 'door', 'blank', 'balcony', 'recess']),
+  width: positive, opening: object, wallRole: identifier, attachment: identifier,
+};
+const openingRules = { width: positive, height: positive, sill: size, surround: size, grid: identifier, glass: identifier };
+const anchors = {
+  box: ['bay', 'section', 'edge', 'floor', 'corner'],
+  column: ['section', 'edge', 'floor', 'corner'],
+  band: ['edge', 'floor'], parapet: ['edge'], soffit: ['edge'],
+  canopy: ['bay', 'section'], balcony: ['bay', 'section'], recess: ['bay', 'section'],
+  dormer: ['slope', 'roof'], roofLight: ['slope', 'roof'], roofBox: ['roof'], stack: ['ridge', 'slope', 'roof'],
+};
+const attachmentRules = {
+  key: identifier,
+  op: word(Object.keys(anchors)),
+  anchor: word(['bay', 'floor', 'corner', 'edge', 'ridge', 'slope', 'roof', 'section']),
+  size: list, offset: list, clearance: size, priority: [Number.isSafeInteger, 'an integer'], minimumDetail: word(['near', 'middle', 'far']),
+  seed: natural, probability1000: natural, firstFloor: natural, every: positiveInt, maxCount: positiveInt,
+  material: identifier, secondaryMaterial: identifier, model: identifier, style: word(['solid', 'railing', 'enclosed']),
+  faces: list, at: [isPlace, 'two coordinates'], columns: positiveInt, rows: positiveInt, modelParts: list,
+};
+const serviceRules = {
+  shape: word(['box']), material: identifier, center: list, size: list, yaw: word([0]), tilt: word([0]),
+  repeat: word([1]), taper: size, fixedColor: truth,
+};
+
+// Reuse structural checks only within this construction. The same template
+// still needs its attachment names resolved on each individual building.
+function checkBands(bands, given, where) {
+  const references = [];
+  for (const band of bands) {
+    given(band, bandRules, 'layout.band', ['material', 'height']);
+    given(band.floors, { first: natural, last: natural }, 'layout.floors', ['last']);
+    if (band.floors.last < band.floors.first || !band.pattern.length || band.pattern.length > 32) fail(where, 'invalid layout band');
+    for (const bay of band.pattern) {
+      given(bay, bayRules, 'layout.bay', ['opening', 'wallRole', 'attachment']);
+      const w = bay.opening;
+      if (bay.attachment) {
+        if (!w || bay.role === 'blank') fail(where, 'invalid bay attachment');
+        references.push(bay.attachment);
+      }
+      if (!w) continue;
+      given(w, openingRules, 'layout.opening', ['grid', 'glass']);
+      if (!(w.grid || w.glass) || w.grid?.includes('/') || w.width >= bay.width) fail(where, 'invalid layout opening');
+    }
+  }
+  return references;
+}
+
+function checkLayout(b, where, patterns) {
+  const given = (item, rules, path, optional = []) => {
+    fields(item, rules, where, path + '.');
+    for (const name of Object.keys(rules))
+      if (item[name] === undefined && !optional.includes(name)) fail(where, path + '.' + name + ' is missing');
+  };
+  const layout = b.layout;
+  given(layout, layoutRules, 'layout', ['accentMaterial', 'seamMaterial', 'parapetMaterial']);
+  const { storeyHeights: heights, plinth, maxRows, faces, attachments } = layout;
+  if (!heights.length || heights.length > 200 || heights.some(h => !positive[0](h)) ||
+      b.levels !== heights.length || maxRows > 200 || layout.panelSeed > 0xffffffff) fail(where, 'invalid layout storeys or panel seed');
+  const top = b.wallHeight ?? (b.height - (b.roof?.height ?? 0));
+  const sum = heights.reduce((s, h) => s + h, (b.minHeight ?? 0) + plinth);
+  if (!Number.isFinite(top) || Math.abs(sum - top) > 0.001) fail(where, 'layout storeys must reach the eaves');
+  if (b.roof && b.roof.shape !== 'flat' && !(b.roof.height > 0)) fail(where, 'a pitched layout needs a resolved roof height');
+  if (b.canopy) fail(where, 'use a canopy attachment on a layout');
+  const rings = [b.outer, ...(b.holes ?? [])], seen = new Set();
+  const bayOps = new Set(attachments.filter(a => a?.anchor === 'bay').map(a => a.key));
+  for (const f of faces) {
+    given(f, faceRules, 'layout.face', ['grade']);
+    const edge = f.ring + ':' + f.edge, ring = rings[f.ring];
+    if (!ring || f.edge >= ring.length || seen.has(edge) || f.bands.length > 24) fail(where, 'invalid or duplicate layout face');
+    seen.add(edge);
+    const [x, y] = ring[f.edge], [u, v] = ring[(f.edge + 1) % ring.length];
+    const length = Math.hypot(u - x, v - y);
+    const valid = r => interval[0](r) && r[1] <= length + 0.011;
+    if (!f.coveredIntervals.every(valid)) fail(where, 'invalid covered interval');
+    for (const o of f.obstructions) {
+      given(o, { key: identifier, interval, bottom: number, top: number }, 'layout.obstruction');
+      if (o.top <= o.bottom || !valid(o.interval)) fail(where, 'invalid obstruction');
+    }
+    if (!patterns.has(f.bands)) patterns.set(f.bands, checkBands(f.bands, given, where));
+    for (const key of patterns.get(f.bands)) if (!bayOps.has(key)) fail(where, 'invalid bay attachment');
+  }
+  if (seen.size !== rings.reduce((n, r) => n + r.length, 0)) fail(where, 'one layout face is required per canonical edge');
+  seen.clear();
+  let count = 0;
+  for (const op of attachments) {
+    given(op, attachmentRules, 'layout.attachment', ['secondaryMaterial', 'style', 'faces', 'model', 'modelParts', 'at', 'columns', 'rows']);
+    if (!anchors[op.op].includes(op.anchor) || (op.at && op.anchor !== 'roof')) fail(where, 'invalid attachment anchor');
+    count += op.maxCount;
+    if (count > 512 || seen.has(op.key) || op.size.length !== 3 || !op.size.every(positive[0]) ||
+        op.offset.length !== 3 || !op.offset.every(Number.isFinite) || op.probability1000 > 1000 || op.seed > 0xffffffff ||
+        op.faces?.some(v => !roles.includes(v)) || op.columns > 16 || op.rows > 16 || (op.model && op.op !== 'roofBox') ||
+        !!op.model !== !!op.modelParts || op.modelParts?.length > 8)
+      fail(where, 'invalid layout attachment or count');
+    if (op.modelParts) {
+      for (const p of op.modelParts) {
+        given(p, serviceRules, 'layout.service', ['fixedColor']);
+        if (p.center.length !== 3 || !p.center.every(Number.isFinite) || p.size.length !== 3 || !p.size.every(positive[0]) ||
+            [0, 0, 1.5].some((c, i) => Math.abs(p.center[i] - c) + p.size[i] / 2 > 0.500001))
+          fail(where, 'service part outside normalized volume');
+      }
+      if (!op.modelParts.some(p => Math.abs(p.center[2] - p.size[2] / 2 - 1) < 1e-6)) fail(where, 'unseated service');
+    }
+    seen.add(op.key);
+  }
 }

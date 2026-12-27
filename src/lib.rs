@@ -7,6 +7,7 @@ mod packed;
 pub use packed::unpack_tile;
 mod cards;
 mod geometry;
+pub use geometry::meter::{DrawRanges, FrameRanges, GeometryMeter, PartCost, TileCost};
 mod grids;
 mod lighting;
 mod weather;
@@ -27,6 +28,8 @@ pub use native::{save_planted_image, Planting, save_image, save_png, save_png_wi
 
 type Result<T> = std::result::Result<T, String>;
 pub mod foliage;
+pub mod buildings;
+pub use buildings::{compile_buildings, read_building_program, BuildingManifest, BuildingSite, CompiledBuildings};
 mod packs;
 pub use packs::{content_hash, read_pack, read_region};
 

@@ -45,6 +45,10 @@ contract!(Pack {
     #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
 });
 contract!(Source { text: String, sha256: String, priority: i32 });
+contract!(SourceRef { sha256: String, priority: i32 });
+impl From<&Source> for SourceRef {
+    fn from(s: &Source) -> Self { Self { sha256: s.sha256.clone(), priority: s.priority } }
+}
 // A second material that shows through a mesh, more of it the higher the weight of a vertex is.
 contract!(MeshBlend { material: String, weights: Vec<f32> });
 contract!(Mesh {
@@ -1040,7 +1044,7 @@ pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
     h ^ (h >> 16)
 }
 
-fn unique<'de, D, T>(decoder: D) -> Result<BTreeMap<String, T>, D::Error>
+pub(crate) fn unique<'de, D, T>(decoder: D) -> Result<BTreeMap<String, T>, D::Error>
 where D: serde::Deserializer<'de>, T: Deserialize<'de> {
     use serde::de::{Error, MapAccess, Visitor};
     use std::{fmt, marker::PhantomData};

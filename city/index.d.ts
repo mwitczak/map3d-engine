@@ -204,6 +204,10 @@ export interface StreetDetailStyle {
 
 /** One outline with walls and a roof. A building of several parts has one entry for each part, all with the same key. */
 export interface Building {
+  /** Resolved storeys, exterior faces, openings, materials, attachments and stable panel keys. */
+  layout?: import('@map3d/engine').BuildingLayout;
+  /** Source facts carried through the adapter. They never affect the legacy style. */
+  evidence?: import('@map3d/engine').BuildingSourceEvidence;
   key: Key;
   /** Whole number that tells the parts of a building apart. Default 0. */
   part?: number;
@@ -306,7 +310,11 @@ export interface BuildingCanopy {
 
 export interface Roof {
   /** `skillion` has a single slope. `pitched` is hipped over a compact outline and gabled over a long one. */
-  shape: 'flat' | 'gabled' | 'hipped' | 'pyramidal' | 'dome' | 'skillion' | 'pitched';
+  shape: 'flat' | 'gabled' | 'hipped' | 'pyramidal' | 'dome' | 'skillion' | 'pitched' | 'halfHipped';
+  /** Broken slope on a gable or hip. Normalized distance and height satisfy 0 < run < rise < 1. */
+  break?: { run: number; rise: number };
+  /** Combine simple orthogonal wings. Enabled for resolved layouts without a fixed ridge extent. */
+  wings?: boolean;
   /** The shape is a guess. Without `height`, `slope`, `direction` and `orientation` the style's `inferredRoof` then
    * limits the rise, flattens tall buildings and picks the finish. Default false. */
   assumed?: boolean;
@@ -338,7 +346,10 @@ export interface Ridge {
 
 /** Checks and measures the buildings of a city. Bad data fails here with the key of the building. */
 export class Buildings {
-  constructor(city: City, style: ArchitectureStyle, options?: {
+  /** Style can be omitted when every building and neighbour has a resolved layout. */
+  constructor(city: City, style?: ArchitectureStyle, options?: {
+    /** Extra rail uprights and window reveals at near detail. Default medium. */
+    profile?: 'medium' | 'high';
     /** Whole number for another choice of colours and lit windows. Default 0. */
     seed?: number;
   });
@@ -351,12 +362,32 @@ export class Buildings {
     only?: Key;
     /** True is the detail `near` and false is `far`. Not together with `detail`. Default true. */
     facades?: boolean;
-    /** `near` draws everything. `middle` draws walls, roofs, windows and chimneys, without trim, balconies and
-     * doors. `far` draws walls and roofs. Default `near`. */
+    /** Resolved layouts retain simplified projections at middle distance and broad panels at far.
+     * Legacy facades keep their original three levels. Default `near`. */
     detail?: 'near' | 'middle' | 'far';
+    /** Remove optional detail in order, from trim (1) through mandatory shells only (10). Default 0. */
+    reduction?: number;
+    /** Distant far shells without ground contacts. */
+    overview?: boolean;
+    /** Maximum plan simplification in metres for distant shells, 0 to 6. Default 0. */
+    overviewTolerance?: number;
+    /** Keep major stacks and lift housings on exact overview roofs. Default false. */
+    landmarks?: boolean;
     /** Most indices to make before a GeometryLimitError. Default 6000000. */
     limit?: number;
   }): Mesh[];
+  /** Same as meshes, optionally substituting shared service boxes. The limit includes the expanded corners
+   * of every pose. Batches that would add a draw stay expanded. Default poseLimit is zero. */
+  geometry(name: string, options?: { only?: Key; facades?: boolean; detail?: 'near' | 'middle' | 'far';
+    limit?: number; poseLimit?: number; reduction?: number; overview?: boolean;
+    overviewTolerance?: number;
+    landmarks?: boolean;
+    /** Retain the last requested detail per planned part. With this enabled the city inputs and returned
+     * meshes must stay immutable. Default false. */
+    reuse?: boolean;
+    /** Select named parent keys within one measured neighbourhood. Includes every part of each parent. */
+    members?: ReadonlyMap<string, { detail?: 'near' | 'middle' | 'far'; reduction?: number }>;
+  }): { meshes: Mesh[]; instances: Instance[]; corners: number };
   /** What these buildings and their neighbours do to the light on a tile, for its `light`: how much of the sky they hide,
    * and the colour of the walls around each place. `bounds` are the least x and y of the tile, then the greatest x and y.
    * Give every building within 56 m of the tile, as one of its own or as a neighbour, so that both sides of a border
@@ -380,7 +411,9 @@ export interface Solid {
 }
 
 /** The meshes would need more indices than `limit`. */
-export class GeometryLimitError extends RangeError {}
+export class GeometryLimitError extends RangeError {
+  readonly code: 'MAP3D_GEOMETRY_LIMIT';
+}
 
 /** A sheet of ground of equal cells. Each cell folds from its north-western to its south-eastern corner, so ground drawn
  * with the triangles north-west, south-west, south-east and north-west, south-east, north-east lies just below the streets. */

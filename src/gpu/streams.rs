@@ -9,6 +9,14 @@ const STRIDE: usize = size_of::<GpuVertex>();
 const STYLE: usize = STRIDE - POSITION;
 const PIECE: usize = 1 << 16;
 
+// Fixed widths let the WASM compiler lower each corner to plain loads
+// and stores. Positions remain contiguous for the shadow passes.
+fn plane<const FROM: usize, const WIDTH: usize>(out: &mut [u8], data: &[GpuVertex]) {
+    for (dst, vertex) in out.chunks_exact_mut(WIDTH).zip(data) {
+        dst.copy_from_slice(&bytemuck::bytes_of(vertex)[FROM..FROM + WIDTH]);
+    }
+}
+
 pub(super) fn size(vertices: usize, poses: usize) -> u64 {
     (vertices * STRIDE + poses * size_of::<Pose>()).max(4) as u64
 }
@@ -22,6 +30,8 @@ pub(super) fn capacity(bytes: u64, limit: u64) -> u64 {
 pub(super) struct Streams {
     pub buffer: Buffer,
     vertices: usize,
+    /// Optional CPU diagnostics scope, independent of visibility and specialization.
+    pub measured: bool,
 }
 
 impl Drop for Streams {
@@ -44,7 +54,7 @@ impl Streams {
             label: Some(label), size: bytes, mapped_at_creation: false,
             usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
         });
-        Self { buffer, vertices: 0 }
+        Self { buffer, vertices: 0, measured: true }
     }
 
     pub fn bind(&self, pass: &mut RenderPass, shadow: bool) {
@@ -59,13 +69,18 @@ impl Streams {
 
     fn write_mesh(&self, queue: &Queue, start: usize, data: &[GpuVertex]) -> Result<()> {
         let attributes = self.vertices * POSITION;
-        for (src, width, base) in [(0, POSITION, 0), (POSITION, STYLE, attributes)] {
-            let len = BufferSize::new((data.len() * width) as u64).ok_or("empty vertex upload")?;
-            let mut view = queue.write_buffer_with(&self.buffer, (base + start * width) as u64, len)
-                .ok_or("vertex upload failed")?;
-            for (dst, v) in view.chunks_exact_mut(width).zip(data) {
-                dst.copy_from_slice(&bytemuck::bytes_of(v)[src..src + width]);
-            }
+        let write = |offset, width| {
+            let size = BufferSize::new((data.len() * width) as u64).ok_or("empty vertex upload")?;
+            queue.write_buffer_with(&self.buffer, offset as u64, size).ok_or("vertex upload failed")
+        };
+        if start == 0 && data.len() == self.vertices {
+            let mut view = write(0, STRIDE)?;
+            let (positions, styles) = view.split_at_mut(attributes);
+            plane::<0, POSITION>(positions, data);
+            plane::<POSITION, STYLE>(styles, data);
+        } else {
+            plane::<0, POSITION>(&mut *write(start * POSITION, POSITION)?, data);
+            plane::<POSITION, STYLE>(&mut *write(attributes + start * STYLE, STYLE)?, data);
         }
         Ok(())
     }
@@ -328,8 +343,7 @@ impl Pipelines {
         }
     }
 
-    fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
-        let shadow = inputs.shadows.is_none();
+    fn stages(shadow: bool, style: Style, kind: Kind) -> (&'static str, Option<&'static str>) {
         let entry = match (shadow, kind) {
             (true, Kind::Mesh | Kind::Ground | Kind::Wire | Kind::Blades) => "shadow", (true, Kind::Model) => "shadowModel",
             (true, Kind::Cutout) => "shadowLeaves", (false, Kind::Mesh | Kind::Ground) => "vs",
@@ -348,6 +362,12 @@ impl Pipelines {
             (_, false, false) => Some("shade"), (_, false, true) => Some("shadeCut"),
             (_, true, false) => Some("shadeSplit"), (_, true, true) => Some("shadeSplitCut"),
         };
+        (entry, fragment)
+    }
+
+    fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
+        let shadow = inputs.shadows.is_none();
+        let (entry, fragment) = Self::stages(shadow, style, kind);
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
             kind, &layouts(shadow, kind));
         let group = Self::group(device, &pipeline, inputs, kind);
@@ -372,15 +392,16 @@ impl Pipelines {
     /// Each model takes the detail for its distance from the eye, or full detail without one.
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
-                    visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) {
-        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false)), visible, eye, None);
+                    visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) -> crate::DrawRanges {
+        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false)), visible, eye, None)
     }
 
     /// The same with a passage that is kept free. Whatever reaches into it takes the pipelines beside it, since
     /// a shader that can leave out pixels slows down everything that it draws.
     pub fn draw_around<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                            items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool)>,
-                           visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) {
+                           visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) -> crate::DrawRanges {
+        let mut counts = crate::DrawRanges::default();
         let mut active = None;
         let near = |b: &Bounds| passage.is_some_and(|(_, p)| p.meets(b));
         let draws = items.into_iter().flat_map(|(streams, instances, range, inside)|
@@ -418,17 +439,82 @@ impl Pipelines {
                 }
                 active = Some(binding);
             }
+            if streams.measured { counts.add(&draw, kind == Kind::Ground, cut); }
             match draw {
                 Draw::Mesh(vertices) | Draw::Ground(vertices) => pass.draw(vertices, 0..1),
                 Draw::Model(vertices, poses) | Draw::Wood(vertices, poses) | Draw::Cutout(vertices, poses) | Draw::Blades(vertices, poses) => pass.draw(vertices, poses),
             }
         }
+        counts
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Keep shader diagnostics separate from ordinary tests and frame timings.
+    // Synchronous pipeline creation delimits Mesa output by entry and constants.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "requires Intel Vulkan and an isolated compiler log"]
+    fn building_fragment_matrix() {
+        use crate::gpu;
+        let instance = Instance::new(&InstanceDescriptor { backends: Backends::VULKAN, ..Default::default() });
+        let adapter = pollster::block_on(gpu::adapter(&instance, None)).unwrap();
+        let info = adapter.get_info();
+        assert_eq!(info.vendor, 0x8086, "Intel hardware required");
+        eprintln!("MAP3D-DEVICE {info:?}");
+        let (device, _queue) = pollster::block_on(gpu::request_device(&adapter, false)).unwrap();
+        let base = std::env::var_os("MAP3D_BASE_WORLD").map(|path| std::fs::read_to_string(path).unwrap());
+        let source = base.as_deref().unwrap_or(gpu::WORLD);
+        eprintln!("MAP3D-WORLD {}", crate::content_hash(source));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("world"), source: ShaderSource::Wgsl(source.into()),
+        });
+        let kind = Kind::Mesh;
+        let rare = Rare::default();
+        let all = Rare { bark: true, logs: true, rock: true, weather: true };
+        assert_eq!(kind.constants(rare), kind.constants(all));
+        eprintln!("MAP3D-CONSTANTS {:?}", kind.constants(rare));
+        let compile = |samples, indirect, cutaway, hollow| {
+            let style = Style { samples, indirect, cutaway, hollow, rare };
+            let (vertex, fragment) = Pipelines::stages(false, style, kind);
+            let pass = if hollow { "mirror" } else { "main" };
+            let id = format!("{pass}/{samples}/{}", fragment.unwrap());
+            if std::env::var("MAP3D_PIPELINE").is_ok_and(|wanted| !wanted.split(',').any(|p| p == id)) {
+                return;
+            }
+            eprintln!("MAP3D-BEGIN {id}");
+            let _pipeline = gpu::world_pipeline(&device, &shader, style, false, vertex, fragment, kind, &layouts(false, kind));
+            let _ = device.poll(Maintain::Wait);
+            eprintln!("MAP3D-END {id}");
+        };
+        for samples in [1, 4] {
+            for indirect in [false, true] {
+                for cutaway in [false, true] { compile(samples, indirect, cutaway, false); }
+            }
+        }
+        compile(1, false, false, true);
+    }
+
+    #[test]
+    fn split_vertex_streams_preserve_every_byte_across_upload_boundaries() {
+        let bytes: Vec<u8> = (0..STRIDE * 17).map(|i| (i * 13 + 19) as u8).collect();
+        let vertices: Vec<GpuVertex> = bytes.chunks_exact(STRIDE).map(bytemuck::pod_read_unaligned).collect();
+        for chunk in [1, 7, 17] {
+            let mut out = vec![0; bytes.len()];
+            let (positions, styles) = out.split_at_mut(POSITION * vertices.len());
+            for (i, data) in vertices.chunks(chunk).enumerate() {
+                plane::<0, POSITION>(&mut positions[i * chunk * POSITION..], data);
+                plane::<POSITION, STYLE>(&mut styles[i * chunk * STYLE..], data);
+            }
+            for (i, src) in bytes.chunks_exact(STRIDE).enumerate() {
+                assert_eq!(&positions[i * POSITION..][..POSITION], &src[..POSITION]);
+                assert_eq!(&styles[i * STYLE..][..STYLE], &src[POSITION..]);
+            }
+        }
+    }
 
     #[test]
     fn a_growing_stream_gets_a_new_buffer_only_at_each_power_of_two() {

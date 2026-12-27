@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./place.css">
+<title>Building catalogue · Map3D</title>
+<style>
+  body { align-content: start; padding: 1.8rem 2.4vw }
+  header { padding: .3rem 0 1.2rem }
+  h1 { font-size: clamp(1.7rem, 3vw, 2.8rem) }
+  p { color: #64746b; margin: .45rem 0 0 }
+  section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.6rem), 1fr)); gap: .85rem }
+  section button { display: block; position: relative; padding: 0; background: #fffdf7; text-align: left; overflow: hidden }
+  section button:focus-visible, section button:hover { outline: solid 2px #994126; outline-offset: 1px }
+  section canvas { aspect-ratio: 1.6; cursor: pointer }
+  section strong { display: block; padding: .68rem .8rem; font-size: .9rem }
+  small { position: absolute; top: .65rem; left: .7rem; font: 600 .8rem monospace; color: #35423c }
+  dialog { width: min(94vw, 150svh); padding: 0; border: 0; border-radius: .6rem; color: inherit; background: #f7f4ec }
+  dialog::backdrop { background: #13201dd6 }
+  dialog header { padding: .7rem 1rem; gap: .8rem }
+  dialog header strong { margin-right: auto }
+  footer { justify-content: space-between; padding: 1rem }
+  footer #spec { display: block; margin-left: 0 }
+  @media(max-width: 720px) { section { grid-template-columns: 1fr 1fr } section strong { font-size: .76rem } }
+</style>
+<header>
+  <div>
+    <h1>Building catalogue</h1>
+    <p id="status" role="status">Preparing the lowlands collection…</p>
+  </div>
+  <a href="./index.html">Explore Valley Road →</a>
+</header>
+<section aria-label="Building families"></section>
+<dialog aria-labelledby="name">
+  <header>
+    <strong id="name"></strong>
+    <button id="save">Save PNG</button>
+    <button id="close">Close</button>
+  </header>
+  <canvas width="480" height="300" aria-label="Drag to orbit and scroll to zoom"></canvas>
+  <footer><span id="spec"></span>Drag to orbit · Scroll to zoom</footer>
+</dialog>
+<script type="importmap">
+{"imports":{
+  "@map3d/engine":"../node_modules/@map3d/engine/index.js",
+  "@map3d/kit":"../node_modules/@map3d/kit/index.js",
+  "@map3d/city":"../node_modules/@map3d/city/index.js",
+  "@map3d/osm":"../node_modules/@map3d/osm/index.js",
+  "@map3d/buildings-pl":"../node_modules/@map3d/buildings-pl/index.js"
+}}
+</script>
+<script type="module" src="./guide.js"></script>
+</html>

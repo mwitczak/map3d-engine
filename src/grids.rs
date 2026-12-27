@@ -80,6 +80,20 @@ pub(crate) fn seed(scene: u32, corner: Point) -> u8 {
     (hash.wrapping_mul(0x85eb_ca6b) >> 24) as u8
 }
 
+/// Optional mesh ID component immediately before /window-grid. The key belongs
+/// to the canonical facade batch, never to its tile or local vertex positions.
+pub(crate) fn batch_key(id: &str) -> Option<u32> {
+    let (_, part) = id.strip_suffix("/window-grid")?.rsplit_once("/~grid1-")?;
+    if part.len() != 8 || !part.bytes().all(|c| c.is_ascii_hexdigit()) { return None; }
+    u32::from_str_radix(part, 16).ok()
+}
+
+pub(crate) fn pane_seed(scene: u32, key: Option<u32>, index: u32, corner: Point) -> u8 {
+    let Some(key) = key else { return seed(scene, corner); };
+    let v = (scene ^ key ^ index.wrapping_mul(0x9e3779b9)).wrapping_mul(0x85ebca6b);
+    ((v ^ (v >> 13)).wrapping_mul(0xc2b2ae35) >> 24) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

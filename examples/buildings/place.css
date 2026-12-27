@@ -1,0 +1,37 @@
+:root { color-scheme: light; background: #f7f4ec; color: #233531; font: 15px/1.35 system-ui, sans-serif }
+* { box-sizing: border-box }
+body { margin: 0 auto; max-width: 1920px; min-height: 100svh; display: grid; align-content: center }
+header, footer, nav, h1, button, label { display: flex; align-items: center }
+header, footer { padding: .9rem 2.4vw; gap: 1.15rem; flex-wrap: wrap }
+header { justify-content: space-between }
+h1 { margin: 0; gap: .55rem; font: bold 1.7rem Georgia, serif; letter-spacing: -.05em }
+h1 svg { width: 2rem; fill: #b55232 }
+h1 path + path { fill: #233531 }
+nav { gap: .15rem }
+a { color: #994126; font-weight: 600; text-underline-offset: .22em }
+button, select { font: 600 .95rem system-ui; color: inherit; background: none; border: 0; border-radius: .4rem; padding: .6rem .9rem; cursor: pointer }
+select { padding: .55rem .35rem; background: #eae8df; margin-left: .55rem }
+button:hover, button[aria-pressed=true] { background: #e4e6d9 }
+button[aria-pressed=true] { color: #994126 }
+button:disabled { opacity: .57; cursor: progress }
+#save { background: #233531; color: white; gap: .5rem; padding-inline: 1.2rem }
+#save svg { width: 1.2rem; stroke: currentColor; fill: none; stroke-width: 1.7 }
+main { position: relative; background: #cdd5d0; width: min(100%, calc((100svh - 10.1rem) * 16 / 9)); margin: auto }
+canvas { display: block; width: 100%; aspect-ratio: 16/9; cursor: grab }
+canvas:active { cursor: grabbing }
+output { position: absolute; left: 1.4rem; bottom: 1.3rem; padding: .6rem .95rem; max-width: 90%; border-radius: .4rem; color: white; font-weight: 550; background: #15241fe8; pointer-events: none }
+output:empty { display: none }
+footer { color: #54635f; font-size: .9rem }
+footer span { margin-left: auto }
+footer select { color: #233531 }
+#drive { border: 1px solid #aeb8ac }
+@media(max-width: 920px) {
+  header, footer { gap: .65rem }
+  nav { order: 2; justify-content: space-between; width: 100% }
+  main { width: 100% }
+  button, select { padding: .6rem .4rem; font-size: .85rem }
+  footer span { display: none }
+  footer label, select { font-size: .8rem }
+  select { margin-left: .3rem }
+  output { left: .4rem; bottom: .4rem; padding: .35rem .55rem; font-size: .8rem }
+}

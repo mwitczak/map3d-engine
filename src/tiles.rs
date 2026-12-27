@@ -118,10 +118,36 @@ struct Resident<B> {
     buffer: B,
     bounds: Bounds,
     blocks: Vec<Bounds>,
+    facade_batches: bool,
     lights: Vec<Light>,
     count: usize,
     draw_count: usize,
     keys: Vec<String>,
+}
+
+type SpanDraw = (Range<u32>, bool);
+
+// Keep two ordered spans per dense facade buffer. If a third becomes
+// visible, join the adjacent pair that adds fewer clipped vertices or
+// sends fewer regular vertices through the more expensive cutaway path.
+// Neither merge can drop a visible triangle or turn off a required cut.
+fn pair_spans(mut spans: impl Iterator<Item = SpanDraw>) -> [Option<SpanDraw>; 2] {
+    let extra = |(a, x): &SpanDraw, (b, y): &SpanDraw| {
+        b.start - a.end + if x == y { 0 } else if *x { b.end - b.start } else { a.end - a.start }
+    };
+    let Some(mut left) = spans.next() else { return [None, None]; };
+    let Some(mut right) = spans.next() else { return [Some(left), None]; };
+    for next in spans {
+        if extra(&left, &right) < extra(&right, &next) {
+            left.0.end = right.0.end;
+            left.1 |= right.1;
+            right = next;
+        } else {
+            right.0.end = next.0.end;
+            right.1 |= next.1;
+        }
+    }
+    [Some(left), Some(right)]
 }
 
 impl<B> Resident<B> {
@@ -129,7 +155,7 @@ impl<B> Resident<B> {
     fn parts<'a>(&'a self, range: Range<u32>, clip: &'a Frustum, casters: &'a Casters,
                  near: impl Fn(&Bounds) -> bool + 'a) -> impl Iterator<Item = (Range<u32>, bool)> + 'a {
         let mut at = range.start;
-        std::iter::from_fn(move || {
+        let mut spans = std::iter::from_fn(move || {
             let meets = |at: u32| {
                 let block = &self.blocks[(at / BLOCK) as usize];
                 clip.meets(block) && casters.include(block)
@@ -142,7 +168,10 @@ impl<B> Resident<B> {
             let same = near_at(start);
             while at < range.end && meets(at) && near_at(at) == same { at = after(at); }
             Some((start..at, same))
-        })
+        });
+        // Never bridge a gap excluded by a separate shadow caster test.
+        let pair = if self.facade_batches && casters.planes.is_empty() { pair_spans(spans.by_ref()) } else { [None, None] };
+        pair.into_iter().flatten().chain(spans)
     }
 }
 
@@ -151,6 +180,7 @@ struct Candidate<B> {
     buffer: B,
     bounds: Bounds,
     blocks: Vec<Bounds>,
+    facade_batches: bool,
     lights: Vec<Light>,
     count: usize,
     draw_count: usize,
@@ -159,7 +189,7 @@ struct Candidate<B> {
 
 pub(crate) struct Pending<B> {
     ids: BTreeSet<String>,
-    edit: Edit,
+    additions: BTreeSet<String>,
     tiles: Vec<Candidate<B>>,
     count: usize,
 }
@@ -181,7 +211,17 @@ impl<B> Pending<B> {
         let ids: BTreeSet<_> = ids.into_iter().collect();
         if ids.is_empty() || ids.contains("") { return Err("invalid tile ID".into()); }
         if ids.len() != len { return Err("duplicate tile ID".into()); }
-        Ok(Self { ids, edit, tiles: Vec::new(), count: 0 })
+        let additions = match edit { Edit::Add => ids.clone(), Edit::Replace => BTreeSet::new() };
+        Ok(Self { ids, additions, tiles: Vec::new(), count: 0 })
+    }
+
+    pub fn exchange(ids: Vec<String>, additions: Vec<String>) -> Result<Self> {
+        let mut pending = Self::new(ids, Edit::Replace)?;
+        for id in additions {
+            if !pending.ids.contains(&id) { return Err("unexpected tile ID".into()); }
+            if !pending.additions.insert(id) { return Err("duplicate tile ID".into()); }
+        }
+        Ok(pending)
     }
 }
 
@@ -217,6 +257,9 @@ pub(crate) struct TileStore<B> {
 }
 
 impl<B> TileStore<B> {
+    #[cfg(target_arch = "wasm32")]
+    pub fn corners(&self) -> usize { self.count }
+
     pub fn load(scene: Scene, upload: impl FnMut(Vec<Vertex>) -> Result<B>) -> Result<Self> {
         let (library, tiles) = Library::build(scene)?;
         let mut store = Self::empty(library);
@@ -238,11 +281,11 @@ impl<B> TileStore<B> {
     pub fn budget(&self, pending: &Pending<B>, extra: usize) -> Result<usize> {
         let mut total = self.count + pending.count + extra;
         for id in &pending.ids {
-            match (pending.edit, self.tiles.get(id)) {
-                (Edit::Add, None) => {}
-                (Edit::Add, Some(_)) => return Err("duplicate tile ID".into()),
-                (Edit::Replace, Some(old)) => total -= old.count,
-                (Edit::Replace, None) => return Err("unknown tile ID".into()),
+            match (pending.additions.contains(id), self.tiles.get(id)) {
+                (true, None) => {}
+                (true, Some(_)) => return Err("duplicate tile ID".into()),
+                (false, Some(old)) => total -= old.count,
+                (false, None) => return Err("unknown tile ID".into()),
             }
         }
         if total > self.library.vertex_limit { return Err(VERTEX_LIMIT.into()); }
@@ -296,6 +339,7 @@ impl<B> TileStore<B> {
         bounds.include(geometry.wire_bounds);
         let buffer = upload(geometry.vertices, geometry.wires, geometry.instances)?;
         pending.tiles.push(Candidate {
+            facade_batches: geometry.facade_batches,
             id, buffer, bounds, blocks, count, draw_count, features: geometry.features, lights: geometry.lights,
         });
         pending.count += count;
@@ -306,32 +350,60 @@ impl<B> TileStore<B> {
         if pending.tiles.len() != pending.ids.len() { return Err("incomplete tile edit".into()); }
         let total = self.budget(&pending, 0)?;
         for tile in &pending.tiles { self.ownership(&pending, &tile.features)?; }
-        for id in &pending.ids { self.detach(id); }
+        // All ownership checks must precede the first mutation. Retain the
+        // index entries shared with the same owner, but release every key
+        // that is moving to a different owner before inserting any of them.
+        for tile in &pending.tiles { self.detach(&tile.id, &tile.features); }
         for tile in pending.tiles { self.insert(tile); }
         self.count = total;
         Ok(())
     }
 
     fn insert(&mut self, tile: Candidate<B>) {
-        let Candidate { id, buffer, bounds, blocks, count, draw_count, features, lights } = tile;
+        let Candidate { id, buffer, bounds, blocks, facade_batches, count, draw_count, features, lights } = tile;
         let owner: Arc<str> = id.as_str().into();
         let mut keys = Vec::with_capacity(features.len());
-        for (key, range) in features {
-            self.features.insert(key.clone(), Span { tile: owner.clone(), range });
-            keys.push(key);
+        // Most detail changes keep long runs of neighbouring feature IDs.
+        // Walk those runs in order instead of searching the whole index for
+        // every mesh. At a gap, seek again so interleaved owners stay cheap.
+        let mut incoming = features.into_iter().peekable();
+        while let Some((first, _)) = incoming.peek() {
+            let before = keys.len();
+            for (id, span) in self.features.range_mut::<String, _>(first..) {
+                if incoming.peek().is_none_or(|(key, _)| id != key) { break; }
+                let (key, range) = incoming.next().unwrap();
+                debug_assert_eq!(span.tile, owner);
+                span.range = range;
+                if span.range.is_empty() { self.boundaries.remove(&key); }
+                keys.push(key);
+            }
+            if keys.len() == before {
+                let (key, range) = incoming.next().unwrap();
+                self.features.insert(key.clone(), Span { tile: owner.clone(), range });
+                keys.push(key);
+            }
         }
         self.repair(&keys);
-        self.tiles.insert(id, Resident { buffer, bounds, blocks, count, draw_count, keys, lights });
+        self.tiles.insert(id, Resident { buffer, bounds, blocks, facade_batches, count, draw_count, keys, lights });
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
         if id.is_empty() { return Err("invalid tile ID".into()); }
-        Ok(self.detach(id))
+        Ok(self.detach(id, &[]))
     }
 
-    fn detach(&mut self, id: &str) -> bool {
-        let Some(old) = self.tiles.remove(id) else { return false; };
+    fn detach(&mut self, id: &str, replacement: &[(String, Range<u32>)]) -> bool {
+        let Some(mut old) = self.tiles.remove(id) else { return false; };
         self.count -= old.count;
+        // Both sequences are sorted by canonical feature ID. The next
+        // insert refreshes retained ranges and repairs their boundaries.
+        if !replacement.is_empty() {
+            let mut next = replacement.iter().peekable();
+            old.keys.retain(|key| {
+                while next.peek().is_some_and(|(k, _)| k < key) { next.next(); }
+                next.peek().is_none_or(|(k, _)| k != key)
+            });
+        }
         for key in &old.keys {
             self.features.remove(key);
             self.boundaries.remove(key);
@@ -407,6 +479,9 @@ impl<B> TileStore<B> {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resident(&mut self, id: &str) -> Option<(&mut B, &mut Bounds)> { self.tiles.get_mut(id).map(|t| (&mut t.buffer, &mut t.bounds)) }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn buffer(&self, id: &str) -> Option<&B> { self.tiles.get(id).map(|tile| &tile.buffer) }
+
     pub fn buffers(&self) -> impl Iterator<Item = &B> { self.tiles.values().map(|tile| &tile.buffer) }
 
     pub fn visible_tiles<'a>(&'a self, clip: &'a Frustum) -> impl Iterator<Item = &'a B> + 'a {
@@ -447,8 +522,14 @@ impl TileSet {
 
     /// Replace a connected set of resident tiles together, or preserve them all.
     pub fn replace_tiles(&mut self, tiles: Vec<Tile>) -> Result<()> {
+        self.exchange_tiles(tiles, Vec::new())
+    }
+
+    /// Transfer features atomically from resident tiles to new or resident
+    /// tiles. Exactly the IDs in `additions` must be absent at commit.
+    pub fn exchange_tiles(&mut self, tiles: Vec<Tile>, additions: Vec<String>) -> Result<()> {
         let ids = tiles.iter().map(|t| t.id.clone()).collect();
-        let mut pending = Pending::new(ids, Edit::Replace)?;
+        let mut pending = Pending::exchange(ids, additions)?;
         for tile in tiles { self.0.stage(&mut pending, tile, Ok)?; }
         self.0.commit(pending)
     }
@@ -473,6 +554,30 @@ mod tests {
     use super::*;
     use crate::geometry::MAX_VERTICES;
     use crate::Mesh;
+
+    #[test]
+    fn paired_spans_keep_every_visible_block_in_order_with_its_cut() {
+        // All combinations of skipped, regular and cutaway blocks. Neither
+        // boundary needs to agree with the first or last visibility block.
+        for mut mask in 0..3_usize.pow(7) {
+            let mut input = Vec::new();
+            for i in 0..7 {
+                let state = mask % 3;
+                mask /= 3;
+                if state != 0 { input.push((i * 12 + 3..i * 12 + 15, state == 2)); }
+            }
+            let result: Vec<_> = pair_spans(input.iter().cloned()).into_iter().flatten().collect();
+            if input.len() <= 2 { assert_eq!(input, result); }
+            assert!(result.windows(2).all(|p| p[0].0.end <= p[1].0.start));
+            assert_eq!(input.first().map(|p| p.0.start), result.first().map(|p| p.0.start));
+            assert_eq!(input.last().map(|p| p.0.end), result.last().map(|p| p.0.end));
+            for (r, cut) in input {
+                assert!(result.iter().any(|(s, near)| s.start <= r.start && r.end <= s.end && (!cut || *near)));
+            }
+        }
+        let pair = pair_spans([(0..6, false), (9..12, false), (12..30, true)].into_iter());
+        assert_eq!(pair, [Some((0..6, false)), Some((9..30, true))]);
+    }
 
     #[test]
     fn only_what_reaches_into_the_passage_can_be_cut() {
@@ -715,6 +820,25 @@ mod tests {
     }
 
     #[test]
+    fn new_and_resident_ids_can_exchange_features_without_intermediate_ownership() {
+        let mut store = empty();
+        let a = store.prepare(piece("a", &["x", "y"]), Edit::Add, |_| Ok(1)).unwrap();
+        store.commit(a).unwrap();
+        let start = || Pending::exchange(vec!["a".into(), "b".into()], vec!["b".into()]).unwrap();
+        let mut split = start();
+        store.stage(&mut split, piece("b", &["y"]), |_| Ok(2)).unwrap();
+        store.stage(&mut split, piece("a", &["x"]), |_| Ok(3)).unwrap();
+        assert_eq!(draws(&store), [(1, 0..6)]);
+        store.commit(split).unwrap();
+        assert_eq!(draws(&store), [(3, 0..3), (2, 0..3)]);
+        assert_eq!(store.budget(&start(), 0).unwrap_err(), "duplicate tile ID");
+        assert!(Pending::<()>::exchange(vec!["a".into()], vec!["b".into()]).is_err());
+        assert!(Pending::<()>::exchange(vec!["a".into()], vec!["a".into(), "a".into()]).is_err());
+        store.remove("a").unwrap();
+        assert_eq!(store.budget(&start(), 0).unwrap_err(), "unknown tile ID");
+    }
+
+    #[test]
     fn shared_replacements_transfer_ids_and_keep_old_buffers_on_failure() {
         let mut store = empty();
         let a = store.prepare(piece("a", &["x"]), Edit::Add, |_| Ok(1)).unwrap();
@@ -794,6 +918,23 @@ mod tests {
         assert_eq!(draws(&store), [(1, 0..6)]);
         store.remove("b").unwrap();
         assert_eq!(draws(&store), [(1, 0..6)]);
+    }
+
+    #[test]
+    fn a_retained_key_can_lose_and_regain_its_draw_boundary() {
+        let mut store = residents(vec![piece("left", &["a", "c"]), piece("middle", &["b"])]);
+        let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let mut item = scene.tiles[0].instances.pop().unwrap();
+        item.id = "b".into();
+        item.at = [1e10; 3];
+        let mut empty = piece("middle", &[]);
+        empty.instances.push(item);
+        let edit = store.prepare(empty, Edit::Replace, |_| Ok(2)).unwrap();
+        store.commit(edit).unwrap();
+        assert_eq!(draws(&store), [(0, 0..6)]);
+        let edit = store.prepare(piece("middle", &["b"]), Edit::Replace, |_| Ok(3)).unwrap();
+        store.commit(edit).unwrap();
+        assert_eq!(draws(&store), [(0, 0..3), (3, 0..3), (0, 3..6)]);
     }
 
     #[test]

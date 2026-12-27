@@ -1,0 +1,17 @@
+{
+  "lowlands": {"randomKey":101,"look":{"paletteStrength":0.67,"weatheringStrength":0.53}},
+  "foothills": {
+    "randomKey": 102,
+    "look": {"paletteStrength":0.69,"weatheringStrength":0.61},
+    "roofs": {
+      "village": {"form":"gabled","pitchDeg10":[390,520],"maxRiseCm":550,"eavesCm":55,"parapetCm":0,"materialSet":"villageRoof"},
+      "transition": {"form":"gabled","pitchDeg10":[330,480],"maxRiseCm":485,"eavesCm":44,"parapetCm":0,"materialSet":"transitionRoof"}
+    },
+    "palettes": {
+      "mixedWall": [["bp.timber",45,1],["bp.brick",30,2],["bp.grey",25,3]],
+      "neutralWall": [["bp.white",30,1],["bp.linen",35,2],["bp.pearl",15,3],["bp.timber",20,4]]
+    }
+  },
+  "urban": {"randomKey":103,"look":{"paletteStrength":0.63,"weatheringStrength":0.46},"scores":{"core":2,"estate":1}},
+  "rural": {"randomKey":104,"look":{"paletteStrength":0.77,"weatheringStrength":0.64},"scores":{"village":3}}
+}

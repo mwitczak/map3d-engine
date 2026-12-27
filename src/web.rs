@@ -5,6 +5,57 @@ use web_sys::HtmlCanvasElement;
 use wgpu::*;
 
 #[wasm_bindgen]
+pub struct GeometryMeter(crate::GeometryMeter);
+
+#[wasm_bindgen]
+impl GeometryMeter {
+    #[wasm_bindgen(constructor)]
+    pub fn new(scene: &str) -> Result<Self, JsValue> {
+        Ok(Self(crate::GeometryMeter::new(json(scene)?)?))
+    }
+
+    pub fn shared_model_bytes(&self) -> usize { self.0.shared_model_bytes }
+
+    pub fn materials(&self) -> Result<String, JsValue> {
+        Ok(serde_json::to_string(self.0.materials()).map_err(|e| e.to_string())?)
+    }
+
+    pub fn measure(&self, packed: &[u8]) -> Result<String, JsValue> {
+        let tile = crate::unpack_tile(packed)?;
+        Ok(serde_json::to_string(&self.0.measure(&tile)?).map_err(|e| e.to_string())?)
+    }
+
+    pub fn measure_parts(&self, packed: &[u8], counts: &str) -> Result<String, JsValue> {
+        let tile = crate::unpack_tile(packed)?;
+        let parts: Vec<[usize; 2]> = json(counts)?;
+        Ok(serde_json::to_string(&self.0.measure_parts(&tile, &parts)?).map_err(|e| e.to_string())?)
+    }
+}
+
+/// Own the parsed program for the life of a release. Workers receive only plain plans.
+#[wasm_bindgen]
+pub struct BuildingRules(crate::buildings::Program);
+
+#[wasm_bindgen]
+pub fn read_building_program(manifest: &str, sources: &str) -> Result<BuildingRules, JsValue> {
+    let sources: Vec<crate::Source> = json(sources)?;
+    crate::read_building_program(&json(manifest)?, &sources).map(BuildingRules).map_err(|e| e.to_string().into())
+}
+
+#[wasm_bindgen]
+impl BuildingRules {
+    pub fn materials(&self) -> Result<String, JsValue> {
+        Ok(serde_json::to_string(self.0.materials()).map_err(|e| e.to_string())?)
+    }
+
+    pub fn compile_buildings(&self, site: &str, seed: u32, color_limit: u32) -> Result<String, JsValue> {
+        let plans = crate::buildings::compile_with_colors(&json(site)?, &self.0, seed, color_limit)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::to_string(&plans).map_err(|e| e.to_string())?)
+    }
+}
+
+#[wasm_bindgen]
 pub fn read_pack(json: &str) -> Result<String, JsValue> {
     let source = serde_json::from_str(json).map_err(|e| e.to_string())?;
     Ok(serde_json::to_string(&crate::read_pack(&source)?).map_err(|e| e.to_string())?)
@@ -34,6 +85,7 @@ fn tile_error(message: String) -> JsValue {
 pub struct TileUpload {
     pending: crate::tiles::Pending<gpu::TileBuffer>,
     step: Option<TileStep>,
+    expected: Option<crate::TileCost>,
     /// What grows on the tile that comes next.
     plants: Option<Vec<u8>>,
 }
@@ -93,7 +145,11 @@ impl CanvasRenderer {
     fn write(&self, upload: &mut TileUpload, sliced: bool) -> crate::Result<()> {
         let mut writing = match upload.step.take().ok_or("missing tile upload")? {
             TileStep::Building(tile, build) => {
-                let writing = self.engine.stage_tile(&mut upload.pending, tile, build.finish()?)?;
+                let geometry = build.finish()?;
+                if upload.expected.take().is_some_and(|cost| cost != geometry.cost()) {
+                    return Err("worker geometry cost mismatch".into());
+                }
+                let writing = self.engine.stage_tile(&mut upload.pending, tile, geometry)?;
                 if let Some(plants) = upload.plants.take() { self.engine.stage_plants(&mut upload.pending, &plants)?; }
                 writing
             }
@@ -168,19 +224,30 @@ impl CanvasRenderer {
 
     pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
 
-    pub fn begin_tiles(&self, json: &str, replace: bool) -> Result<TileUpload, JsValue> {
+    pub fn tile_corners(&self) -> usize { self.engine.tile_corners() }
+
+    pub fn draw_tile_prefix(&mut self, prefix: String) { self.engine.draw_tile_prefix = prefix; }
+
+    pub fn draw_ranges(&self) -> Result<String, JsValue> {
+        Ok(serde_json::to_string(&self.engine.ranges).map_err(|e| e.to_string())?)
+    }
+
+    pub fn begin_tiles(&self, json: &str, replace: bool, additions: Option<String>) -> Result<TileUpload, JsValue> {
         let ids = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let edit = if replace { Edit::Replace } else { Edit::Add };
-        Ok(TileUpload {
-            pending: crate::tiles::Pending::new(ids, edit)?, step: None, plants: None,
-        })
+        let pending = if let Some(add) = additions {
+            crate::tiles::Pending::exchange(ids, serde_json::from_str(&add).map_err(|e| e.to_string())?)?
+        } else {
+            crate::tiles::Pending::new(ids, if replace { Edit::Replace } else { Edit::Add })?
+        };
+        Ok(TileUpload { pending, step: None, expected: None, plants: None })
     }
 
     pub fn prepare_tile(&self, upload: &mut TileUpload, id: &str, json: &str) -> Result<(), JsValue> {
         self.start(upload, id, serde_json::from_str(json).map_err(|e| e.to_string())?)
     }
 
-    pub fn prepare_packed_tile(&self, upload: &mut TileUpload, id: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    pub fn prepare_packed_tile(&self, upload: &mut TileUpload, id: &str, bytes: &[u8], expected: Option<String>) -> Result<(), JsValue> {
+        upload.expected = expected.as_deref().map(json).transpose()?;
         self.start(upload, id, crate::unpack_tile(bytes)?)
     }
 
@@ -188,7 +255,13 @@ impl CanvasRenderer {
         let Some(TileStep::Building(tile, build)) = &mut upload.step else {
             return Err("missing tile geometry".into());
         };
-        let quota = if sliced { 3 * 16384 } else { usize::MAX };
+        // Checked worker tiles frequently contain thousands of separate
+        // facade meshes. Yield between smaller groups of complete triangles.
+        let quota = match (sliced, upload.expected.is_some()) {
+            (false, _) => usize::MAX,
+            (true, false) => 3 * 16384,
+            (true, true) => 3 * 4096,
+        };
         let done = build.expand(self.engine.library()?, tile, quota, Some(&self.engine.models)).map_err(tile_error)?;
         if !done {
             self.engine.check_budget(&upload.pending, build.vertex_count()).map_err(tile_error)?;

@@ -1,4 +1,4 @@
-import { createRenderer } from '@map3d/engine';
+import { createRenderer, limitFrame, tierCanvasSize, tierRendererOptions } from '@map3d/engine';
 import { SEASONS, WEATHER } from '@map3d/kit';
 
 const canvas = document.querySelector('canvas'), status = document.querySelector('output'), veil = document.querySelector('#veil');
@@ -14,7 +14,8 @@ document.body.classList.toggle('timed', query.get('timings') === '1');
 
 function resize() {
   const ratio = Math.min(devicePixelRatio, Number(query.get('ratio') ?? 1.5));
-  const width = Math.round(innerWidth * ratio), height = Math.round(innerHeight * ratio);
+  const { width, height } = demo.tier ? tierCanvasSize(demo.tier, innerWidth, innerHeight, ratio) :
+    { width: Math.round(innerWidth * ratio), height: Math.round(innerHeight * ratio) };
   if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
 }
 
@@ -71,7 +72,7 @@ function picture(interval, passed) {
   if (query.get('agx') === '1') frame.dynamics.effects.agx = true;
   veil.style.opacity = !ready ? '1' : running ? String(1 - fade) : '0';
   show(chosen);
-  if (renderer.draw(frame) && ready) document.body.dataset.drawn = 'yes';
+  if (renderer.draw(demo.tier ? limitFrame(demo.tier, frame) : frame) && ready) document.body.dataset.drawn = 'yes';
   if (ready && query.get('timings') === '1') report(interval);
 }
 
@@ -129,12 +130,15 @@ export async function run(options) {
       }
     }
     resize();
+    const defaults = demo.tier ? tierRendererOptions(demo.tier) : { samples: 4, shadowSize: 4096, indirectLight: false };
     renderer = await createRenderer(canvas, {
-      samples: Number(query.get('samples') ?? 4), indirectLight: query.get('light') === '1', shadowSize: Number(query.get('shadow') ?? 4096),
+      ...defaults, samples: Number(query.get('samples') ?? defaults.samples),
+      indirectLight: query.has('light') ? query.get('light') === '1' : defaults.indirectLight,
+      shadowSize: Number(query.get('shadow') ?? defaults.shadowSize),
       vertexLimit: demo.vertexLimit, timings: query.get('timings') === '1', onDeviceLost: fail,
     });
     addEventListener('pagehide', event => { if (!event.persisted) renderer.dispose(); });
-    world = await demo.open(renderer, say, fail);
+    world = await demo.open(renderer, say, fail, { time, choice });
     status.textContent = demo.waiting ?? '';
     control();
     requestAnimationFrame(draw);

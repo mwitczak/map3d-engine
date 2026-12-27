@@ -16,8 +16,10 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright')
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM,
   ...(intel && { ignoreDefaultArgs: ['--enable-unsafe-swiftshader'] }),
+  // Keep the Vulkan compositor for WebGPU -> Canvas2D copies. Headless
+  // software composition can return a black readback on an Intel device.
   args: ['--enable-unsafe-webgpu', '--disable-background-networking',
-    ...(intel ? ['--use-angle=vulkan', '--enable-features=Vulkan', '--disable-vulkan-surface'] : [])],
+    ...(intel ? ['--enable-gpu', '--use-angle=vulkan', '--enable-features=Vulkan'] : [])],
 });
 try {
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });

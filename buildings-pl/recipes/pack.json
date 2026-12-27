@@ -1,0 +1,99 @@
+{
+  "format": 1,
+  "id": "regional.buildings-pl",
+  "priority": 2,
+  "version": "1.0.0",
+  "minEngine": "0.4.0",
+  "profiles": ["medium","high"],
+  "models": {
+    "bp.air": {
+      "parts": [
+        {"shape":"box","material":"bp.service","center":[0,0,1.45],"size":[1,1,0.9],"yaw":0,"tilt":0,"repeat":1,"taper":1},
+        {
+          "shape": "box",
+          "material": "bp.iron",
+          "center": [0,0,1.95],
+          "size": [0.94,0.94,0.1],
+          "yaw": 0,
+          "tilt": 0,
+          "repeat": 1,
+          "taper": 1
+        }
+      ]
+    }
+  },
+  "weather": {
+    "wet": [
+      "bp.terracotta",
+      "bp.clay",
+      "bp.red",
+      "bp.umber",
+      "bp.dark",
+      "bp.ash",
+      "bp.seam",
+      "bp.zinc",
+      "bp.brown",
+      "bp.sheet",
+      "bp.faded",
+      "bp.matte",
+      "bp.felt",
+      "bp.worn",
+      "bp.membrane",
+      "bp.gravel",
+      "bp.pale",
+      "bp.blue",
+      "bp.door",
+      "bp.copper"
+    ],
+    "snow": [
+      "bp.terracotta",
+      "bp.clay",
+      "bp.red",
+      "bp.umber",
+      "bp.dark",
+      "bp.ash",
+      "bp.seam",
+      "bp.zinc",
+      "bp.brown",
+      "bp.sheet",
+      "bp.faded",
+      "bp.matte",
+      "bp.felt",
+      "bp.worn",
+      "bp.membrane",
+      "bp.gravel",
+      "bp.pale",
+      "bp.blue",
+      "bp.door",
+      "bp.copper"
+    ]
+  },
+  "lighting": {
+    "fixtures": {},
+    "emitters": {
+      "bp.warm": {"trigger":"night","radiance":[0.48,0.32,0.16],"reach":0},
+      "bp.archWarm": {"trigger":"night","radiance":[0.48,0.32,0.16],"reach":0}
+    }
+  },
+  "architecture": {
+    "wallPalette": ["bp.linen","bp.white","bp.sand","bp.pearl"],
+    "facades": {"brick":"bp.brick","soffit":"bp.light","plaster":"bp.linen"},
+    "roofMaterials": {"clay":"bp.clay","metal":"bp.zinc","slate":"bp.dark"},
+    "flatRoof": "bp.felt",
+    "pitchedRoof": "bp.clay",
+    "glazing": "bp.glass",
+    "trim": "bp.trim",
+    "balconyKinds": ["apartments"],
+    "balconyEvery": 3,
+    "balconyDepth": 0.95,
+    "bayWidth": 3.2,
+    "storeyHeight": 3,
+    "windowWidth": 1.75,
+    "windowHeight": 1.6,
+    "sillHeight": 0.85,
+    "roofSlope": 0.65,
+    "windowGrid": "bp.home",
+    "archedWindowGrid": "bp.arch",
+    "maxWindowRows": 16
+  }
+}

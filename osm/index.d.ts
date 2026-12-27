@@ -208,6 +208,44 @@ export interface BuildingTags {
 /** Reads `building` and `building:part`. Nothing for ruins, building sites and roofs without walls. */
 export function mapBuilding(tags: Tags): BuildingTags | undefined;
 
+/** Centimetres except for the median (decimetres). Source must identify the dataset and release. */
+export interface BuildingRegister {
+  source: string;
+  medianDm?: number;
+  wallHeightCm?: number;
+  floors?: number;
+  use?: string | number;
+  era?: string | number;
+  year?: number;
+}
+export interface RegisterColumns {
+  deltas: readonly number[];
+  h?: readonly number[];
+  f?: readonly number[];
+  u?: readonly number[];
+  e?: readonly number[];
+}
+/** Decoded delta columns for ways and relations. Zero means absent. Unrecognized era codes stay unknown. */
+export function buildingRegister(blocks: readonly { source: string; way?: RegisterColumns; relation?: RegisterColumns }[],
+  options: { source: string; eras?: Record<number, string> }): Record<string, BuildingRegister>;
+interface Observation<T> { value: T; origin: 'mapped' | 'register' | 'estimated'; source?: string }
+/** Independent, structurally compatible input for the SDK's buildingSite. */
+export interface BuildingSourceEvidence {
+  version: 1;
+  key?: string; sourceKey?: string; parent?: string; part?: string; parentOutline?: { outer: Place[]; holes: Place[][] };
+  baseCm?: number; footCm?: number; year?: Observation<number>;
+  attributes: Record<string, string | number | boolean>;
+  heightCm?: Observation<number>; wallHeightCm?: Observation<number>; roofMedianCm?: Observation<number>;
+  minHeightCm?: Observation<number>; levels10?: Observation<number>; minLevel10?: Observation<number>; roofLevels10?: Observation<number>;
+  wall: { color?: Observation<string>; material?: Observation<string> };
+  roof: {
+    form?: Observation<string>; heightCm?: Observation<number>; pitchDeg10?: Observation<number>;
+    directionDeg10?: Observation<number>; orientation?: Observation<'along' | 'across'>;
+    color?: Observation<string>; material?: Observation<string>;
+  };
+}
+export function mapBuildingEvidence(tags: Tags, register?: BuildingRegister): BuildingSourceEvidence;
+
 /** The land cover of an area, such as `water`, `forest`, `park`, `meadow`, `farmland`, `pavement`, `parking` or `urban`. */
 export function areaKind(tags: Tags): string | undefined;
 /** Reads `river`, `canal`, `stream`, `tidal_channel`, `drain` and `ditch`. */
@@ -238,6 +276,9 @@ export function mapTree(tags: Tags): TreeTags | undefined;
 
 interface Element {
   id: number;
+  /** In evidence mode a clipped building needs its pre-clip polygons. */
+  clipped?: boolean;
+  wholePolygons?: LatLon[][][];
   tags?: Tags;
 }
 export interface OsmNode extends Element, LatLon {
@@ -281,6 +322,7 @@ export interface Calming extends CalmingTags {
   at: Place;
 }
 export interface Building extends BuildingTags {
+  evidence?: BuildingSourceEvidence;
   key: string;
   part?: number;
   outer: Place[];
@@ -333,6 +375,10 @@ export interface OsmResult {
  * are divided there, and areas with gaps are left out. */
 export function osmToCity(data: { elements: readonly OsmElement[] } | readonly OsmElement[], options: {
   projection: Projection;
+  /** Index register facts by way/123 or relation/123. Retain whole geographic
+   * facts and parent/part identities. Ground-floor parts replace a parent when
+   * their union covers partCoverage of its net outline. Default 0.6, range (0, 1]. */
+  evidence?: boolean | { register?: Record<string, BuildingRegister>; partCoverage?: number };
   /** Leaves out what lies outside. What reaches in stays whole. */
   bounds?: Bounds;
   /** Height of the ground in the scene, such as from `createHeights`. Gives buildings a `base` and a `foot`. */

@@ -1,5 +1,6 @@
 /* global AbortSignal, HTMLCanvasElement */
 export type Point = [number, number, number];
+export * from './buildings.js';
 export interface Material {
   color: Point;
   roughness: number;
@@ -360,6 +361,8 @@ export type TileInput =
   | {
       id: string;
       packed: ArrayBuffer;
+      /** Verify this geometry meter result before staging the tile. A mismatch cancels the exchange. */
+      expectedCost?: TileCost;
       json?: never;
       meshes?: never;
       instances?: never;
@@ -859,18 +862,26 @@ export interface StreamingRenderer extends Renderer {
   timings(): Timings | null;
   /** The last 600 frames, oldest first, with the `timings` option. Empty without it. */
   frameLog(): FrameRecord[];
+  /** Draws of static tile ranges in the most recently rendered frame, after culling and pipeline selection.
+   * Excludes actors, wires, overlays, procedural planting, and screen-space passes. */
+  drawRanges(): FrameRanges;
+  /** Logical triangle corners in committed static tiles, including expanded poses and wires. */
+  tileCorners(): number;
   /** Requested tile bytes, high-water mark and explicit byte-budget rejections since opening. */
   tileMemory(): {
     liveBytes: number;
     peakBytes: number;
     budgetRejections: number;
   };
-  /** Stage one resident tile at a time and publish all replacements together.
-   * TileVertexLimitError applies to the whole proposed replacement set. */
+  /** Stage one tile at a time and publish the group together. IDs must
+   * already be resident except the explicit subset `add`, which must be new.
+   * TileVertexLimitError applies to the whole proposed replacement set.
+   * A positive sliceMs may shorten an existing upload budget for this edit.
+   * Each decode, bake chunk, buffer write and final commit stays indivisible. */
   replaceTiles(
     ids: readonly string[],
     build: (id: string) => TileInput | VegetatedTile | Promise<TileInput | VegetatedTile>,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; add?: readonly string[]; sliceMs?: number }
   ): Promise<void>;
 }
 export function createRenderer(
@@ -895,6 +906,8 @@ export function createRenderer(
     vertexLimit?: number;
     /** Measure frames for `renderer.timings()` and `renderer.frameLog()`. Default false. */
     timings?: boolean;
+    /** Restrict drawRanges() diagnostics to tile IDs starting with this prefix. Drawing is unchanged. */
+    drawTilePrefix?: string;
     /** Soft CPU time slice in ms. Decoding, single instances and commits remain atomic. */
     uploadBudgetMs?: number;
     /** Reserve work with the host. Receives CPU time spent since the previous call. */
@@ -911,6 +924,36 @@ export function readPack(source: Source): Promise<Pack>;
 /** Select a preset and merge its roles over the named biome before building tiles. */
 export function readRegion(source: Source, name: string): Promise<Region>;
 export function bake(scene: Scene): Promise<Float32Array>;
+export interface DrawRanges {
+  building: number; ground: number; model: number; foliage: number;
+  /** Subset using a camera cutaway pipeline. */
+  cutaway: number;
+}
+export interface FrameRanges {
+  frame: number; main: DrawRanges; nearShadow: DrawRanges; farShadow: DrawRanges; spotShadow: DrawRanges;
+  weatherShelter: DrawRanges; waterReflection: DrawRanges; groundReflection: DrawRanges;
+  probes: [DrawRanges, DrawRanges, DrawRanges]; contacts: number;
+}
+export interface TileCost {
+  logicalCorners: number; triangles: number; meshCorners: number; wireCorners: number; modelCorners: number;
+  poses: number; contacts: number; panels: number; gpuBytes: number; packedBytes: number;
+  /** The complete tile with no frustum culling, full detail and a separate ground pipeline. */
+  ranges: DrawRanges;
+}
+export interface GeometryMeter {
+  readonly sharedModelBytes: number;
+  /** Winning scene materials decoded at renderer precision. */
+  readonly materials: Record<string, Material>;
+  measure(tile: Tile | ArrayBuffer): TileCost;
+  /** Consecutive counts in the input arrays, before feature sorting. Each part's
+   * memory includes the minimum allocation it would need as a separate tile. */
+  measureParts(tile: Tile | ArrayBuffer, counts: [meshes: number, instances: number][]): {
+    cost: TileCost; parts: Pick<TileCost, 'logicalCorners' | 'poses' | 'contacts' | 'gpuBytes'>[];
+  };
+  dispose(): void;
+}
+/** Uses the scene's packs, seed, materials and models. Supplied tiles are ignored. */
+export function createGeometryMeter(scene: Omit<Scene, 'tiles'> | Scene): Promise<GeometryMeter>;
 /** Check frame data without a scene or GPU. Model lookup happens on draw. */
 export function validateFrame(frame: Frame): Promise<void>;
 export function decision(

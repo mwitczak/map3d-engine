@@ -14,14 +14,16 @@ function clocked(options) {
 
 test('the package entry exports the timer', async () => {
   // The entry needs only these names, so the test runs without a WASM build.
-  const names = ['open', 'bake', 'compile_foliage', 'decision', 'read_foliage', 'read_pack', 'read_region', 'unpack_foliage', 'validate_frame'];
+  const names = ['open', 'bake', 'compile_foliage', 'decision', 'GeometryMeter', 'read_building_program',
+    'read_foliage', 'read_pack', 'read_region', 'unpack_foliage', 'validate_frame'];
   const stub = `data:text/javascript,export default 0;${names.map(name => `export const ${name}=0;`).join('')}`;
   const hooks = registerHooks({
     resolve: (name, context, next) => name === './wasm/map3d_engine.js' ? { url: stub, shortCircuit: true } : next(name, context),
   });
-  const sdk = await import('../sdk/index.js');
-  hooks.deregister();
-  assert.equal(sdk.createFrameTimer, createFrameTimer);
+  try {
+    const sdk = await import('../sdk/index.js');
+    assert.equal(sdk.createFrameTimer, createFrameTimer);
+  } finally { hooks.deregister(); }
 });
 
 test('phases add up within a frame and roll over frames', () => {

@@ -4,6 +4,7 @@
 use super::HDR;
 use crate::{contract::{TileLight, LIGHT_LAYERS}, Camera};
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
+use std::sync::Arc;
 use wgpu::*;
 
 /// Metres to a side of a cell.
@@ -20,13 +21,21 @@ const PER_FRAME: usize = 6;
 const AHEAD: f32 = 90.;
 const TEXELS: usize = (BLOCK * BLOCK) as usize * SLICES as usize;
 
-/// The light of one tile with a number of its own, so that an edit shows.
-pub(super) struct Light { number: u64, data: TileLight }
+/// An edit gets a new number. Two levels of detail may share the same light during an exchange.
+#[derive(Clone)]
+pub(super) struct Light { number: u64, data: Arc<TileLight> }
 
 impl Light {
-    pub fn new(data: TileLight) -> Self {
+    pub fn new(data: TileLight, previous: Option<&Self>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { number: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), data }
+        if let Some(old) = previous {
+            let TileLight { at, columns, rows, ground, walls, sky } = old.data.as_ref();
+            if data.at == *at && data.columns == *columns && data.rows == *rows && data.walls == *walls
+                && data.sky == *sky && data.ground == *ground {
+                return old.clone();
+            }
+        }
+        Self { number: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), data: Arc::new(data) }
     }
 
     /// The cells that it shares with a block: the first and the one after the last, both counted across the world.
@@ -210,7 +219,34 @@ mod tests {
             walls: [255, 0, 51].repeat(count), sky: [51, 255, 1].repeat(LIGHT_LAYERS * count),
         };
         light.check().unwrap();
-        Light::new(light)
+        Light::new(light, None)
+    }
+
+    #[test]
+    fn changing_detail_preserves_blocks_but_moving_or_relighting_rewrites_them() {
+        let first = light([1, 1], 3, 5);
+        let mut tracker = Tracker::default();
+        tracker.plan(Vec2::ZERO, || std::iter::once(&first));
+        let replacement = Light::new((*first.data).clone(), Some(&first));
+        tracker.stale = true;
+        assert!(Arc::ptr_eq(&first.data, &replacement.data));
+        assert!(tracker.plan(Vec2::ZERO, || std::iter::once(&replacement)).is_empty());
+        for edit in 0..5 {
+            let mut data = (*first.data).clone();
+            match edit {
+                0 => data.at[1] += 1,
+                1 => std::mem::swap(&mut data.columns, &mut data.rows),
+                2 => data.ground[4] = Some(0.),
+                3 => data.walls[0] -= 1,
+                _ => *data.sky.last_mut().unwrap() += 1,
+            }
+            data.check().unwrap();
+            let changed = Light::new(data, Some(&first));
+            assert_ne!(changed.number, first.number);
+            tracker.stale = true;
+            let plan = tracker.plan(Vec2::ZERO, || std::iter::once(&changed));
+            assert_eq!(plan.iter().map(|s| s.block).collect::<Vec<_>>(), [IVec2::ZERO]);
+        }
     }
 
     fn float(v: u16) -> f32 {

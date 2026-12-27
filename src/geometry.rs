@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 pub(crate) mod instances;
+pub(crate) mod meter;
 use instances::{Instances, Models, Need, Stretches};
 
 #[repr(C)]
@@ -357,11 +358,19 @@ fn pane_corners(points: [Vec3; 3], normal: Vec3) -> [u8; 3] {
 }
 
 fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
+    let Some(vertices) = flat_triangle(points, mat, tint, effect)? else { return Ok(()) };
+    if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+    out.extend(V::flat(vertices));
+    Ok(())
+}
+
+// Cards and window panels adjust the corners before quantisation. Keep the
+// three temporary vertices on the stack, including during sliced uploads.
+fn flat_triangle(points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<Option<[Vertex; 3]>> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
     if !n.is_finite() { return Err("invalid geometry".into()); }
-    let Some(normal) = n.try_normalize() else { return Ok(()) };
-    if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
+    let Some(normal) = n.try_normalize() else { return Ok(None) };
     let color = Vec3::from(mat.color) * tint;
     let mut vertices = points.map(|p| Vertex {
         position: p.to_array(), normal: normal.to_array(), color: color.to_array(),
@@ -379,8 +388,7 @@ fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, 
         // Only a card has the corners that place a leaf pattern.
         for v in &mut vertices { v.effect[3] &= 7; }
     }
-    out.extend(V::flat(vertices));
-    Ok(())
+    Ok(Some(vertices))
 }
 
 /// Place the leaf pattern on one half of a card and light it as part of a round crown.
@@ -388,17 +396,14 @@ fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward
                        mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
     const CORNERS: [[f32; 2]; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
     let before = out.len();
-    let mut flat = Vec::<Vertex>::with_capacity(3);
-    triangle(&mut flat, points, mat, tint, effect)?;
-    if flat.is_empty() { return Ok(()); }
+    let Some(mut flat) = flat_triangle(points, mat, tint, effect)? else { return Ok(()) };
     if before >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
     let normal = outward.try_normalize().unwrap_or(Vec3::Z).to_array();
     for v in &mut flat {
         v.normal = normal;
         v.effect = effect;
     }
-    let Ok(corners) = <[Vertex; 3]>::try_from(flat) else { return Ok(()) };
-    let mut corners = V::flat(corners);
+    let mut corners = V::flat(flat);
     if effect[3] & CUTOUT == CUTOUT {
         for (v, i) in corners.iter_mut().zip([[0, 1, 2], [0, 2, 3]][half % 2]) { v.cut(CORNERS[i]); }
     }
@@ -583,19 +588,17 @@ fn wire_triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Mater
 /// Add one face of a window panel. Its indices name corners of one group of
 /// six vertices, which describes the whole panel.
 fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], wall: &Material,
-                            flags: u8, grid: u8, scene: u32) -> Result<()> {
+                            flags: u8, grid: u8, seed_key: (u32, Option<u32>)) -> Result<()> {
     const ERROR: &str = "invalid window grid";
     let first = face[0] as usize / 6 * 6;
-    let corners = face.iter().map(|&i| (i as usize).checked_sub(first).filter(|&k| k < 4))
-        .collect::<Option<Vec<_>>>().ok_or(ERROR)?;
+    let corners = [0, 1, 2].map(|i| (face[i] as usize).wrapping_sub(first));
+    if corners.iter().any(|&corner| corner >= 4) { return Err(ERROR.into()); }
     let six = vertices.get(first..first + 6).ok_or(ERROR)?;
     let panel = crate::grids::panel(six).ok_or(ERROR)?;
     let points = [0, 1, 2].map(|j| Vec3::from(six[corners[j]]));
-    let mut flat = Vec::<Vertex>::with_capacity(3);
-    triangle(&mut flat, points, wall, Vec3::ONE, [0, 0, 0, flags])?;
-    let Ok(mut flat) = <[Vertex; 3]>::try_from(flat) else { return Ok(()) };
+    let Some(mut flat) = flat_triangle(points, wall, Vec3::ONE, [0, 0, 0, flags])? else { return Ok(()) };
     if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
-    let seed = crate::grids::seed(scene, six[0]);
+    let seed = crate::grids::pane_seed(seed_key.0, seed_key.1, (first / 6) as u32, six[0]);
     for (v, &k) in flat.iter_mut().zip(&corners) {
         // Bit 0 is the right edge, bit 1 the upper one.
         v.grid = [[0, 1, 3, 2][k] | (grid << 2), seed];
@@ -627,6 +630,7 @@ pub(crate) struct TileGeometry<V = Vertex> {
     pub wires: Vec<V>,
     pub instances: Instances,
     pub blocks: Vec<Bounds>,
+    pub facade_batches: bool,
     pub wire_bounds: Bounds,
     pub lights: Vec<Light>,
     pub features: Vec<(String, Range<u32>)>,
@@ -683,8 +687,9 @@ impl<V: TileVertex> TileBuild<V> {
         let output = TileGeometry {
             vertices: Vec::with_capacity(corners.min(MAX_VERTICES)),
             wires: Vec::new(),
-            instances: Instances::with_light(tile.light.as_ref().filter(|_| V::DRAWN)),
+            instances: Instances::default(),
             blocks: Vec::new(),
+            facade_batches: false,
             wire_bounds: Bounds::EMPTY,
             features: Vec::with_capacity(order.len()),
             lights: Vec::new(),
@@ -705,7 +710,13 @@ impl<V: TileVertex> TileBuild<V> {
         if self.output.features.len() != self.order.len() {
             return Err("incomplete tile geometry".into());
         }
-        self.output.instances.stretches = self.stretches.finish();
+        self.output.facade_batches &= self.output.blocks.len() > 4 && self.output.instances.poses.is_empty();
+        self.output.instances.stretches = if self.output.facade_batches {
+            self.stretches.dense_facades()
+        } else {
+            self.stretches.finish()
+        };
+        self.output.facade_batches &= matches!(self.output.instances.stretches.as_slice(), [(_, true)]);
         Ok(self.output)
     }
 
@@ -716,7 +727,7 @@ impl<V: TileVertex> TileBuild<V> {
     }
 
     pub fn expand(&mut self, lib: &Library, tile: &Tile, mut quota: usize, models: Option<&Models>) -> Result<bool> {
-        let TileGeometry { vertices, wires, features, lights, blocks, wire_bounds, instances } = &mut self.output;
+        let TileGeometry { vertices, wires, features, lights, blocks, wire_bounds, instances, facade_batches } = &mut self.output;
         while let Some(&feature) = self.order.get(features.len()) {
             if quota < 3 { return Ok(false); }
             let start = features.last().map_or(0, |(_, range)| range.end);
@@ -728,6 +739,8 @@ impl<V: TileVertex> TileBuild<V> {
                     // A material with exactly this ID wins over a window grid.
                     let mat = lib.materials.get(&m.material);
                     let panels = if mat.is_none() { lib.panel_wall(&m.material) } else { None };
+                    let batch = panels.and_then(|_| crate::grids::batch_key(&m.id));
+                    *facade_batches |= batch.is_some();
                     if mat.is_none() && panels.is_none() { return Err("unknown material".into()); }
                     if m.indices.is_empty() || m.indices.len() % 3 != 0 {
                         return Err("invalid triangle indices".into());
@@ -757,7 +770,7 @@ impl<V: TileVertex> TileBuild<V> {
                                 triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
                             }
                         } else if let Some((grid, wall, flags)) = panels {
-                            pane_face(vertices, &m.vertices, face, wall, flags, grid, lib.seed)?;
+                            pane_face(vertices, &m.vertices, face, wall, flags, grid, (lib.seed, batch))?;
                         }
                         if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
                         if variant > 0 { for v in &mut vertices[first..] { v.variant(variant); } }
@@ -1577,6 +1590,17 @@ mod tests {
             assert_eq!(v.effect, [2 | (1 << 4), 128, 128, (Finish::Plaster as u8) << 3 | 2]);
             assert_eq!(v.surface, [0x80ff, u16::from_be_bytes([4 << 5, seed])]);
         }
+        // The encoded occupancy byte survives rebasing, owner changes and a rename.
+        let placed = |name, offset| {
+            let mut tile = tiles[0].clone();
+            let mut m = panel(name);
+            for corner in &mut m.vertices { corner[0] += offset; }
+            tile.meshes = vec![m];
+            TileBuild::<GpuVertex>::whole(&library, &tile).unwrap().vertices[0].surface[1] as u8
+        };
+        assert_eq!(placed("one/~grid1-48f03a65/window-grid", 0.), placed("two/~grid1-48f03a65/window-grid", -512.));
+        assert_eq!(placed("old/window-grid", 0.), seed);
+        assert_eq!(placed("old/window-grid", -512.), crate::grids::seed(42, [-511., -0.045, 1.]));
         // Ordinary tile vertices keep an opaque colour.
         let (ordinary, tiles) = Library::build(serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap()).unwrap();
         let geometry = ordinary.tile(&tiles[0]).unwrap();

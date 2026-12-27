@@ -1,0 +1,8 @@
+{
+  "bp.home": {"glazing":"bp.glass","occupied":{"glazing":"bp.warm","fraction":0.39}},
+  "bp.multi": {"glazing":"bp.glass","occupied":{"glazing":"bp.warm","fraction":0.43}},
+  "bp.stair": {"glazing":"bp.stair","occupied":{"glazing":"bp.warm","fraction":0.58}},
+  "bp.arch": {"glazing":"bp.arch","occupied":{"glazing":"bp.archWarm","fraction":0.33}},
+  "bp.shop": {"glazing":"bp.store","occupied":{"glazing":"bp.warm","fraction":0.72}},
+  "bp.work": {"glazing":"bp.glass","occupied":{"glazing":"bp.warm","fraction":0.12}}
+}

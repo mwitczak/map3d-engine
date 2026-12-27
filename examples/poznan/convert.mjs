@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { mapBuildingEvidence } from '../../osm/index.js';
 
 const [osmDir, nmtDir, lod1Path, outDir] = process.argv.slice(2);
 if (!osmDir || !nmtDir || !lod1Path || !outDir) {
@@ -334,6 +335,7 @@ for (const e of elements.values()) {
       const windows = bTag === 'garage' || bTag === 'garages' || bTag === 'shed' ? false : undefined;
       buildings.push({
         key: pIdx ? `${e.type[0]}${e.id}_${pIdx}` : `${e.type[0]}${e.id}`,
+        evidence: mapBuildingEvidence(e.tags),
         outer,
         ...(holes.length ? { holes } : {}),
         levels,

@@ -354,18 +354,22 @@ fn nearSlope(face: vec3f) -> vec2f {
 
 /// The part of the sun that reaches a place. `face` is the normal without surface detail.
 /// The two cascades blend over the border of the near one.
+/// A single far call keeps the shadow filter from being inlined three times.
 fn sunlight(p: vec3f, n: vec3f, face: vec3f, soft: bool) -> f32 {
-    if (view.nearSun.x == 0.0) { return farSunlight(p, n, soft); }
-    let light = view.nearVP * vec4f(p + face * view.nearSun.x, 1);
-    let blend = smoothstep(0.8, 0.97, max(abs(light.x), abs(light.y)));
-    if (blend >= 1.0) { return farSunlight(p, n, soft); }
-    let uv = mapPlace(light.xy);
-    let z = light.z - view.nearSun.y;
+    var blend = 1.0;
     var lit = 0.0;
-    if (soft && view.look.x > 0.0) { lit = softShadow(nearShadowMap, uv, z, nearSlope(face), view.nearSun.z, view.nearSun.w, 16); }
-    else if (soft) { lit = shadowTaps(nearShadowMap, uv, z, nearSlope(face)); }
-    else { lit = shadowTaps(nearShadowMap, uv, z, vec2f(0)); }
-    if (blend <= 0.0) { return lit; }
+    if (view.nearSun.x != 0.0) {
+        let light = view.nearVP * vec4f(p + face * view.nearSun.x, 1);
+        blend = smoothstep(0.8, 0.97, max(abs(light.x), abs(light.y)));
+        if (blend < 1.0) {
+            let uv = mapPlace(light.xy);
+            let z = light.z - view.nearSun.y;
+            if (soft && view.look.x > 0.0) { lit = softShadow(nearShadowMap, uv, z, nearSlope(face), view.nearSun.z, view.nearSun.w, 16); }
+            else if (soft) { lit = shadowTaps(nearShadowMap, uv, z, nearSlope(face)); }
+            else { lit = shadowTaps(nearShadowMap, uv, z, vec2f(0)); }
+            if (blend <= 0.0) { return lit; }
+        }
+    }
     return mix(lit, farSunlight(p, n, soft), blend);
 }
 
@@ -891,11 +895,15 @@ fn flatClouds(ray: vec3f) -> vec4f {
 }
 
 /// Clouds as a thin layer, as heaps, or in between while the depth grows from zero.
+/// Only one copy of each march is needed, including on the reflection path.
 fn cloudsAlong(ray: vec3f, steps: i32, start: f32) -> vec4f {
     let heaped = smoothstep(0.0, 0.2, view.air.x);
-    if (heaped == 0.0) { return flatClouds(ray); }
-    if (heaped == 1.0) { return heapedClouds(ray, steps, start); }
-    return mix(flatClouds(ray), heapedClouds(ray, steps, start), heaped);
+    var flat = vec4f(0);
+    if (heaped < 1.0) {
+        flat = flatClouds(ray);
+        if (heaped == 0.0) { return flat; }
+    }
+    return mix(flat, heapedClouds(ray, steps, start), heaped);
 }
 
 fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec3f {
@@ -1735,13 +1743,38 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
         n = normalize(mix(n, s.n, slick) - bend);
         wet = max(wet, slick);
     }
-    var reflected = vec3f(0);
+    // Reserve the reflected fraction now. Sample it after lighting so that the
+    // wall, window and shadow inputs are no longer live during the sky march.
+    let scene = water && view.volume.x > 0.0 && abs(s.p.z - view.volume.y) < 0.25;
+    var amount = 0.0;
+    let roughness = material.params.x;
     if (view.effects.w > 0.0 && (water || wet > 0.0)) {
         let eye = normalize(view.eye.xyz - s.p);
-        let scene = water && view.volume.x > 0.0 && abs(s.p.z - view.volume.y) < 0.25;
         let facing = select(0.04, 0.02, scene);
         let fresnel = facing + (1.0 - facing) * pow(1.0 - clamp(dot(eye, n), 0.0, 1.0), 5.0);
-        let amount = view.effects.w * select(max(0.52 * wet, slick), 1.0, water) * fresnel;
+        amount = view.effects.w * select(max(0.52 * wet, slick), 1.0, water) * fresnel;
+        material.color *= 1.0 - amount;
+        if (water) {
+            wet = 1.0;
+            material.params.x = mix(material.params.x, 0.22, view.effects.w);
+        }
+    }
+    // The body hides much of the sky, and some of the light that comes from a lamp or a low sun.
+    var crease = 1.0;
+    if (wallSurfaces) { crease = creaseLight(away); }
+    let around = aroundWalls(s.p, n);
+    let sunPart = directional(material, n, fuzz) * ((1.0 - 0.3 * shade) * sunny * mix(1.0, crease, 0.4));
+    let wallPart = around.rgb * material.color * (1.0 - material.params.y);
+    var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
+    // A panel holds its layout where other surfaces hold radiance.
+    if (isPanel(s) || single) { glow = windowGlow; }
+    if (bark || creased || isBlend(s)) { glow = vec3f(0); }
+    let fill = probeFill(s.p, n, surfaceSky(n)) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
+    let eye = normalize(view.eye.xyz - s.p);
+    let air = cameraAir(s.p, -eye);
+    let local = localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6));
+    var reflected = vec3f(0);
+    if (amount > 0.0) {
         let groundFilm = !water && s.n.z > 0.9 && view.ground.z > 0.0;
         if (view.grade.w >= 3.0 && (scene || groundFilm)) {
             let film = normalize(mix(n,s.n,select(0.75*(1.0-slick),0.0,scene)));
@@ -1760,30 +1793,13 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
             var sky = vec3f(0);
             if (ground.a < 1.0) {
                 let r = reflect(-eye, n);
-                if (view.grade.w > 0.0) { sky = skyEnvironment(r, 4.0 * material.params.x); }
+                if (view.grade.w > 0.0) { sky = skyEnvironment(r, 4.0 * roughness); }
                 else { sky = skyLight(r, s.p.z, 12, grain(s.clip.xy)); }
             }
             reflected = amount * mix(sky, ground.rgb, ground.a);
         }
-        material.color *= 1.0 - amount;
-        if (water) {
-            wet = 1.0;
-            material.params.x = mix(material.params.x, 0.22, view.effects.w);
-        }
     }
-    // The body hides much of the sky, and some of the light that comes from a lamp or a low sun.
-    var crease = 1.0;
-    if (wallSurfaces) { crease = creaseLight(away); }
-    let around = aroundWalls(s.p, n);
-    let direct = directional(material, n, fuzz) * ((1.0 - 0.3 * shade) * sunny * mix(1.0, crease, 0.4)) + reflected + sheen
-        + around.rgb * material.color * (1.0 - material.params.y);
-    var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
-    // A panel holds its layout where other surfaces hold radiance.
-    if (isPanel(s) || single) { glow = windowGlow; }
-    if (bark || creased || isBlend(s)) { glow = vec3f(0); }
-    let fill = probeFill(s.p, n, surfaceSky(n)) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
-    let air = cameraAir(s.p,normalize(s.p - view.eye.xyz));
-    return Shaded(direct, fill, localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6)), glow, material.color * around.a, air.w, air.rgb);
+    return Shaded(sunPart + reflected + sheen + wallPart, fill, local, glow, material.color * around.a, air.w, air.rgb);
 }
 
 fn litColor(light: Shaded) -> vec4f {

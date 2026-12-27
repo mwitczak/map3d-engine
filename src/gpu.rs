@@ -8,6 +8,16 @@ use std::{cell::Cell, rc::Rc};
 use wgpu::*;
 use crate::geometry::instances::{Instances, Models};
 
+pub(crate) fn tile_size(count: usize, wires: usize, instances: &Instances) -> u64 {
+    geometry_size(count, wires, instances.poses.len(), instances.feet.len())
+}
+
+pub(crate) fn geometry_size(count: usize, wires: usize, poses: usize, contacts: usize) -> u64 {
+    streams::size(count, poses)
+        + if wires > 0 { streams::size(wires, 0) } else { 0 }
+        + (contacts * size_of::<crate::geometry::instances::Foot>()) as u64
+}
+
 pub(crate) mod capture;
 mod optics;
 pub(crate) use optics::Optics;
@@ -93,6 +103,8 @@ pub(crate) struct Engine {
     timer: Option<Timer>,
     /// Pictures so far.
     frames: u64,
+    pub ranges: crate::FrameRanges,
+    pub draw_tile_prefix: String,
     pub models: Models,
     shared: Streams,
     actors: Vec<GpuVertex>,
@@ -586,7 +598,8 @@ impl Engine {
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail, plants: None,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
-            vertex_limit: crate::geometry::MAX_VERTICES, timer: None, frames: 0,
+            vertex_limit: crate::geometry::MAX_VERTICES, timer: None, frames: 0, ranges: crate::FrameRanges::default(),
+            draw_tile_prefix: String::new(),
             peak_tile_bytes: Cell::new(0), budget_rejections: Cell::new(0),
         })
     }
@@ -642,6 +655,9 @@ impl Engine {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub fn tile_corners(&self) -> usize { self.scene.as_ref().map_or(0, TileStore::corners) }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn tile_memory(&self) -> Vec<f64> {
         vec![self.tile_bytes.get() as f64, self.peak_tile_bytes.get() as f64,
              f64::from(self.budget_rejections.get())]
@@ -658,17 +674,16 @@ impl Engine {
         Ok(total)
     }
 
-    fn tile_buffer(&self, count: usize, wire_count: usize, mut instances: Instances) -> Result<TileBuffer> {
+    fn tile_buffer(&self, count: usize, wire_count: usize, mut instances: Instances, measured: bool,
+                   light: Option<wall_light::Light>) -> Result<TileBuffer> {
+        let size = tile_size(count, wire_count, &instances);
         let feet = std::mem::take(&mut instances.feet);
-        let light = instances.light.take().map(wall_light::Light::new);
-        let size = streams::size(count, instances.poses.len())
-            + if wire_count > 0 { streams::size(wire_count, 0) } else { 0 }
-            + size_of_val(&feet[..]) as u64;
         if size > self.device.limits().max_buffer_size {
             return Err("tile exceeds GPU buffer limit".into());
         }
         let total = self.admit(size)?;
-        let streams = Streams::new(&self.device, "tile", count, instances.poses.len());
+        let mut streams = Streams::new(&self.device, "tile", count, instances.poses.len());
+        streams.measured = measured;
         let wires = (wire_count > 0).then(|| (Streams::new(&self.device, "tile wires", wire_count, 0), wire_count as u32));
         let feet = (!feet.is_empty()).then(|| (roots::buffer(&self.device, &self.queue, &feet), feet.len() as u32));
         self.tile_bytes.set(total);
@@ -736,8 +751,10 @@ impl Engine {
             let mut pending = crate::tiles::Pending::new(vec![tile.id.clone()], crate::tiles::Edit::Add)?;
             let mut build = TileBuild::begin(&store.library, &tile, Some(&models))?;
             build.expand(&store.library, &tile, usize::MAX, Some(&models))?;
+            let measured = tile.id.starts_with(&self.draw_tile_prefix);
             store.stage_baked(&mut pending, tile.id, build.finish()?, |v, w, instances| {
-                let mut buffer = self.tile_buffer(v.len(), w.len(), instances)?;
+                let light = tile.light.map(|data| wall_light::Light::new(data, None));
+                let mut buffer = self.tile_buffer(v.len(), w.len(), instances, measured, light)?;
                 VertexUpload::new(v, w, &mut buffer.instances).write(&self.queue, &buffer, false)?;
                 Ok(buffer)
             })?;
@@ -808,8 +825,11 @@ impl Engine {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         self.rare_tiles.set(self.rare_tiles.get().or(scene.library.rare(&tile)));
         let mut upload = None;
+        let measured = tile.id.starts_with(&self.draw_tile_prefix);
+        let previous = scene.buffer(&tile.id).and_then(|buffer| buffer.light.as_ref());
         scene.stage_baked(pending, tile.id, geometry, |v, w, instances| {
-            let mut buffer = self.tile_buffer(v.len(), w.len(), instances)?;
+            let light = tile.light.map(|data| wall_light::Light::new(data, previous));
+            let mut buffer = self.tile_buffer(v.len(), w.len(), instances, measured, light)?;
             upload = Some(VertexUpload::new(v, w, &mut buffer.instances));
             Ok(buffer)
         })?;
@@ -926,12 +946,12 @@ impl Engine {
     }
 
     fn draw_mirror(&self, encoder: &mut CommandEncoder, mirror: &Mirror, side: Side, vp: Mat4, background: Vec3, eye: Vec3,
-                   times: Option<RenderPassTimestampWrites>) {
-        let Some(scene) = &self.scene else { return };
+                   times: Option<RenderPassTimestampWrites>) -> crate::DrawRanges {
+        let Some(scene) = &self.scene else { return crate::DrawRanges::default() };
         let (clip, everything) = (Frustum::new(vp), Casters::default());
         let visible = |b: &crate::geometry::Bounds| clip.meets(b);
         let mut pass = mirror.pass(encoder, background, times.clone());
-        mirror.pipeline.draw(&mut pass, &self.shared, scene.visible(&clip, &everything)
+        let ranges = mirror.pipeline.draw(&mut pass, &self.shared, scene.visible(&clip, &everything)
             .map(|(tile, range)| (&tile.streams, &tile.instances, range)), visible, Some(eye));
         let count = (self.actors.len() + self.poses.corners) as u32;
         mirror.pipeline.draw(&mut pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, Some(eye));
@@ -940,11 +960,12 @@ impl Engine {
             drop(pass);
             let wires = scene.visible_tiles(&clip).filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n)));
             self.weather.as_ref().expect("photo atmosphere").reflect(self, encoder, mirror, wires, times);
-            return;
+            return ranges;
         }
         mirror.air.draw_sky(&mut pass);
         mirror.pipeline.draw_wires(&mut pass, scene.visible_tiles(&clip)
             .filter_map(|t| t.wires.as_ref().map(|(s, n)| (s, *n))));
+        ranges
     }
 
     pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
@@ -1087,6 +1108,7 @@ impl Engine {
         let slot = self.timer.as_ref().and_then(Timer::start);
         let timer = self.timer.as_ref().filter(|_| slot.is_some());
         let mut drawn = [false; PARTS];
+        let mut ranges = crate::FrameRanges { frame: self.frames + 1, ..Default::default() };
         let wall_light = if enclosed {
             self.detail.wall_light.update(&self.queue, c, [fx.wall_shelter, fx.wall_bounce], || scene.buffers().filter_map(|tile| tile.light.as_ref()))
         } else { [[0.; 4]; 2] };
@@ -1156,7 +1178,7 @@ impl Engine {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.optics.draw(&self.queue, &mut encoder, &uniforms, medium, &self.terrain, source, timer, &mut drawn);
         if let Some(at) = roots {
-            drawn[Part::RootMap as usize] = self.detail.roots.draw(&self.queue, &mut encoder, at,
+            (drawn[Part::RootMap as usize], ranges.contacts) = self.detail.roots.draw(&self.queue, &mut encoder, at,
                 scene.visible_tiles(&roots::pillar(at)), timer);
         }
         if capture.is_some_and(|s| s.index > 1) {
@@ -1244,34 +1266,43 @@ impl Engine {
         let count = (self.actors.len() + self.poses.corners) as u32;
         let geometry = |pass: &mut RenderPass, set: &Pipelines, passage: Option<(&Pipelines, Passage)>, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
-            set.draw_around(pass, &self.shared, scene.sorted(clip, casters, passage.map(|(_, p)| p))
+            let counts = set.draw_around(pass, &self.shared, scene.sorted(clip, casters, passage.map(|(_, p)| p))
                 .map(|(tile, range, near)| (&tile.streams, &tile.instances, range, near)), visible, eye, passage);
-            if eye.is_none() { return; }
-            set.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye);
+            if eye.is_some() { set.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye); }
+            counts
         };
         let last = shadows.len();
         for (i, (casters, map, clip, included, eye, side)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
             let mut pass = depth_pass(&mut encoder, "shadow", &[], map, times);
-            geometry(&mut pass, casters, None, clip, included, *eye);
+            let counts = geometry(&mut pass, casters, None, clip, included, *eye);
+            match side {
+                Some(Side::Far) => ranges.far_shadow = counts,
+                Some(Side::Near) => ranges.near_shadow = counts,
+                Some(Side::Spot) => ranges.spot_shadow = counts,
+                _ => ranges.weather_shelter = counts,
+            }
             if let Some((plants, side)) = self.plants.as_ref().zip(*side) { plants.draw(&mut pass, side, &self.shared); }
         }
         // Lamps in the probes use the spot shadow of this frame, and reflections use the probes.
+        let mut probes = ranges.probes.iter_mut();
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
             camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail, optics: &self.optics,
             grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         }, timer, |pass, pipeline, vp| {
             let clip = Frustum::new(vp);
             // The result outlives this frame, so it holds full detail and no actors.
-            pipeline.draw(pass, &self.shared, scene.visible(&clip, &everything)
+            let counts = pipeline.draw(pass, &self.shared, scene.visible(&clip, &everything)
                 .map(|(tile, range)| (&tile.streams, &tile.instances, range)), |b| clip.meets(b), None);
+            if let Some(view) = probes.next() { *view = counts; }
         });
         let views = [(reflected, &self.mirror, Side::Water), (wet_view, &self.wet_mirror, Side::Ground)].into_iter()
             .filter_map(|(vp, mirror, side)| Some((vp?, mirror.as_ref()?, side))).collect::<Vec<_>>();
         for (i, &(vp, mirror, side)) in views.iter().enumerate() {
             let times = timer.and_then(|t| t.pass(Part::Mirror, i == 0, i + 1 == views.len()));
-            self.draw_mirror(&mut encoder, mirror, side, vp, sky.background, eye, times);
+            let counts = self.draw_mirror(&mut encoder, mirror, side, vp, sky.background, eye, times);
+            if side == Side::Water { ranges.water_reflection = counts; } else { ranges.ground_reflection = counts; }
             drawn[Part::Mirror as usize] = true;
         }
         {
@@ -1280,7 +1311,7 @@ impl Engine {
             let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
             // Plants hide much of the ground, so that the GPU can leave it out if they come first.
             if let Some(plants) = &self.plants { plants.draw(&mut pass, Side::Scene, &self.shared); }
-            geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
+            ranges.main = geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
             if !full_air && (fx.sky > 0. || medium.is_some()) { self.air.draw_sky(&mut pass); }
             // Decals belong to the surfaces that reflect light.
             self.overlay.draw_decals(&mut pass);
@@ -1386,6 +1417,7 @@ impl Engine {
         if let Some((timer, slot)) = timed { timer.resolve(&mut encoder, slot, drawn); }
         self.queue.submit(Some(encoder.finish()));
         self.frames += 1;
+        self.ranges = ranges;
         if let Some((timer, slot)) = timed { timer.read(slot, self.frames, drawn); }
         if shelter.is_some() { self.sheltered = shelter; }
         Ok(())

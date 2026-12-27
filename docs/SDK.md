@@ -281,8 +281,11 @@ This panel has three columns and two rows:
   "indices": [0,1,2,0,2,3] }
 ```
 
-The lit panes follow the scene seed and the lower left corner of the panel.
-They differ from panel to panel, but not between reloads or tile names. When
+By default the lit panes follow the scene seed and the lower left corner of
+the panel. To preserve occupancy when the scene origin moves, end the grid
+mesh ID with `/~grid1-48f03a65/window-grid`. Supply eight hexadecimal digits
+derived from the canonical facade batch. The CPU mixes that key, the scene
+seed and the panel ordinal. Keep panel order stable within a batch. When
 a pixel spans more than one window, all panes show the average light. `bake`
 returns the four corners of each panel in the colour of the wall.
 
@@ -450,6 +453,48 @@ at a storey count (`flatFromLevel`). Both are positive and the storey count
 is an integer. Pick a pitched finish from the nonempty list of local materials
 in `palette`. Use a separate deterministic choice from the wall finish.
 Measured roof dimensions and explicit materials take precedence.
+
+## Building programs
+
+An application can also supply a declarative program alongside the scene
+packs. [Building programs](BUILDING_PROGRAM.md) describes the format, the
+evidence frame, material banks, streaming budgets and worker protocol.
+[Harbour](../examples/buildings/harbour.js) authors a complete example from
+plain JSON. The engine includes the interpreter. It has no default regional
+rules and imports no geometry package.
+
+```js
+import { buildingSite, readBuildingProgram, compileBuildings,
+  buildingRelease, createBuildingStream } from '@map3d/engine';
+import { Buildings } from '@map3d/city';
+
+// city is a complete survey in local metres. manifest and packs come from
+// the same author release. Include all companion sources in packs.
+const site = buildingSite(city, { release: 'survey-7', frame: 'port-grid' });
+const program = await readBuildingProgram(manifest, packs);
+const seed = 7;
+let compiled;
+try {
+  compiled = await compileBuildings(site, program, seed, { colorLimit: 16 });
+} finally {
+  program.dispose();
+}
+const scene = { format: 1, generator: 1, seed, materials: {}, models: {}, tiles: [],
+  packs: compiled.colorSource ? [...packs, compiled.colorSource] : [...packs] };
+renderer.load(scene);
+const release = buildingRelease(site, compiled);
+const stream = await createBuildingStream(renderer, { scene, Buildings });
+const presented = await stream.update(release, { focus: camera.eye });
+const hit = stream.pick([12, 8]);
+// Draw with the existing renderer. Keep the stream until the district closes.
+await stream.dispose();
+```
+
+In Rust use `buildings::read_building_program` and
+`buildings::compile_buildings` or `buildings::compile_with_colors`.
+[building_decisions](../examples/building_decisions.rs) reads the same
+inputs as the WASM interpreter. Keep decisions and revisions as plain data.
+Geometry generation takes place after projection into local coordinates.
 
 ## Vegetation profiles
 
@@ -1247,6 +1292,22 @@ full load or disposal cancels all pending edits. A superseded operation rejects.
 These upload guarantees apply to incremental edits. Synchronous `load` cannot
 roll back asynchronous GPU errors. Device loss requires renderer recreation.
 
+For one atomic edit containing both replacements and first arrivals, use
+`renderer.replaceTiles(ids, build, { add, signal, sliceMs })`. List the new
+IDs in `add`, a subset of `ids`. Every other ID must already exist. A
+positive `sliceMs` can lower the upload budget for this edit. A packed tile
+can include `expectedCost` from `createGeometryMeter(scene).measure(packed)`.
+The renderer checks the expansion before it publishes any tile of the edit.
+
+`tileCorners()` reports the live logical corner count. For actual draws use
+`drawRanges()` after `draw`. Each render pass reports static building, ground,
+model and foliage ranges. Cutaway ranges are a subset. The separate
+`contacts` count refers to the contact pass. Set `drawTilePrefix` on renderer
+creation to limit diagnostics to one family of tiles, e.g. `'buildings/'`.
+This leaves drawing and `tileMemory()` unchanged. The offline meter reports
+full-detail ranges before culling and distinguishes packed, requested GPU
+and shared model bytes. Dispose the meter after its last measurement.
+
 Use `createRenderer(canvas, { uploadBudgetMs: 3 })` to spread incremental
 edits across frames. The time limit is soft. Decoding, a model instance,
 a batch of mesh triangles, a buffer write and the final commit are each
@@ -1921,6 +1982,24 @@ await renderer.addTile({ id: 'quarter', meshes: buildings.meshes('quarter'), ins
 The same data, style and seed give the same meshes within one JavaScript
 engine. The types in `index.d.ts` describe every field.
 
+#### Resolved layouts
+
+For [building programs](#building-programs), pass
+`buildingEntries(site, compiled, { originCm, ground })` as `buildings`.
+When every entry has a `layout` the style can be `undefined`. A resolved
+layout supplies the actual materials, storey heights, face bands and
+attachment anchors. It uses stable panel seeds. The rules above for
+inferring a facade from storey count and an assumed roof apply to entries
+without layouts.
+
+`buildings.geometry(name, { detail, limit, poseLimit })` returns
+`{ meshes, instances, corners }`. Supply both arrays to a tile. A nonzero
+pose allowance lets compatible batches share roof equipment. The default
+expands it into meshes, as does `meshes()`. The logical corner charge includes
+both representations. The stream can choose reductions separately per
+parent. `overview: true` selects a skyline. An `overviewTolerance` from
+0 to 6 metres lets it simplify small outline returns.
+
 ### Streets
 
 ```js
@@ -2168,3 +2247,13 @@ const meshes = [
 - `mapStreet`, `mapPath`, `mapTrack`, `mapBuilding`, `areaKind` and the other
   `map` functions read the tags of single elements.
 - Applications that show OpenStreetMap data have to credit its contributors.
+
+Use `osmToCity(data, { projection, evidence: true })` to keep original building
+and roof tags alongside the reduced city fields. For external records pass
+`evidence: { register, partCoverage: 0.6 }`. Keys are `way/123` and
+`relation/123`. `buildingRegister(blocks, { source, eras })` decodes delta
+columns tied to an explicit release and codebook. Unknown era codes are
+absent. `mapBuildingEvidence(tags, record)` performs the same field conversion
+for one object. Mark clipped inputs and supply `wholePolygons` in geographic
+coordinates. The [evidence contract](BUILDING_PROGRAM.md#evidence) describes
+the units and the distinction between absent, derived and observed fields.

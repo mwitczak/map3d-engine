@@ -1,0 +1,53 @@
+{
+  "priorMass": 96,
+  "areaCap": 64,
+  "minimum": 12,
+  "colors": {
+    "red": "#ff0000", "brown": "#a52a2a", "maroon": "#800000", "orange": "#ffa500",
+    "black": "#000000", "white": "#ffffff", "grey": "#808080", "gray": "#808080",
+    "lightgray": "#d3d3d3", "lightgrey": "#d3d3d3", "darkgray": "#a9a9a9", "darkgrey": "#a9a9a9",
+    "dimgray": "#696969", "dimgrey": "#696969", "silver": "#c0c0c0", "slategray": "#708090"
+  },
+  "forms": {
+    "gable": ["gabled","gambrel","half-hipped"],
+    "hip": ["hipped","pyramidal","mansard"],
+    "flat": ["flat"],
+    "lean": ["skillion"]
+  },
+  "tasks": [
+    {
+      "id": "garage.single", "table": "roofs", "use": ["garage"],
+      "groups": {"flat":["garageFlat"],"lean":["garage"],"gable":["garageGable"]}
+    },
+    {
+      "id": "garage.row", "table": "roofs", "use": ["garages"],
+      "groups": {"flat":["garageFlat"],"lean":["garage"]}
+    },
+    {
+      "id": "house.transition", "table": "roofs", "use": ["house","detached","semidetached_house"],
+      "groups": {"gable":["transition"],"hip":["transitionHip"]}
+    },
+    {
+      "id": "house.row", "table": "roofs", "use": ["terrace"],
+      "groups": {"gable":["row"],"hip":["modernHip"],"flat":["new"]}
+    },
+    {
+      "id": "industrial.large", "table": "roofs", "use": ["warehouse"],
+      "groups": {"flat":["broad"],"gable":["logistics"]}
+    },
+    {
+      "id": "flatRoof", "table": "palettes", "shape": ["flat"],
+      "groups": {"dark":["bp.felt"],"middle":["bp.worn"],"light":["bp.membrane"]}
+    },
+    {
+      "id": "transitionRoof", "table": "palettes", "use": ["house","detached","semidetached_house","terrace"],
+      "shape": ["gable","hip"],
+      "groups": {"warm":["bp.red","bp.clay","bp.umber","bp.brown"],"cool":["bp.ash"]}
+    },
+    {
+      "id": "historicRoof", "table": "palettes", "use": ["apartments","residential"],
+      "shape": ["gable","hip"],
+      "groups": {"warm":["bp.clay","bp.red","bp.umber"],"cool":["bp.dark","bp.zinc"]}
+    }
+  ]
+}

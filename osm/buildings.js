@@ -132,3 +132,95 @@ export function mapBuilding(tags) {
     roof: roofOf(tags, type, kind, levels ?? height / STOREY),
   });
 }
+
+const fact = (value, origin = 'mapped', source) => value === undefined || value === ''
+  ? undefined : defined({ value, origin, source });
+const scaled = (n, scale, min, max) => n >= min && n <= max ? Math.round(n * scale) : undefined;
+
+/** Decode one or more already decompressed blocks. ID deltas restart for each element
+ * type and block. Missing observations use zero. An era needs the release's own codebook. */
+export function buildingRegister(blocks, { source, eras } = {}) {
+  if (typeof source !== 'string' || !source.trim()) throw new TypeError('Expected register source and release');
+  const rows = {};
+  for (const block of blocks) {
+    if (block.source !== source) throw new RangeError('Unexpected register release');
+    for (const type of ['way', 'relation']) {
+      if (!block[type]) continue;
+      const { deltas, h, f, u, e } = block[type];
+      if (!Array.isArray(deltas) || [h, f, u, e].some(column => column !== undefined &&
+          (!Array.isArray(column) || column.length !== deltas.length || column.some(n => !Number.isSafeInteger(n) || n < 0))))
+        throw new TypeError('Invalid building register columns');
+      let id = 0;
+      for (let i = 0; i < deltas.length; i++) {
+        id += deltas[i];
+        if (!(deltas[i] > 0) || !Number.isSafeInteger(id)) throw new RangeError('Invalid register ID delta');
+        const key = type + '/' + id;
+        const row = defined({ source, medianDm: h?.[i] || undefined, floors: f?.[i] || undefined,
+          use: u?.[i] || undefined, era: e?.[i] && eras && Object.hasOwn(eras, e[i]) ? eras[e[i]] : undefined });
+        if (Object.hasOwn(rows, key) && JSON.stringify(row) !== JSON.stringify(rows[key]))
+          throw new RangeError('Conflicting register row ' + key);
+        rows[key] = row;
+      }
+    }
+  }
+  return rows;
+}
+
+function exactYear(date) {
+  const parts = /^(\d{4})(?:-(\d\d)(?:-(\d\d))?)?$/.exec(date);
+  if (!parts || !+parts[1]) return;
+  const iso = parts[1] + '-' + (parts[2] ?? '01') + '-' + (parts[3] ?? '01');
+  const value = new Date(iso);
+  if (Number.isFinite(value.getTime()) && value.toISOString().startsWith(iso)) return +parts[1];
+}
+
+/** Preserve facts before reducing use, colour, roof shape or height for the legacy style. */
+export function mapBuildingEvidence(tags, register) {
+  const text = name => word(tags[name]) || undefined;
+  const list = name => {
+    const values = String(tags[name] ?? '').split(';').map(word).filter(Boolean);
+    if (values.length > 1) return values.join(';');
+  };
+  const cm = (names, least = 0) => scaled(measure(tags, names, least, 1000), 100, least, 1000);
+  const tenths = name => scaled(number(tags[name]), 10, 0, 200);
+  const orientation = text('roof:orientation'), direction = directionOf(tags['roof:direction']);
+  const dates = ['start_date', 'building:construction_date', 'construction_date'].map(text).filter(Boolean);
+  const year = dates.map(exactYear).find(Boolean);
+  const height = cm(['height', 'building:height'], 0.1);
+  const levels = tenths('building:levels');
+  const source = register?.source;
+  if (register && (!source || typeof source !== 'string' || !source.trim())) throw new TypeError('Expected register source and release');
+  const measured = value => fact(value, 'register', source);
+  const attributes = defined({
+    type: text('building'), partType: text('building:part'), use: text('building:use'),
+    typeList: list('building'), partTypeList: list('building:part'), useList: list('building:use'),
+    roofFormList: list('roof:shape'),
+    amenity: text('amenity'), shop: text('shop'), office: text('office'), landuse: text('landuse'),
+    address: (tags['addr:housenumber'] || tags['addr:street']) ? true : undefined,
+    constructionDate: dates[0], historic: text('historic'), renovation: text('building:renovation'),
+    registerUse: register?.use, registerSource: source, registerEra: register?.era,
+    registerLevels10: scaled(register?.floors, 10, 0.1, 200),
+    estimatedHeightCm: cm(['est_height'], 0.1),
+  });
+  return defined({
+    version: 1, attributes,
+    year: year ? fact(year) : measured(Number.isInteger(register?.year) ? scaled(register.year, 1, 1, 9999) : undefined),
+    levels10: levels ? fact(levels) : measured(attributes.registerLevels10),
+    roofLevels10: fact(tenths('roof:levels')), minLevel10: fact(tenths('building:min_level')),
+    heightCm: height ? fact(height) : fact(attributes.estimatedHeightCm, 'estimated'),
+    minHeightCm: fact(cm(['min_height', 'building:min_height'])),
+    wallHeightCm: fact(cm(['building:eaves:height', 'eaves:height'], 0.1)) ?? measured(register?.wallHeightCm),
+    roofMedianCm: measured(scaled(register?.medianDm, 10, 1, 10000)),
+    roof: defined({
+      form: fact(text('roof:shape')), heightCm: fact(cm(['roof:height'])),
+      pitchDeg10: fact(scaled(number(tags['roof:angle']), 10, 0, 89.9)),
+      directionDeg10: fact(direction === undefined ? undefined : (3600 + Math.round(direction * 1800 / Math.PI) % 3600) % 3600),
+      orientation: fact(['along', 'across'].includes(orientation) ? orientation : undefined),
+      material: fact(text('roof:material')), color: fact(text('roof:colour') ?? text('roof:color')),
+    }),
+    wall: defined({
+      material: fact(text('building:material') ?? text('building:facade:material') ?? text('building:cladding')),
+      color: fact(text('building:colour') ?? text('building:color')),
+    }),
+  });
+}

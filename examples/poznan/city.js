@@ -57,16 +57,20 @@ function pavedDistance(lists) {
 const FAR_WALLS = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'paleGrey', 'brick'];
 const FAR_ROOFS = ['clayRoof', 'slateRoof', 'copperRoof'];
 
-export function createCity(data) {
-  const nx = data.near.half, ny = data.near.half;
-  const fx = data.far.half, fy = data.far.half;
+export function districtGround(data) {
   const nearField = terrain(data.near);
   const farField = terrain(data.far);
-  const isNear = (x, y) => Math.abs(x) <= nx && Math.abs(y) <= ny;
-  const ground = (x, y) => {
-    const h = (isNear(x, y) ? nearField : farField)(x, y);
+  return (x, y) => {
+    const near = Math.abs(x) <= data.near.half && Math.abs(y) <= data.near.half;
+    const h = (near ? nearField : farField)(x, y);
     return Number.isFinite(h) ? h : 10;
   };
+}
+
+export function createCity(data, { separateBuildings = false } = {}) {
+  const nx = data.near.half, ny = data.near.half;
+  const fx = data.far.half, fy = data.far.half;
+  const ground = districtGround(data);
 
   const buildingBoxes = data.buildings.map(b => ({
     ...b,
@@ -86,7 +90,7 @@ export function createCity(data) {
     for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
     return h >>> 0;
   };
-  const preparedBuildings = buildingBoxes.map(b => {
+  const preparedBuildings = separateBuildings ? [] : buildingBoxes.map(b => {
     const zs = b.outer.map(([x, y]) => ground(x, y));
     const maxZ = Math.max(...zs), minZ = Math.min(...zs);
     const kh = keyHash(b.key);

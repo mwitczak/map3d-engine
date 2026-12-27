@@ -1,0 +1,149 @@
+[
+  {
+    "id": "row",
+    "randomKey": 12,
+    "mode": "components",
+    "member": ["all",["eq","home",true],["any",["le","levels10",30],["eq","function","row"]]],
+    "shareRoof": true,
+    "pair": [
+      "all",
+      ["eq","barrier",false],
+      ["ge","sharedCm",240],
+      ["le","axisDifferenceDeg10",80],
+      ["eq","roofCompatible",true],
+      ["any",["le","heightDifferenceCm",75],["all",["missing","heightDifferenceCm"],["any",["eq","levelsDifference10",0],
+        ["all",["missing","levelsDifference10"],["eq","a.function","row"],["eq","b.function","row"]]]]]
+    ],
+    "maxSpanCm": 45000,
+    "maxMembers": 64,
+    "inheritance": {
+      "architecture.family": 1000,
+      "architecture.renovation": 750,
+      "architecture.wall": 600,
+      "architecture.roof": 1000,
+      "architecture.cover": 1000,
+      "architecture.pitch": 1000,
+      "architecture.storey": 1000,
+      "architecture.ground": 1000,
+      "architecture.levels": 1000,
+      "architecture.plinth": 1000
+    }
+  },
+  {
+    "id": "estate",
+    "randomKey": 13,
+    "mode": "components",
+    "member": "estateMember",
+    "pair": ["all",["eq","barrier",false],["lt","gapCm",9000]],
+    "terms": [
+      [["le","gapCm",5500],3,"gapCm"],
+      ["parallel",2,"parallel"],
+      [["le","shortRatio1000",1350],2,"shortRatio1000"],
+      ["compatibleHeight",2,"compatibleHeight"],
+      [["all",["eq","a.plainTop",true],["eq","b.plainTop",true]],1]
+    ],
+    "threshold": 7,
+    "maxSpanCm": 42000,
+    "maxMembers": 48,
+    "inheritance": {
+      "architecture.family": 1000,
+      "architecture.renovation": 820,
+      "architecture.wall": 650,
+      "architecture.roof": 900,
+      "architecture.cover": 900,
+      "architecture.pitch": 900,
+      "architecture.storey": 1000,
+      "architecture.ground": 1000,
+      "architecture.levels": 1000,
+      "architecture.plinth": 1000
+    }
+  },
+  {
+    "id": "yard",
+    "randomKey": 14,
+    "mode": "anchorAssignment",
+    "anchor": ["any",["eq","home",true],["all","small","road"]],
+    "member": ["any",["eq","secondary",true],["all","blank",["le","areaDm2",45000],"low",["missing","streetDistanceCm"]]],
+    "pair": [
+      "all",
+      ["le","gapCm",6500],
+      ["eq","barrier",false],
+      ["any",["eq","b.secondary",true],["eq","b.fieldNear",true],["eq","sameParcel",true]]
+    ],
+    "terms": [
+      [["eq","b.secondary",true],3,"b.secondary"],
+      [["le","gapCm",3500],2,"gapCm"],
+      [["ge","relativeDepthCm",400],2,"relativeDepthCm"],
+      [["any",["le","axisDifferenceDeg10",180],["ge","axisDifferenceDeg10",720]],2],
+      [["eq","b.fieldNear",true],2,"b.fieldNear"],
+      [["eq","sameParcel",true],3,"sameParcel"]
+    ],
+    "threshold": 7,
+    "maxMembers": 6,
+    "inheritance": {
+      "architecture.family": 0,
+      "architecture.renovation": 550,
+      "architecture.wall": 300,
+      "architecture.roof": 650,
+      "architecture.cover": 650,
+      "architecture.pitch": 650,
+      "architecture.storey": 0,
+      "architecture.ground": 0,
+      "architecture.levels": 0,
+      "architecture.plinth": 0
+    }
+  },
+  {
+    "id": "court",
+    "randomKey": 15,
+    "mode": "anchorAssignment",
+    "anchor": ["all","broadResidential",["ge","levels10",30],"road",["not",["eq","rearVolume",true]]],
+    "member": ["all","broadResidential",["eq","rearVolume",true]],
+    "pair": ["all",["eq","barrier",false],["le","gapCm",1500]],
+    "terms": [
+      [["ge","sharedCm",120],4,"sharedCm"],
+      [["le","gapCm",700],2,"gapCm"],
+      [["eq","sameParcel",true],3,"sameParcel"],
+      [["eq","b.rearVolume",true],3,"b.rearVolume"]
+    ],
+    "threshold": 5,
+    "maxMembers": 8,
+    "inheritance": {
+      "architecture.family": 0,
+      "architecture.renovation": 200,
+      "architecture.wall": 350,
+      "architecture.roof": 550,
+      "architecture.cover": 550,
+      "architecture.pitch": 550,
+      "architecture.storey": 0,
+      "architecture.ground": 0,
+      "architecture.levels": 0,
+      "architecture.plinth": 0
+    }
+  },
+  {
+    "id": "campus",
+    "randomKey": 16,
+    "mode": "anchorAssignment",
+    "anchor": ["in","function",["school"]],
+    "member": ["any",["in","function",["gym"]],["all","blank",["ge","shortCm",1200],"one"]],
+    "pair": ["all",["eq","barrier",false],["le","gapCm",3200]],
+    "terms": [
+      [["eq","sameParcel",true],3,"sameParcel"],
+      [["eq","b.function","gym"],5,"b.function"],
+      [["eq","b.schoolCampus",true],3,"b.schoolCampus"]
+    ],
+    "threshold": 3,
+    "maxMembers": 4
+  },
+  {
+    "id": "frontage",
+    "randomKey": 17,
+    "mode": "components",
+    "member": ["all","small","road"],
+    "pair": ["all",["eq","barrier",false],["le","gapCm",4800],["ge","roadAlignment1000",940],
+      ["le","setbackDifferenceCm",800]],
+    "maxSpanCm": 40000,
+    "maxMembers": 36
+  }
+]

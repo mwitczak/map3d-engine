@@ -1,0 +1,89 @@
+[
+  {
+    "id": "core",
+    "randomKey": 1,
+    "rank": 4,
+    "template": "core",
+    "eligible": "all",
+    "base": 0,
+    "tie": ["eq","party",true],
+    "terms": [
+      [["eq","dense",true],4,"dense"],
+      [["eq","party",true],3,"party"],
+      ["near",2,"near"],
+      [["range","levels10",[30,60]],2,"levels10"],
+      [["eq","square",true],2,"square"],
+      [["eq","industrial",true],-4,"industrial"],
+      ["estate",-3,"estate"]
+    ]
+  },
+  {
+    "id": "estate",
+    "randomKey": 2,
+    "rank": 3,
+    "template": "estate",
+    "eligible": "all",
+    "base": 0,
+    "tie": "estate",
+    "terms": [
+      ["estate",6,"estate"],
+      [["eq","apartment",true],3,"apartment"],
+      [["range","coverage1000",[80,320]],2,"coverage1000"],
+      [["eq","residentialLand",true],1,"residentialLand"],
+      [["eq","party",true],-3,"party"],
+      [["eq","industrial",true],-4,"industrial"]
+    ]
+  },
+  {
+    "id": "suburban",
+    "randomKey": 3,
+    "rank": 5,
+    "template": "suburban",
+    "eligible": "all",
+    "base": 2,
+    "tie": ["eq","residentialLand",true],
+    "terms": [
+      [["eq","residentialLand",true],3,"residentialLand"],
+      ["small",2,"small"],
+      [["eq","open",true],2,"open"],
+      ["ribbon",1,"ribbon"],
+      [["eq","agricultural",true],-3,"agricultural"],
+      [["eq","dense",true],-3,"dense"],
+      ["estate",-2,"estate"]
+    ]
+  },
+  {
+    "id": "village",
+    "randomKey": 4,
+    "rank": 6,
+    "template": "village",
+    "eligible": "all",
+    "base": 0,
+    "tie": "yard",
+    "terms": [
+      [["eq","agricultural",true],5,"agricultural"],
+      ["yard",5,"yard"],
+      [["eq","open",true],2,"open"],
+      ["ribbon",2,"ribbon"],
+      ["small",1,"small"],
+      [["eq","dense",true],-3,"dense"],
+      [["eq","industrial",true],-3,"industrial"]
+    ]
+  },
+  {
+    "id": "service",
+    "randomKey": 5,
+    "rank": 1,
+    "template": "service",
+    "eligible": "all",
+    "base": 0,
+    "tie": ["eq","business",true],
+    "terms": [
+      [["eq","business",true],6,"business"],
+      [["eq","industrial",true],4,"industrial"],
+      [["all",["ge","areaDm2",50000],["ge","shortCm",1500]],2],
+      [["eq","parking",true],2,"parking"],
+      [["eq","party",true],-3,"party"]
+    ]
+  }
+]

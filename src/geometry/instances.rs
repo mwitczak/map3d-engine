@@ -319,14 +319,8 @@ pub(crate) struct Instances {
     pub bounds: Bounds,
     /// Where what stands still meets the ground.
     pub feet: Vec<Foot>,
-    /// What the tile says about the light around its buildings.
-    pub light: Option<crate::TileLight>,
     /// Where the shaders of mesh vertices change: the end of each stretch and whether it holds walls.
     pub stretches: Vec<(u32, bool)>,
-}
-
-impl Instances {
-    pub fn with_light(light: Option<&crate::TileLight>) -> Self { Self { light: light.cloned(), ..Self::default() } }
 }
 
 impl Default for Bounds {
@@ -494,6 +488,17 @@ impl Stretches {
         }
     }
 
+    /// An opt-in facade tile with more than four visibility blocks can
+    /// already split into three draws on clipping alone. Draw its neutral
+    /// surfaces with the walls to avoid another split at roofs and fittings.
+    /// Real terrain must retain its own pipeline.
+    pub fn dense_facades(self) -> Vec<(u32, bool)> {
+        if self.0.iter().any(|&(_, need)| need == Need::Land) || !self.0.iter().any(|&(_, need)| need == Need::Walls) {
+            return self.finish();
+        }
+        vec![(self.0.last().unwrap().0, true)]
+    }
+
     /// Both pipelines draw plain surfaces. A long stretch of them goes to the ground, whose shader is the shorter
     /// one, and a short one stays with what comes before it, since every change of the pipeline takes time.
     pub fn finish(self) -> Vec<(u32, bool)> {
@@ -572,6 +577,24 @@ mod tests {
             }
         }
         assert_eq!(indices, (0..17).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn dense_facades_share_a_pipeline_unless_the_tile_requires_land() {
+        for (middle, expected) in [
+            (Need::Neither, vec![(7002, true)]),
+            (Need::Land, vec![(60, false), (90, true), (6912, false), (7002, true)]),
+        ] {
+            let mut s = Stretches::default();
+            s.push(60, Need::Neither);
+            s.push(90, Need::Walls);
+            s.push(6912, middle);
+            s.push(7002, Need::Walls);
+            assert_eq!(s.dense_facades(), expected);
+        }
+        let mut plain = Stretches::default();
+        plain.push(7002, Need::Neither);
+        assert_eq!(plain.dense_facades(), [(7002, false)]);
     }
 
     #[test]

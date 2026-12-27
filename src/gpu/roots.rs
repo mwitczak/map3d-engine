@@ -113,8 +113,8 @@ impl Roots {
 
     /// Draw the map if its middle moved on or the scene changed. True means that it was drawn.
     pub fn draw<'a>(&mut self, queue: &Queue, encoder: &mut CommandEncoder,
-                    at: Vec3, tiles: impl Iterator<Item = &'a TileBuffer>, timer: Option<&Timer>) -> bool {
-        let Some((pipeline, place, group)) = self.maker.as_ref().filter(|_| self.drawn != Some(at)) else { return false };
+                    at: Vec3, tiles: impl Iterator<Item = &'a TileBuffer>, timer: Option<&Timer>) -> (bool, u32) {
+        let Some((pipeline, place, group)) = self.maker.as_ref().filter(|_| self.drawn != Some(at)) else { return (false, 0) };
         let half = 0.5 * SPAN;
         queue.write_buffer(place, 0, bytemuck::cast_slice(&[at.x, at.y, at.z, half]));
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -127,13 +127,17 @@ impl Roots {
         // Without feet the pass only clears the map.
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
-        for (buffer, count) in tiles.flat_map(TileBuffer::all_feet) {
-            pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..4, 0..*count);
+        let mut submissions = 0;
+        for tile in tiles {
+            for (buffer, count) in tile.all_feet() {
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..4, 0..*count);
+                submissions += u32::from(tile.streams.measured);
+            }
         }
         drop(pass);
         self.drawn = Some(at);
-        true
+        (true, submissions)
     }
 }
 

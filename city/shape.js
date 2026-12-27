@@ -1,5 +1,8 @@
 /** The meshes would need more indices than `limit`. */
-export class GeometryLimitError extends RangeError {}
+export class GeometryLimitError extends RangeError {
+  // Keep the original RangeError name for existing city consumers.
+  get code() { return 'MAP3D_GEOMETRY_LIMIT'; }
+}
 
 /** Most indices of one call unless `limit` says otherwise, and of the windows of one wall. */
 export const MAX_INDICES = 6_000_000;

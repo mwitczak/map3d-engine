@@ -1,4 +1,4 @@
-import { createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
+import { createGeometryMeter, createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -30,6 +30,7 @@ await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
 await rejects(() => createRenderer(canvas, { indirectLight: 1 }), /true or false/);
 await rejects(() => createRenderer(canvas, { tileBudgetBytes: 2 ** 32 }), /tileBudgetBytes/);
 await rejects(() => createRenderer(canvas, { vertexLimit: 0 }), /vertexLimit/);
+await rejects(() => createRenderer(canvas, { drawTilePrefix: 1 }), /drawTilePrefix/);
 await rejects(() => createRenderer(canvas, { uploadBudgetMs: NaN }), /uploadBudgetMs/);
 await rejects(() => createRenderer(canvas, { scheduleUpload: true }), /scheduleUpload/);
 await rejects(() => createRenderer(canvas, { onUploadEnd: true }), /onUploadEnd/);
@@ -193,6 +194,8 @@ try {
   check(retired === beforeDuplicate + 1, 'Release the first buffer on duplicate feature rejection');
   await rejects(() => renderer.replaceTiles(pair, () => extra), /ID changed/);
   await rejects(() => renderer.replaceTiles([tile.id, tile.id], combine), /duplicate tile ID/);
+  for (const sliceMs of [0, -1, NaN, Infinity])
+    await rejects(() => renderer.replaceTiles(pair, combine, { sliceMs }), /positive tile sliceMs/);
   const beforeInterrupt = retired;
   const interrupted = renderer.replaceTiles(pair, combine);
   await Promise.all([rejects(() => interrupted, /superseded/), renderer.replaceTile(extra)]);
@@ -243,7 +246,17 @@ try {
   await renderer.replaceTiles(pair, combine);
   check(picture() === original, 'Feature ownership can transfer across a group');
   await rejects(() => renderer.replaceTile(extra), /invalid feature ID/);
-  await renderer.replaceTiles([...pair].reverse(), id => id === tile.id ? tile : extra);
+  check(renderer.removeTile(extra.id), 'Retire the empty tile');
+  const split = id => id === tile.id ? tile : extra;
+  await rejects(() => renderer.replaceTiles(pair, split), /unknown tile ID/);
+  await rejects(() => renderer.replaceTiles(pair, split, { add: [absent.id] }), /unexpected tile ID/);
+  await rejects(() => renderer.replaceTiles(pair, split, { add: [extra.id, extra.id] }), /duplicate tile ID/);
+  await rejects(() => renderer.replaceTiles(pair, split, { add: pair }), /duplicate tile ID/);
+  check(picture() === original, 'Invalid additions preserve existing ownership');
+  await renderer.replaceTiles([...pair].reverse(), split, { add: [extra.id] });
+  check(picture() === original, 'Ownership can transfer to a new tile in one publication');
+  await renderer.replaceTiles(pair, combine);
+  await renderer.replaceTiles([...pair].reverse(), split);
   check(picture() === original, 'Reverse transfer preserves the image');
   await rejects(() => renderer.replaceTile(scene.tiles[0]), /invalid feature ID/);
   await rejects(() => renderer.replaceTile({
@@ -640,16 +653,34 @@ try {
 }
 await smallDevice.lost;
 
-const timed = await createRenderer(canvas, { ...options, timings: true });
+const timed = await createRenderer(canvas, { ...options, timings: true, drawTilePrefix: 'excluded/' });
 const timedDevice = rendererDevice();
 try {
   timed.load(scene);
+  const meter = await createGeometryMeter(scene);
+  try {
+    const tile = scene.tiles[0], packed = packTile(tile), cost = meter.measure(packed);
+    const before = timed.tileMemory().liveBytes;
+    check(timed.tileCorners() === cost.logicalCorners, 'Committed corners include expanded models');
+    for (const field of ['gpuBytes', 'panels', 'packedBytes']) {
+      const expectedCost = { ...cost, [field]: cost[field] + 1 };
+      await rejects(() => timed.replaceTile({ id: tile.id, packed, expectedCost }), /cost mismatch/);
+      check(timed.tileMemory().liveBytes === before, 'A cost mismatch never enters the resident set');
+      check(timed.tileCorners() === cost.logicalCorners, 'Rejected edits preserve the committed count');
+    }
+    await timed.replaceTile({ id: tile.id, packed, expectedCost: cost });
+    timed.removeTile(tile.id);
+    check(timed.tileCorners() === 0, 'Removing a tile releases all committed corners');
+    await timed.addTile(tile);
+    check(timed.tileCorners() === cost.logicalCorners, 'Adding a tile updates the committed count');
+  } finally { meter.dispose(); }
   check(timed.timings() === null, 'No timings before the first result');
   for (let i = 0; i < 60 && !timed.timings(); i++) {
     timed.draw(frame);
     await new Promise(requestAnimationFrame);
   }
   const times = timed.timings();
+  check(Object.values(timed.drawRanges().main).every(n => n === 0), 'The prefix affects counters only');
   check(!timedDevice.features.has('timestamp-query') || (times.scene >= 0 && times.photo >= 0 && times.mirror === 0),
     'Timings arrive for the parts that were drawn');
   // Two cascades of moonlight and a spot light need three shadow passes in one frame.

@@ -19,14 +19,14 @@ function orientedBox(mesh, cx, cy, z0, w, d, h, ux, uy, budget) {
   quad(mesh, [...bl, z0], [...br, z0], [...fr, z0], [...fl, z0]);
 }
 
-function wallBox(mesh, at, l, r, d0, d1, lo, hi, budget) {
-  spend(budget, 36);
+export function wallBox(mesh, at, l, r, d0, d1, lo, hi, budget, { back = true, top = true, bottom = true } = {}) {
+  spend(budget, 6 * (3 + back + top + bottom));
   quad(mesh, at(l, d1, lo), at(r, d1, lo), at(r, d1, hi), at(l, d1, hi));
-  quad(mesh, at(r, d0, lo), at(l, d0, lo), at(l, d0, hi), at(r, d0, hi));
+  if (back) quad(mesh, at(r, d0, lo), at(l, d0, lo), at(l, d0, hi), at(r, d0, hi));
   quad(mesh, at(r, d1, lo), at(r, d0, lo), at(r, d0, hi), at(r, d1, hi));
   quad(mesh, at(l, d0, lo), at(l, d1, lo), at(l, d1, hi), at(l, d0, hi));
-  quad(mesh, at(l, d1, hi), at(r, d1, hi), at(r, d0, hi), at(l, d0, hi));
-  quad(mesh, at(l, d0, lo), at(r, d0, lo), at(r, d1, lo), at(l, d1, lo));
+  if (top) quad(mesh, at(l, d1, hi), at(r, d1, hi), at(r, d0, hi), at(l, d0, hi));
+  if (bottom) quad(mesh, at(l, d0, lo), at(r, d0, lo), at(r, d1, lo), at(l, d1, lo));
 }
 
 export function pointInRing(x, y, ring) {
@@ -49,6 +49,30 @@ export function boxInsideBuilding(cx, cy, halfW, halfD, ux, uy, outer, holes = [
     }
   }
   return true;
+}
+
+/** Segment vs. closed rectangle in the support frame. Captures short concavities and
+ * entire courtyards even where the centre and all four support corners are solid. */
+export function touchesSupport(a, b, rect) {
+  const { x, y, ux, uy, w, d } = rect;
+  const ax = a[0] - x, ay = a[1] - y, dx = b[0] - a[0], dy = b[1] - a[1];
+  let low = 0, high = 1;
+  const slab = (start, delta, half) => {
+    if (Math.abs(delta) < 1e-10) return Math.abs(start) <= half;
+    const u = (-half - start) / delta, v = (half - start) / delta;
+    low = Math.max(low, Math.min(u, v));
+    high = Math.min(high, Math.max(u, v));
+    return low <= high;
+  };
+  return slab(ax * ux + ay * uy, dx * ux + dy * uy, w / 2) &&
+    slab(ay * ux - ax * uy, dy * ux - dx * uy, d / 2);
+}
+
+/** Is the *whole* rectangle inside the solid, or wholly outside it? */
+export function supported(rect, rings, inside = true) {
+  const solid = pointInRing(rect.x, rect.y, rings[0]) && !rings.slice(1).some(r => pointInRing(rect.x, rect.y, r));
+  if (solid !== inside) return false;
+  return !rings.some(ring => ring.some((p, i) => touchesSupport(p, ring.at(i - 1), rect)));
 }
 
 function facadeMat(style, key, fallback) {
@@ -273,7 +297,8 @@ export function addEaves(meshes, id, shell, profile, overhang, roofMat, trimMat,
     const a = shell[i], b = shell[(i + 1) % n];
     const mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
     const short = Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.4;
-    const gable = env(a) > 0.08 || env(b) > 0.08 || env(mid) > 0.08;
+    const gable = profile.wings ? profile.wings.boundary(a, b).some(p => env(p) > 0.001)
+      : env(a) > 0.08 || env(b) > 0.08 || env(mid) > 0.08;
     const buriedEdge = context ? isBlindWall(a, b, profile.eaves - 1.5, profile.eaves + 0.5, context) : false;
     skip.push(short || gable || buriedEdge);
   }
@@ -286,6 +311,8 @@ export function addEaves(meshes, id, shell, profile, overhang, roofMat, trimMat,
     }
     const sx = nPrev[0] + nNext[0], sy = nPrev[1] + nNext[1];
     const denom = 1 + nPrev[0] * nNext[0] + nPrev[1] * nNext[1];
+    if ((profile.resolved || profile.wings) && denom > 0.5)
+      return [shell[i][0] + sx / denom * overhang, shell[i][1] + sy / denom * overhang];
     const scale = denom > 0.25 ? Math.min(2.0, 1 / denom) : 1;
     const ml = Math.hypot(sx, sy) || 1;
     return [shell[i][0] + (sx / ml) * overhang * scale, shell[i][1] + (sy / ml) * overhang * scale];

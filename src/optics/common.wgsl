@@ -64,11 +64,11 @@ fn meanTransmission(z: f32) -> f32 {
 }
 
 fn skyRadiance(origin: vec3f, r: vec3f) -> vec3f {
-    // Keep the small environment for irradiance and rough reflections.
-    // Read the drifting bands directly for visible sky, avoiding angular
-    // interpolation of sharp silhouettes on a 128 by 64 lattice.
+    // Sample the fast sky directly with or without a cloud layer. Switching
+    // to the filtered 128 by 64 reflection map on a clear day would change
+    // even upward rays when the last cloud below the camera disappears.
     var sky: vec3f;
-    if (wx.flags.x == 1.0 && wx.mean.w < 1.0) {
+    if (wx.flags.x == 1.0) {
         sky = thinCover(origin,r,clearBeam(),wx.planet.w);
     } else {
         sky = skyEnvironment(r, 0.0);
@@ -119,11 +119,17 @@ fn projectedSun(p: vec3f) -> f32 {
     if (wx.maps[0].z == 0.0 || wx.sun.z < 0.025) { return average; }
     let q = p.xy - p.z * wx.sun.xy / wx.sun.z;
     let edge = mapEdge(q, 0u);
-    var far = average;
-    if (edge > 0.0 && wx.flags.x > 1.0) {
-        far = mix(columnBlend(q, p.z, 2u, wx.blend.y), average, mapEdge(q, 2u));
+    // Visit only the contributing cascades, far to near. Keep one pair of
+    // projected columns and their drifts live at a time. At the outer edge
+    // of a single cascade the loop is empty and the mean stands on its own.
+    var result = average;
+    let last = select(0, 1, edge >= 1.0);
+    let first = select(0, 1, edge > 0.0 && wx.flags.x > 1.0);
+    for (var i = first; i >= last; i--) {
+        let index = 2u * u32(i);
+        let t = columnBlend(q, p.z, index, wx.blend[i]);
+        if (i == 0) { result = mix(t, result, edge); }
+        else { result = mix(t, result, mapEdge(q, index)); }
     }
-    var result = far;
-    if (edge < 1.0) { result = mix(columnBlend(q, p.z, 0u, wx.blend.x), far, edge); }
     return mix(average, result, smoothstep(0.025, 0.10, wx.sun.z));
 }

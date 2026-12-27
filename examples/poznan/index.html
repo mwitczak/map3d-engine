@@ -5,6 +5,11 @@
 <link rel="icon" href="data:,">
 <title>Map3D Engine · Poznań — Owalnica na ul. Kościelnej</title>
 <link rel="stylesheet" href="../viewer/viewer.css">
+<style>
+  #building { position: fixed; top: 36px; right: 12px; max-width: calc(100vw - 48px);
+    padding: 8px 12px; border-radius: 8px; background: #10181ae6; pointer-events: none }
+  #building:empty, .bare #building { display: none }
+</style>
 <canvas aria-label="Owalnica on ul. Kościelna in Jeżyce, Poznań, Poland"></canvas>
 <div id="veil"></div>
 <small>© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Heights &amp; buildings: GUGiK</small>
@@ -15,6 +20,7 @@
   <fieldset id="weather" aria-label="Weather"></fieldset>
 </form>
 <output>Mapping the city…</output>
-<script type="importmap">{"imports":{"@map3d/engine":"../node_modules/@map3d/engine/index.js","@map3d/kit":"../node_modules/@map3d/kit/index.js","@map3d/city":"../node_modules/@map3d/city/index.js"}}</script>
+<aside id="building" aria-live="polite"></aside>
+<script type="importmap">{"imports":{"@map3d/engine":"../node_modules/@map3d/engine/index.js","@map3d/kit":"../node_modules/@map3d/kit/index.js","@map3d/city":"../node_modules/@map3d/city/index.js","@map3d/buildings-pl":"../node_modules/@map3d/buildings-pl/index.js"}}</script>
 <script type="module" src="./main.js"></script>
 </html>

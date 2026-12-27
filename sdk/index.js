@@ -1,5 +1,5 @@
 import init, {
-  open, bake as compileScene, compile_foliage, decision as choose, read_foliage, read_pack, read_region, unpack_foliage, validate_frame,
+  open, bake as compileScene, compile_foliage, decision as choose, GeometryMeter, read_building_program, read_foliage, read_pack, read_region, unpack_foliage, validate_frame,
 } from './wasm/map3d_engine.js';
 import {
   tileRing, nearReach, selectDetail, estimateTileBytes, createTileStreamer as createStreamer,
@@ -7,8 +7,13 @@ import {
 import { createFrameLog } from './timing.js';
 import { photoMode } from './capture.js';
 import { canvasLimiter, scaleLens } from './tiers.js';
+import { makeBuilder } from './building-builder.js';
+import { openStream } from './building-stream.js';
 
 export { tileRing, nearReach, selectDetail, estimateTileBytes };
+export { buildingSite, buildingEntries } from './site.js';
+export { buildingBudget, BuildingBudgetError } from './building-builder.js';
+export { buildingDetail, buildingOverview, buildingRelease, buildingCutaway, pickBuilding, pickBuildingRay } from './building-view.js';
 export { createFrameTimer } from './timing.js';
 export {
   QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
@@ -18,7 +23,7 @@ export {
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
 
 /** What this engine can do beyond its first format. Ask before relying on it. */
-export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode']);
+export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1']);
 
 let ready;
 const canvases = new WeakSet();
@@ -104,9 +109,31 @@ function lightCells({ columns, rows, ground, walls, sky }) {
   return cells;
 }
 
-function encodeTile({ id, meshes, instances, light }, plain) {
+function writeLight(bytes, view, offset, light, id) {
+  for (const z of light.ground) {
+    if (z !== null && !Number.isFinite(Math.fround(z))) throw new RangeError('Invalid ground in the light of ' + id);
+    view.setFloat32(offset, z ?? NaN, true);
+    offset += 4;
+  }
+  for (const values of [light.walls, light.sky]) for (const v of values) {
+    if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Invalid light in ' + id);
+    bytes[offset++] = v;
+  }
+}
+
+function packLight(light, id) {
+  if (!light) return;
+  const cells = lightCells(light);
+  const bytes = new Uint8Array(19 * cells);
+  writeLight(bytes, new DataView(bytes.buffer), 0, light, id);
+  const { at, columns, rows } = light;
+  return { at, columns, rows, bytes };
+}
+
+function encodeTile({ id, meshes, instances, light }, plain, packedLight) {
   checkTileId(id);
-  const cells = light ? lightCells(light) : 0;
+  const cells = packedLight ? packedLight.columns * packedLight.rows : light ? lightCells(light) : 0;
+  if (packedLight) light = packedLight;
   let points = 0, count = 0, weights = 0, edges = 0;
   const entries = meshes.map(({ id, material, vertices, indices, blend, creases }) => {
     points += vertices.length;
@@ -172,17 +199,8 @@ function encodeTile({ id, meshes, instances, light }, plain) {
       }
     }
   }
-  if (light) {
-    for (const z of light.ground) {
-      if (z !== null && !Number.isFinite(Math.fround(z))) throw new RangeError('Invalid ground in the light of ' + id);
-      view.setFloat32(c, z ?? NaN, true);
-      c += 4;
-    }
-    for (const values of [light.walls, light.sky]) for (const v of values) {
-      if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Invalid light in ' + id);
-      bytes[c++] = v;
-    }
-  }
+  if (packedLight) bytes.set(packedLight.bytes, c);
+  else if (light) writeLight(bytes, view, c, light, id);
   return buffer;
 }
 
@@ -301,11 +319,15 @@ function writeLut(renderer, lut) {
   else renderer.set_float_table(size, data);
 }
 
+// A custom renderer may not support verification during upload. In that case
+// the building stream keeps its own meter to verify the transferred bytes.
+const verifiedExchanges = new WeakMap();
+
 export async function createRenderer(canvas, {
   onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
   tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
   nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
-  vertexLimit = 6_000_000, timings = false, clamp1080p = false,
+  vertexLimit = 6_000_000, timings = false, clamp1080p = false, drawTilePrefix = '',
 } = {}) {
   if (typeof clamp1080p !== 'boolean') throw new TypeError('Expected clamp1080p to be true or false');
   checkPeak(displayPeak);
@@ -318,6 +340,7 @@ export async function createRenderer(canvas, {
   if (!Number.isInteger(spotShadowSize) || spotShadowSize < 256 || spotShadowSize > 4096)
     throw new RangeError('Expected spotShadowSize in 256..4096');
   if (typeof timings !== 'boolean') throw new TypeError('Expected timings to be true or false');
+  if (typeof drawTilePrefix !== 'string') throw new TypeError('Expected a drawTilePrefix string');
   if (!Number.isInteger(vertexLimit) || vertexLimit < 1 || vertexLimit > 48_000_000)
     throw new RangeError('Expected vertexLimit in 1..48000000');
   if (!Number.isInteger(tileBudgetBytes) || tileBudgetBytes < 0 || tileBudgetBytes > 0xffffffff)
@@ -344,6 +367,7 @@ export async function createRenderer(canvas, {
   let renderer;
   try {
     renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings, nearShadowSize, spotShadowSize);
+    if (drawTilePrefix) renderer.draw_tile_prefix(drawTilePrefix);
   } catch (error) {
     canvases.delete(canvas);
     throw error;
@@ -370,11 +394,18 @@ export async function createRenderer(canvas, {
   const pending = new Map();
   let loads = 0;
   let poseBuffer = new Float32Array(14);
-  async function update(labels, build, replace, { signal } = {}) {
+  async function update(labels, build, replace, { signal, sliceMs } = {}, add) {
     const current = live();
+    if (sliceMs !== undefined && (!Number.isFinite(sliceMs) || sliceMs <= 0))
+      throw new RangeError('Expected a positive tile sliceMs');
+    const budget = Math.min(uploadBudgetMs, sliceMs ?? uploadBudgetMs);
     if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
     const ids = [...labels];
     for (const id of ids) checkTileId(id);
+    if (add !== undefined) {
+      if (!Array.isArray(add)) throw new TypeError('Expected an array of new tile IDs');
+      for (const id of add) checkTileId(id);
+    }
     function check() {
       live();
       if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
@@ -402,7 +433,7 @@ export async function createRenderer(canvas, {
       }
     }
     try {
-      upload = measure(() => current.begin_tiles(JSON.stringify(ids), replace));
+      upload = measure(() => current.begin_tiles(JSON.stringify(ids), replace, add && JSON.stringify([...add])));
       for (const id of ids) pending.set(id, ids);
       check();
       for (const id of ids) {
@@ -411,20 +442,28 @@ export async function createRenderer(canvas, {
           tile = await tile;
           check();
         }
-        if (scheduleUpload || (sliced && spent >= uploadBudgetMs)) await pause();
+        if (scheduleUpload || (sliced && spent >= budget)) await pause();
         check();
         measure(() => {
           const [base, plants] = vegetated(id, tile);
           const data = tileData(id, base);
           check();
           if (typeof data === 'string') current.prepare_tile(upload, id, data);
-          else current.prepare_packed_tile(upload, id, data);
+          else {
+            let expected;
+            if (base.expectedCost !== undefined) {
+              const { packedBytes, ...cost } = base.expectedCost;
+              if (packedBytes !== data.byteLength) throw new Error('Worker geometry cost mismatch');
+              expected = JSON.stringify(cost);
+            }
+            current.prepare_packed_tile(upload, id, data, expected);
+          }
           if (plants) current.prepare_plants(upload, plants);
         });
 
         let baked = false;
         for (;;) {
-          if (sliced && spent >= uploadBudgetMs) {
+          if (sliced && spent >= budget) {
             await pause();
             check();
           }
@@ -439,7 +478,7 @@ export async function createRenderer(canvas, {
           if (!upload.more()) break;
         }
       }
-      if (scheduleUpload || (sliced && spent >= uploadBudgetMs)) await pause();
+      if (scheduleUpload || (sliced && spent >= budget)) await pause();
       check();
       const ready = upload;
       upload = undefined;
@@ -459,7 +498,7 @@ export async function createRenderer(canvas, {
     }
   }
   observe();
-  return {
+  const api = {
     ...photos,
     get samples() { return activeSamples; },
     setSamples(count) {
@@ -508,10 +547,16 @@ export async function createRenderer(canvas, {
       photos.cancelCapture();
       current.set_weather_terrain(new Float32Array([...centerEN, datumZ, spanM]), heights, moisture, valid);
     },
+    tileCorners() {
+      return live().tile_corners();
+    },
     tileMemory() {
       if (!renderer) throw new Error('Renderer disposed');
       const [liveBytes, peakBytes, budgetRejections] = renderer.tile_memory();
       return { liveBytes, peakBytes, budgetRejections };
+    },
+    drawRanges() {
+      return JSON.parse(live().draw_ranges());
     },
     load(scene) {
       const current = live();
@@ -554,7 +599,7 @@ export async function createRenderer(canvas, {
     },
     async addTile(tile, options) { return update([tile?.id], () => tile, false, options); },
     async replaceTile(tile, options) { return update([tile?.id], () => tile, true, options); },
-    replaceTiles(ids, build, options) { return update(ids, build, true, options); },
+    replaceTiles(ids, build, options) { return update(ids, build, true, options, options?.add); },
     removeTile(id) {
       checkTileId(id);
       pending.delete(id);
@@ -616,6 +661,8 @@ export async function createRenderer(canvas, {
       }
     },
   };
+  verifiedExchanges.set(api, api.replaceTiles);
+  return api;
 }
 
 export async function packSource(text, priority = 0) {
@@ -629,6 +676,45 @@ export async function readPack(source) {
   return JSON.parse(read_pack(JSON.stringify(source)));
 }
 
+export class BuildingProgramError extends TypeError {
+  constructor(error, kind) {
+    super(String(error));
+    this.name = 'BuildingProgramError';
+    this.kind = /^(Integrity|Rules|Resources|Evidence):/.exec(this.message)?.[1] ?? kind;
+  }
+}
+
+const programs = new WeakMap();
+
+export async function readBuildingProgram(manifest, sources) {
+  await initialize();
+  try {
+    const handle = read_building_program(JSON.stringify(manifest), JSON.stringify(sources));
+    const program = Object.freeze({
+      manifest: Object.freeze({ ...manifest }),
+      materials: JSON.parse(handle.materials()),
+      dispose() {
+        if (programs.delete(program)) handle.free();
+      },
+    });
+    programs.set(program, handle);
+    return program;
+  } catch (error) {
+    throw new BuildingProgramError(error, 'Rules');
+  }
+}
+
+export async function compileBuildings(site, program, seed = 0, { colorLimit = 0 } = {}) {
+  checkSeed(seed, colorLimit);
+  const handle = programs.get(program);
+  if (!handle) throw new BuildingProgramError('Expected a live building program', 'Rules');
+  try {
+    return JSON.parse(handle.compile_buildings(JSON.stringify(site), seed, colorLimit));
+  } catch (error) {
+    throw new BuildingProgramError(error, 'Evidence');
+  }
+}
+
 export async function readRegion(source, name) {
   if (typeof name !== 'string' || !name || /[\uD800-\uDFFF]/u.test(name))
     throw new TypeError('Expected a valid region name');
@@ -639,6 +725,60 @@ export async function readRegion(source, name) {
 export async function bake(scene) {
   await initialize();
   return compileScene(JSON.stringify(scene));
+}
+
+/** Reuse the validated library and the actual GPU geometry path, without a GPU. */
+export async function createGeometryMeter(scene) {
+  await initialize();
+  let meter = new GeometryMeter(JSON.stringify({ ...scene, tiles: [] }));
+  return {
+    sharedModelBytes: meter.shared_model_bytes(),
+    materials: JSON.parse(meter.materials()),
+    measure(tile) {
+      if (!meter) throw new Error('Geometry meter disposed');
+      const packed = tile instanceof ArrayBuffer ? tile : packTile(tile);
+      return { ...JSON.parse(meter.measure(new Uint8Array(packed))), packedBytes: packed.byteLength };
+    },
+    measureParts(tile, counts) {
+      if (!meter) throw new Error('Geometry meter disposed');
+      const packed = tile instanceof ArrayBuffer ? tile : packTile(tile);
+      const [cost, parts] = JSON.parse(meter.measure_parts(new Uint8Array(packed), JSON.stringify(counts)));
+      return { cost: { ...cost, packedBytes: packed.byteLength }, parts };
+    },
+    dispose() {
+      meter?.free();
+      meter = undefined;
+    },
+  };
+}
+
+/** Use this once inside a worker. Transfer result.packed to the renderer thread. */
+export async function createBuildingBuilder({ scene, Buildings }) {
+  const meter = await createGeometryMeter(scene);
+  try { return makeBuilder({ Buildings, scene, meter, encodeTile, packLight }); }
+  catch (error) { meter.dispose(); throw error; }
+}
+
+export async function createBuildingStream(renderer, options) {
+  const { scene, Buildings, build } = options;
+  const native = verifiedExchanges.has(renderer) && verifiedExchanges.get(renderer) === renderer.replaceTiles;
+  const base = { corners: 0, bytes: 0 };
+  // A loaded renderer already counts the decoded scene. It also checks
+  // worker costs while staging the replacement, before allocation.
+  if (native && build) return openStream(renderer, options, undefined, undefined, base);
+  const meter = await createGeometryMeter(scene);
+  try {
+    if (!native) for (const tile of scene.tiles ?? []) {
+      const cost = meter.measure(tile);
+      base.corners += cost.logicalCorners;
+      base.bytes += cost.gpuBytes;
+    }
+    const local = build ? undefined : makeBuilder({ Buildings, scene, meter, encodeTile, packLight });
+    return openStream(renderer, options, local, build ? meter : undefined, base);
+  } catch (error) {
+    meter.dispose();
+    throw error;
+  }
 }
 
 export async function validateFrame(frame) {

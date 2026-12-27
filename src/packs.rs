@@ -277,6 +277,11 @@ pub(crate) struct Effects {
 }
 
 pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
+    resolve_with(scene, |_, _| {})
+}
+
+/// Inspect the same validated declarations that produce the winning resources.
+pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &PackInput)) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
@@ -284,6 +289,7 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     let mut wire_hints: BTreeMap<String, (i32, bool)> = BTreeMap::new();
     for source in &scene.packs {
         let pack = read_pack(source)?;
+        inspect(source, &pack);
         if !ids.insert(pack.id) {
             return Err("invalid or duplicate pack".into());
         }

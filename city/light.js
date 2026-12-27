@@ -70,7 +70,8 @@ function grounds(solids, [column, row], columns, rows) {
       }
     }
   }
-  return sum.map((v, i) => weights[i] ? v / weights[i] : NaN);
+  for (let i = 0; i < sum.length; i++) sum[i] = weights[i] ? sum[i] / weights[i] : NaN;
+  return sum;
 }
 
 /**
@@ -119,9 +120,10 @@ export function lightAround(cells, solids) {
     const angle = 2 * Math.PI * (k + 0.5) / DIRECTIONS, x = Math.cos(angle), y = Math.sin(angle);
     const step = r => Math.floor(y * r / fine) * wide + Math.floor(x * r / fine);
     const walk = Array.from({ length: Math.floor(RINGS.at(-1) / CELL) }, (_, i) => step((i + 1) * CELL));
-    return { x, y, steps: RINGS.map(r => [r, step(r)]), walk };
+    return { x, y, steps: RINGS.map(step), walk };
   });
   const z = new Float64Array(layers), hidden = new Float64Array(layers);
+  const steepest = new Float64Array(layers);
   for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
     const cell = j * columns + i;
     if (Number.isNaN(ground[cell])) {
@@ -137,23 +139,31 @@ export function lightAround(cells, solids) {
       inside[cell * layers + l] = own > wanted && l < layers - 1 && (l > 0 || own - ground[cell] > 2.5) ? 1 : 0;
       z[l] = Math.max(wanted, own + 0.4);
     }
-    for (const { x, y, steps } of ways) {
-      hidden.fill(0);
-      for (const [away, step] of steps) {
-        const top = tops[middle + step];
-        if (top <= z[0]) continue;
-        const color = solids[owners[middle + step]].color;
-        for (let l = 0; l < layers && top > z[l]; l++) {
-          const rise = (top - z[l]) / away, up = rise / Math.sqrt(1 + rise * rise);
-          if (up <= hidden[l]) continue;
-          if (!inside[cell * layers + l]) {
-            for (let c = 0; c < 3; c++) colors[3 * cell + c] += color[c] * (up - hidden[l]);
-            shown[cell] += up - hidden[l];
-          }
+    // Inside probes are replaced in pack(), and never contribute to
+    // another probe. Trace only the open heights above them.
+    let firstOpen = 0;
+    while (inside[cell * layers + firstOpen]) firstOpen++;
+    const floor = z[firstOpen];
+    for (let k = 0; k < DIRECTIONS; k++) {
+      const { x, y, steps } = ways[k];
+      for (let l = firstOpen; l < layers; l++) steepest[l] = hidden[l] = 0;
+      for (let i = 0; i < steps.length; i++) {
+        const index = middle + steps[i], top = tops[index];
+        if (top <= floor) continue;
+        const away = RINGS[i], color = solids[owners[index]].color;
+        for (let l = firstOpen; l < layers && top > z[l]; l++) {
+          const rise = (top - z[l]) / away;
+          if (rise <= steepest[l]) continue;
+          steepest[l] = rise;
+          const up = rise / Math.sqrt(1 + rise * rise), amount = up - hidden[l];
+          colors[3 * cell] += color[0] * amount;
+          colors[3 * cell + 1] += color[1] * amount;
+          colors[3 * cell + 2] += color[2] * amount;
+          shown[cell] += amount;
           hidden[l] = up;
         }
       }
-      for (let l = 0; l < layers; l++) {
+      for (let l = firstOpen; l < layers; l++) {
         const at = 3 * (cell * layers + l), open = (1 - hidden[l]) / DIRECTIONS;
         sky[at] += open;
         sky[at + 1] += 2 * x * open;
@@ -173,19 +183,33 @@ export function lightAround(cells, solids) {
  */
 function pack({ at, columns: width, rows: height }, { columns, ground, sky, inside, colors, shown, below, cover }) {
   const layers = HEIGHTS.length;
-  const light = { at, columns: width, rows: height, ground: [], walls: [], sky: [] };
+  const cells = width * height;
+  const light = { at, columns: width, rows: height,
+    ground: new Array(cells), walls: new Array(3 * cells), sky: new Array(3 * layers * cells) };
   const byte = v => Math.round(255 * Math.min(1, Math.max(0, v)));
   // 128 stands for zero, which has to stay exact.
   const signed = v => 128 + Math.round(127 * Math.min(1, Math.max(-1, v)));
   const mean = new Float64Array(3);
-  const around = (cell, good, add) => {
+  const neighbours = [], weights = [];
+  for (let y = -FILL; y <= FILL; y++) for (let x = -FILL; x <= FILL; x++) {
+    neighbours.push(y * columns + x);
+    weights.push(1 / Math.max(1, x * x + y * y));
+  }
+  // A wall colour is visibility-weighted. A height probe borrows only
+  // the sky of open probes at the very same height.
+  const around = (cell, layer) => {
     let total = 0;
-    mean.fill(0);
-    for (let y = -FILL; y <= FILL; y++) for (let x = -FILL; x <= FILL; x++) {
-      const other = cell + y * columns + x;
-      if (!good(other)) continue;
-      const w = 1 / Math.max(1, x * x + y * y);
-      add(other, w);
+    mean[0] = mean[1] = mean[2] = 0;
+    for (let i = 0; i < neighbours.length; i++) {
+      const other = cell + neighbours[i], w = weights[i];
+      if (layer < 0) {
+        if (!shown[other]) continue;
+        for (let c = 0; c < 3; c++) mean[c] += w * colors[3 * other + c] / shown[other];
+      } else {
+        const probe = other * layers + layer;
+        if (inside[probe]) continue;
+        for (let c = 0; c < 3; c++) mean[c] += w * sky[3 * probe + c];
+      }
       total += w;
     }
     if (total) for (let c = 0; c < 3; c++) mean[c] /= total;
@@ -193,20 +217,26 @@ function pack({ at, columns: width, rows: height }, { columns, ground, sky, insi
   };
   for (let j = 0; j < height; j++) for (let i = 0; i < width; i++) {
     const cell = (j + FILL) * columns + i + FILL;
-    light.ground.push(Number.isNaN(ground[cell]) ? null : Math.round(100 * ground[cell]) / 100);
-    const seen = shown[cell] ? colors.subarray(3 * cell, 3 * cell + 3).map(v => v / shown[cell])
-      : around(cell, o => shown[o] > 0, (o, w) => { for (let c = 0; c < 3; c++) mean[c] += w * colors[3 * o + c] / shown[o]; }) ? mean
-        : inside[cell * layers] ? cover(cell) : PLAIN;
-    light.walls.push(byte(seen[0]), byte(seen[1]), byte(seen[2]));
+    const target = j * width + i;
+    light.ground[target] = Number.isNaN(ground[cell]) ? null : Math.round(100 * ground[cell]) / 100;
+    if (shown[cell]) {
+      // Round as in the floating-point colour map, without a view or
+      // intermediate array for each cell.
+      for (let c = 0; c < 3; c++) light.walls[3 * target + c] = byte(Math.fround(colors[3 * cell + c] / shown[cell]));
+    } else {
+      const seen = around(cell, -1) ? mean : inside[cell * layers] ? cover(cell) : PLAIN;
+      for (let c = 0; c < 3; c++) light.walls[3 * target + c] = byte(seen[c]);
+    }
     for (let l = 0; l < layers; l++) {
       let from = sky, start = 3 * (cell * layers + l);
       if (inside[cell * layers + l]) {
-        const near = around(cell, o => !inside[o * layers + l], (o, w) => {
-          for (let c = 0; c < 3; c++) mean[c] += w * sky[3 * (o * layers + l) + c];
-        });
-        [from, start] = [near ? mean : below(cell, l), 0];
+        from = around(cell, l) ? mean : below(cell, l);
+        start = 0;
       }
-      light.sky.push(byte(from[start]), signed(from[start + 1]), signed(from[start + 2]));
+      const out = 3 * (target * layers + l);
+      light.sky[out] = byte(from[start]);
+      light.sky[out + 1] = signed(from[start + 1]);
+      light.sky[out + 2] = signed(from[start + 2]);
     }
   }
   return light;
