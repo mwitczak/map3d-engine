@@ -265,15 +265,26 @@ export function pickBuildingRay(records, { origin, direction }, { near = 0, far 
 /** Conservative CPU counterpart to the renderer's cutaway broad phase. */
 export function buildingCutaway(records, camera) {
   if (!camera.cutaway) return [];
-  const { center, radius } = camera.cutaway;
-  if (!vector(center) || !vector(camera.eye) || !(Number.isFinite(radius) && radius > 0)) throw new TypeError('Invalid cutaway');
-  const dr = radius * 1.35;
+  const { center, radius, path, pathRadius } = camera.cutaway;
+  if (!vector(center) || !vector(camera.eye) || !(Number.isFinite(radius) && radius > 0) ||
+      pathRadius !== undefined && (!path || !Number.isFinite(pathRadius) || pathRadius <= 0) ||
+      path !== undefined && (!Array.isArray(path) || !path.length || path.length > 8 || !path.every(vector)))
+    throw new TypeError('Invalid cutaway');
+  const low = [...center], high = [...center];
+  for (const point of path ?? []) for (let i = 0; i < 3; i++) {
+    low[i] = Math.min(low[i], point[i]);
+    high[i] = Math.max(high[i], point[i]);
+  }
+  const half = high.map((v, i) => (v - low[i]) / 2);
+  const reach = Math.max(radius * 1.35, (pathRadius ?? radius) * 1.18);
+  const from = low.map((v, i) => v + half[i]);
   return records.filter(({ bounds: [left, south, right, north], bottom, top }) => {
-    if (top <= center[2]) return false;
+    if (top <= low[2]) return false;
     const min = [left, south, bottom], max = [right, north, top];
     let start = 0, end = 1;
     for (let i = 0; i < 3; i++) {
-      const step = camera.eye[i] - center[i], l = min[i] - dr - center[i], h = max[i] + dr - center[i];
+      const dr = reach + half[i];
+      const step = camera.eye[i] - from[i], l = min[i] - dr - from[i], h = max[i] + dr - from[i];
       if (Math.abs(step) < 1e-6) {
         if (l > 0 || h < 0) return false;
       } else {

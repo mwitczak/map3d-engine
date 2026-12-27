@@ -23,7 +23,7 @@ export {
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
 
 /** What this engine can do beyond its first format. Ask before relying on it. */
-export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1']);
+export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1', 'oceanV1']);
 
 let ready;
 const canvases = new WeakSet();
@@ -285,7 +285,7 @@ function enableHeadroom(context) {
 const PARTS = [
   'atmosphereLut', 'cloudShadow', 'skyEnvironment', 'rootMap', 'shadow', 'probes', 'mirror', 'scene', 'light',
   'weatherDepth', 'fogGrid', 'clouds', 'cloudHistory', 'weatherResolve', 'weatherOverlay', 'volumetrics',
-  'bloom', 'contact', 'focus', 'exposure', 'photo',
+  'sunVeil', 'bloom', 'contact', 'focus', 'exposure', 'photo',
 ];
 
 function checkLutSize(size) {

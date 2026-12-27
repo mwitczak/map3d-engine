@@ -24,6 +24,15 @@ test('automatic exposure takes a speed, limits, a compensation and two shares', 
 
 test('the colour table strength is a fraction', () => options('lut', [0, 0.4, 1], [-0.1, 1.1, null, '1', 'warm']));
 
+test('sun veil is an optional fraction on either sky', async () => {
+  await options('sunVeil', [0, 0.25, 0.5, 1], [-0.1, 1.1, null, '1', true, Infinity]);
+  const frame = withEffects({ sunVeil: 0.5, sky: 1 });
+  const { sunAzimuth, sunElevation, daylight, night } = frame.dynamics.environment;
+  frame.dynamics.version = 2;
+  frame.dynamics.environment = { sunAzimuth, sunElevation, daylight, night, wetness: 0, medium: { quality: 'volume' } };
+  await sdk.validateFrame(frame);
+});
+
 test('createLut builds a neutral table with red running fastest', () => {
   const { size, data } = sdk.createLut();
   assert.equal(size, 16);

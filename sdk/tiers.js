@@ -14,7 +14,7 @@ const PROFILES = {
     effects: {
       shadowRange: 120, nearShadowRange: 0, softShadows: false, indirectLight: false,
       reflections: false, mirror: false, wetMirror: false, weatherShelter: 0,
-      bokeh: false, depthOfField: false, autoExposure: false, bloom: false,
+      bokeh: false, depthOfField: false, autoExposure: false, bloom: false, sunVeil: false,
       volumetrics: false, giProbes: false, surfaceDetail: false, wireAa: false, groundCover: 0, maxLights: 32,
     },
     streaming: {
@@ -31,7 +31,7 @@ const PROFILES = {
     effects: {
       shadowRange: 180, nearShadowRange: 30, softShadows: true, indirectLight: false,
       reflections: true, mirror: false, wetMirror: false, weatherShelter: 60,
-      bokeh: true, depthOfField: false, autoExposure: true, bloom: true,
+      bokeh: true, depthOfField: false, autoExposure: true, bloom: true, sunVeil: false,
       volumetrics: false, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 0.7, maxLights: 128,
     },
     streaming: {
@@ -48,7 +48,7 @@ const PROFILES = {
     effects: {
       shadowRange: 250, nearShadowRange: 40, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 100,
-      bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
+      bokeh: true, depthOfField: true, autoExposure: true, bloom: true, sunVeil: true,
       volumetrics: true, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 512,
     },
     streaming: {
@@ -65,7 +65,7 @@ const PROFILES = {
     effects: {
       shadowRange: 500, nearShadowRange: 60, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 200,
-      bokeh: true, depthOfField: true, autoExposure: true, bloom: true,
+      bokeh: true, depthOfField: true, autoExposure: true, bloom: true, sunVeil: true,
       volumetrics: true, giProbes: true, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 2048,
     },
     streaming: {
@@ -106,7 +106,7 @@ const FIELDS = {
     nearShadowRange: rangeOrNone, softShadows: flag, indirectLight: flag,
     reflections: flag, mirror: flag, wetMirror: flag, weatherShelter: rangeOrNone,
     bokeh: flag, depthOfField: flag, autoExposure: flag, bloom: flag,
-    volumetrics: flag, giProbes: flag, surfaceDetail: flag, wireAa: flag, groundCover: number(0, 1), maxLights: integer(0, 2048),
+    sunVeil: flag, volumetrics: flag, giProbes: flag, surfaceDetail: flag, wireAa: flag, groundCover: number(0, 1), maxLights: integer(0, 2048),
   },
   streaming: {
     radius: integer(0, 16),
@@ -386,7 +386,7 @@ const SWITCHES = [
   ['softShadows', 'softShadows'], ['reflections', 'reflections'], ['mirror', 'mirror'], ['wetMirror', 'wetMirror'],
   ['depthOfField', 'depthOfField'], ['autoExposure', 'autoExposure'], ['bloom', 'bloom'],
   ['volumetrics', 'volumetrics'], ['volumetrics', 'cloudDepth'], ['giProbes', 'giProbes'],
-  ['surfaceDetail', 'surfaceDetail'],
+  ['sunVeil', 'sunVeil'], ['surfaceDetail', 'surfaceDetail'],
   // Light between buildings needs maps of the city, so it goes with the detail.
   ['surfaceDetail', 'wallShelter'], ['surfaceDetail', 'wallBounce'],
 ];

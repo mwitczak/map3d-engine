@@ -6,6 +6,7 @@ import { Buildings, Streets, flatGround } from '@map3d/city';
 import { bake, compileFoliage, decision, initialize, packSource, packTile, readFoliage, readPack, readRegion, unpackFoliage, validateFrame } from '@map3d/engine';
 import { Tiles, broadleafTree, clump, coniferTree, deciduous, evergreen, frame, house, reeds, shrub, withDistance } from '@map3d/kit';
 import { PRESETS, PROFILES, assetUrl, manifest, source as trees } from '@map3d/trees-pl';
+import { manifest as roads } from '@map3d/roads-pl';
 import { desert } from './region.js';
 
 if (isMainThread) {
@@ -82,6 +83,10 @@ if (isMainThread) {
   assert.deepEqual(meshes.map(m => m.id.split('/').slice(3).join('/')), ['walls', 'roof', 'windows', 'trim', 'balconies']);
   const ways = new Streets(city, read.streets).meshes('quarter', { ground: flatGround([-50, -50], [50, 50]), margin: 60 });
   assert.deepEqual([...new Set(ways.map(m => m.id.split('/').at(-1)))].sort(), ['asphalt', 'crossing', 'lane', 'sidewalk', 'stone', 'street-edge']);
+  const { rules, patterns: markings } = roads('compact');
+  const paint = { symbols: [{ code: rules.bus, direction: 1, derived: false, kind: 'legend', offset: 1.75, at: [0, -8] }] };
+  const marked = new Streets({ streets: [{ ...city.streets[0], paint }] }, { ...read.streets, markings });
+  assert.ok(marked.meshes('lane', { ground: flatGround([-50, -50], [50, 50]) }).some(m => m.id.endsWith('/symbol')));
   meshes.push(...ways);
   const baked = await bake({ format: 1, generator: 1, seed: 1, packs: [source], materials: {}, models: {}, tiles: [{ id: 'quarter', meshes, instances: [] }] });
   assert.ok(baked.byteLength > 0 || baked.length > 0);

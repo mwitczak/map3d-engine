@@ -163,7 +163,7 @@ fn mixedMedium(a: vec3f, ray: vec3f, lengthM: f32, clear: vec4f, cloud: vec4f, t
     for (var i=0u; i<2u; i++) {
         let layer = wx.mist[i];
         if (layer.z == 0.0) { continue; }
-        if (flight.phase.z > 0u && distance(p,wx.eye.xyz) > select(32000.0,FOG_RANGE,wx.scatter[i].z>0.0)) { continue; }
+        if (flight.phase.z > 0u && distance(p,wx.eye.xyz) > select(aerialRange(),FOG_RANGE,wx.scatter[i].z>0.0)) { continue; }
         var ground = vec2f(0,1);
         if (wx.scatter[i].z > 0.0) {
             ground = fieldAt(p.xy);

@@ -3,7 +3,7 @@ name = "map3d-engine"
 version = "0.4.0"
 edition = "2021"
 description = "3D renderer for geographic data and custom scenes using wgpu"
-include = ["/src", "/tests/*.rs", "/fixtures", "/examples/*.rs", "/examples/desert/dunes.json", "/sdk/package.json", "/README.md", "/docs/SDK.md"]
+include = ["/src", "/tests/*.rs", "/fixtures", "/examples/*.rs", "/examples/desert/dunes.json", "/sdk/package.json", "/README.md", "/docs/SDK.md", "/docs/OCEAN.md"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

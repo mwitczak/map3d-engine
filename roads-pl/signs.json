@@ -1,0 +1,197 @@
+{
+  "resolution": { "compact": 16, "full": 28 },
+  "colors": {
+    "steel": { "color": [0.55,0.565,0.57], "roughness": 0.63, "metallic": 0.24 },
+    "black": { "color": [0.047,0.052,0.058], "roughness": 0.78, "metallic": 0 },
+    "white": { "color": [0.946,0.947,0.932], "roughness": 0.69, "metallic": 0, "reflective": true },
+    "red": { "color": [0.846,0.066,0.098], "roughness": 0.65, "metallic": 0, "reflective": true },
+    "blue": { "color": [0.029,0.258,0.666], "roughness": 0.66, "metallic": 0, "reflective": true },
+    "yellow": { "color": [0.99,0.806,0.081], "roughness": 0.66, "metallic": 0, "reflective": true },
+    "graphite": { "color": [0.195,0.193,0.207], "roughness": 0.78, "metallic": 0 },
+    "band": { "color": [0.118,0.336,0.639], "roughness": 0.72, "metallic": 0 }
+  },
+  "back": "steel",
+  "codes": {
+    "give_way": "A-7", "stop": "B-20", "circle": "C-12", "priority": "D-1",
+    "limit": "B-33", "oneWay": "D-3", "noEntry": "B-2", "bus_stop": "D-15",
+    "walk": "D-6", "cycle": "D-6a", "combined": "D-6b",
+    "bicycles": "C-13", "pedestrians": "C-16", "except": "except-bike",
+    "distance": "T-1", "children": "T-27"
+  },
+  "groups": {
+    "motorway": 0, "trunk": 1, "primary": 2, "secondary": 2, "tertiary": 2
+  },
+  "diameter": 0.065,
+  "widths": {
+    "warning": [1.2,1.05,0.9,0.75,0.6],
+    "yield": [1.05,1.05,0.9,0.9,0.9],
+    "stop": [0.9,0.9,0.8,0.8,0.8],
+    "disk": [1,0.9,0.8,0.6,0.4],
+    "information": [1.2,0.9,0.6,0.6,0.4],
+    "diamond": [0.84853],
+    "boundary": [1.2],
+    "bus": [0.6],
+    "children": [0.45],
+    "distance": [0.84,0.84,0.6,0.6,0.6]
+  },
+  "mounting": {
+    "clearance": 2.2, "shoulder": 0.58, "gap": 0.055, "yaw": 5, "inset": 0.051,
+    "crossing": 0.32, "approach": 8, "entry": 2.3, "setback": 2,
+    "spacing": [10,20,50]
+  },
+  "street": { "minWidth": 0.96, "maxWidth": 1.55, "height": 0.45, "caption": "ulica" },
+  "symbols": {
+    "turn": [
+      ["poly","white", 72,31, 74,25, 79,22, 70,16, 60,12.5, 48,11, 38,13, 30,16, 26,10, 21,31, 42,31, 36,25, 44,22, 54,22, 64,25]
+    ],
+    "pedestrian": [
+      ["disk","black", 45,7, 9.5,7.2],
+      ["poly","black", 40,16, 53,15, 74,30, 75,54, 68,56, 64,34, 57,29, 59,53, 87,94, 77,100, 48,66, 34,75, 24,99, 11,99, 22,69, 40,49, 37,35, 18,49, 12,44, 29,26]
+    ],
+    "crosswalk": [
+      ["poly","white", 50,5, 96,86, 4,86],
+      ["poly","black", 14,74, 40,74, 38,77, 12,77],
+      ["poly","black", 46,74, 57,74, 58,77, 45,77],
+      ["poly","black", 68,74, 86,74, 88,77, 70,77]
+    ],
+    "bike": [
+      ["disk","white", 19,69, 19,31], ["disk","white", 81,69, 19,31],
+      ["disk","blue", 19,69, 15.4,25], ["disk","blue", 81,69, 15.4,25],
+      ["poly","white", 19,70, 30,22, 65,22, 80,66, 82,72, 46,72, 30,31, 21,72],
+      ["poly","blue", 34,28, 62,28, 48,62],
+      ["poly","blue", 66,32, 77,66, 51,66],
+      ["line","white", 3.8, 19,69, 34,6, 25,6, 24,14, 27,16],
+      ["line","white", 3.7, 61,7, 65,22, 48,69],
+      ["rect","white", 54,2,16,6,2]
+    ],
+    "rider": [
+      ["disk","black", 20,79, 20,21], ["disk","black", 80,79, 20,21],
+      ["disk","white", 20,79, 16,17], ["disk","white", 80,79, 16,17],
+      ["line","black", 3.6, 20,79, 34,44, 29,35, 24,37],
+      ["line","black", 3.6, 33,48, 62,48, 80,79, 48,79, 33,48],
+      ["line","black", 3.6, 48,79, 64,43],
+      ["disk","black", 47,8,7.8,8],
+      ["poly","black", 51,17, 59,17, 72,38, 68,50, 52,58, 55,75, 46,77, 39,55, 53,43, 49,31, 40,43, 30,44, 29,38, 36,36]
+    ],
+    "people": [
+      ["disk","white", 31,8, 11,8], ["disk","white", 73,35, 8,6],
+      ["line","white", 6, 6,52, 18,23, 39,23, 58,50, 70,45, 82,45, 93,65],
+      ["poly","white", 21,21, 40,21, 50,60, 42,60, 48,98, 39,98, 30,64, 21,98, 12,98, 18,60, 10,60],
+      ["poly","white", 65,45, 82,45, 84,66, 89,94, 81,94, 74,71, 66,94, 58,94, 65,66]
+    ],
+    "town": [
+      ["poly","black", 7,64, 14,59, 21,64, 21,70, 23,70, 27,32, 31,70, 34,70, 40,61, 47,61, 47,58, 55,58, 55,61, 61,61, 67,70, 69,70, 69,63, 76,54, 82,63, 82,70, 84,70, 84,45, 89,41, 94,45, 94,83, 7,83]
+    ],
+    "supplement": [
+      ["rect","black", 1,2,98,96,3],
+      ["rect","white", 2.4,5,95.2,90,2]
+    ]
+  },
+  "panels": {
+    "A-7": { "size": "yield", "ratio": 0.866025, "face": [
+      ["poly","red", 3,0, 97,0, 100,3, 100,7, 53,99, 50,100, 47,99, 0,7, 0,3],
+      ["poly","yellow", 10,8, 90,8, 91,10, 51,88, 49,88, 9,10]
+    ] },
+    "B-2": { "size": "disk", "ratio": 1, "face": [
+      ["disk","red",50,50,50], ["rect","white",5,38,90,24]
+    ] },
+    "B-20": { "size": "stop", "ratio": 1, "face": [
+      ["poly","white",29.29,0, 70.71,0, 100,29.29, 100,70.71, 70.71,100, 29.29,100, 0,70.71, 0,29.29],
+      ["poly","red",31,4, 69,4, 96,31, 96,69, 69,96, 31,96, 4,69, 4,31],
+      ["word","white","STOP",12,35,76,30,1.92,3.8]
+    ] },
+    "B-33": { "size": "disk", "ratio": 1,
+      "variants": ["10","20","30","40","50","60","70","80","90","100","110","120","130","140"],
+      "face": [
+        ["disk","red",50,50,50], ["disk","white",50,50,39.6],
+        ["word","black","#",22,31,56,38,1.82,3.7]
+      ]
+    },
+    "C-12": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50],
+      ["use","turn",0,0,100,100], ["use","turn",0,0,100,100,120], ["use","turn",0,0,100,100,240]
+    ] },
+    "C-13": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50], ["use","bike",9,25,82,50]
+    ] },
+    "C-16": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50], ["use","people",19,12,62,76]
+    ] },
+    "shared": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50], ["rect","white",1,49,98,2],
+      ["use","people",33,5,34,41], ["use","bike",24,55,52,32]
+    ] },
+    "bike-left": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50], ["rect","white",49,1,2,98],
+      ["use","bike",4,37,42,26], ["use","people",55,26,37,48]
+    ] },
+    "bike-right": { "size": "disk", "ratio": 1, "face": [
+      ["disk","blue",50,50,50], ["rect","white",49,1,2,98],
+      ["use","bike",54,37,42,26], ["use","people",8,26,37,48]
+    ] },
+    "D-1": { "size": "diamond", "ratio": 1, "face": [
+      ["poly","white",0,50,50,0,100,50,50,100],
+      ["poly","black",2,50,50,2,98,50,50,98],
+      ["poly","white",3.7,50,50,3.7,96.3,50,50,96.3],
+      ["poly","black",16,50,50,16,84,50,50,84],
+      ["poly","yellow",17.6,50,50,17.6,82.4,50,50,82.4]
+    ] },
+    "D-3": { "size": "information", "ratio": 1, "face": [
+      ["rect","blue",0,0,100,100,3],
+      ["poly","white", 50,5, 78,46, 60,46, 60,92, 40,92, 40,46, 22,46]
+    ] },
+    "D-6": { "size": "information", "ratio": 1, "face": [
+      ["rect","blue",0,0,100,100,3],
+      ["use","crosswalk",0,0,100,100], ["use","pedestrian",25,17,48,66]
+    ] },
+    "D-6a": { "size": "information", "ratio": 1, "face": [
+      ["rect","blue",0,0,100,100,3],
+      ["use","crosswalk",0,0,100,100], ["use","rider",19,15,62,66]
+    ] },
+    "D-6b": { "size": "information", "ratio": 1, "face": [
+      ["rect","blue",0,0,100,100,3],
+      ["use","crosswalk",0,0,100,100], ["use","rider",21,31,34,35],
+      ["use","pedestrian",51,39,30,45]
+    ] },
+    "D-15": { "size": "bus", "ratio": 1.25, "face": [
+      ["rect","blue",0,0,100,100,3], ["rect","white",6,4.8,88,70.4,2],
+      ["disk","black",35,47,5.9,4.7], ["disk","black",68,47,5.9,4.7],
+      ["poly","black",16,30,79,30,84,40,84,47,16,47],
+      ["rect","white",18,31.5,9,7], ["rect","white",28,31.5,11,7],
+      ["rect","white",40,31.5,10,7], ["rect","white",51,31.5,4,7],
+      ["rect","white",56,31.5,4,7], ["rect","white",61,31.5,10,7],
+      ["poly","white",72,31.5,77,31.5,81,39,72,39]
+    ] },
+    "D-42": { "size": "boundary", "ratio": 0.583333, "face": [
+      ["rect","white",0,0,100,100,2], ["use","supplement",0,0,100,100],
+      ["use","town",0,0,100,100]
+    ] },
+    "D-43": { "size": "boundary", "ratio": 0.583333, "face": [
+      ["rect","white",0,0,100,100,2], ["use","supplement",0,0,100,100],
+      ["use","town",0,0,100,100], ["poly","red",1,91,92,2,99,2,99,9,8,98,1,98]
+    ] },
+    "T-1": { "size": "distance", "ratio": 0.416667, "variants": ["100","150","200","250","300","400","500"],
+      "face": [
+        ["rect","white",0,0,100,100,3], ["use","supplement",0,0,100,100],
+        ["word","black","# m",15,26,70,48,1.45,3.3]
+      ]
+    },
+    "T-27": { "size": "children", "ratio": 1, "face": [
+      ["rect","yellow",0,0,100,100,3],
+      ["disk","black",29,22,12], ["disk","red",29,22,10.5], ["disk","white",29,22,6],
+      ["line","black",3,29,34,42,50], ["disk","black",60,27,9],
+      ["poly","black",53,37,67,37,78,56,72,59,65,48,70,63,85,87,78,90,59,67,46,90,38,87,52,60,52,45,34,48,27,42,48,41]
+    ] },
+    "except-bike": { "size": "disk", "ratio": 0.6, "face": [
+      ["rect","white",0,0,100,100,3], ["use","supplement",0,0,100,100],
+      ["word","black","Nie dotyczy",10,16,80,20,1.45,3],
+      ["disk","black",29,71,12,19], ["disk","black",71,71,12,19],
+      ["disk","white",29,71,9.3,14.5], ["disk","white",71,71,9.3,14.5],
+      ["line","black",2.9,29,71,38,43,32,43], ["line","black",3.1,37,50,60,50,71,71,49,71,37,50],
+      ["line","black",3.1,49,71,60,50,57,43], ["line","black",3.8,53,43,61,43]
+    ] },
+    "street": { "size": "street", "ratio": 1, "face": [
+      ["rect","graphite",0,0,100,100,1], ["rect","band",0,78,100,22,1]
+    ] }
+  }
+}

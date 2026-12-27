@@ -2,7 +2,7 @@
   "format": 1,
   "id": "regional.buildings-pl",
   "priority": 2,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minEngine": "0.4.0",
   "profiles": ["medium","high"],
   "models": {

@@ -57,7 +57,7 @@ pub fn read_building_program(manifest: &BuildingManifest, sources: &[Source]) ->
     if content_hash(&manifest.rules) != manifest.rules_hash { return Err(error(Integrity, "incorrect rules hash")); }
     let rules: BuildingProgram = serde_json::from_str(&manifest.rules).map_err(|e| error(Rules, e))?;
     let mut scene = Scene { format: FORMAT, generator: GENERATOR, seed: 0, packs: sources.to_vec(),
-        materials: Map::new(), models: Map::new(), tiles: vec![] };
+        materials: Map::new(), models: Map::new(), tiles: vec![], sea_floor: None };
     let mut version = None;
     let mut surfaces = Map::new();
     scene.packs.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.sha256.cmp(&b.sha256)));

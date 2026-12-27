@@ -1,6 +1,6 @@
 import clip from './polygons.js';
 import { bounds } from './plan.js';
-import { GeometryLimitError } from './shape.js';
+import { GeometryLimitError, split } from './shape.js';
 
 /** Most pairs of a marking and another shape that overlap, and that are compared. */
 const MAX_MASKS = 125_000;
@@ -14,7 +14,16 @@ const suffix = {
   kerb: 'stone',
   sidewalk: 'sidewalk',
   lane: 'lane',
+  stroke: 'lane',
   arrow: 'turn-arrow',
+  turn: 'turn-arrow',
+  symbol: 'symbol',
+  hatch: 'hatch',
+  hatchBase: 'hatch-base',
+  pathMark: 'path-mark',
+  pathPanel: 'path-panel',
+  sideMark: 'side-mark',
+  sidePanel: 'side-panel',
   bikeLane: 'bike-lane',
   crossing: 'crossing',
   bikeCrossing: 'bike-crossing',
@@ -36,8 +45,15 @@ const priority = {
   stop: 1,
   yield: 1,
   calmingMark: 1,
+  hatch: 1.5,
+  hatchBase: 1.55,
+  symbol: 1.6,
+  // A turn symbol can be inside a coloured lane. Cut it into that band
+  // alongside the other symbols, irrespective of the band's index.
+  turn: 1.6,
   lane: 2,
   arrow: 2,
+  stroke: 1.8,
   bikeLane: 2,
   parking: 2,
   calming: 2.5,
@@ -45,23 +61,33 @@ const priority = {
   drain: 2.7,
   road: 3,
   kerb: 4,
+  sideMark: 4.25,
+  sidePanel: 4.5,
   sidewalk: 5,
+  pathMark: 5.25,
+  pathPanel: 5.75,
   tread: 5.5,
   cycleway: 6,
   path: 7,
   steps: 7,
 };
 
-function shape({ id, role, ring }, grid, low) {
-  const clean = grid.contour(ring);
-  clean.push(clean[0]);
+function shape({ id, role, ring, holes, material, variant, arms }, grid, low) {
+  function close(points) {
+    const clean = grid.contour(points);
+    clean.push(clean[0]);
+    return clean;
+  }
+  const clean = close(ring);
   return {
-    id: id + '/' + suffix[role],
+    id: id + (variant === undefined ? '' : '/' + variant) + '/' + suffix[role],
     source: id,
+    material,
+    joint: material && arms ? 1 : 0,
     role,
-    paint: priority[role] < priority.road,
+    paint: priority[role] < priority.road || role === 'sideMark' || role === 'pathMark',
     low,
-    polygon: [clean],
+    polygon: holes?.length ? [clean, ...holes.map(close)] : [clean],
     ...bounds(clean),
     covered: []
   };
@@ -125,7 +151,57 @@ export function subtract(areas, masks) {
 }
 
 function order(a, b) {
-  return priority[a.role] - priority[b.role] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return priority[a.role] - priority[b.role] || a.joint - b.joint || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** Localise triangle fans around detailed holes before draping them over
+ * the terrain. Split only the final visible surface. Repeating the boolean
+ * difference on fragments of coincident lane edges can lose a whole strip. */
+export function underPaint(p) {
+  const full = subtract([p.polygon], p.covered);
+  if (Math.max(p.right - p.left, p.bottom - p.top) < 18) return full;
+  const axis = p.right - p.left > p.bottom - p.top ? 0 : 1;
+  const value = point => point[axis];
+  const pieces = [];
+  for (const polygon of full) {
+    if (polygon.length < 2 || polygon.length > 129 || !polygon.some((ring, i) => i && ring.length > 10)) {
+      pieces.push(polygon);
+      continue;
+    }
+    const [outline, ...inner] = polygon;
+    const stops = [];
+    let holes = inner.map(ring => {
+      const along = ring.map(value);
+      const lo = Math.min(...along), hi = Math.max(...along);
+      if (ring.length > 10) stops.push(lo - 0.1, hi + 0.1);
+      return { lo, hi, ring };
+    });
+    let rest = outline.slice(0, -1);
+    let cursor = Math.min(...rest.map(value));
+    const end = Math.max(...rest.map(value));
+    for (const cut of stops.sort((a, b) => a - b)) {
+      if (cut < cursor + 0.75 || cut > end - 0.75 ||
+        holes.some(h => h.lo <= cut && h.hi >= cut)) continue;
+      // A concave outline may enter and leave this half-plane more than once.
+      let crosses = 0, last = value(rest.at(-1)) - cut;
+      for (const point of rest) {
+        const d = value(point) - cut;
+        if (Math.abs(d) < 1e-6) { crosses = -1; break; }
+        if (d * last < 0) crosses++;
+        last = d;
+      }
+      if (crosses !== 2) continue;
+      const [below, above] = split(rest, value, cut);
+      below.push(below[0]);
+      pieces.push([below, ...holes.filter(h => h.hi < cut).map(h => h.ring)]);
+      holes = holes.filter(h => h.lo > cut);
+      rest = above;
+      cursor = cut;
+    }
+    rest.push(rest[0]);
+    pieces.push([rest, ...holes.map(h => h.ring)]);
+  }
+  return pieces;
 }
 
 /** Whether `q` lies on `p`. A raised street lies on one that stays on the ground, whatever their names. */

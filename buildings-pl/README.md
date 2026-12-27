@@ -43,7 +43,7 @@ supply an asynchronous `build` callback backed by `createBuildingBuilder`
 in a module worker. A worker and the renderer need the same scene sources,
 including the optional colour bank. Use a single writer for each namespace.
 
-* `PROFILES` lists `medium` and `high`. Both share the same 51 materials and
+* `PROFILES` lists `medium` and `high`. Both share the same 55 materials and
   six window grids. High adds geometry such as rail detailing. Choose the
   renderer's tier independently. At most eight grid styles can coexist.
 * `PRESETS` lists `lowlands`, `foothills`, `urban` and `rural`. Each supplies
@@ -96,6 +96,19 @@ A confirmed commercial or agricultural use,
 reported roof form or mapped material takes precedence over a guess.
 
 ## Colour and provenance
+
+Public halls, libraries, museums and hotels without wall tags use light
+plaster or limestone. Schools, sports halls, workshops and older farm
+buildings retain a higher chance of exposed brick than street tenements.
+The lowland street tenement has a 7% brick weight including buff masonry.
+The foothill preset reduces it to 4% and favours timber on rural buildings.
+These weights are design choices. The survey calibrates roofs only.
+
+A mapped wall material selects its own finish before the colour match.
+For example, brick selects one of three fired-clay colours with the
+`weatheredBrick` finish, stone selects limestone and stucco selects plaster.
+Keep a consistent metre frame and seed when reloading a neighbourhood.
+Palette variation uses map positions and groups can share materials.
 
 The default `colorLimit: 0` picks the nearest compatible existing colour
 by squared sRGB distance, preserving finish, weather flags, row angle and

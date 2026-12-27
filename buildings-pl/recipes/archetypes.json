@@ -4,7 +4,7 @@
     "storeyHeightCm": [305,362],
     "levelRange": [3,5],
     "roofs": [["historic",59,1],["mansard",12,2],["gambrel",19,3],["historicFlat",10,4]],
-    "walls": [["neutralWall",55,1],["oldWall",25,2],["brickWall",15,3],["bp.masonry",5,4]],
+    "walls": [["tenementWall",55,1],["oldTenementWall",25,2],["brickWall",5,3],["bp.masonry",2,4],["bp.apricot",13,5]],
     "bands": ["historic"],
     "attachments": ["stacks","attic","cornice","sill","ironwork","awning"],
     "maxRows": 16,
@@ -17,7 +17,7 @@
     "storeyHeightCm": [289,321],
     "levelRange": [2,5],
     "roofs": [["rear",40,1],["historicFlat",30,2],["lean",30,3]],
-    "walls": [["oldWall",45,1],["brickWall",35,2],["neutralWall",20,3]],
+    "walls": [["oldWall",45,1],["brickWall",15,2],["neutralWall",40,3]],
     "bands": ["rear"],
     "attachments": ["chimney"],
     "maxRows": 16
@@ -163,7 +163,7 @@
     "storeyHeightCm": [290,321],
     "levelRange": [3,8],
     "roofs": [["new",95,1],["modern",5,2]],
-    "walls": [["neutralWall",65,1],["bp.graphite",20,2],["bp.brick",10,3],["bp.timber",5,4]],
+    "walls": [["neutralWall",65,1],["bp.graphite",20,2],["brickWall",4,3],["bp.pearl",6,5],["bp.timber",5,4]],
     "bands": ["apartments"],
     "attachments": ["porch","balcony","top","air"],
     "maxRows": 16
@@ -220,7 +220,7 @@
     "storeyHeightCm": [280,307],
     "levelRange": [2,3],
     "roofs": [["row",78,1],["modernHip",12,2],["new",10,3]],
-    "walls": [["neutralWall",65,1],["pastelWall",20,2],["bp.brick",15,3]],
+    "walls": [["neutralWall",65,1],["pastelWall",30,2],["brickWall",5,3]],
     "bands": ["row"],
     "attachments": ["porch","chimney"],
     "maxRows": 16
@@ -242,7 +242,7 @@
     "storeyHeightCm": [285,325],
     "levelRange": [1,2],
     "roofs": [["renewed",70,1],["renewedHip",30,2]],
-    "walls": [["neutralWall",65,1],["pastelWall",20,2],["bp.brick",15,3]],
+    "walls": [["neutralWall",65,1],["pastelWall",30,2],["brickWall",5,3]],
     "bands": ["home"],
     "attachments": ["porch","chimney","dormer","sky"],
     "maxRows": 16,
@@ -273,7 +273,7 @@
     "storeyHeightCm": [232,347],
     "levelRange": [1,1],
     "roofs": [["garageFlat",35,1],["aux",40,2],["garageGable",25,3]],
-    "walls": [["bp.brick",30,1],["bp.concrete",25,2],["bp.grey",25,3],["bp.timber",20,4]],
+    "walls": [["brickWall",15,1],["bp.concrete",40,2],["bp.grey",25,3],["bp.timber",20,4]],
     "bands": ["utility"],
     "attachments": [],
     "maxRows": 16
@@ -283,7 +283,7 @@
     "storeyHeightCm": [232,302],
     "levelRange": [1,1],
     "roofs": [["garageFlat",55,1],["garage",35,2],["garageGable",10,3]],
-    "walls": [["bp.grey",40,1],["bp.concrete",30,2],["bp.sheet",20,3],["bp.brick",10,4]],
+    "walls": [["bp.grey",40,1],["bp.concrete",30,2],["bp.sheet",26,3],["brickWall",4,4]],
     "bands": ["garage"],
     "attachments": [],
     "maxRows": 16
@@ -293,7 +293,7 @@
     "storeyHeightCm": [238,287],
     "levelRange": [1,1],
     "roofs": [["garageFlat",75,1],["garage",25,2]],
-    "walls": [["bp.grey",40,1],["bp.concrete",30,2],["bp.sheet",20,3],["bp.brick",10,4]],
+    "walls": [["bp.grey",40,1],["bp.concrete",30,2],["bp.sheet",26,3],["brickWall",4,4]],
     "bands": ["garage"],
     "attachments": [],
     "maxRows": 16
@@ -313,7 +313,7 @@
     "storeyHeightCm": [482,720],
     "levelRange": [1,1],
     "roofs": [["market",45,1],["hall",30,2],["shop",25,3]],
-    "walls": [["neutralWall",55,1],["bp.pale",35,2],["bp.brick",10,3]],
+    "walls": [["neutralWall",55,1],["bp.pale",43,2],["brickWall",2,3]],
     "bands": ["market"],
     "attachments": ["pediment","fascia","air","lights"],
     "maxRows": 16
@@ -323,7 +323,7 @@
     "storeyHeightCm": [323,369],
     "levelRange": [2,3],
     "roofs": [["school",1,1]],
-    "walls": [["neutralWall",45,1],["pastelWall",25,2],["bp.brick",20,3],["bp.concrete",10,4]],
+    "walls": [["neutralWall",45,1],["pastelWall",25,2],["brickWall",20,3],["bp.concrete",10,4]],
     "bands": ["school"],
     "attachments": ["pediment","trim","vents"],
     "maxRows": 16
@@ -333,7 +333,7 @@
     "storeyHeightCm": [567,972],
     "levelRange": [1,1],
     "roofs": [["gym",60,1],["hall",40,2]],
-    "walls": [["neutralWall",45,1],["bp.sheet",40,2],["bp.brick",15,3]],
+    "walls": [["neutralWall",45,1],["bp.sheet",40,2],["brickWall",15,3]],
     "bands": ["gym"],
     "attachments": ["trim","vents"],
     "maxRows": 16
@@ -343,7 +343,7 @@
     "storeyHeightCm": [412,860],
     "levelRange": [1,1],
     "roofs": [["hall",70,1],["market",20,2],["pavilion",10,3]],
-    "walls": [["sheetWall",55,1],["bp.pale",30,2],["bp.masonry",15,3]],
+    "walls": [["sheetWall",55,1],["bp.pale",30,2],["brickWall",15,3]],
     "bands": ["hall"],
     "attachments": ["air","lights"],
     "maxRows": 16
@@ -373,7 +373,7 @@
     "storeyHeightCm": [345,378],
     "levelRange": [1,5],
     "roofs": [["office",50,1],["historic",50,2]],
-    "walls": [["neutralWall",65,1],["bp.brick",35,2]],
+    "walls": [["publicWall",1,1]],
     "bands": ["home"],
     "attachments": ["porch","top"],
     "maxRows": 16
@@ -383,7 +383,7 @@
     "storeyHeightCm": [284,315],
     "levelRange": [1,2],
     "roofs": [["plain",60,1],["neutral",40,2]],
-    "walls": [["neutralWall",60,1],["bp.grey",30,2],["bp.masonry",10,3]],
+    "walls": [["neutralWall",60,1],["bp.grey",30,2],["bp.sand",10,3]],
     "bands": ["plain"],
     "attachments": [],
     "maxRows": 16

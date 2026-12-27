@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mountain light · Map3D</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./mountains.css">
+  <script type="importmap">
+    {"imports": {"@map3d/engine": "../../sdk/index.js", "@map3d/kit": "../../kit/index.js"}}
+  </script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><svg viewBox="0 0 42 24" aria-hidden="true"><path d="M1 21 13 5l7 9 8-12 13 19H1Zm11 0 5-7 5 7m-2-7 5 7m0-14 3 2 3-2"/></svg> Mountain light</h1>
+      <nav id="sites" aria-label="Viewpoint"></nav>
+      <button id="save" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h4l2-3h4l2 3h4a1 1 0 0 1 1 1v10H3V9a1 1 0 0 1 1-1ZM12 10a3.5 3.5 0 1 0 .01 0"/></svg>Save photo</button>
+    </header>
+    <figure>
+      <canvas width="960" height="540" tabindex="0" aria-label="Mountain landscape. Drag to turn, scroll to zoom, or use the arrow keys and WASD."></canvas>
+      <div id="peaks" hidden></div>
+      <div id="progress"><output aria-live="polite">Checking local data…</output><progress></progress><button id="cancel" hidden>Cancel</button></div>
+    </figure>
+    <section class="view" aria-label="Camera">
+      <div id="reading"><strong></strong><span></span></div>
+      <div id="camera">
+        <button id="names" aria-pressed="false" title="Identify summits (P)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 19 6-10 3 5 5-9 6 14H2Zm9-5 3 5"/></svg>Peaks
+        </button>
+        <button id="out" title="Zoom out (−)" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <button id="in" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+        <button id="reset" title="Reset view (R)" aria-label="Reset view"><svg viewBox="0 0 24 24"><path d="M4 5v5h5m-5 0a8 8 0 1 1 .8 6"/></svg></button>
+      </div>
+    </section>
+    <section class="conditions" aria-label="Light and weather">
+      <div id="weather"></div>
+      <button id="play" aria-pressed="false" title="Animate the wind (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h14"/></svg><span>Play wind</span></button>
+    </section>
+    <footer>
+      <span>Drag to look around · Scroll to zoom · WASD to move</span>
+      <span><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> · <button id="info">Data &amp; credits</button></span>
+    </footer>
+  </main>
+  <dialog>
+    <form method="dialog"><button>Close</button></form>
+    <h2>About this view</h2>
+    <p id="where"></p>
+    <p id="cost"></p>
+    <p id="still" hidden></p>
+    <p>Elevations and canopy estimates from <a href="https://www.geoportal.gov.pl/pl/dane/numeryczny-model-terenu-nmt/">GUGiK</a>, NMT and NMPT, 2020–25. Buildings and vegetation are interpretations. The scene uses an 82.08 km square tangent plane with Earth curvature.</p>
+    <p>Mapped features and summit records from <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> under the <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL</a>. <a id="download" download>Download the derived map</a>.</p>
+    <p>© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium. Resampled and grouped, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+    <p>Relief produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.</p>
+    <p><a href="./README.md">Preparation and licences</a> · <a href="./inputs.json">Source checksums</a> · <a href="./data/index.json">Prepared data</a></p>
+  </dialog>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

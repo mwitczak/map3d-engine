@@ -21,7 +21,7 @@ node --test tests/building_{calibration,equipment,examples,groups,layout,metrics
   tests/buildings-pl.mjs tests/buildings_relief.mjs tests/camera.mjs tests/capture_sdk.mjs tests/city.mjs tests/decals.mjs tests/deck.mjs \
   tests/foliage.mjs tests/furniture.mjs tests/gi_probes.mjs tests/ground.mjs tests/horizon.mjs tests/kit.mjs tests/labels.mjs tests/land.mjs \
   tests/light.mjs tests/lights.mjs tests/meadow.mjs tests/models.mjs tests/osm.mjs tests/particles.mjs tests/physical-weather.mjs tests/polyline.mjs tests/postfx.mjs \
-  tests/poznan.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs tests/tiers.mjs \
+  tests/poznan.mjs tests/road-markings.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs tests/tiers.mjs \
   tests/timing.mjs tests/tracks.mjs tests/vegetation.mjs tests/village.mjs tests/volumetrics.mjs tests/weather_spills.mjs \
   tests/weather.mjs tests/wet.mjs tests/wire_aa.mjs
 # The browser fixtures use repository-relative imports. Check their sources
@@ -40,6 +40,7 @@ kit=$(npm pack ./kit --pack-destination "$trial" --silent)
 city=$(npm pack ./city --pack-destination "$trial" --silent)
 osm=$(npm pack ./osm --pack-destination "$trial" --silent)
 buildings=$(npm pack ./buildings-pl --pack-destination "$trial" --silent)
+roads=$(npm pack ./roads-pl --pack-destination "$trial" --silent)
 trees=$(npm pack ./trees-pl --pack-destination "$trial" --silent)
 cp examples/web/index.html fixtures/{hello,frame,dynamic}.json examples/desert/* examples/meadow/site.js scripts/consumer.{ts,mjs} tests/{renderer,capture,meadow_renderer,foliage_renderer}.mjs "$trial/"
 cp examples/web/first.ts fixtures/harbour.json examples/buildings/author.js "$trial/"
@@ -49,7 +50,7 @@ cp -r tests/outback "$trial/"
 node scripts/foliage/bake.mjs "$trial/outback" medium
 cd "$trial"
 printf '%s\n' '{"private":true,"type":"module"}' > package.json
-npm install --ignore-scripts --no-save "./$archive" "./$kit" "./$city" "./$trees" "./$buildings" "./$osm" typescript@5.8.3
+npm install --ignore-scripts --no-save "./$archive" "./$kit" "./$city" "./$trees" "./$buildings" "./$roads" "./$osm" typescript@5.8.3
 ./node_modules/.bin/tsc --noEmit --strict --module nodenext --target es2022 consumer.ts buildings-consumer.ts first.ts
 node consumer.mjs "$root/target/release/examples/canonical"
 node buildings-consumer.mjs

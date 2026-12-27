@@ -6,6 +6,7 @@ import { author } from './author.js';
 
 const canvas = document.querySelector('canvas'), save = document.querySelector('#save');
 const output = document.querySelector('output');
+const reveal = new URLSearchParams(location.search).has('cutaway');
 const views = {
   quay: { eye: [93, -96, 42], target: [49, 7, 4] },
   court: { eye: [-4, -26, 42], target: [17, 12, 4] },
@@ -46,6 +47,7 @@ async function start() {
   function show(value) {
     orbit = value;
     const frame = stageFrame({ ...orbitPose(orbit), aspect: 16 / 9, time: 4, now, blur: 0, effects: { surfaceDetail: true } });
+    if (reveal) frame.camera.cutaway = { center: [12, 9, 0.6], radius: 2, path: [[21, 9, 0.6], [21, 15, 0.6]] };
     if (!renderer.draw(engine.limitFrame('medium', frame))) throw new Error('Empty drawing buffer');
   }
   const stops = document.querySelectorAll('nav button');
@@ -54,7 +56,7 @@ async function start() {
     show(orbitFrom(views[stop.value]));
   };
   attachOrbit(canvas, { read: () => orbit, write: show, limits: { minDistance: 3, maxDistance: 300 } });
-  stops[0].click();
+  stops[reveal ? 1 : 0].click();
   output.textContent = '';
   save.disabled = false;
   save.onclick = () => {

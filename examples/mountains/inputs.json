@@ -1,0 +1,565 @@
+{
+  "ESA_WorldCover_10m_2021_v200_N48E015_Map.tif": {
+    "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N48E015_Map.tif",
+    "bytes": 88575180,
+    "sha256": "d04868d51c7ddf627a891d11e40eff236ede7366b632c129567737c536bcad81"
+  },
+  "ESA_WorldCover_10m_2021_v200_N48E018_Map.tif": {
+    "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N48E018_Map.tif",
+    "bytes": 96378981,
+    "sha256": "505f9390aa5a21ea47aa5cfa101fe0578407535355628fa8ce05c959d87191e7"
+  },
+  "ESA_WorldCover_10m_2021_v200_N48E021_Map.tif": {
+    "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N48E021_Map.tif",
+    "bytes": 89998793,
+    "sha256": "722bea82a73a5db3f6d963c627eef6230fc416545a5bbc37501bd61f57cecefe"
+  },
+  "ESA_WorldCover_10m_2021_v200_N51E015_Map.tif": {
+    "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N51E015_Map.tif",
+    "bytes": 77299262,
+    "sha256": "08a3cf3d8349e696124fe68550f368a0eb02900fdddae2cc2fb7e0774f2f3091"
+  },
+  "N48E022.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N48_00_E022_00_DEM/Copernicus_DSM_COG_10_N48_00_E022_00_DEM.tif",
+    "bytes": 44217717,
+    "sha256": "46d72f1340cd34a0bd83aafdcbd19237a42877e8390f2412f0a5d31da36e7aa6"
+  },
+  "N48E023.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N48_00_E023_00_DEM/Copernicus_DSM_COG_10_N48_00_E023_00_DEM.tif",
+    "bytes": 43842765,
+    "sha256": "9dd2a57bd0351bc864e94a579063a6086f427a5b7b1f52f459aec9f3ee189926"
+  },
+  "N49E020.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N49_00_E020_00_DEM/Copernicus_DSM_COG_10_N49_00_E020_00_DEM.tif",
+    "bytes": 42876432,
+    "sha256": "97b3cab2fba6af094b0ee8a15a2d978ae8c7ad1a89004049cdb282f9897656de"
+  },
+  "N49E021.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N49_00_E021_00_DEM/Copernicus_DSM_COG_10_N49_00_E021_00_DEM.tif",
+    "bytes": 43803933,
+    "sha256": "5a687404bf0bbbc0d3d9c5fc99eafb520a441d42605d856b25da7a1c86e6c185"
+  },
+  "N49E022.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N49_00_E022_00_DEM/Copernicus_DSM_COG_10_N49_00_E022_00_DEM.tif",
+    "bytes": 43526548,
+    "sha256": "607533fa3cc51896eb9108c802d0ef3aeccadc9a3feeb183d09f0f136a0643f7"
+  },
+  "N49E023.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N49_00_E023_00_DEM/Copernicus_DSM_COG_10_N49_00_E023_00_DEM.tif",
+    "bytes": 41649103,
+    "sha256": "e030442d44792670d568e2491fdeffddaaeaad3abe14c5ddf1d66dc7e2ae977c"
+  },
+  "N50E015.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N50_00_E015_00_DEM/Copernicus_DSM_COG_10_N50_00_E015_00_DEM.tif",
+    "bytes": 29417629,
+    "sha256": "4d66fd83db00566a1da0198819dd72691339633a6901f88f501e5161933f4335"
+  },
+  "N50E016.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N50_00_E016_00_DEM/Copernicus_DSM_COG_10_N50_00_E016_00_DEM.tif",
+    "bytes": 29424787,
+    "sha256": "a90676c99827f367a2a5789cee7cc416a506678346569360cdf5b108f44103d0"
+  },
+  "N51E015.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N51_00_E015_00_DEM/Copernicus_DSM_COG_10_N51_00_E015_00_DEM.tif",
+    "bytes": 30758711,
+    "sha256": "8cdda651a55df8dba015f0f64a79d8f4e1699f8732cd32fb9feeb64490d51103"
+  },
+  "N51E016.tif": {
+    "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N51_00_E016_00_DEM/Copernicus_DSM_COG_10_N51_00_E016_00_DEM.tif",
+    "bytes": 30317853,
+    "sha256": "cb7e458bb52ad80732a02220976689ed1d43dd9a47367076f91d97e1ad1e44d6"
+  },
+  "75045_1102538_M-33-44-C-b-4-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/75045/75045_1102538_M-33-44-C-b-4-3.asc",
+    "bytes": 43234087,
+    "sha256": "62015e9507666a01ce82154d2e11c1da2c2cfc03295c9699d18cb4db60127455",
+    "date": "2021-10-08",
+    "resolution": 1.0
+  },
+  "75046_1102681_M-33-44-C-b-4-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75046/75046_1102681_M-33-44-C-b-4-3.asc",
+    "bytes": 43189726,
+    "sha256": "7179df8e0fe986fa33580e756aef665b0ac115d8d9dc2a4dd5ec7e377a5aae93",
+    "date": "2021-10-08",
+    "resolution": 1.0
+  },
+  "75051_1104400_M-33-44-C-d-2-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/75051/75051_1104400_M-33-44-C-d-2-1.asc",
+    "bytes": 43630061,
+    "sha256": "23cafa776d4198f6cf7f849323c341ecd813458328e8984f4968990d36c64bd3",
+    "date": "2021-10-08",
+    "resolution": 1.0
+  },
+  "75052_1104487_M-33-44-C-d-2-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75052/75052_1104487_M-33-44-C-d-2-1.asc",
+    "bytes": 43630061,
+    "sha256": "bea52eea567782782aca96d1107bbeb5f1077dbbdef1367758fa4ed5262de0d7",
+    "date": "2021-10-08",
+    "resolution": 1.0
+  },
+  "76532_1218866_M-34-91-A-d-2-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218866_M-34-91-A-d-2-3.asc",
+    "bytes": 1732403,
+    "sha256": "1a78a0c63086136f752c5b4e67afd995477470ef8b0ef5da80ac59c484bc993a",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "76532_1218867_M-34-91-A-d-2-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218867_M-34-91-A-d-2-4.asc",
+    "bytes": 1735456,
+    "sha256": "ae1a7d19655759ef5e20cb93ec00fd260eabea4159165bf8dde2c869397ea95f",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "76532_1218869_M-34-91-A-d-3-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218869_M-34-91-A-d-3-2.asc",
+    "bytes": 1729931,
+    "sha256": "b6150a10fa29d9aed115d51f9dc6736bb226a35f5c444222ded19ce825c06a5e",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "76532_1218872_M-34-91-A-d-4-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218872_M-34-91-A-d-4-1.asc",
+    "bytes": 1730216,
+    "sha256": "306ff8bd305e60b9efb8ea2e8e50d970a90bfc9a53f87d2cfa39d9ae765d47ad",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "76532_1218874_M-34-91-A-d-4-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218874_M-34-91-A-d-4-3.asc",
+    "bytes": 1733199,
+    "sha256": "37059ea296a65544e8c88c975361dfe858a987bd7796383bcc5fcdbd29c18e0e",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "76532_1218893_M-34-91-B-c-1-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/76532/76532_1218893_M-34-91-B-c-1-3.asc",
+    "bytes": 1732652,
+    "sha256": "2e1a77070e5b0886f52f53baac3ea77065b406ef31a05c270707e4248f68657f",
+    "date": "2022-06-25",
+    "resolution": 5.0
+  },
+  "77933_1392943_M-34-106-C-a-2-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/77933/77933_1392943_M-34-106-C-a-2-2.asc",
+    "bytes": 40276413,
+    "sha256": "af6591ac0accf7ea9d1351b99d39d48b4bd75ec8d4615699e2e90a8705ebc51b",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77933_1392945_M-34-106-C-a-2-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/77933/77933_1392945_M-34-106-C-a-2-4.asc",
+    "bytes": 43672638,
+    "sha256": "c489f84cb4179586cc9e6abb35ca3db196dc05a3b2c729053341cabe44ffb8d7",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77933_1392954_M-34-106-C-b-1-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/77933/77933_1392954_M-34-106-C-b-1-1.asc",
+    "bytes": 40115048,
+    "sha256": "abfa25f80f1cdff69355a4c44f07e33c5d4571589aa169679877d5a967281845",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77933_1392956_M-34-106-C-b-1-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/77933/77933_1392956_M-34-106-C-b-1-3.asc",
+    "bytes": 41299862,
+    "sha256": "0e60c3ed7104f114f0dd234a30fcd8ca5cba69d0bfd7e82cd333667e702f16b1",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393149_M-34-106-C-a-2-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393149_M-34-106-C-a-2-2.asc",
+    "bytes": 40230535,
+    "sha256": "ea6bc79d6bec830c5dfb905d8b0342f8cb9f0a40564c61c5261f3d613822846b",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393151_M-34-106-C-a-2-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393151_M-34-106-C-a-2-4.asc",
+    "bytes": 43426558,
+    "sha256": "b65a89e257e29688ddaa0242c68c13b14db6c0943e2140122fff0cfd4ac15573",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393157_M-34-106-C-a-4-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393157_M-34-106-C-a-4-2.asc",
+    "bytes": 40074329,
+    "sha256": "e6b701038bd94f7fe71fcb6c97dc2d7651a00168d490843b80d576b874de60f7",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393160_M-34-106-C-b-1-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393160_M-34-106-C-b-1-1.asc",
+    "bytes": 40080700,
+    "sha256": "baa7a5ff6dc6a87390753a18321cd0856a595210e621c3778fbd966ea8ecf14b",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393161_M-34-106-C-b-1-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393161_M-34-106-C-b-1-2.asc",
+    "bytes": 40076759,
+    "sha256": "2ba997c41a2d6d6d2c03dfa4180bdc65cef03562a8102fd844eca6aaace87775",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393162_M-34-106-C-b-1-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393162_M-34-106-C-b-1-3.asc",
+    "bytes": 41134099,
+    "sha256": "411c44fa9ef7f5765dd4e05d54ffb0ee49bb8972a9ba3be041a75c8edd5b2f16",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393163_M-34-106-C-b-1-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393163_M-34-106-C-b-1-4.asc",
+    "bytes": 40093993,
+    "sha256": "9b9b911420634f68064c13286bcb06fd13941fb03ba7e60ade34a125db69193e",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393164_M-34-106-C-b-2-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393164_M-34-106-C-b-2-1.asc",
+    "bytes": 40105795,
+    "sha256": "59e84f6855239bd0baf7ec47f6bc39e50d094542e4671b4bafaee87648e2f8e5",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393166_M-34-106-C-b-2-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393166_M-34-106-C-b-2-3.asc",
+    "bytes": 40163099,
+    "sha256": "a551097438dc36a64f95ff1b6d1f3bec143892e83375d0b2b14b9f7a6dcc700c",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "77934_1393168_M-34-106-C-b-3-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/77934/77934_1393168_M-34-106-C-b-3-1.asc",
+    "bytes": 40431012,
+    "sha256": "c655ac116865a0899f377671493f95cd641785708b8f37619bb486272ff34ee0",
+    "date": "2023-04-28",
+    "resolution": 1.0
+  },
+  "78147_1411699_M-34-91-A-d-4-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/78147/78147_1411699_M-34-91-A-d-4-2.asc",
+    "bytes": 38525965,
+    "sha256": "8d1c4a06e506fc7676f6c4c61c8f3099bd6f2252a7ba806054d9e88e910c2ab0",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78147_1411701_M-34-91-A-d-4-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/78147/78147_1411701_M-34-91-A-d-4-4.asc",
+    "bytes": 38542950,
+    "sha256": "97e49044242d77a02df9700079dc66c27ae9b3ff93ad43d9e7c45e070138cc52",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78147_1411710_M-34-91-B-c-3-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/78147/78147_1411710_M-34-91-B-c-3-1.asc",
+    "bytes": 38554349,
+    "sha256": "085de46f51d5bab72a37775e94887002662b459b39faf1204fa3a127863296c0",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78147_1411712_M-34-91-B-c-3-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMPT/78147/78147_1411712_M-34-91-B-c-3-3.asc",
+    "bytes": 38571341,
+    "sha256": "7302242bc8070069ee02b6cf1197920798b48190951e3054bf8efe6fa49103c7",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78148_1411830_M-34-91-A-d-4-2.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/78148/78148_1411830_M-34-91-A-d-4-2.asc",
+    "bytes": 38525965,
+    "sha256": "07e00348c22cba28038fa3bc1c342fee2ca7641da73aadef0ee66e753d3513c3",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78148_1411832_M-34-91-A-d-4-4.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/78148/78148_1411832_M-34-91-A-d-4-4.asc",
+    "bytes": 38542950,
+    "sha256": "6c46b58570373faa12353d6e2dbc35bf948332d49d58cb83c63a42331c319993",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78148_1411841_M-34-91-B-c-3-1.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/78148/78148_1411841_M-34-91-B-c-3-1.asc",
+    "bytes": 38554349,
+    "sha256": "f303c50a6644b68940936de2b73d5c899fef41a7db27e248feb5d32478364f5e",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "78148_1411843_M-34-91-B-c-3-3.asc": {
+    "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/78148/78148_1411843_M-34-91-B-c-3-3.asc",
+    "bytes": 38571341,
+    "sha256": "8fb1343d749d3789b3f952dcbe182f2f3b2c01f90e92b048985a6c6c01d2f978",
+    "date": "2023-06-03",
+    "resolution": 1.0
+  },
+  "carynska.json": {
+    "url": "https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Bdate%3A%222026-12-27T19%3A20%3A21Z%22%5D%5Btimeout%3A60%5D%3B%28way%5Bnatural~%22%5E%28wood%7Cscrub%7Cgrassland%7Cwater%7Cbare_rock%7Cscree%7Cheath%7Cwetland%29%24%22%5D%28around%3A3900%2C49.136%2C22.608%29%3Bway%5Blanduse~%22%5E%28forest%7Cmeadow%7Cfarmland%7Cpasture%7Corchard%29%24%22%5D%28around%3A3900%2C49.136%2C22.608%29%3Bway%5Bwaterway~%22%5E%28stream%7Criver%29%24%22%5D%28around%3A3900%2C49.136%2C22.608%29%3Bway%5Bhighway%5D%28around%3A3900%2C49.136%2C22.608%29%3Bway%5Bbuilding%5D%28around%3A2600%2C49.136%2C22.608%29%3B%29%3Bout+geom%3B",
+    "snapshot": "2026-12-27T19:20:21Z",
+    "inputSha256": "8d7ef339a9815dea88564b9200fad4ee62241fa6c979dbfdd7f3bb98bc4f46e4",
+    "preparedSha256": "468b6f4e497b467ec4019ef535ad36f676f6e8c06b4191ff73e83d4d38e3b4b2",
+    "inputBytes": 3646678
+  },
+  "karpacz.json": {
+    "url": "https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Bdate%3A%222026-12-27T19%3A20%3A21Z%22%5D%5Btimeout%3A60%5D%3B%28way%5Bnatural~%22%5E%28wood%7Cscrub%7Cgrassland%7Cwater%7Cbare_rock%7Cscree%7Cheath%7Cwetland%29%24%22%5D%28around%3A3200%2C50.749%2C15.711%29%3Bway%5Blanduse~%22%5E%28forest%7Cmeadow%7Cfarmland%7Cpasture%7Corchard%29%24%22%5D%28around%3A3200%2C50.749%2C15.711%29%3Bway%5Bwaterway~%22%5E%28stream%7Criver%29%24%22%5D%28around%3A3200%2C50.749%2C15.711%29%3Bway%5Bhighway%5D%28around%3A3200%2C50.749%2C15.711%29%3Bway%5Bbuilding%5D%28around%3A2600%2C50.749%2C15.711%29%3B%29%3Bout+geom%3B",
+    "snapshot": "2026-12-27T19:20:21Z",
+    "inputSha256": "95e245097550b0d291628872eb63bbc0df3b9f97db5e00587df6d445da8fb20f",
+    "preparedSha256": "9d507e27e5d8d5aa49027db33d407b4e3a1012d6787f91a25f313c08452f053a",
+    "inputBytes": 1671695
+  },
+  "gladyszow.json": {
+    "url": "https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Bdate%3A%222026-12-27T19%3A20%3A21Z%22%5D%5Btimeout%3A60%5D%3B%28way%5Bnatural~%22%5E%28wood%7Cscrub%7Cgrassland%7Cwater%7Cbare_rock%7Cscree%7Cheath%7Cwetland%29%24%22%5D%28around%3A3700%2C49.521%2C21.264%29%3Bway%5Blanduse~%22%5E%28forest%7Cmeadow%7Cfarmland%7Cpasture%7Corchard%29%24%22%5D%28around%3A3700%2C49.521%2C21.264%29%3Bway%5Bwaterway~%22%5E%28stream%7Criver%29%24%22%5D%28around%3A3700%2C49.521%2C21.264%29%3Bway%5Bhighway%5D%28around%3A3700%2C49.521%2C21.264%29%3Bway%5Bbuilding%5D%28around%3A2600%2C49.521%2C21.264%29%3B%29%3Bout+geom%3B",
+    "snapshot": "2026-12-27T19:20:21Z",
+    "inputSha256": "b825bee36b905f180ca63d7a035bbc93dbfc18542a6b15dc521bcf5f82ccbc39",
+    "preparedSha256": "9056e709adf22b0412bf75e88e76cad23b02ee86b562d2a7300912b0da36258f",
+    "inputBytes": 6560008
+  },
+  "peaks.json": {
+    "url": "https://overpass-api.de/api/interpreter?data=%5Bout%3Ajson%5D%5Bdate%3A%222026-12-27T19%3A16%3A11Z%22%5D%5Btimeout%3A60%5D%3B%28node%5Bnatural%3Dpeak%5D%5Bname%5D%2849.06%2C22.35%2C49.29%2C22.95%29%3Bnode%5Bnatural%3Dpeak%5D%5Bname%5D%2850.63%2C15.51%2C50.9%2C15.97%29%3Bnode%5Bnatural%3Dpeak%5D%5Bname%5D%2849.33%2C21.03%2C49.68%2C21.91%29%3B%29%3Bout%3B",
+    "snapshot": "2026-12-27T19:16:11Z",
+    "inputBytes": 323159,
+    "inputSha256": "96d68e4485f6b5e5a64d1a8e28e2e93f35e3b3cf285b2505d86ec6d335d90c78",
+    "preparedSha256": "fd1a6e589d579896e2c022996fad0a8673e5e269b6bbdd27d978aad729fbd8e0"
+  },
+  "preparedSha256": {
+    "carynska": {
+      "ground": "5db3af273c7fd9a58b7b5944fac4824d1b9ea53f73302d62039bb5650045a2fa",
+      "land": "a2a5e94902220765af37a66f15544b9653c22d263d8e3d6b24aba378ddffb231",
+      "objects": "3fc82814e87411f80619ed18c50000c24be511af9bf37dfee28dce3d674f801c"
+    },
+    "karpacz": {
+      "ground": "e9ff7bfadab99ebb04217676f1bb4183560c514b2bb205dd30cd3201417b6aca",
+      "land": "aebde2225dd155423206e4a44be5a5abfd9c2eff1a07e84933767a997743208b",
+      "objects": "741763fe58d5d94935878cfa25c75642285b85fbd67dbafd09351f1777ac021b"
+    },
+    "gladyszow": {
+      "ground": "1a43ce1ccea9711b1d5ca7c90bd38ed3b729230b77314a1be8f712c7e4c81632",
+      "land": "dd66e68fdf13ecfd4ea6d2d7711ee07d3b91d35755ad0b8bb130405757134cba",
+      "objects": "e5781bb69f8644a06fa115f8126fe0c13bfcad78b2f1958653bee83c4e1968f9"
+    }
+  },
+  "survey": {
+    "sha256": "7ec362f11d682a7afeaa004f4285d73986f79bb697a2ba5d14bc786726f2c462",
+    "source": "GUGiK NMT, EPSG:2180, PL-EVRF2007-NH",
+    "spacingMetres": 30,
+    "sheets": [
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/83830/83830_1795294_M-33-44-D-a-1-2.asc",
+        "date": "2025-06-13",
+        "resolution": 5.0,
+        "bytes": 1543434,
+        "sha256": "161d96ac2cf2fbe82574221242d489bf1ad51fb3cb087041f4bf3930d30ab22c"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/83830/83830_1795293_M-33-44-D-a-1-1.asc",
+        "date": "2025-06-13",
+        "resolution": 5.0,
+        "bytes": 1543442,
+        "sha256": "c26b2500930391cc7cd2660f7204f18b782a2e026ce27d16eeb3a942e3f0af80"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/83830/83830_1795292_M-33-44-C-b-2-2.asc",
+        "date": "2025-06-13",
+        "resolution": 5.0,
+        "bytes": 1540686,
+        "sha256": "f0550ae6424603077ecc4622282255f59cd83aeb073b16988bdbdba0ba135f96"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013556_M-33-44-D-c-1-2.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1384557,
+        "sha256": "4db071c4ca09a65a0bd89b3a3861b60450a9941ce518ed0dff144a9b5d1e1c48"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013555_M-33-44-D-a-3-4.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1622492,
+        "sha256": "f9306b928338652ef59f197e14c6f9f4b600053e41b7bc853fa0b17513eb01b8"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013554_M-33-44-D-a-3-2.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1541312,
+        "sha256": "acbc9ce6c61b1229dbf9b09732f11cf07d6e902a316d50990da061b6db48b64e"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013553_M-33-44-D-a-3-1.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1546989,
+        "sha256": "213bc748e907ed5b3282e786addfc6c64b07a5fd48d1e0f5cfe14edc646b017a"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013552_M-33-44-D-a-1-4.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1541251,
+        "sha256": "1de3793d30515c3ac4b8ec4c5e8e5d2cd442e035d2ced9d8290973285dab1f04"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013551_M-33-44-D-a-1-3.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1546923,
+        "sha256": "95ba11264cfaac43dede3addb8cb751aa123a5b2e6005ae5858fb91e692e8f71"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013548_M-33-44-C-b-4-2.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1541326,
+        "sha256": "494eed44dc1770e095e8fcda1b01d92e1b4394b801b4a33efce5043df7267098"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013547_M-33-44-C-b-4-1.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1572596,
+        "sha256": "8f420832aa227a7e11a82d3fbfe262eca89a168d0a2a6aae517e082c92075204"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013546_M-33-44-C-b-3-2.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1584221,
+        "sha256": "725f447c41db4427016595a5bdaafe6848c54dbbdd04f5bd6dc7c173b52f8507"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013544_M-33-44-C-b-2-4.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1544154,
+        "sha256": "02b3f36dc733bbf6f3757f22a46c818bca785c6f9471042c4f454e974b349d77"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013543_M-33-44-C-b-2-3.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1546928,
+        "sha256": "e2091ee03b52b0d98cd2d77dd9131c185d01e9a719cfd4614dc0f7a3b51061ea"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013541_M-33-44-C-b-2-1.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1543934,
+        "sha256": "9cdeb867e1ae091ef8a92cf51a894825356fffa919c94c31e4881ae0cfdfc5e4"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013540_M-33-44-C-b-1-4.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1546939,
+        "sha256": "c24b539a78ca9f5c3b229199c550578db34a8f0a29d319fb56d5296b9ccaa94c"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73675/73675_1013538_M-33-44-C-b-1-2.asc",
+        "date": "2020-04-23",
+        "resolution": 5.0,
+        "bytes": 1546850,
+        "sha256": "2ad6cbaecdb35bca7382d3a1d73d0a4ea9b77ec62f3f5c6ab87af7c66b23239c"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017077_M-33-44-D-c-2-3.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1457673,
+        "sha256": "adc4f95b454f3690ba87599e441afc98e7204d1e36636ead8038e441e07836af"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017075_M-33-44-D-c-2-1.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1531382,
+        "sha256": "9f0e5f378dc87be26c69b0c366ef0f243ac803fef574c7b971bc81b7522773c7"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017057_M-33-44-D-a-4-3.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1601014,
+        "sha256": "c279f025725bc2343a87b28a25a25a4e94c0faac295809cf4fbe01e43e7b76e8"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017055_M-33-44-D-a-4-1.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1541312,
+        "sha256": "dc012245c92971c9015e59410406eed51d8d51b1c5e2f735258dd638104f0410"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017053_M-33-44-D-a-2-3.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1541236,
+        "sha256": "3f32dbb9dc4f90986e7fb8ec68cd6061d45b7206a270f8b7de6fba0e11d1c44e"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/73715/73715_1017051_M-33-44-D-a-2-1.asc",
+        "date": "2020-04-18",
+        "resolution": 5.0,
+        "bytes": 1538380,
+        "sha256": "f6ccde2febe19766a33a20547a9435baaea08d2ae6a297470b936123512d16af"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75052/75052_1104489_M-33-44-D-c-1-1.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 43507116,
+        "sha256": "d80a84f9b4b4023d85ccd8db81643f3bde8330c44be08738b762dc694deca889"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75052/75052_1104488_M-33-44-C-d-2-2.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 43521450,
+        "sha256": "49a115928b5768fcaf11170c19439067219e9c3ccd4145fcb606cca9341ff37c"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75052/75052_1104487_M-33-44-C-d-2-1.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 43630061,
+        "sha256": "bea52eea567782782aca96d1107bbeb5f1077dbbdef1367758fa4ed5262de0d7"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75052/75052_1104485_M-33-44-C-d-1-2.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 22167134,
+        "sha256": "becc96ea207e7d1ef09823aa21e8453763d008d33e84433a878973015b78e0bb"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75046/75046_1102693_M-33-44-D-a-3-3.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 38770478,
+        "sha256": "a8711cffa917ab3841de4eb0a232b1b23812ea84e9fcc0769401e2fc3bf0253a"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75046/75046_1102682_M-33-44-C-b-4-4.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 39836345,
+        "sha256": "fa75b38a70a01d0bddfe696a8630198fccf0d3a0a31a04b57c138d4e718151f6"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75046/75046_1102681_M-33-44-C-b-4-3.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 43189726,
+        "sha256": "7179df8e0fe986fa33580e756aef665b0ac115d8d9dc2a4dd5ec7e377a5aae93"
+      },
+      {
+        "url": "https://opendata.geoportal.gov.pl/NumDaneWys/NMT/75046/75046_1102678_M-33-44-C-b-3-4.asc",
+        "date": "2021-10-08",
+        "resolution": 1.0,
+        "bytes": 43653505,
+        "sha256": "1b24cc532d1c4bb48f4aad26c713f3abf371895c8f31d03c35f2e8f859dd7c5b"
+      }
+    ]
+  }
+}

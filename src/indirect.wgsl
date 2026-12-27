@@ -36,6 +36,11 @@ struct View {
     grade: vec4f,
     roots: vec4f,
     wallLight: array<vec4f, 2>,
+    veil: vec4f,
+    disc: vec4f,
+    pathInfo: vec4f,
+    pathBounds: vec4f,
+    pathPoints: array<vec4f, 9>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -220,12 +225,13 @@ fn below(count: u32) -> u32 {
 
 @fragment fn compose(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
-    let color = textureLoad(hdr, p, 0).rgb;
+    let direct = textureLoad(hdr, p, 0);
+    let color = direct.rgb;
     let info = surfaceDepth(p);
     let z = info.x;
-    if (info.y == 0.0) { return vec4f(color, 1); }
+    if (info.y == 0.0) { return direct; }
     let s = textureLoad(surface, p, 0);
-    if (z == 0.0) { return vec4f(color + s.rgb * fillAcross(p, s.a / info.y), 1); }
+    if (z == 0.0) { return vec4f(color + s.rgb * fillAcross(p, s.a / info.y), direct.a); }
     let n = normalAt(p, z);
     let here = place(p, z);
     let last = vec2i(textureDimensions(gathered)) - vec2i(1);
@@ -245,5 +251,5 @@ fn below(count: u32) -> u32 {
         weight += w;
     }
     let result = sum / weight;
-    return vec4f(color + s.rgb * (fillAt(p, z, n, s.a) * result.w + result.rgb), 1);
+    return vec4f(color + s.rgb * (fillAt(p, z, n, s.a) * result.w + result.rgb), direct.a);
 }

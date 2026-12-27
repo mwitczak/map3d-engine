@@ -340,7 +340,9 @@ fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, in
         (Part::DeepPicture, _, true, false) => "shadeDeepSplitPicture", (Part::DeepPicture, _, true, true) => "shadeDeepSplitSoftPicture",
     };
     let flat = matches!(part, Part::Picture | Part::DeepPicture);
-    let target = |format| Some(ColorTargetState { format, blend: None, write_mask: ColorWrites::ALL });
+    // Keep opaque alpha on the samples selected by alpha-to-coverage.
+    let target = |format| Some(ColorTargetState { format, blend: None,
+        write_mask: if soft && format == HDR { ColorWrites::COLOR } else { ColorWrites::ALL } });
     let targets = [target(HDR), target(crate::indirect::SURFACE)];
     let shown = VertexBufferLayout {
         array_stride: size_of::<Shown>() as u64, step_mode: VertexStepMode::Instance,

@@ -126,6 +126,10 @@ fn packed_poses_keep_ids_and_validate_the_same_dynamics_as_json() {
     let decoded = unpack_frame(&json, &data).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), serde_json::to_value(original).unwrap());
     for len in [0, 13, 14, 23] { assert!(unpack_frame(&json, &data[..len]).is_err()); }
+    meta["cutaway"] = serde_json::json!({ "center": [1., 2., 3.], "radius": 2., "pathRadius": 3., "path": [[1., 8., 4.], [6., 8., 4.]] });
+    let cut = unpack_frame(&meta.to_string(), &data).unwrap().camera.cutaway.unwrap();
+    assert_eq!(cut.path_radius, Some(3.));
+    assert_eq!(cut.path.unwrap(), [[1., 8., 4.], [6., 8., 4.]]);
     meta["dynamics"] = serde_json::Value::Null;
     assert!(unpack_frame(&meta.to_string(), &data).is_err());
 }

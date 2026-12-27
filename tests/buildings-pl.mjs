@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { initialize, readBuildingProgram, compileBuildings, buildingSite, packSource, readPack } from '../sdk/index.js';
 import { mapBuildingEvidence } from '../osm/index.js';
 import * as pl from '../buildings-pl/index.js';
-import { catalogueCity, catalogue } from '../examples/buildings/catalogue.js';
+import { catalogueCity, catalogue, rectangle } from '../examples/buildings/catalogue.js';
 import { bake } from '../scripts/buildings/bake.mjs';
 
 await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
@@ -103,4 +103,74 @@ test('verified register values, mapped use and a neutral missing era survive to 
   const median = await run({ building: 'house', 'roof:shape': 'gabled', 'roof:height': '2' }, register);
   assert.equal(median.wallHeight, 5.2);
   program.dispose();
+});
+
+test('public walls are pale across presets and mapped finishes and colours take priority', async () => {
+  const uses = ['public', 'civic', 'hall', 'library', 'museum', 'hotel', 'townhall', 'theatre'];
+  const pale = new Set(['bp.linen', 'bp.white', 'bp.pearl', 'bp.sand', 'bp.limestone']);
+  const examples = Array.from({ length: 64 }, (_, i) => ({ building: uses[i % uses.length] }));
+  examples.push({ building: 'yes', amenity: 'library' }, { building: 'yes', 'building:use': 'hall' });
+  const buildings = examples.map((tags, i) => ({
+    key: 'public/' + i, outer: rectangle(i % 11 * 85, Math.floor(i / 11) * 90, 30, 20),
+    evidence: mapBuildingEvidence({ ...tags, 'building:levels': '3' }),
+  }));
+  const district = buildingSite({ buildings }, { release: 'public', frame: 'fixed' });
+  const pack = await readPack(pl.source());
+  for (const preset of pl.PRESETS) {
+    const program = await readBuildingProgram(pl.manifest(preset), [pl.source()]);
+    try {
+      const { plans } = await compileBuildings(district, program, 91);
+      assert(plans.every(p => p.archetype === 'public.other' && pale.has(p.wallMaterial)), preset);
+      assert(new Set(plans.map(p => p.wallMaterial)).size >= 3);
+      const tagged = structuredClone(district);
+      const walls = [
+        { 'building:material': 'brick' }, { 'building:material': 'stucco' }, { 'building:material': 'stone' },
+        { 'building:material': 'brick', 'building:colour': '#654d40' },
+        { 'building:material': 'plaster', 'building:colour': '#aab89f' }, { 'building:colour': '#516f98' },
+      ];
+      for (const [i, b] of tagged.buildings.entries()) b.wall = mapBuildingEvidence(walls[i % walls.length]).wall;
+      const fixed = await compileBuildings(tagged, program, 91);
+      for (const [i, { wallMaterial: id }] of fixed.plans.entries()) {
+        switch (i % walls.length) {
+          case 0: assert.equal(pack.finishes[id], 'weatheredBrick'); break;
+          case 1: assert.equal(pack.finishes[id], 'plaster'); break;
+          case 2: assert.equal(id, 'bp.limestone'); break;
+          case 3: assert.equal(id, 'bp.darkbrick'); break;
+          case 4: assert.equal(id, 'bp.sage'); break;
+        }
+      }
+      const exact = await compileBuildings(tagged, program, 91, { colorLimit: 16 });
+      const colors = await readPack(exact.colorSource);
+      for (const [i, plan] of exact.plans.entries()) {
+        if (i % walls.length !== 5) continue;
+        const material = colors.materials[plan.wallMaterial];
+        assert.deepEqual(material.color.map(c => Math.round(255 * c)), [81, 111, 152]);
+      }
+    } finally { program.dispose(); }
+  }
+});
+
+test('exposed brick follows use, construction period and region, including buff masonry', async () => {
+  const pack = await readPack(pl.source());
+  const rates = {};
+  for (const preset of pl.PRESETS) {
+    const { palettes, templates } = JSON.parse(pl.manifest(preset).rules);
+    const mass = list => list.reduce((n, item) => n + item.weight, 0);
+    const brick = id => palettes[id] ? fraction(palettes[id])
+      : Number(['brick', 'weatheredBrick'].includes(pack.finishes[id]));
+    const fraction = list => list.reduce((s, item) => s + item.weight * brick(item.value), 0) / mass(list);
+    const rate = template => fraction(templates[template].walls);
+    rates[preset] = rate;
+    assert.equal(rate('public.other'), 0);
+    assert.equal(rate('neutral'), 0);
+    assert(rate('historic.main') > 0 && rate('historic.main') < 0.1);
+    assert(rate('historic.rear') > rate('historic.main'));
+    assert(rate('public.school') > rate('historic.main'));
+    assert(rate('industrial.small') > rate('historic.main'));
+    assert(rate('rural.house') > rate('rural.renewed'));
+    assert(rate('historic.main') >= rate('estate.new'));
+    assert.equal(rate('panel.low.w70'), 0);
+  }
+  assert(rates.lowlands('rural.house') > rates.foothills('rural.house'));
+  assert(rates.lowlands('historic.main') > rates.foothills('historic.main'));
 });

@@ -16,7 +16,7 @@ macro_rules! contract {
 contract!(Material { color: Point, roughness: f32, metallic: f32 });
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card, Stem, Blade }
+pub enum Shape { Box, Frustum, Crown, #[serde(rename = "taperedBox")] TaperedBox, Card, Stem, Blade, Facets }
 
 contract!(Part {
     shape: Shape, material: String, center: Point, size: Point,
@@ -29,6 +29,9 @@ contract!(Part {
     /// How much wider the foot of a stem is, as a share of its size.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     flare: Option<f32>,
+    /// Local triangles of a faceted part. All copies share the same geometry.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    triangles: Option<Vec<[Point; 3]>>,
 });
 contract!(Distant { model: String, from: f32 });
 contract!(Model {
@@ -104,8 +107,19 @@ contract!(Scene {
     #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
     #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
     tiles: Vec<Tile>,
+    /// Optional bathymetry and wind exposure for the ocean surface.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    sea_floor: Option<SeaFloor>,
 });
-contract!(Cutaway { center: Point, radius: f32 });
+contract!(Cutaway {
+    center: Point, radius: f32,
+    /// Up to eight further subject positions, joined in order from the center.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    path: Option<Vec<Point>>,
+    /// Radius of the swept opening, independent of the subject cylinder.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    path_radius: Option<f32>,
+});
 contract!(Camera {
     eye: Point, target: Point, up: Point,
     fov_y: f32, near: f32, far: f32, focus: f32, blur: f32,
@@ -149,6 +163,82 @@ macro_rules! named_record {
 }
 
 pub(crate) use named_record;
+
+named_record!(SeaFloor {
+    /// First sample in scene metres. The row axis is a quarter turn left from the column axis.
+    origin: [f32; 2],
+    column_step: [f32; 2],
+    columns: u32,
+    rows: u32,
+    /// Metres below mean water level, negative inland. Row major.
+    depth: Vec<f32>,
+    /// Blend from sheltered to open water, in the same order. Absent means open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exposure: Vec<f32>,
+});
+
+impl SeaFloor {
+    pub(crate) fn check(&self) -> crate::Result<()> {
+        let count = u64::from(self.columns) * u64::from(self.rows);
+        if !(2..=2048).contains(&self.columns) || !(2..=2048).contains(&self.rows)
+            || !self.origin.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+            || !(0.1..=10_000.).contains(&self.column_step[0].hypot(self.column_step[1]))
+            || self.depth.len() as u64 != count || self.depth.iter().any(|d| !(-12_000.0..=12_000.).contains(d))
+            || (!self.exposure.is_empty() && self.exposure.len() as u64 != count)
+            || self.exposure.iter().any(|v| !(0.0..=1.).contains(v)) {
+            return Err("invalid sea floor".into());
+        }
+        Ok(())
+    }
+}
+
+named_record!(#[derive(PartialEq)] SeaState {
+    /// Wind velocity at ten metres, east and north in m/s.
+    #[serde(rename = "windEN")]
+    wind_en: [f32; 2],
+    /// Significant wave height in metres and the period at the spectral peak in seconds.
+    significant_height: f32,
+    peak_period: f32,
+});
+
+impl SeaState {
+    fn valid(&self) -> bool {
+        let wavelength = 9.81 * self.peak_period.powi(2) / std::f32::consts::TAU;
+        (0.0..=75.).contains(&self.wind_en[0].hypot(self.wind_en[1]))
+            && (0.4..=25.).contains(&self.peak_period)
+            && (0.0..=25.).contains(&self.significant_height)
+            && self.significant_height <= 0.12 * wavelength
+    }
+}
+
+named_record!(Ocean {
+    /// Mean water level at the scene origin. Omit the radius for a flat world.
+    #[serde(default)] level: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    planet_radius: Option<f32>,
+    open: SeaState,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    sheltered: Option<SeaState>,
+    /// Linear diffuse reflectance of deep water.
+    #[serde(default = "deep_water")] color: Point,
+    /// Red, green and blue extinction coefficients per metre.
+    #[serde(default = "water_extinction")] attenuation: Point,
+    /// Finer displaced geometry and filtering for close views.
+    #[serde(default)] fine: bool,
+});
+
+fn deep_water() -> Point { [0.005, 0.041, 0.057] }
+fn water_extinction() -> Point { [0.69, 0.26, 0.36] }
+
+impl Ocean {
+    fn valid(&self) -> bool {
+        (-12_000.0..=12_000.).contains(&self.level)
+            && self.planet_radius.is_none_or(|r| (1e5..=1e9).contains(&r))
+            && self.open.valid() && self.sheltered.as_ref().is_none_or(SeaState::valid)
+            && self.color.iter().all(|v| (0.0..=1.0).contains(v))
+            && self.attenuation.iter().all(|v| (0.001..=100.0).contains(v))
+    }
+}
 
 named_record!(StreetStyle {
     road: String, sidewalk: String, kerb: String, lane: String, crossing: String,
@@ -253,12 +343,15 @@ pub enum Finish {
     Gravel = 72, Dirt = 73, WornAsphalt = 74, Cobblestone = 75, PavingBlocks = 76,
     WeatheredConcrete = 77, WeatheredPlaster = 78, WeatheredBrick = 79,
     Corrugated = 80, RoofingFelt = 81, Planks = 82,
+    /// A plain surface with directional return under headlights. No detail texture.
+    Retroreflective = 83,
 }
 
 impl Finish {
     /// The tag that vertices hold: that of the finish, or of the one that it falls back to without surface detail.
     pub(crate) fn tag(self) -> u8 {
         match self {
+            Self::Retroreflective => 0,
             Self::Bark | Self::Planks => Self::Timber as u8,
             Self::Meadow | Self::Lawn | Self::Crops | Self::Wetland => Self::Grass as u8,
             Self::Stubble | Self::ForestFloor | Self::Soil | Self::Gravel | Self::Dirt => Self::Grain as u8,
@@ -603,6 +696,8 @@ macro_rules! render_effects {
     };
 }
 
+fn zero_strength(value: &f32) -> bool { *value == 0. }
+
 render_effects! {
     #[serde(default = "lens_tilt")] tilt: f32,
     #[serde(default = "focus_band")] focus_band: f32,
@@ -612,6 +707,8 @@ render_effects! {
     #[serde(default)] warmth: f32,
     #[serde(default)] vignette: f32,
     #[serde(default)] bloom: f32,
+    /// Veiling light from the visible solar disc, from zero to one.
+    #[serde(default, skip_serializing_if = "zero_strength")] sun_veil: f32,
     #[serde(default)] relief: f32,
     #[serde(default)] reflections: f32,
     #[serde(default)] sky: f32,
@@ -640,6 +737,8 @@ render_effects! {
     #[serde(default = "neutral")] ground_cover: f32,
     #[serde(default = "neutral")] precipitation: f32,
     #[serde(default = "neutral")] waves: f32,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    ocean: Option<Ocean>,
     #[serde(default = "enabled")] wire_aa: bool,
     #[serde(default)] agx: bool,
     /// Grain, stains and pores from textures, which are made on the first frame that asks for them.
@@ -662,10 +761,10 @@ impl Default for RenderEffects {
         Self {
             tilt: lens_tilt(), focus_band: focus_band(), srgb_input: false,
             exposure: 0., saturation: neutral(),
-            warmth: 0., vignette: 0., bloom: 0., relief: 0., reflections: 0., sky: 0.,
+            warmth: 0., vignette: 0., bloom: 0., sun_veil: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., shade_tint: neutral(), ground_contact: 0., wall_shelter: 0., wall_bounce: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
-            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None,
+            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None, ocean: None,
         }
     }
 }
@@ -678,8 +777,9 @@ impl RenderEffects {
             && [self.mirror, self.wet_mirror].into_iter().flatten().all(f32::is_finite)
             && [self.shadow_range, self.near_shadow_range, self.weather_shelter].into_iter().flatten().all(|r| (1.0..=10_000.0).contains(&r))
             && self.gi_probes.as_ref().is_none_or(GiProbes::valid)
+            && self.ocean.as_ref().is_none_or(Ocean::valid)
             && (1.0..=8.0).contains(&self.precipitation)
-            && [self.vignette, self.bloom, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
+            && [self.vignette, self.bloom, self.sun_veil, self.relief, self.reflections, self.sky, self.clouds, self.cloud_depth,
                 self.soft_shadows, self.ground_variation, self.waves,
                 self.crown_shading, self.shade_tint, self.ground_contact, self.wall_shelter, self.wall_bounce, self.ground_cover, self.fog_glow, self.lut].into_iter()
                 .all(|v| (0.0..=1.0).contains(&v))

@@ -17,7 +17,7 @@ const key = [isKey, 'text that is not empty or a finite number'];
 
 const cityRules = {
   buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list,
-  areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list,
+  areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list, hatches: list,
   barriers: list, planters: list, lamps: list, signals: list, stops: list,
   benches: list, bollards: list, racks: list, signs: list,
 };
@@ -72,6 +72,7 @@ const roofRules = {
 };
 
 const streetRules = {
+  paint: object,
   line: list,
   key,
   nodes: list,
@@ -93,6 +94,7 @@ const parkingKinds = ['parallel', 'diagonal', 'perpendicular'];
 const handrails = ['left', 'right', 'both'];
 const calmingKinds = ['hump', 'table', 'cushion', 'rumble'];
 const pathRules = {
+  paint: object, material: text,
   line: list,
   key,
   nodes: list,
@@ -101,7 +103,8 @@ const pathRules = {
   tread: positive,
   handrail: [v => v === false || handrails.includes(v), 'false or one of left, right, both'],
 };
-const crossingRules = { at: list, line: list, width: positive, cycle: truth, marked: truth, stop: truth };
+const crossingRules = { at: list, line: list, width: positive, cycle: truth, marked: truth, stop: truth,
+  derived: truth, combined: truth };
 const roundaboutRules = { key, island: list, apron: size, fill: truth };
 const calmingRules = { key, at: list, kind: word(calmingKinds), length: positive };
 const tunnelRules = { key, at: list, direction: list, width: positive, height: positive };
@@ -245,7 +248,7 @@ function checkStreet(street, at) {
   }
 }
 
-function checkCrossing(crossing, where) {
+function checkCrossing(crossing, where, patterns) {
   if (!isObject(crossing)) fail(where, 'must be an object');
   fields(crossing, crossingRules, where);
   const { at, line, width, cycle } = crossing;
@@ -255,8 +258,10 @@ function checkCrossing(crossing, where) {
     if (line.length < 2) fail(where, 'line must have two or more places');
   } else {
     if (!isPlace(at)) fail(where, 'at must be a place of two finite numbers');
-    if (width !== undefined || cycle !== undefined) fail(where, 'width and cycle need a line');
+    if ((width !== undefined || cycle !== undefined) && !patterns)
+      fail(where, 'width and cycle need a line');
   }
+  if (crossing.combined && (!cycle || !patterns)) fail(where, 'combined needs cycle and markings');
 }
 
 function checkRoundabout(item, at) {
@@ -284,10 +289,10 @@ function checkTunnel(item, at) {
   if (item.width === undefined) fail(where, 'width is missing');
 }
 
-function checkWays(city) {
+function checkWays(city, patterns) {
   (city.streets ?? []).forEach((street, i) => checkStreet(street, `City streets[${i}]`));
   (city.paths ?? []).forEach((path, i) => checkWay(path, pathRules, `City paths[${i}]`, 'Path'));
-  (city.crossings ?? []).forEach((crossing, i) => checkCrossing(crossing, `City crossings[${i}]`));
+  (city.crossings ?? []).forEach((crossing, i) => checkCrossing(crossing, `City crossings[${i}]`, patterns));
   (city.tracks ?? []).forEach((track, i) => checkTrack(track, `City tracks[${i}]`));
   (city.roundabouts ?? []).forEach((item, i) => checkRoundabout(item, `City roundabouts[${i}]`));
   (city.calming ?? []).forEach((item, i) => checkCalming(item, `City calming[${i}]`));
@@ -327,10 +332,10 @@ export function checkRailStyle(style) {
 }
 
 /** What `Streets` reads. Buildings are for `Buildings` and stay unchecked here. */
-export function checkStreets(city) {
+export function checkStreets(city, patterns) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
-  checkWays(city);
+  checkWays(city, patterns);
   for (const [name, one] of [['streets', 'Street'], ['paths', 'Path']])
     (city[name] ?? []).forEach((way, i) => {
       const where = isKey(way.key) ? `${one} ${JSON.stringify(way.key)}` : `City ${name}[${i}]`;

@@ -20,7 +20,7 @@ cp buildings-pl/*.js buildings-pl/*.d.ts buildings-pl/*.json "$site/node_modules
 cp fixtures/hello.json fixtures/frame.json fixtures/harbour.json examples/web/first.ts "$site/"
 cp examples/web/first.html "$site/index.html"
 cp examples/web/index.html "$site/island.html"
-for demo in viewer island bielawa village poznan buildings; do
+for demo in viewer island bielawa village poznan buildings osm-live; do
   mkdir -p "$site/$demo"
   cp "examples/$demo"/* "$site/$demo/"
 done

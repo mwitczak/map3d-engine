@@ -63,14 +63,17 @@ export function bake(directory) {
   const basePalettes = read('palettes');
   const train = join(directory, 'survey', 'train.json');
   if (existsSync(train)) calibrate({ catalogue, palettes: basePalettes }, read('calibration'), JSON.parse(readFileSync(train, 'utf8')));
-  output.presets = map(read('presets'), ({ look, randomKey, palettes = {}, roofs = {}, scores = {} }) => {
+  output.presets = map(read('presets'), ({ look, randomKey, palettes = {}, roofs = {}, walls = {}, scores = {} }) => {
     // A program may share a scene with legacy packs exposing real materials
     // under short names such as "flatRoof". Scope internal selectors too.
     const sets = { ...basePalettes, ...palettes };
     const qualify = id => Object.hasOwn(sets, id) ? pack.id + '.palette.' + id : id;
     const forms = map({ ...read('roofs'), ...roofs }, roof => ({ ...roof, materialSet: qualify(roof.materialSet) }));
-    const templates = map(catalogue, ({ bands, attachments, walls, roofs, ...values }, id) => ({
-      id, ...values, walls: weighted(walls, qualify), roofs: weighted(roofs, name => reference(forms, name)),
+    for (const id of Object.keys(walls)) {
+      if (!Object.hasOwn(catalogue, id)) throw new RangeError('Unknown wall template ' + id);
+    }
+    const templates = map(catalogue, ({ bands, attachments, walls: defaults, roofs, ...values }, id) => ({
+      id, ...values, walls: weighted(walls[id] ?? defaults, qualify), roofs: weighted(roofs, name => reference(forms, name)),
       bands: bands.flatMap(name => reference(facades, name)),
       attachments: attachments.map(name => reference(operations, name)),
     }));

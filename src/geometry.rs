@@ -298,6 +298,15 @@ fn positive(v: Point) -> bool {
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
 
+fn valid_facets(p: &Part) -> bool {
+    let Some(faces) = &p.triangles else { return !matches!(p.shape, Shape::Facets); };
+    matches!(p.shape, Shape::Facets) && !faces.is_empty() && faces.len().saturating_mul(p.repeat as usize) <= 2048 &&
+        faces.iter().all(|face| {
+            let [a, b, c] = face.map(Vec3::from);
+            face.iter().flatten().all(|v| v.abs() <= 1.) && (b - a).cross(c - a).length_squared() > 0.
+        })
+}
+
 pub(crate) struct InstanceState<'a> {
     model: &'a str,
     at: Point,
@@ -614,7 +623,8 @@ struct ModelPart {
 }
 
 pub(crate) struct Library {
-    seed: u32,
+    pub seed: u32,
+    pub sea_floor: Option<SeaFloor>,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
     distant: BTreeMap<String, (String, f32)>,
@@ -856,6 +866,7 @@ fn extend_blocks(blocks: &mut Vec<Bounds>, mut at: usize, end: usize,
 
 impl Library {
     pub fn build(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
+        if let Some(floor) = &scene.sea_floor { floor.check()?; }
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
         }
@@ -894,7 +905,7 @@ impl Library {
             let mut parts = Vec::with_capacity(model.parts.len());
             for p in model.parts {
                 if !scene.materials.contains_key(&p.material) || !positive(p.size)
-                    || !(1..=64).contains(&p.repeat) || !p.taper.is_finite() || p.taper < 0.
+                    || !(1..=64).contains(&p.repeat) || !valid_facets(&p) || !p.taper.is_finite() || p.taper < 0.
                     || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite()
                     || p.sides.is_some_and(|n| !matches!(p.shape, Shape::Stem) || !(3..=32).contains(&n))
                     || p.flare.is_some_and(|f| !matches!(p.shape, Shape::Stem) || !(0.0..=2.0).contains(&f)) {
@@ -904,7 +915,7 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, materials: scene.materials, models, distant, reach, effects, vertex_limit: MAX_VERTICES };
+        let lib = Self { seed: scene.seed, sea_floor: scene.sea_floor, materials: scene.materials, models, distant, reach, effects, vertex_limit: MAX_VERTICES };
         Ok((lib, scene.tiles))
     }
 
@@ -931,7 +942,8 @@ impl Library {
             let material = self.materials.get(id)?;
             let flags = self.effects.surfaces.get(id).copied().unwrap_or_default();
             let ground = flags >> 3 < 16 && !matches!(flags >> 3, 12 | 15) && material.metallic == 0.
-                && !self.effects.emitters.contains_key(id) && !self.is_wire(id) && !self.is_bark(id);
+                && !self.effects.emitters.contains_key(id) && !self.is_wire(id) && !self.is_bark(id)
+                && self.variant(id) != Finish::Retroreflective.variant();
             ground.then_some((material, flags))
         };
         if blend.weights.len() != mesh.vertices.len() || !blend.weights.iter().copied().all(unit) || plain(&mesh.material).is_none() {
@@ -1012,6 +1024,7 @@ impl Library {
                 Shape::Frustum => 96,
                 Shape::Crown => 192,
                 Shape::Card => 6,
+                Shape::Facets => 3 * part.spec.triangles.as_ref().unwrap().len(),
                 Shape::Blade => if part.spec.taper == 0. { 3 } else { 9 },
                 // Without lids, which grow into other wood or lie in the ground.
                 Shape::Stem => 6 * stem_sides(&part.spec) * (stem_rows(&part.spec).len() - 1),
@@ -1103,6 +1116,9 @@ impl Library {
 }
 
 fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
+    if let Some(faces) = &p.triangles {
+        return faces.iter().map(|t| t.map(Vec3::from)).collect();
+    }
     if matches!(p.shape, Shape::Card) {
         let [a, b, c, d] = [(0.5, -0.5), (0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5)].map(|(x, y)| Vec3::new(x, y, 0.));
         return vec![[a, b, c], [a, c, d]];
@@ -1141,7 +1157,7 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
                 let (z,r) = (PI*(h-0.5)).sin_cos();
                 Vec3::new(c*r,s*r,z) * 0.5
             }
-            Shape::Card | Shape::Blade => Vec3::ZERO,
+            Shape::Card | Shape::Blade | Shape::Facets => Vec3::ZERO,
         }
     };
     for i in 0..sides {
@@ -1411,7 +1427,7 @@ mod tests {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let part = Part {
             shape: Shape::Box, material: "clay".into(), center: [0.7, 0., 0.2],
-            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1., fixed_color: false, sides: None, flare: None,
+            size: [1., 0.3, 0.5], tilt: 0.25, yaw: 0.5, repeat: 2, taper: 1., fixed_color: false, sides: None, flare: None, triangles: None,
         };
         scene.models.get_mut("tower").unwrap().parts = vec![part.clone()];
         let (library, _) = Library::build(scene).unwrap();
@@ -1719,6 +1735,57 @@ mod tests {
         let (overridden, _) = Library::build(scene).unwrap();
         assert_eq!(overridden.effect("clay", None, 1.).0[3], 2);
         assert_eq!(overridden.variant("clay"), 0);
+    }
+
+    #[test]
+    fn facets_keep_winding_scale_and_counts_in_shared_models() {
+        let make = |shape, triangles| {
+            let mut s: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+            let p = Part { shape, triangles, center: [0., 0., 2.], size: [1., 2., 3.],
+                yaw: 0., tilt: 0., repeat: 1, fixed_color: true, ..s.models["tower"].parts[0].clone() };
+            s.models.get_mut("tower").unwrap().parts = vec![p];
+            Library::build(s)
+        };
+        let triangle = [[0.; 3], [0., 0.5, 0.], [0., 0., 0.5]];
+        let (lib, _) = make(Shape::Facets, Some(vec![triangle])).unwrap();
+        let state = InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
+        let mut baked = Vec::<Vertex>::new();
+        lib.append(&mut baked, state, None, 0., None).unwrap();
+        assert_eq!(baked.iter().map(|v| v.position).collect::<Vec<_>>(), [[0.,0.,2.], [0.,1.,2.], [0.,0.,3.5]]);
+        assert_eq!(baked[0].normal, [1.,0.,0.]);
+        assert_eq!(lib.corners("tower"), 3);
+        assert_eq!(Models::build(&lib).0.parts("tower").unwrap()[0].len(), 3);
+        assert!(make(Shape::Facets, None).is_err());
+        assert!(make(Shape::Box, Some(vec![triangle])).is_err());
+        for invalid in [vec![], vec![[[0.; 3]; 3]], vec![triangle; 2049], vec![[triangle[0], triangle[1], [0.,0.,1.1]]]] {
+            assert!(make(Shape::Facets, Some(invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn retroreflective_models_have_no_emitters_and_share_the_plain_material_layout() {
+        let mut s: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let mut pack = serde_json::json!({
+            "format": 1, "id": "foil", "version": "1", "models": {},
+            "materials": {"clay": s.materials.remove("clay").unwrap()},
+            "finishes": {"clay": "retroreflective"}
+        });
+        let source = |text: String| Source { sha256: content_hash(&text), text, priority: 1 };
+        s.packs.push(source(pack.to_string()));
+        let (lib, tiles) = Library::build(s.clone()).unwrap();
+        assert_eq!(lib.effect("clay", None, 0.).0, [0; 4]);
+        assert!(lib.tile(&tiles[0]).unwrap().lights.is_empty());
+        let mark = lib.variant("clay");
+        assert_eq!(mark, Finish::Retroreflective.variant());
+        assert!(include_str!("world.wgsl").contains(&format!("const RETROREFLECTIVE: u32 = {}u;", 31 + mark)));
+        let (models, vertices) = Models::build(&lib);
+        let face = models.parts("tower").unwrap()[0].start;
+        assert_eq!(vertices[face as usize].surface[1] as u8, mark);
+        pack["lighting"] = serde_json::json!({"fixtures": {}, "emitters": {
+            "clay": {"trigger": "night", "radiance": [1,1,1], "reach": 1}
+        }});
+        s.packs[0] = source(pack.to_string());
+        assert!(Library::build(s).is_err());
     }
 
     #[test]

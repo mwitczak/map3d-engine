@@ -1,10 +1,8 @@
 // Allocate three quarters of the air samples to the first 2048 m. A logarithmic
 // tail covers broad haze and detached high layers. Cuts can split a stratum.
-const PHOTO_HAZE_RANGE = 32000.0;
-
 fn photoAirIndex(d: f32, budget: f32) -> f32 {
     if (d <= FOG_RANGE) { return floor(budget * 0.75 * sqrt(d / FOG_RANGE)); }
-    return floor(budget * (0.75 + 0.25 * log2(min(d, PHOTO_HAZE_RANGE) / FOG_RANGE) / log2(PHOTO_HAZE_RANGE / FOG_RANGE)));
+    return floor(budget * (0.75 + 0.25 * log2(min(d, aerialRange()) / FOG_RANGE) / log2(aerialRange() / FOG_RANGE)));
 }
 
 // Return premultiplied in-scattering and transmission. A sky endpoint includes
@@ -33,7 +31,7 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
             limit = select(0.5 * (hit.x + hit.y), hit.y, volume);
         } else if (sky) {
             // The spherical sky table supplies clear air past the last medium.
-            limit = min(d, max(cursor, PHOTO_HAZE_RANGE));
+            limit = min(d, max(cursor, aerialRange()));
         }
 
         // Entering the low volume and reaching each mist cutoff makes at most four pieces.
@@ -43,7 +41,7 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
             var end = limit;
             if (volume && !inside) { end = min(end, hit.x); }
             if (cursor < FOG_RANGE) { end = min(end, FOG_RANGE); }
-            if (cursor < PHOTO_HAZE_RANGE) { end = min(end, PHOTO_HAZE_RANGE); }
+            if (cursor < aerialRange()) { end = min(end, aerialRange()); }
 
             var steps = photoAirIndex(end, fog) - photoAirIndex(cursor, fog);
             if (inside) {
@@ -92,9 +90,10 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
     if (!sky) { return path; }
     // Remove the already integrated clear foreground before applying local
     // attenuation. Keep the ratio bounded near an opaque segment.
-    let remaining = max(vec3f(0), clearSky(ray) - referenceAir.rgb);
+    let clear = clearSky(ray);
+    let remaining = max(vec3f(0), clear.rgb - referenceAir.rgb);
     let transmission = min(1.0, path.a / max(referenceAir.a, 0.00001));
-    return vec4f(path.rgb + transmission * remaining, 0.0);
+    return vec4f(path.rgb + transmission * remaining, transmission * clear.a);
 }
 
 struct PhotoRay {
@@ -149,5 +148,5 @@ fn photoOverlay(clip: vec4f) -> vec4f {
     }
     // Range from the plane in kilometres. -1 is sky and 0 is no usable hit.
     let range = select(segment.lengthM * 0.001, -1.0, sky);
-    return vec4f(color, select(1.0, range, mirror));
+    return vec4f(color, select(select(0.0, path.a, sky), range, mirror));
 }

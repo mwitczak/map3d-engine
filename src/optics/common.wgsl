@@ -21,7 +21,7 @@ struct OpticalState {
     motion: array<vec4f, 4>, // motion of low and middle bands since projection
     high: array<vec4f, 4>, // high motion, common drift flag
     blend: vec4f, // near, far, sky generation, sky blend
-    fieldSeed: vec4u, // seed, first projection row, reserved, reserved
+    fieldSeed: vec4u, // seed, first projection row, extended range, detailed fast clouds
 }
 struct Hemisphere {
     up: vec4f,
@@ -36,6 +36,7 @@ struct Hemisphere {
 @group(0) @binding(39) var<uniform> irradiance: Hemisphere;
 
 fn clearBeam() -> vec3f { return irradiance.beam.rgb; }
+fn aerialRange() -> f32 { return select(32000.0, 64000.0, wx.fieldSeed.z != 0u); }
 
 fn skyIrradiance(n: vec3f) -> vec3f {
     return mix(irradiance.side.rgb, select(irradiance.down.rgb, irradiance.up.rgb, n.z > 0.0), abs(n.z));
@@ -63,7 +64,7 @@ fn meanTransmission(z: f32) -> f32 {
     return t.x * t.y * t.z;
 }
 
-fn skyRadiance(origin: vec3f, r: vec3f) -> vec3f {
+fn skyRadiance(origin: vec3f, r: vec3f) -> vec4f {
     // Sample the fast sky directly with or without a cloud layer. Switching
     // to the filtered 128 by 64 reflection map on a clear day would change
     // even upward rays when the last cloud below the camera disappears.
@@ -76,8 +77,10 @@ fn skyRadiance(origin: vec3f, r: vec3f) -> vec3f {
     let disc = solarDisc(r);
     // A broken deck can cover the disc even with a small area fraction.
     // Avoid column lookups for pixels outside the compact disc.
-    if (!any(disc > vec3f(0))) { return sky; }
-    return sky + disc * clearBeam() * projectedSun(origin);
+    if (!any(disc > vec3f(0))) { return vec4f(sky, 0); }
+    let beam = disc * clearBeam();
+    let t = projectedSun(origin);
+    return vec4f(sky + beam * t, saturate(dot(beam, vec3f(0.2126,0.7152,0.0722)) / 6.0) * t);
 }
 
 fn columnAt(q: vec2f, z: f32, index: u32) -> f32 {

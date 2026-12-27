@@ -97,7 +97,7 @@ fn mistColor(ray: vec3f) -> vec3f {
     return mistDiffuse(ray) + surfaceSun() * wx.mean.w * (0.024 + 0.10 * pow(forward, 8.0));
 }
 
-fn thinSky(ray: vec3f) -> vec3f {
+fn thinSky(ray: vec3f) -> vec4f {
     let start = airOrigin(view.eye.xyz + ray * 32000.0);
     let clear = skyRadiance(start, ray);
     if (wx.mist[0].z + wx.mist[1].z <= 0.0) { return clear; }
@@ -108,5 +108,5 @@ fn thinSky(ray: vec3f) -> vec3f {
         d = mix(nearer, d, exp(-wx.layers[0].w / ray.z));
     }
     let air = fastAir(start, start + ray * d, true, ray);
-    return mix(air.rgb, clear, air.w);
+    return mix(vec4f(air.rgb, 0), clear, air.w);
 }

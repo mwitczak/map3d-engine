@@ -36,6 +36,11 @@ struct View {
     grade: vec4f,
     roots: vec4f,
     wallLight: array<vec4f, 2>,
+    veil: vec4f,
+    disc: vec4f,
+    pathInfo: vec4f,
+    pathBounds: vec4f,
+    pathPoints: array<vec4f, 9>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -45,6 +50,7 @@ struct View {
 @group(0) @binding(5) var contactMap: texture_2d<f32>;
 @group(0) @binding(6) var colorTable: texture_3d<f32>;
 @group(0) @binding(7) var<storage, read> correction: vec4f;
+@group(0) @binding(11) var<uniform> solar: vec4f;
 override contact: bool = true;
 override halfContact: bool = false;
 
@@ -183,6 +189,13 @@ fn gathered(p: vec2i) -> vec3f {
     if (view.effects.y > 0.0) {
         let coords = (vec2f(p) + vec2f(0.5)) / (4.0 * vec2f(textureDimensions(glow)));
         x += view.effects.y * textureSampleLevel(glow, linearClamp, coords, 0.0).rgb;
+    }
+    if (view.veil.w > 0.0 && solar.x > 0.0) {
+        let pixel = vec2f(p) + 0.5 - 0.5 * vec2f(textureDimensions(hdr));
+        let q = max(0.0, 1.0 - dot(normalize(vec3f(pixel, view.eye.w)), view.veil.xyz));
+        // Feather the inverse-square tail between 8 and 25 degrees.
+        let spread = (1.0 - smoothstep(0.009732, 0.093692, q)) / (1.0 + q * 54.0);
+        x += vec3f(0.045 * view.veil.w * solar.x * spread);
     }
     return x;
 }

@@ -65,7 +65,7 @@ test('the lowest tier has no pass that draws the scene again or marches through 
   assert.deepEqual([effects.nearShadowRange, effects.weatherShelter], [0, 0]);
   const allowed = name => NAMES.filter(tier => getTier(tier).effects[name]);
   for (const name of ['autoExposure', 'surfaceDetail']) assert.deepEqual(allowed(name), ['medium', 'high', 'ultra'], name);
-  for (const name of ['wetMirror', 'depthOfField', 'volumetrics']) assert.deepEqual(allowed(name), ['high', 'ultra'], name);
+  for (const name of ['wetMirror', 'depthOfField', 'volumetrics', 'sunVeil']) assert.deepEqual(allowed(name), ['high', 'ultra'], name);
   assert.deepEqual(allowed('giProbes'), ['ultra']);
 });
 
@@ -306,7 +306,7 @@ const everything = () => {
   const frame = read('../fixtures/dynamic.json');
   frame.camera.blur = 4;
   frame.dynamics.effects = {
-    shadowRange: 400, softShadows: 0.5, reflections: 0.6, mirror: 0, bloom: 0.2,
+    shadowRange: 400, softShadows: 0.5, reflections: 0.6, mirror: 0, bloom: 0.2, sunVeil: 0.5,
     clouds: 0.5, cloudDepth: 0.8, saturation: 1.1, nearShadowRange: 55, wetMirror: 0, weatherShelter: 150,
     depthOfField: { radius: 6 }, autoExposure: {}, lut: 0.5, volumetrics: { density: 0.002 }, giProbes: true, surfaceDetail: true, wireAa: true,
     wallShelter: 0.9, wallBounce: 0.6,

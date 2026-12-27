@@ -1,4 +1,4 @@
-import type { ArchitectureStyle, BridgeStyle, Instance, Material, Mesh, RailStyle, Point, StreetStyle, Tile, TileLight } from '@map3d/engine';
+import type { Pack, ArchitectureStyle, BridgeStyle, Instance, Material, Mesh, RailStyle, Point, StreetStyle, Tile, TileLight } from '@map3d/engine';
 
 /** A place in scene metres, X east and Y north. */
 export type Place = [x: number, y: number];
@@ -19,6 +19,8 @@ export interface City {
   paths?: Path[];
   /** Places where people cross a street. */
   crossings?: Crossing[];
+  /** Outlines of painted traffic islands on this level. */
+  hatches?: Hatch[];
   /** Raised central islands for roundabouts on top of street surfaces. */
   roundabouts?: Roundabout[];
   /** Speed humps, raised tables, cushions and rumble strips placed on paved streets. */
@@ -86,8 +88,77 @@ export interface LandStyle {
   rows?: Record<string, { pitch: number; width: number }>;
 }
 
+/** A pattern reference. Derived positions or patterns are distinguished from observations. */
+export interface Mark {
+  code: string;
+  derived: boolean;
+}
+
+export interface MarkingStyle {
+  /** Parallel strokes with offsets measured to the right of a line. A dash and its gap form one period. */
+  /** Phase is the start of the dash and glyphPhase the centre of its symbol, in metres within a repeat. */
+  lines: Record<string, { offset?: number; width: number; dash?: number; gap?: number;
+    phase?: number; glyph?: string; glyphPhase?: number }[]>;
+  /** Across an approach, solid by default. A triangle points towards the arriving driver. */
+  rows: Record<string, { depth: number; width?: number; gap?: number; triangle?: boolean }>;
+  /** Metres right of centre and forward from the tail. Each polygon has an outline, then any holes. */
+  glyphs: Record<string, { width: number; length: number; polygons: Place[][][] }>;
+  hatches: Record<string, { width: number; gap: number; border: number; slope: number }>;
+  crossing: {
+    stripe: number; gap: number; block: number; blockGap: number;
+    before: string; setback: number; cycleSetback: number; minWalk: number; maxSkew: number;
+  };
+}
+
+export interface Hatch extends Mark {
+  outline: Place[];
+  /** A non-zero vector along traffic, in scene coordinates. */
+  axis: Place;
+  chevron?: boolean;
+  slope?: number;
+}
+
+/** Instructions in the original direction of the way. Positive offsets lie to its right.
+ * Patterns come from the style, with dimensions in metres. Only the host interprets the codes. */
+export interface WayPaint {
+  /** Distance travelled before the first point. If absent, straight runs use projected world position. */
+  station?: number;
+  /** A one-way approach even without counted lanes. */
+  flow?: 1 | -1;
+  /** Offset of the opposing traffic boundary when individual lanes have different widths. */
+  divider?: number;
+  /** An interval limits a stroke to these distances from the original start of the way. */
+  lines?: (Mark & { offset: number; mirror?: boolean; edge?: boolean; interval?: [number, number];
+    /** Substitute a guide through a side street only if the matching line continues straight ahead. */
+    guide?: string;
+    /** A verified lane layout in travel order. Only identical continuations can guide through a bend. */
+    connection?: string;
+  })[];
+  symbols?: (Mark & {
+    /** Supply a surveyed position along this way or a repetition interval. */
+    at?: Place; repeat?: number;
+    offset: number; direction: 1 | -1; phase?: number; scale?: number;
+    /** Symbols in one group only appear if all of them fit in the same repeat. */
+    group?: number;
+    /** Limit a turn group to the final repetitions before a branching road node. */
+    approach?: number;
+    /** Reserve a legend near lane starts and ahead of junctions, in metres along the lane. */
+    ends?: { inset: number; spacing: number; reach: number };
+    stretch?: number; kind: 'turn' | 'legend' | 'cycle';
+  })[];
+  rows?: (Mark & { at: Place; direction: 1 | -1; setback?: number })[];
+  /** On a path, outside the kerb or between motor lanes. Set direction for an interior cycle lane. */
+  bands?: { offset: number; width: number; material: string; direction?: 1 | -1 }[];
+  /** Override the normal direction of an outer cycle lane, in original way coordinates. */
+  bikeFlow?: { left?: 1 | -1 | 0; right?: 1 | -1 | 0 };
+  /** Optional cycle lane material for each side. */
+  materials?: { left?: string; right?: string };
+}
+
 /** The carriageway of a street with what lies along it. Left and right are as seen along the line. Traffic keeps right. */
 export interface Street {
+  /** Replaces default separators and arrows, leaving the same lane geometry. */
+  paint?: WayPaint;
   /** Centre line of two or more places. Streets join where their lines share a place, not where they only cross. */
   line: Place[];
   /** Name of the street, needed to draw it. Several streets can share one if no piece of the line is there twice. */
@@ -131,6 +202,9 @@ export type ParkingKind = 'parallel' | 'diagonal' | 'perpendicular';
 export type TurnArrow = 'straight' | 'left' | 'right' | 'straight-left' | 'straight-right' | 'merge-left' | 'merge-right';
 
 export interface Path {
+  /** Setting paint makes the caller responsible for specifying any crossings. */
+  paint?: WayPaint;
+  material?: string;
   line: Place[];
   /** Name of the path, needed to draw it. */
   key?: Key;
@@ -149,14 +223,18 @@ export interface Path {
 
 /** Give `at` or `line`. */
 export interface Crossing {
+  /** Where a crossing follows from mapped paths rather than a surveyed marking. */
+  derived?: boolean;
+  /** A pedestrian and cycle crossing on one alignment. */
+  combined?: boolean;
   /** A place on the centre line of a street, or up to 4 m beside it on the carriageway. Where two streets of one width meet it follows a gentle bend, and
    * where a street splits it stays on the wide side. It is left out if it could belong to several streets. */
   at?: Place;
   /** The way of the people. It is a crossing on each street whose centre line it cuts, if there is room for one. */
   line?: Place[];
-  /** Metres along the street, at most and by default `crossingWidth` of the style. Only with `line`. */
+  /** Metres along the street, capped by crossingWidth. For a point this requires a markings style. */
   width?: number;
-  /** One coloured surface for bicycles instead of stripes. Only with `line`, and it needs a `cycleway` in the style. */
+  /** A coloured cycleway with patterned edges when markings are supplied. Without them it needs a line. */
   cycle?: boolean;
   /** False for a crossing without paint, which also keeps other crossings within 2 m from being painted. Default true. */
   marked?: boolean;
@@ -191,6 +269,7 @@ export interface TunnelPortal {
 }
 
 export interface StreetDetailStyle {
+  markings?: MarkingStyle;
   manhole?: string;
   drain?: string;
   calming?: string;
@@ -487,14 +566,31 @@ interface StreetOptions {
   limit?: number;
 }
 
+/** A planned crossing in metres, after overlap rejection and before clipping. */
+export interface PaintedCrossing {
+  key: Key;
+  at: Place;
+  /** Unit vector along the street. Offset to the right by d moves the crossing
+   * d * skew along this axis. HalfLength measures along the axis at a fixed offset. */
+  axis: Place;
+  halfWidth: number;
+  halfLength: number;
+  skew: number;
+  pedestrians: boolean;
+  bikes: boolean;
+  derived: boolean;
+}
+
 /** Streets, sidewalks, paths and what is painted on them, as surfaces that do not overlap. */
 export class Streets {
   /** Checks the streets, paths, crossings and details. Bad data fails here with the key of the element. */
-  constructor(city: Pick<City, 'streets' | 'paths' | 'crossings' | 'roundabouts' | 'calming' | 'tunnels'>, style: StreetStyle & StreetDetailStyle);
+  constructor(city: Pick<City, 'streets' | 'paths' | 'crossings' | 'hatches' | 'roundabouts' | 'calming' | 'tunnels'>, style: StreetStyle & StreetDetailStyle);
   /** Meshes for a tile, cut at the border of the ground. Their names, such as `name/road/key/node/node/asphalt`, only
    * tell them apart. The surfaces of streets lie 0.12 m above the ground, sidewalks also `kerbHeight` higher and paths
    * 0.02 m. The same data gives the same meshes. */
   meshes(name: string, options: StreetOptions & {
+    /** Also reports nearby crossings outside the tile so a host can place furniture consistently. */
+    onCrossing?: (crossing: PaintedCrossing) => void;
     /** `near` draws a kerb as two walls, one above the other. `middle` and `far` save the lower one. Default `near`. */
     detail?: 'near' | 'middle' | 'far';
     /** Lifts streets above the ground, as on a ramp or a bank. Walls close the sides down to the ground, and edges more
@@ -859,3 +955,30 @@ export class DeckSurface {
    * bridge, stays in that plane. */
   wheelTilt(x: number, y: number, yaw: number, wheelbase: number, trackWidth: number, refZ: number, groundHeight: GroundHeight, probe?: DeckProbe): { height: number; pitch: number; roll: number };
 }
+
+/** A clockwise convex blank first, then ink, strokes or nested symbols.
+ * Coordinates run right and down on a grid from 0 to 100. A disk has radii,
+ * a rectangle has dimensions and an optional chamfer. A 'use' has a target
+ * rectangle and optional clockwise rotation in degrees about its centre.
+ * The first # in a word receives the variant. */
+export type PanelDrawing = (
+  | [shape: 'rect' | 'disk' | 'poly' | 'line' | 'use', key: string, ...args: number[]]
+  | ['word', color: string, text: string, ...box: CaptionBox]
+)[];
+export type CaptionBox = [x: number, y: number, width: number, capHeight: number, weight: number, tracking: number];
+/** A glyph is its advance followed by polylines. Cap height 10. */
+export type PanelAlphabet = Record<string, [number, ...number[][]]>;
+export interface PanelArt {
+  colors: Record<string, Material & { reflective?: boolean }>;
+  back: string;
+  diameter: number;
+  segments: number;
+  alphabet: PanelAlphabet;
+  symbols: Record<string, PanelDrawing>;
+  panels: Record<string, { face: PanelDrawing; variants?: string[] }>;
+}
+/** Model ids are sign-post, sign-<key> and, for variable faces, sign-<key>-<variant>.
+ * A panel faces +X with scale [1,width,height] in metres. Its post scales by [1,1,height]. */
+export function signModels(art: PanelArt): Required<Pick<Pack, 'materials' | 'finishes' | 'models'>>;
+/** Add one caption to a mesh in scene coordinates, using the panel's position, yaw and scale. */
+export function panelText(mesh: Mesh, alphabet: PanelAlphabet, panel: Instance, text: string, box: CaptionBox): void;

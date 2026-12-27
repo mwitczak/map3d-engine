@@ -117,7 +117,7 @@ fn aerialPerspective(@builtin(global_invocation_id) id: vec3u) {
     var air = vec4f(0,0,0,1);
     var d = 0.0;
     for (var k = 1u; k <= 32u; k++) {
-        let next = f32(k*k)*31.25;
+        let next = f32(k*k)*(aerialRange()/1024.0);
         let mid = 0.5*(d+next);
         let at = altitudeAlong(h,r.z,mid);
         let sun = ((wx.planet.x+h)*wx.sun.z + dot(wx.sun.xyz,r)*mid)/(wx.planet.x+at);

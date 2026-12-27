@@ -138,14 +138,17 @@ fn lens_and_surface_effects_are_opt_in_finite_named_values() {
     let fx = input.dynamics.unwrap().effects.unwrap();
     assert_eq!((fx.tilt, fx.focus_band, fx.saturation, fx.bloom), (0.28, 0.07, 1., 0.));
     assert!(!fx.srgb_input && !fx.surface_detail);
+    assert_eq!(fx.sun_veil, 0.);
+    assert!(serde_json::to_value(&fx).unwrap().get("sunVeil").is_none());
     frame["dynamics"]["effects"] = json!({
         "tilt": -1, "focusBand": 0.65, "exposure": 5, "saturation": 2, "warmth": 1,
-        "bloom": 1, "relief": 1, "reflections": 1, "vignette": 0.8, "srgbInput": true
+        "bloom": 1, "sunVeil": 1, "relief": 1, "reflections": 1, "vignette": 0.8, "srgbInput": true
     });
     checked(&frame.to_string()).unwrap();
     for invalid in [
         json!({"tilt": 1.1}), json!({"focusBand": 0.66}), json!({"saturation": 2.5}),
         json!({"exposure": -6}), json!({"warmth": -1.1}), json!({"bloom": 1.2}),
+        json!({"sunVeil": -0.01}), json!({"sunVeil": 1.01}), json!({"sunVeil": null}),
         json!({"relief": -1}), json!({"reflections": 2}), json!({"srgbInput": 1}),
         json!({"vignette": null}), json!({"unknown": 1}), json!([]), Value::Null,
     ] {

@@ -12,7 +12,10 @@ export interface Part {
    * A `stem` is a tapered tube without lids that is lit as if it were perfectly round,
    * unless its finish lays out bricks, boards or grain. Then its sides are flat like those of a `frustum`.
    */
-  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem' | 'blade';
+  shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem' | 'blade' | 'facets';
+  /** Only on a faceted part. Non-degenerate triangles in local coordinates (each component -1..1)
+   * before size, tilt and translation. Winding sets the normal. At most 2048 including repeats. */
+  triangles?: [Point, Point, Point][];
   material: string;
   center: Point;
   size: Point;
@@ -191,6 +194,8 @@ export type Finish =
   | 'window'
   | 'archedWindow'
   | 'wire'
+  /** Directional return towards vehicle headlamps, with no emission. */
+  | 'retroreflective'
   /** With `surfaceDetail` these have surfaces of their own. Without it they look like a related finish above. */
   | 'meadow'
   | 'lawn'
@@ -378,6 +383,44 @@ export interface Scene {
   materials: Record<string, Material>;
   models: Record<string, Model>;
   tiles: Tile[];
+  /** Static coastal depth and exposure. Only read by effects.ocean. */
+  seaFloor?: SeaFloor;
+}
+export interface SeaFloor {
+  /** East and north of the first sample, in metres. */
+  origin: [number, number];
+  /** Vector from one column to the next, 0.1..10000 m. Rows step a quarter turn left. */
+  columnStep: [number, number];
+  /** Sample counts in 2..2048. */
+  columns: number;
+  rows: number;
+  /** Signed depth in metres relative to mean water level, row major. Negative inland. */
+  depth: number[];
+  /** From sheltered (0) to open (1) at each sample. Defaults to open. */
+  exposure?: number[];
+}
+export interface SeaState {
+  /** Velocity towards east and north at 10 m above the water, m/s. */
+  windEN: [number, number];
+  /** Metres, four times the RMS displacement. Zero gives a flat surface. */
+  significantHeight: number;
+  /** Seconds, 0.4..25. */
+  peakPeriod: number;
+}
+export interface Ocean {
+  /** Water level in metres at the scene origin. Default zero. */
+  level?: number;
+  /** Mean radius in metres. Supply matching curved terrain. Omit for a plane. */
+  planetRadius?: number;
+  open: SeaState;
+  /** Optional second wave field, blended by the sea floor exposure. */
+  sheltered?: SeaState;
+  /** Linear RGB diffuse reflectance of deep water. */
+  color?: Point;
+  /** Extinction per metre in RGB. */
+  attenuation?: Point;
+  /** Finer mesh and filtering. Default false. */
+  fine?: boolean;
 }
 export interface Camera {
   eye: Point;
@@ -388,7 +431,8 @@ export interface Camera {
   far: number;
   focus: number;
   blur: number;
-  cutaway?: { center: Point; radius: number };
+  /** Clear the sightline to a subject and optionally 1–8 further positions in metres. The path radius defaults to the subject radius. */
+  cutaway?: { center: Point; radius: number; path?: Point[]; pathRadius?: number };
 }
 export interface Actor {
   id: string;
@@ -469,6 +513,10 @@ export type WeatherQuality = 'fast' | 'volume';
 export interface Medium {
   /** Default fast without a tier. Explicit fast survives limitFrame. */
   quality?: WeatherQuality;
+  /** Volume and photo only. Cover 64 km of air and a 96 km outer cloud shadow map at lower resolution. Default false. */
+  extendedRange?: boolean;
+  /** Resolve illuminated cumulus edges in fast weather. Default false. */
+  cloudDetail?: boolean;
   seed?: number;
   sampleIndex?: number;
   timeS?: number;
@@ -533,6 +581,8 @@ export interface RenderEffects {
   vignette?: number;
   /** Quarter-resolution highlight glow, 0..1. */
   bloom?: number;
+  /** Light scattered in the lens by the visible sun, 0..1. Absent or zero disables the pass. */
+  sunVeil?: number;
   /** Filtered surface normal detail, 0..1. */
   relief?: number;
   /** Sky and light reflections on water and wet surfaces, 0..1. */
@@ -579,6 +629,8 @@ export interface RenderEffects {
   wallBounce?: number;
   /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
   waves?: number;
+  /** Displaced, spectral water reaching the horizon. Independent of a mesh with a sea finish. */
+  ocean?: Ocean;
   /** Rain and snow density, 1..8. Default 1. */
   precipitation?: number;
   /** Stabilize thin wires and catenary lines with screen-space coverage attenuation. Default true. */
@@ -777,6 +829,8 @@ export interface Timings {
   clouds: number;
   /** `volumetrics`, and laying the light and the clouds over the scene. */
   volumetrics: number;
+  /** Visibility of the solar disc before the lens pass. */
+  sunVeil: number;
   bloom: number;
   /** Contact shading at half resolution. */
   contact: number;
@@ -1387,6 +1441,7 @@ export interface QualityTier {
     readonly depthOfField: boolean;
     readonly autoExposure: boolean;
     readonly bloom: boolean;
+    readonly sunVeil: boolean;
     /** Light in the air and clouds with a volume: `volumetrics`, `cloudDepth` and `environment.clouds`. */
     readonly volumetrics: boolean;
     readonly giProbes: boolean;

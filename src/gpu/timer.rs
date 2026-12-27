@@ -6,7 +6,7 @@ use wgpu::*;
 pub(super) enum Part {
     AtmosphereLut, CloudShadow, SkyEnvironment, RootMap, Shadow, Probes, Mirror, Scene, Light,
     WeatherDepth, FogGrid, Clouds, CloudHistory, WeatherResolve, WeatherOverlay, Volumetrics,
-    Bloom, Contact, Focus, Exposure, Photo,
+    SunVeil, Bloom, Contact, Focus, Exposure, Photo,
 }
 
 pub(crate) const PARTS: usize = Part::Photo as usize + 1;
@@ -174,8 +174,8 @@ mod tests {
     fn a_part_of_several_passes_is_stamped_once_at_each_end() {
         let stamps: Vec<_> = (0..3).map(|i| indices(Part::Light, i == 0, i == 2)).collect();
         assert_eq!(stamps, [[Some(16), None], [None, None], [None, Some(17)]]);
-        let names = [Part::RootMap, Part::Probes, Part::Clouds, Part::Volumetrics, Part::Bloom];
-        assert_eq!(names.map(|p| p as usize), [3, 5, 11, 15, 16], "the order of the names in the SDK");
+        let names = [Part::RootMap, Part::Probes, Part::Clouds, Part::Volumetrics, Part::SunVeil, Part::Bloom];
+        assert_eq!(names.map(|p| p as usize), [3, 5, 11, 15, 16, 17], "the order of the names in the SDK");
         assert_eq!(indices(Part::Photo, true, true), [Some(2 * PARTS as u32 - 2), Some(2 * PARTS as u32 - 1)]);
     }
 

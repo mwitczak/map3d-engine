@@ -54,7 +54,7 @@ fn clearInterval(p: vec3f, r: vec3f, ds: f32) -> vec4f {
 }
 
 fn clearAir(uv: vec2f, d: f32) -> vec4f {
-    let slice = sqrt(clamp(d/32000.0, 0.0, 1.0)) * 32.0;
+    let slice = sqrt(clamp(d/aerialRange(), 0.0, 1.0)) * 32.0;
     let i = floor(slice);
     let t = (slice*slice - i*i) / (2.0*i + 1.0);
     let a = textureSampleLevel(aerialLut, smoothly, vec3f(uv, (i+t-0.5)/32.0), 0.0);
@@ -80,8 +80,9 @@ fn skyWithoutDisc(r: vec3f) -> vec3f {
     return textureSampleLevel(skyViewLut, smoothly, uv, 0.0).rgb;
 }
 
-fn clearSky(r: vec3f) -> vec3f {
-    return skyWithoutDisc(r) + solarDisc(r) * solarTransmission(max(0.0, wx.eye.z+wx.planet.y), wx.sun.z);
+fn clearSky(r: vec3f) -> vec4f {
+    let beam = solarDisc(r) * solarTransmission(max(0.0, wx.eye.z+wx.planet.y), wx.sun.z);
+    return vec4f(skyWithoutDisc(r) + beam, saturate(dot(beam, PHOTOPIC) / 6.0));
 }
 
 fn sheetOptics(o: vec3f, r: vec3f, d: f32, i: u32) -> vec4f {

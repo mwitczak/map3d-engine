@@ -41,6 +41,11 @@ struct View {
     grade: vec4f,
     roots: vec4f,
     wallLight: array<vec4f, 2>,
+    veil: vec4f,
+    disc: vec4f,
+    pathInfo: vec4f,
+    pathBounds: vec4f,
+    pathPoints: array<vec4f, 9>,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var shadowMap: texture_depth_2d;
@@ -86,6 +91,8 @@ const BARK: u32 = 512u;
 const MIXED: u32 = 1024u;
 /// Vertices hold a tag below 32 and the number of a variant, which starts at 1. Here a variant has the tag 31 + number.
 const VARIANTS: u32 = 31u;
+/// A plain finish with a return lobe towards the source of a headlight beam.
+const RETROREFLECTIVE: u32 = 50u;
 /// The tag of ploughed earth, which has plain patterns of its own.
 const SOIL: u32 = 38u;
 /// The finish whose plain pattern, weather and season a variant shares, from tag 32 on.
@@ -271,7 +278,8 @@ fn placed(p: vec3f, n: vec2f,
     var s = surfaceAt(position, normal, rgb, params, material);
     // Only windows read the corner that `uv` holds. Elsewhere this tells a model from the ground that it stands on.
     if (code < 128u) {
-        if (effect.w < 128u) { s.uv = vec2f(-1); }
+        // Bit 15 covers a light fixture as a whole, including its support.
+        if (effect.w < 128u) { s.uv = vec2f(select(-1.0, -2.0, (tint.w & 32768u) != 0u)); }
         return s;
     }
     let k = bitcast<vec2u>(vec2i(floor(at.xy * 16.0)));
@@ -430,7 +438,13 @@ fn localLight(s: Surface, n: vec3f, wet: f32, slick: f32) -> vec3f {
                 if (slick > 0.0) { highlight += view.effects.w * slick * 4.0 * pow(alignment, 700.0); }
             }
         }
-        sum += lamp.radiance.xyz * (power * cosine) * (s.color + vec3f(highlight));
+        // Use the incident beam after reach, cone and shadow tests. Widen
+        // the return lobe for an elevated camera and limit it close to the lamp.
+        var gain = 1.0;
+        if (lamp.forward.w < -0.5 && tagOf(s.effect.w) == RETROREFLECTIVE) {
+            gain += 2.8 * smoothstep(0.0, 0.72, dot(eye, l)) / (1.0 + 5.0 * power);
+        }
+        sum += lamp.radiance.xyz * (power * cosine) * (s.color * gain + vec3f(highlight));
     }
     return sum * view.direct.w;
 }
@@ -770,14 +784,16 @@ fn skyVisibility(ray: vec3f, height: f32) -> f32 {
     return exp(-fog * depth / ray.z);
 }
 
-fn plainSky(ray: vec3f, clear: f32) -> vec3f {
+// Alpha follows just the painted disc through the same mixing as its RGB.
+fn plainSky(ray: vec3f, clear: f32) -> vec4f {
     let high = smoothstep(0.0, 0.95, ray.z);
     let color = view.weather.fog.rgb * mix(vec3f(1.13, 1.06, 1.0), vec3f(0.32, 0.52, 0.85), high);
     let cosine = clamp(dot(ray, view.sun.xyz), 0.0, 1.0);
     let haze = exp(-90.0 * (1.0 - cosine));
     let disc = smoothstep(0.99992, 0.99999, cosine);
     let radiance = color + view.direct.rgb * (0.32 * haze + 4.0 * disc);
-    return mix(legacyAirColor(ray), radiance, clear);
+    let source = 4.0 * disc * clear * dot(view.direct.rgb, vec3f(0.2126,0.7152,0.0722));
+    return vec4f(mix(legacyAirColor(ray), radiance, clear), source);
 }
 
 const CLOUD_BASE = 900.0;
@@ -906,26 +922,26 @@ fn cloudsAlong(ray: vec3f, steps: i32, start: f32) -> vec4f {
     return mix(flat, heapedClouds(ray, steps, start), heaped);
 }
 
-fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec3f {
+fn skyLight(ray: vec3f, height: f32, steps: i32, start: f32) -> vec4f {
     let visible = skyVisibility(ray, height);
     var clear = plainSky(ray, visible);
     if (view.extra.y == 0.0 || (ray.z <= 0.0 && view.eye.z < CLOUD_BASE)) { return clear; }
     // Away from the horizon a clear sky stays blue, also when the sun is low.
     let bright = dot(view.weather.fog.rgb, vec3f(0.21, 0.72, 0.07));
     let open = (1.0 - view.extra.y * view.extra.y) * visible;
-    clear = mix(clear, bright * vec3f(0.27, 0.48, 0.86), 0.8 * open * smoothstep(0.0, 0.42, ray.z));
+    clear = mix(clear, vec4f(bright * vec3f(0.27, 0.48, 0.86), 0), 0.8 * open * smoothstep(0.0, 0.42, ray.z));
     let near = select(smoothstep(0.01, 0.2, ray.z), 1.0, view.eye.z >= CLOUD_BASE);
     var sky = clear;
     if (view.direct.w > 0.3) {
         let grid = ray.xy / (0.35 + abs(ray.z)) * 130.0;
         let star = cellNoise(floor(grid)) + 0.5;
         let spark = 1.0 - smoothstep(0.03, 0.22, length(fract(grid) - vec2f(0.5)));
-        sky += vec3f(0.7, 0.78, 0.95) * spark * smoothstep(0.985, 1.0, star) * (view.direct.w - 0.3) * near;
+        sky += vec4f(0.7, 0.78, 0.95, 0) * spark * smoothstep(0.985, 1.0, star) * (view.direct.w - 0.3) * near;
     }
     // Thick air hides the clouds, so there is nothing to look for.
     if (steps == 0 || (view.air.x > 0.0 && near * visible < 0.004)) { return sky; }
     let cloud = cloudsAlong(ray, steps, start);
-    return mix(sky, mix(legacyAirColor(ray), cloud.rgb, visible), cloud.a * near * 0.96);
+    return mix(sky, vec4f(mix(legacyAirColor(ray), cloud.rgb, visible), 0), cloud.a * near * 0.96);
 }
 
 fn waterNormal(p: vec3f, n: vec3f, pixel: f32) -> vec3f {
@@ -1130,7 +1146,52 @@ struct Shaded {
     air: vec3f,
 }
 
-fn cutout(s: Surface) {
+// A point on a sightline has zero offset in homogeneous pixel coordinates.
+// Clip each segment to the part behind this surface and below its elevation,
+// then take the closest offset. One transition covers all the joins.
+fn pathCut(s: Surface, solid: bool) {
+    let info = view.pathInfo;
+    let p = s.clip.xy;
+    if (s.p.z <= info.z || s.clip.w * info.w <= 1.0 ||
+        any(p < view.pathBounds.xy) || any(p > view.pathBounds.zw)) { return; }
+    let depth = 1.0 / s.clip.w;
+    var a = view.pathPoints[0];
+    var offset = a.xy - p * a.z;
+    // Let foliage frame the sightline without shaving the sides off crowns.
+    let width = select(min(info.y, view.cutaway.w * view.eye.w), info.y, solid);
+    let edge = 1.18 * 1.18 * width * width;
+    var best = edge;
+    for (var i = 1u; i <= u32(info.x); i++) {
+        let b = view.pathPoints[i];
+        let end = b.xy - p * b.z;
+        let startSide = vec2f(a.z - depth, s.p.z - a.w);
+        let endSide = vec2f(b.z - depth, s.p.z - b.w);
+        if (all(max(startSide, endSide) > vec2f(0))) {
+            let hit = startSide / select(startSide - endSide, vec2f(1), startSide == endSide);
+            let lo = select(vec2f(0), hit, startSide <= vec2f(0));
+            let hi = select(vec2f(1), hit, endSide <= vec2f(0));
+            let lower = max(lo.x, lo.y);
+            let upper = min(hi.x, hi.y);
+            if (lower <= upper) {
+                let d = end - offset;
+                let t = clamp(-dot(offset, d) / max(dot(d, d), 1e-8), lower, upper);
+                // Leave more room through the nearest storeys. The clear core
+                // stays within the world radius even at the edge of the view.
+                let scale = select(1.0, clamp(0.75 * mix(a.z, b.z, t) * s.clip.w, 1.0, 1.5), solid);
+                let delta = (offset + d * t) / scale;
+                best = min(best, dot(delta, delta));
+            }
+        }
+        a = b;
+        offset = end;
+    }
+    if (best >= edge) { return; }
+    let radius = sqrt(best) / width;
+    let dither = fract(52.982 * fract(dot(floor(p), vec2f(0.06711, 0.00584))));
+    if (radius < 1.0 || dither >= smoothstep(1.0, 1.18, radius)) { discard; }
+}
+
+fn subjectCut(s: Surface) {
     let area = view.cutaway;
     if (area.w > 0.0 && s.p.z > area.z) {
         let axis = view.eye.xyz - area.xyz;
@@ -1142,6 +1203,16 @@ fn cutout(s: Surface) {
             if (radius < 1.0 || dither >= smoothstep(1.0, 1.35, radius)) { discard; }
         }
     }
+}
+
+fn cutout(s: Surface) {
+    subjectCut(s);
+    if (view.pathInfo.x > 0.0) { pathCut(s, false); }
+}
+
+fn solidCut(s: Surface) {
+    subjectCut(s);
+    if (view.pathInfo.x > 0.0 && !all(s.uv == vec2f(-2))) { pathCut(s, !isBark(s)); }
 }
 
 fn stripes(t: f32, share: f32) -> f32 { return floor(t) * share + min(fract(t), share); }
@@ -1559,7 +1630,8 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
     var fuzz = 0.0;
     // Whether the finish changes the roughness.
     var uneven = bark || isPanel(s);
-    let flags = s.effect.w;
+    // The reflector uses no detail layer. Keep its original tag in material for localLight.
+    let flags = select(s.effect.w, s.effect.w & 7u, tagOf(s.effect.w) == RETROREFLECTIVE);
     var tag = tagOf(flags);
     var turn = flags >> 9u;
     // How much of the second material of a blend shows.
@@ -1794,7 +1866,7 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
             if (ground.a < 1.0) {
                 let r = reflect(-eye, n);
                 if (view.grade.w > 0.0) { sky = skyEnvironment(r, 4.0 * roughness); }
-                else { sky = skyLight(r, s.p.z, 12, grain(s.clip.xy)); }
+                else { sky = skyLight(r, s.p.z, 12, grain(s.clip.xy)).rgb; }
             }
             reflected = amount * mix(sky, ground.rgb, ground.a);
         }
@@ -1812,12 +1884,16 @@ fn litColor(light: Shaded) -> vec4f {
 fn outside(front: bool) -> bool { return front != (view.extra.w > 0.0); }
 
 @fragment fn shade(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return litColor(shaded(s, outside(front), footprint(s)));
+    let c = litColor(shaded(s, outside(front), footprint(s)));
+    // Ocean reflections need the length of the reflected segment. As in
+    // the photo resolve, positive distances are in kilometres.
+    if (view.extra.w > 1.0) { return vec4f(c.rgb,0.001*distance(view.eye.xyz,s.p)); }
+    return c;
 }
 
 @fragment fn shadeCut(s: Surface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let size = footprint(s);
-    cutout(s);
+    solidCut(s);
     return litColor(shaded(s, front, size));
 }
 
@@ -1839,7 +1915,7 @@ fn splitColor(s: Surface, front: bool, light: Shaded) -> Split {
 
 @fragment fn shadeSplitCut(s: Surface, @builtin(front_facing) front: bool) -> Split {
     let size = footprint(s);
-    cutout(s);
+    solidCut(s);
     return splitColor(s, front, shaded(s, front, size));
 }
 
@@ -1908,7 +1984,7 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
 @fragment fn shadeWireCut(w: WireSurface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let s = Surface(w.clip, w.p, w.n, w.color, w.params, w.effect, w.uv);
     let size = footprint(s);
-    cutout(s);
+    subjectCut(s);
     let base = litColor(shaded(s, outside(front), size));
     if (view.air.y <= 0.0) { return vec4f(base.rgb, 1.0); }
     let expand = smoothstep(2.8, 1.4, w.cover.y);
@@ -1927,7 +2003,7 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
 @fragment fn shadeSplitWireCut(w: WireSurface, @builtin(front_facing) front: bool) -> Split {
     let s = Surface(w.clip, w.p, w.n, w.color, w.params, w.effect, w.uv);
     let size = footprint(s);
-    cutout(s);
+    subjectCut(s);
     let base = litColor(shaded(s, outside(front), size));
     if (view.air.y <= 0.0) { return Split(vec4f(base.rgb, 1.0), vec4f(0.0)); }
     let expand = smoothstep(2.8, 1.4, w.cover.y);
@@ -2504,10 +2580,20 @@ fn viewRay(pixel: vec2f) -> vec3f {
 
 fn background(p: vec4f) -> vec4f {
     let ray = normalize(viewRay(p.xy));
-    if (view.grade.w > 0.0) { return vec4f(thinSky(ray), 1); }
+    // Opaque geometry stores one. Its complement therefore resolves to the
+    // visible share of the disc even through subpixel leaves and wires.
+    if (view.grade.w > 0.0) {
+        let sky = thinSky(ray);
+        if (view.extra.w > 1.0) { return vec4f(sky.rgb,-1.0); }
+        return vec4f(sky.rgb, select(1.0, 1.0 - sky.a, view.veil.w > 0.0));
+    }
     // A later pass may add the clouds.
     let steps = select(40, 0, view.air.z > 0.0);
-    return vec4f(mix(legacyAirColor(ray), skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy)), view.display.w), 1);
+    let sky = skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy));
+    let signal = saturate(sky.a * view.display.w / 6.0);
+    let color = mix(legacyAirColor(ray), sky.rgb, view.display.w);
+    if (view.extra.w > 1.0) { return vec4f(color,-1.0); }
+    return vec4f(color, select(1.0, 1.0 - signal, view.veil.w > 0.0));
 }
 
 @fragment fn skyColor(@builtin(position) p: vec4f) -> @location(0) vec4f {

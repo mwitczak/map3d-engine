@@ -7,6 +7,7 @@ tools and TypeScript 5.8.3 available. Open the following paths under
 | Path | What to try |
 |---|---|
 | `/buildings/harbour.html` | Orbit a warehouse and a courtyard house and save a PNG. The waterfront uses its own JSON authoring example with no OSM data or regional pack. |
+| `/buildings/harbour.html?cutaway` | Start at the courtyard and orbit low over the quay. A connected camera cutaway reveals two sides of the courtyard floor. |
 | `/buildings/catalogue.html` | Compare 28 independently classified buildings under the same daylight. Open a card to orbit that building and save a PNG. |
 | `/buildings/` | Drive from a farmyard towards town. Pick a building for its resolved class, floor count, roof and current detail. Try the aerial stop at 1500 m. Change the light or region and save a PNG. |
 | `/buildings/?region=foothills` | Compare the second preset with lowlands using the same biome. |

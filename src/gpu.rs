@@ -22,6 +22,9 @@ pub(crate) mod capture;
 mod optics;
 pub(crate) use optics::Optics;
 mod weather_view;
+mod sun_veil;
+mod cutaway;
+use cutaway::Opening;
 mod terrain;
 mod exposure;
 use exposure::Meter;
@@ -34,6 +37,7 @@ use grade::Lut;
 mod streams;
 use streams::{Inputs, Kind, Pipelines, Reads, Streams, Style};
 mod mirror;
+mod ocean;
 mod shadows;
 pub(crate) use shadows::ShadowSizes;
 use shadows::{spot_projection, spot_texel, sun_projection, NearCascade, Shadows, Shelter};
@@ -78,6 +82,7 @@ pub(crate) struct Engine {
     mirror: Option<Mirror>,
     wet_mirror: Option<Mirror>,
     reflections: Option<Reflections>,
+    ocean: Option<ocean::Water>,
     /// The rare surfaces on the meshes of all tiles so far.
     rare_tiles: Cell<Rare>,
     /// What the shelter map holds, until the tiles change.
@@ -148,7 +153,7 @@ struct View {
     photo: [f32; 4],
     effects: [f32; 4],
     display: [f32; 4],
-    /// How far the clouds have moved, their amount, seconds and a flag for the mirrored view.
+    /// Cloud travel, cover, seconds and mirror mode (2 stores range for the ocean).
     extra: [f32; 4],
     /// Shadow softness, ground variation, film curve and wave height.
     look: [f32; 4],
@@ -177,6 +182,11 @@ struct View {
     /// The middles of the near and the wide map of the city with their base heights, the strength of the shelter
     /// and of the reflected light, and the middle of the effect.
     wall_light: [[f32; 4]; 2],
+    /// Nominal sun in camera coordinates and strength after the frame edge fade.
+    veil: [f32; 4],
+    /// Disc radius, inverted alpha, opening fraction and photograph sample number.
+    disc: [f32; 4],
+    opening: Opening,
 }
 
 /// The pictures in level water and in wet ground, or a blank until there are any.
@@ -189,10 +199,10 @@ impl View {
     fn unlit(&self, vp: Mat4) -> Self {
         Self {
             vp: vp.to_cols_array(), direct: [0., 0., 0., 1.], ambient: [0.; 4], light_grid: [0.; 4],
-            effects: [0.; 4], cutaway: [0.; 4], air: [0.; 4],
+            effects: [0.; 4], cutaway: [0.; 4], opening: Opening::default(), air: [0.; 4],
             near_vp: [0.; 16], near_sun: [0.; 4], spot_vp: [0.; 16], spot_shadow: [0.; 4],
             shelter_vp: [0.; 16], shelter: [0.; 4], ground_vp: [0.; 16], ground: [0.; 4],
-            bokeh: [0.; 4], grade: [0.; 4], roots: [0.; 4], wall_light: [[0.; 4]; 2], ..*self
+            bokeh: [0.; 4], grade: [0.; 4], roots: [0.; 4], wall_light: [[0.; 4]; 2], veil: [0.; 4], ..*self
         }
     }
 
@@ -213,6 +223,7 @@ struct Targets {
     bloom: Option<bloom::Targets>,
     contact: Option<(TextureView, BindGroup)>,
     group: BindGroup,
+    veil: sun_veil::Veil,
     /// Only for frames that ask for these.
     focus: Option<focus::Targets>,
     meter: Option<BindGroup>,
@@ -239,8 +250,9 @@ impl Targets {
             (map, contact_group(device, pipeline, camera, &depth))
         });
         let visibility = contact.as_ref().map_or(color, |(map, _)| map);
-        let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility, None);
-        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, focus: None, meter: None, finish: None, volumetrics: None, weathered: None }
+        let veil = sun_veil::Veil::new(device);
+        let group = lens_group(device, &lens.photo, camera, color, &depth, color, visibility, None, &veil.state);
+        Self { depth, hdr, multisampled, indirect, bloom: None, contact, group, veil, focus: None, meter: None, finish: None, volumetrics: None, weathered: None }
     }
 
     /// The picture after the light passes.
@@ -252,7 +264,7 @@ impl Targets {
         let color = self.color();
         let glow = self.bloom.as_ref().map_or(color, |b| &b.glow);
         let visibility = self.contact.as_ref().map_or(color, |(map, _)| map);
-        self.group = lens_group(device, &lens.photo, camera, color, &self.depth, glow, visibility, None);
+        self.group = lens_group(device, &lens.photo, camera, color, &self.depth, glow, visibility, None, &self.veil.state);
         self.finish = None;
     }
 }
@@ -270,7 +282,7 @@ fn contact_group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, de
 #[allow(clippy::too_many_arguments)]
 fn lens_group(device: &Device, lens: &RenderPipeline, camera: &Buffer, color: &TextureView,
               depth: &TextureView, glow: &TextureView, contact: &TextureView,
-              grade: Option<(&TextureView, &Buffer)>) -> BindGroup {
+              grade: Option<(&TextureView, &Buffer)>, veil: &Buffer) -> BindGroup {
     let sampler = device.create_sampler(&SamplerDescriptor {
         min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
     });
@@ -283,6 +295,7 @@ fn lens_group(device: &Device, lens: &RenderPipeline, camera: &Buffer, color: &T
             BindGroupEntry { binding: 3, resource: BindingResource::TextureView(glow) },
             BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&sampler) },
             BindGroupEntry { binding: 5, resource: BindingResource::TextureView(contact) },
+            BindGroupEntry { binding: 11, resource: veil.as_entire_binding() },
         ].into_iter().chain(grade.into_iter().flat_map(|(table, correction)| [
             BindGroupEntry { binding: 6, resource: BindingResource::TextureView(table) },
             BindGroupEntry { binding: 7, resource: correction.as_entire_binding() },
@@ -332,6 +345,14 @@ fn cutaway(c: &Camera) -> Result<[f32; 4]> {
     let center = Vec3::from(area.center);
     if !center.is_finite() || !area.radius.is_finite() || area.radius <= 0. {
         return Err("invalid camera cutaway".into());
+    }
+    if area.path_radius.is_some_and(|r| area.path.is_none() || !r.is_finite() || r <= 0.) {
+        return Err("invalid camera cutaway path radius".into());
+    }
+    if let Some(path) = &area.path {
+        if !(1..=cutaway::SEGMENTS).contains(&path.len()) || path.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("invalid camera cutaway path".into());
+        }
     }
     Ok(center.extend(area.radius).to_array())
 }
@@ -462,7 +483,8 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
     let hdr = ColorTargetState {
         format: HDR,
         blend: wire.then_some(BlendState::ALPHA_BLENDING),
-        write_mask: ColorWrites::ALL,
+        // Coverage has already selected the opaque samples of a soft leaf.
+        write_mask: if cutout && samples > 1 { ColorWrites::COLOR } else { ColorWrites::ALL },
     };
     let surface = ColorTargetState {
         format: indirect::SURFACE,
@@ -593,7 +615,7 @@ impl Engine {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref(), &optics), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
             shadow, cutaway, shadows, blank, cards, grids, reflections: None, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
-            air, optics, terrain: terrain::Terrain::default(), weather: None,
+            air, optics, terrain: terrain::Terrain::default(), weather: None, ocean: None,
             indirect,
             device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, overlay: Overlay::default(), gi, detail, plants: None,
@@ -634,6 +656,7 @@ impl Engine {
             self.indirect = split.then(|| Indirect::new(&self.device, samples));
             if let Some(plants) = &mut self.plants { plants.resample(&self.device, samples, split); }
             self.samples = samples;
+            self.ocean = None;
             self.focus = None;
             self.volumetrics = None;
         }
@@ -770,8 +793,10 @@ impl Engine {
         self.plants = plants;
         self.sheltered = None;
         if let Some(meter) = &mut self.meter { meter.restart(); }
+        self.targets.veil.unbind();
         self.shared = shared;
         self.scene = Some(store);
+        self.ocean = None;
         self.terrain = terrain::Terrain::default();
         self.weather = None;
         self.detail.roots.forget();
@@ -900,7 +925,7 @@ impl Engine {
             self.lut.as_ref().or(table.as_ref()).map(|l| &l.view)
                 .zip(self.meter.as_ref().map(|m| &m.correction).or(idle.as_ref()))
         } else { None };
-        let group = lens_group(&self.device, pipeline, &self.camera, color, &t.depth, glow, visibility, grade);
+        let group = lens_group(&self.device, pipeline, &self.camera, color, &t.depth, glow, visibility, grade, &t.veil.state);
         self.targets.finish = Some((finish, group));
     }
 
@@ -927,6 +952,7 @@ impl Engine {
         self.cutaway.bind(&self.device, world);
         self.air.bind(&self.device, &self.camera, self.shadows.maps()[3], &self.optics);
         self.overlay.unbind();
+        if let Some(ocean) = &mut self.ocean { ocean.unbind(); }
         if let Some(weather) = &mut self.weather { weather.unbind(); }
         if let Some(plants) = &mut self.plants { plants.unbind(); }
         self.targets.volumetrics = None;
@@ -975,7 +1001,8 @@ impl Engine {
     fn render(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView, capture: Option<&capture::Shot>) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let aspect = self.size.width as f32 / self.size.height as f32;
-        let mut vp = matrix(&frame.camera, aspect)?;
+        let nominal = matrix(&frame.camera, aspect)?;
+        let mut vp = nominal;
         let c = &frame.camera;
         let (eye, shift) = capture.map_or((Vec3::from(c.eye), glam::Vec2::ZERO), |shot| shot.camera(c, self.size));
         if capture.is_some() {
@@ -1109,6 +1136,17 @@ impl Engine {
         let timer = self.timer.as_ref().filter(|_| slot.is_some());
         let mut drawn = [false; PARTS];
         let mut ranges = crate::FrameRanges { frame: self.frames + 1, ..Default::default() };
+        // A moon can replace the directional light, but never the solar disc.
+        let veil = if (medium.is_some() || fx.sky > 0.) && sky.direct.max_element() > 0.
+            && environment.is_none_or(|e| e.sun_elevation > 0.) {
+            sun_veil::project(nominal, sky.direction, fx.sun_veil)
+        } else { [0.; 4] };
+        let open = self.targets.veil.follow(frame, sky.direction, medium, veil[3] > 0.);
+        if veil[3] > 0. {
+            let t = &mut self.targets;
+            let color = t.weathered.as_ref().or_else(|| t.indirect.as_ref().map(|i| &i.composed)).unwrap_or(&t.hdr);
+            t.veil.bind(&self.device, &self.camera, color);
+        }
         let wall_light = if enclosed {
             self.detail.wall_light.update(&self.queue, c, [fx.wall_shelter, fx.wall_bounce], || scene.buffers().filter_map(|tile| tile.light.as_ref()))
         } else { [[0.; 4]; 2] };
@@ -1141,7 +1179,11 @@ impl Engine {
             grade: [if table > 0 { fx.lut } else { 0. }, table as f32, f32::from(u8::from(fx.auto_exposure.is_some())), quality as f32],
             roots: roots.map_or([0.; 4], |at| at.extend(fx.ground_contact).to_array()),
             wall_light,
+            veil,
+            disc: [if medium.is_some() { 0.00465 } else { 0.01265 },
+                f32::from(u8::from(!full_air && volume.is_none())), open, capture.map_or(0., |s| s.index as f32)],
             cutaway: cutaway(c)?,
+            opening: Opening::project(c, vp, self.size, focal_pixels),
             direct: sky.direct.extend(sky.night).to_array(),
             ambient: sky.ambient.extend(count as f32).to_array(),
             light_grid,
@@ -1154,11 +1196,13 @@ impl Engine {
             let mut weather = uniforms.weather;
             weather.scale_pixels(mirror.pixels());
             self.queue.write_buffer(&mirror.camera, 0, bytemuck::bytes_of(&View {
-                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, if full_mirror { focal } else { 0.5 * focal }], cutaway: [0.; 4], weather,
-                extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2], 1.],
+                vp: vp.to_cols_array(), eye: [x, y, 2. * level - z, if full_mirror { focal } else { 0.5 * focal }], cutaway: [0.; 4],
+                opening: Opening::default(), weather,
+                extra: [uniforms.extra[0], uniforms.extra[1], uniforms.extra[2],
+                    if fx.ocean.is_some() && mirror.index == 0 && !mirror.photo() { 2. } else { 1. }],
                 volume: [0., level, fx.crown_shading, fx.fog_glow], air: [uniforms.air[0], uniforms.air[1], 0., 0.], ground: [puddles, ice, 0., 0.], roots: [0.; 4],
                 // Nobody can tell the light between buildings apart in a blurred reflection.
-                wall_light: [[0.; 4]; 2], ..uniforms
+                wall_light: [[0.; 4]; 2], veil: [0.; 4], ..uniforms
             }));
         }
         let bytes = streams::size(self.actors.len(), self.poses.poses.len());
@@ -1177,6 +1221,13 @@ impl Engine {
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.optics.draw(&self.queue, &mut encoder, &uniforms, medium, &self.terrain, source, timer, &mut drawn);
+        if let Some(settings) = &fx.ocean {
+            let ocean = self.ocean.get_or_insert_with(|| ocean::Water::new(
+                &self.device, &self.queue, &scene.library, self.samples, self.indirect.is_some()));
+            ocean.bind(&self.device, &self.camera, self.shadows.maps(), mirrored(&self.reflections, &self.blank),
+                [&self.light_data, &self.light_cells], &self.optics);
+            ocean.prepare(&self.queue, &mut encoder, &uniforms, settings);
+        }
         if let Some(at) = roots {
             (drawn[Part::RootMap as usize], ranges.contacts) = self.detail.roots.draw(&self.queue, &mut encoder, at,
                 scene.visible_tiles(&roots::pillar(at)), timer);
@@ -1262,7 +1313,7 @@ impl Engine {
                 plants.bind(&self.device, *side, Inputs { camera: camera.as_ref().unwrap_or(&self.camera), shadows, ..world });
             }
         }
-        let passage = c.cutaway.as_ref().map(|area| (&self.cutaway, Passage::new(area.center.into(), area.radius, eye)));
+        let passage = c.cutaway.as_ref().map(|area| (&self.cutaway, Passage::new(area, eye)));
         let count = (self.actors.len() + self.poses.corners) as u32;
         let geometry = |pass: &mut RenderPass, set: &Pipelines, passage: Option<(&Pipelines, Passage)>, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
@@ -1312,6 +1363,7 @@ impl Engine {
             // Plants hide much of the ground, so that the GPU can leave it out if they come first.
             if let Some(plants) = &self.plants { plants.draw(&mut pass, Side::Scene, &self.shared); }
             ranges.main = geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
+            if let Some((ocean, _)) = self.ocean.as_ref().zip(fx.ocean.as_ref()) { ocean.draw(&mut pass); }
             if !full_air && (fx.sky > 0. || medium.is_some()) { self.air.draw_sky(&mut pass); }
             // Decals belong to the surfaces that reflect light.
             self.overlay.draw_decals(&mut pass);
@@ -1359,6 +1411,13 @@ impl Engine {
                 self.shadows.maps(), &self.light_data, &self.light_cells, &uniforms, m, capture, timer, &mut drawn,
                 &self.gi.probes, self.overlay.particle_data(),
                 scene.visible_tiles(&view_clip).filter_map(|t| t.wires.as_ref().map(|(s,n)| (s,*n))));
+        }
+        if let Some((ocean, _)) = self.ocean.as_mut().zip(fx.ocean.as_ref()) {
+            ocean.draw_spray(&self.device, &mut encoder, &self.camera, &self.optics, &self.targets);
+        }
+        if veil[3] > 0. {
+            self.targets.veil.draw(&mut encoder, timer.and_then(|t| t.compute(Part::SunVeil, true, true)));
+            drawn[Part::SunVeil as usize] = true;
         }
         if let Some(shot) = capture {
             shot.accumulate(&mut encoder, self, self.targets.color());
@@ -1427,6 +1486,13 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_world_with_retroreflective_surfaces_is_valid() {
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = naga::front::wgsl::parse_str(WORLD).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+    }
 
     #[test]
     fn multisampled_depth_is_readable_in_the_lens_pass() {
@@ -1509,6 +1575,7 @@ mod tests {
         for field in [bare.ambient, bare.light_grid, bare.effects, bare.cutaway, bare.air, bare.near_sun, bare.spot_shadow,
             bare.shelter, bare.ground, bare.bokeh, bare.grade, bare.roots] { assert_eq!(field, [0.; 4]); }
         assert_eq!(bare.wall_light, [[0.; 4]; 2]);
+        assert!(bytemuck::bytes_of(&bare.opening).iter().all(|b| *b == 0));
         assert_eq!((bare.direct, bare.display, bare.look), ([0., 0., 0., 1.], view.display, view.look));
     }
 
@@ -1532,18 +1599,35 @@ mod tests {
     }
 
     #[test]
+    fn cutaway_path_has_bounded_length_and_a_positive_optional_width() {
+        let frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+        let mut c = frame.camera;
+        let both = crate::Cutaway { center: [1., 0., 2.], radius: 3., path: Some(vec![[4., 1., 1.]; 8]), path_radius: Some(4.) };
+        c.cutaway = Some(both.clone());
+        assert_eq!(cutaway(&c).unwrap(), [1., 0., 2., 3.]);
+        for path in [None, Some(vec![]), Some(vec![[0.; 3]; 9]), Some(vec![[0., f32::NAN, 1.]])] {
+            c.cutaway = Some(crate::Cutaway { path, ..both.clone() });
+            assert!(cutaway(&c).is_err());
+        }
+        for radius in [0., -1., f32::INFINITY, f32::NAN] {
+            c.cutaway = Some(crate::Cutaway { path_radius: Some(radius), ..both.clone() });
+            assert!(cutaway(&c).is_err());
+        }
+    }
+
+    #[test]
     fn cutaway_is_opt_in_and_requires_a_finite_positive_radius() {
         let frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
         let mut c = frame.camera;
         assert_eq!(cutaway(&c).unwrap(), [0.; 4]);
         assert!(serde_json::to_value(&c).unwrap().get("cutaway").is_none());
-        c.cutaway = Some(crate::Cutaway { center: [1., -2., 3.], radius: 2. });
+        c.cutaway = Some(crate::Cutaway { center: [1., -2., 3.], radius: 2., path: None, path_radius: None });
         assert_eq!(cutaway(&c).unwrap(), [1., -2., 3., 2.]);
         for radius in [0., -1., f32::INFINITY, f32::NAN] {
             c.cutaway.as_mut().unwrap().radius = radius;
             assert_eq!(cutaway(&c).unwrap_err(), "invalid camera cutaway");
         }
-        c.cutaway = Some(crate::Cutaway { center: [0., 0., f32::NAN], radius: 1. });
+        c.cutaway = Some(crate::Cutaway { center: [0., 0., f32::NAN], radius: 1., path: None, path_radius: None });
         assert_eq!(cutaway(&c).unwrap_err(), "invalid camera cutaway");
     }
 }

@@ -12,6 +12,7 @@ import {
   type FrameDynamicsV2, type Medium, type PhysicalEnvironment, type WeatherMemory, type WeatherTerrain,
 } from '@map3d/engine';
 import { PRESETS, assetUrl, look, manifest, source } from '@map3d/trees-pl';
+import { manifest as roads } from '@map3d/roads-pl';
 
 export async function photograph(canvas: HTMLCanvasElement, scene: Scene, signal: AbortSignal,
   continueCapture: (progress: CaptureProgress) => boolean) {
@@ -101,7 +102,10 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     const light: TileLight | undefined = new Buildings(city, architecture).light([-50,-50,50,50], { materials: woods.materials, solids: [bridge] });
     if (light) scene.tiles[0].light = light;
   }
-  if (streets) scene.tiles[0].meshes.push(...new Streets(city, streets).meshes('quarter', { ground, margin: 60, detail: 'middle' }));
+  if (streets) {
+    const style = { ...streets, markings: roads('compact').patterns };
+    scene.tiles[0].meshes.push(...new Streets(city, style).meshes('quarter', { ground, margin: 60, detail: 'middle' }));
+  }
   const { bridges, rail } = await readPack(scene.packs[0]);
   if (rail && streets) {
     const rails = new Tracks({ tracks: [{ key: 'tram', line: [[-28,3],[28,3]], wire: true }] }, rail);

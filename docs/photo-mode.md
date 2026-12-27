@@ -47,6 +47,11 @@ The call serializes the frame before the first callback. It reuses the device, s
 
 Each output pixel owns one linear FP32 RGB mean and luminance M2, updated with Welford's recurrence. The buffer takes 33,177,600 bytes at every sample count. The first sample initializes it. Only the converged mean goes through bloom, grading, the tone curve and sRGB conversion. The final image is copied to an aligned staging buffer and mapped asynchronously. A four-byte fence between submissions bounds outstanding work to one sample.
 
+With `effects.sunVeil`, the photograph averages solar visibility over the
+jittered samples in a separate 16-byte buffer. The lens applies the veil to
+the mean image once, using the original camera and sun direction. The live
+opening filter stays at its pre-capture value.
+
 ## Water and wet ground
 
 With V2 physical weather, set `effects.mirror` to the water elevation in metres or `effects.wetMirror` to the local road elevation. Enable `effects.reflections` and supply wetness or ice for wet ground. Each active plane adds a scene traversal and an atmospheric pass per sample. The planar images measure 960 × 540 at 16 samples and 1920 × 1080 at 32 or 64.

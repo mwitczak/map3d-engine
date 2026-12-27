@@ -54,12 +54,16 @@ fn lowAt(uv: vec2f,d: f32,sky: bool) -> LowCloud {
 // Insert each layer once from far to near. The prefix of mixed clear air
 // and local fog stays in front of the layer rather than being dimmed twice.
 fn volumePath(uv: vec2f, ray: vec3f, d: f32, sky: bool) -> vec4f {
-    let end = min(d,32000.0);
+    let end = min(d,aerialRange());
     var path = gridAir(uv,ray,end);
     if (sky) {
         let baseline = clearAir(uv,end);
-        let tail = max(clearSky(ray) - baseline.rgb,vec3f(0));
-        path = vec4f(path.rgb + tail*min(1.0,path.a/max(0.0001,baseline.a)),0);
+        let clear = clearSky(ray);
+        let tail = max(clear.rgb - baseline.rgb,vec3f(0));
+        let t = min(1.0,path.a/max(0.0001,baseline.a));
+        // A sky ray has no surface behind it. Carry only the disc through
+        // each cloud in alpha, without a second projected cloud shadow.
+        path = vec4f(path.rgb + tail*t, clear.a*t);
     }
     for (var k=0u;k<3u;k++) {
         let i = select(k,2u-k,ray.z>=0.0);
@@ -75,7 +79,7 @@ fn volumePath(uv: vec2f, ray: vec3f, d: f32, sky: bool) -> vec4f {
             cloud = sheetOptics(wx.eye.xyz,ray,d,i);
         }
         if (cloud.w>=1.0) { continue; }
-        let a = gridAir(uv,ray,min(32000.0,m));
+        let a = gridAir(uv,ray,min(aerialRange(),m));
         path = vec4f(a.rgb + a.a*cloud.rgb + cloud.a*(path.rgb-a.rgb),path.a*cloud.a);
     }
     return path;
@@ -90,8 +94,9 @@ fn atDepth(uv: vec2f, v: vec3f, z: f32) -> vec4f {
 
 fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
     let path = atDepth(uv,v,z);
+    if (z >= 1.0) { return path; }
     let c = textureLoad(litImage,p,0).rgb;
-    return vec4f(path.rgb+path.a*airContact(p,z)*c,1);
+    return vec4f(path.rgb+path.a*airContact(p,z)*c,0);
 }
 
 @fragment fn resolveOne(@builtin(position) pos: vec4f) -> @location(0) vec4f {
@@ -118,6 +123,7 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
     // The hardware resolve is then free as an HDR destination after GI.
     var direct = vec3f(0);
     var throughput = 0.0;
+    var disc = 0.0;
     var sum = vec3f(0);
     var last = -1.0;
     var path = PASS_AIR;
@@ -125,8 +131,13 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
         let z = depth[i];
         if (z!=last) {
             path = atDepth(uv,v,z);
-            path.w *= airContact(p,z);
+            if (z < 1.0) { path.w *= airContact(p,z); }
             last = z;
+        }
+        if (z >= 1.0) {
+            disc += path.w;
+            sum += path.rgb;
+            continue;
         }
         let surface = textureLoad(sampleImage,p,i).rgb;
         direct += surface;
@@ -134,5 +145,5 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
         sum += path.rgb + path.w*surface;
     }
     let indirect = (textureLoad(litImage,p,0).rgb - 0.25*direct) / max(0.25,coverage);
-    return vec4f(0.25*(sum + throughput*indirect),1);
+    return vec4f(0.25*(sum + throughput*indirect),0.25*disc);
 }

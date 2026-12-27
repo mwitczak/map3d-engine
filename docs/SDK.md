@@ -24,6 +24,34 @@ from the center to the eye. A dithered transition extends another 35% of the
 radius outside the clear area. Actors and shadow casting stay intact. Omit the
 field for normal occlusion. Rust callers use `cutaway: None` in camera literals.
 
+To reveal a stretch of ground, add `path` with one to eight further world
+points. The following example reveals two sides of a courtyard.
+
+```js
+camera.cutaway = {
+  center: [12, 9, 0.6],
+  radius: 2,
+  path: [[21, 9, 0.6], [21, 15, 0.6]],
+  pathRadius: 2.5
+};
+```
+
+Place the points slightly above the ground, following its elevation. The
+renderer sweeps a disc parallel to the image plane from `center` along the
+connected path. Its positive `pathRadius` in metres defaults to `radius`.
+Only static surfaces closer to the eye and above the corresponding point
+can disappear. Nearby walls can open up to 1.5 times as wide on screen.
+The segments share one screen-fixed 18% transition. Foliage and bark use
+the smaller of the two radii. Wires and thin light fixtures keep only the
+subject cut, so lamps stay attached to their supports. This applies to
+instanced lights narrower than one metre on either axis before rotation.
+
+Allow extra radius for foreground defocus. A blur of `b` pixels at subject
+depth `d` needs `2 * b * d * tan(fovY / 2) / imageHeight` extra metres.
+All tiers support the path without another render pass. Omit `path` for the
+original cylinder. Set both `path` and `path_radius` to `None` in a Rust
+`Cutaway` literal for the same result.
+
 Materials and models have separate global string registries. IDs are nonempty,
 case sensitive. A pack source contains exact UTF-8 JSON text, lowercase SHA-256
 of that text and signed i32 priority. Higher priority wins. Reject equal-priority
@@ -169,6 +197,11 @@ suits sand and any other fine loose ground. `asphalt` has fine chips and some wo
 one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
 waves need `reflections` and repeat every four seconds.
+
+For a displaced surface that extends to the horizon, use
+[`effects.ocean`](OCEAN.md). It can blend two independent wind seas over
+a `scene.seaFloor` grid. The [Jastarnia example](../examples/jastarnia/README.md)
+shows both shores, from the waterline to 200 m.
 
 ### More specific finishes
 
@@ -985,6 +1018,7 @@ the whole image sharp.
 | `warmth` | −1 to 1, 0 | Blue to amber balance |
 | `vignette` | 0 to 1, 0 | Darkening toward image corners |
 | `bloom` | 0 to 1, 0 | Spread bright highlights in linear light |
+| `sunVeil` | 0 to 1, 0 | Lift shadows and soften colours near a visible solar disc |
 | `groundContact` | 0 to 1, 0 | Darker ground close around walls with creases, trunks, posts and shrubs |
 | `wallShelter` | 0 to 1, 0 | Darker streets, courtyards and walls where [buildings hide the sky](#light-between-buildings) |
 | `wallBounce` | 0 to 1, 0 | Light and colour from sunlit walls and ground nearby |
@@ -1003,6 +1037,27 @@ the whole image sharp.
 Bloom allocates two quarter-width, quarter-height floating point images on the
 first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
 strength and keeps the allocation until a resize or disposal.
+
+Set `effects.sunVeil` to 0.25 for a faint veil or 1 for the full effect.
+The painted sky needs `sky` above zero. Both physical sky profiles work.
+The sun must be above the horizon with its centre inside the frame.
+The effect fades over the first 3° inside the frame and falls to zero
+25° away from the disc. A moon, a reflection or a bright lamp cannot start it.
+
+One workgroup samples the transmitted disc at 32 points after clouds and
+foreground coverage. A fully hidden sun contributes zero. The lens adds
+neutral linear light after focus and bloom, before exposure and colour
+grading. The veil never feeds metering or bloom. A view keeps 16 bytes of
+state. An omitted or zero strength and a sun outside the picture skip the
+compute pass. The `sunVeil` timing measures that pass. The lens work is
+included in `photo`.
+
+Opening takes one time constant of 80 ms to reach 63% of a step. Closing
+tracks visibility immediately. Supply simulation time in `frame.seconds`.
+Repeated frames hold the result. A camera cut, a time reversal, a gap over
+0.25 s or a paused edit resets the filter. To reproduce a transition, replay
+from the last reset, including the cloud history for physical weather.
+For example, try `?turn=5&sunVeil=1&t=12` in the Bielawa viewer.
 
 #### Depth of field
 
@@ -1344,7 +1399,7 @@ the static vertex and device limits.
 returns milliseconds for `atmosphereLut`, `cloudShadow`, `skyEnvironment`,
 `rootMap` (the map of `groundContact`), `shadow` (all shadow maps together), `probes`, `mirror`, `scene`, `light`,
 `weatherDepth`, `fogGrid`, `clouds`, `cloudHistory`, `weatherResolve`, `weatherOverlay`,
-`volumetrics`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
+`volumetrics`, `sunVeil`, `bloom`, `contact`, `focus`, `exposure` and `photo` of a recent frame, or null where the browser has no
 timestamp queries. Browsers may round the values, and parts can overlap on
 some GPUs, so average many frames and do not expect an exact sum. `rootMap`
 takes time only in frames that draw it again.
@@ -1612,7 +1667,7 @@ what your application knows about the device.
 | `spotShadowSize` | 512 | 512 | 1024 | 2048 |
 | Most `weatherShelter` | None | 60 m | 100 m | 200 m |
 | `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `surfaceDetail`, `wireAa` | No | Yes | Yes | Yes |
-| `indirectLight`, `mirror`, `wetMirror`, `depthOfField`, `volumetrics` | No | No | Yes | Yes |
+| `indirectLight`, `mirror`, `wetMirror`, `depthOfField`, `volumetrics`, `sunVeil` | No | No | Yes | Yes |
 | `giProbes` | No | No | No | Yes |
 | Most `groundCover` | None | 0.7 | 1 | 1 |
 | `maxLights` | 32 | 128 | 512 | 2048 |
@@ -2218,6 +2273,7 @@ and `city/earcut.js` contains Earcut. Their licences are in these files.
 `@map3d/osm` is a separate optional package that turns OpenStreetMap elements
 and height grids into the data that `@map3d/city` reads. It works on data in
 memory, loads nothing itself and depends on no other package.
+The [OSM live example](../examples/osm-live/) streams Overpass tiles into a 3D map.
 
 ```js
 import { Buildings, Streets } from '@map3d/city';

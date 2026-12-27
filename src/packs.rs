@@ -200,6 +200,10 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         && pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(*id))) {
         return Err(format!("bark material {id} has an emitter"));
     }
+    if let Some((id, _)) = pack.finishes.iter().find(|(id, f)| **f == Finish::Retroreflective
+        && pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(*id))) {
+        return Err(format!("retroreflective material {id} has an emitter"));
+    }
     validate_regions(&pack)?;
     Ok(pack)
 }

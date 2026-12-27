@@ -21,6 +21,33 @@ export const SCENES = [
 ];
 export const LENGTH = 13, LOOP = SCENES.length * LENGTH;
 
+/** Low views over the water. Start facing away and turn once in 24 seconds. */
+export const TURN_SECONDS = 24;
+const views = {
+  5: { hour: 4.3691, eye: [-800, -480, 3], tilt: 1, reach: 270 },
+  20: { hour: 5.2498, eye: [-628, -359, 3], tilt: 9, reach: 48 },
+  60: { hour: 12, eye: [-257, 688, 3], tilt: 48, reach: 16 },
+};
+
+export function turnAt(height, time, throughTrees = false) {
+  const view = views[height];
+  if (!view) throw new RangeError('Choose a solar height of 5, 20 or 60 degrees');
+  const choice = { season: 'summer', hour: view.hour, weather: 'clear' };
+  const { sunAzimuth } = conditions(choice, PLACE).environment;
+  const turn = 2 * Math.PI * (time / TURN_SECONDS - 0.5);
+  const angle = sunAzimuth + turn, tilt = view.tilt * Math.PI / 180;
+  const eye = [...view.eye];
+  // Moving across the sightline also puts the disc behind the branches.
+  if (throughTrees && height === 20) {
+    const u = step(0, 1, 1 - Math.abs(turn) * 2);
+    eye[0] += 21 * u;
+    eye[1] += 11 * u;
+  }
+  const reach = view.reach * Math.cos(tilt);
+  const target = [eye[0] + reach * Math.sin(angle), eye[1] + reach * Math.cos(angle), eye[2] + view.reach * Math.sin(tilt)];
+  return { choice, free: { eye, target } };
+}
+
 function shot(land, move, t) {
   const u = mix(t, step(0, 1, t), 0.35), angle = mix(move.from, move.to, u);
   if (move.kind === 'above') {

@@ -132,7 +132,8 @@ pub(crate) struct Light {
 impl Light {
     pub fn new(source: &Emitter, at: Vec3, forward: Vec3) -> Self {
         let beam = match source.trigger {
-            Trigger::Headlights => forward.normalize_or_zero().extend(0.),
+            // Same cone as a spot. Only vehicle beams return from retroreflective surfaces.
+            Trigger::Headlights => forward.normalize_or_zero().extend(-1.),
             Trigger::Downlight => Vec3::NEG_Z.extend(1.),
             _ => Vec3::ZERO.extend(0.),
         };
@@ -367,6 +368,8 @@ mod tests {
             kind: crate::LightKind::Spot, direction: Some([2., 0., 0.]), cast_shadow: false,
         };
         assert_eq!(Light::from_local(&local).forward, [1., 0., 0., 0.]);
+        let vehicle = Emitter { trigger: Trigger::Headlights, ..e };
+        assert_eq!(Light::new(&vehicle, Vec3::Z, Vec3::X).forward, [1., 0., 0., -1.]);
     }
 
     #[test]

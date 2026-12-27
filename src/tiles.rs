@@ -42,18 +42,32 @@ impl Frustum {
 pub(crate) struct Passage {
     from: Vec3,
     to: Vec3,
-    radius: f32,
+    radius: Vec3,
+    floor: f32,
 }
 
 impl Passage {
     /// The shader cuts up to this many radii from the line between the two, less and less towards the end.
     const EDGE: f32 = 1.35;
+    pub const PATH_EDGE: f32 = 1.18;
 
-    pub fn new(center: Vec3, radius: f32, eye: Vec3) -> Self { Self { from: center, to: eye, radius: Self::EDGE * radius } }
+    pub fn new(area: &crate::Cutaway, eye: Vec3) -> Self {
+        let mut low = Vec3::from(area.center);
+        let mut high = low;
+        for &point in area.path.as_deref().unwrap_or_default() {
+            low = low.min(point.into());
+            high = high.max(point.into());
+        }
+        // Every intermediate sightline lies within one half-extent of the middle
+        // sightline. Expanding each slab separately keeps a long thin path narrow.
+        let half = (high - low) * 0.5;
+        let reach = (Self::EDGE * area.radius).max(Self::PATH_EDGE * area.path_radius.unwrap_or(area.radius));
+        Self { from: low + half, to: eye, radius: half + reach, floor: low.z }
+    }
 
     /// Whether the shader could cut anything in a box. It never cuts below the middle of what is looked at.
     pub fn meets(&self, b: &Bounds) -> bool {
-        if b.min.x > b.max.x || b.max.z <= self.from.z { return false; }
+        if b.min.x > b.max.x || b.max.z <= self.floor { return false; }
         let (low, high) = (b.min - self.radius, b.max + self.radius);
         let step = self.to - self.from;
         let (mut start, mut end) = (0f32, 1f32);
@@ -580,9 +594,25 @@ mod tests {
     }
 
     #[test]
+    fn passage_includes_the_interiors_of_sloping_segments_and_their_feather() {
+        let eye = Vec3::new(0., -40., 25.);
+        let area = crate::Cutaway { center: [0., 0., 5.], radius: 1., path_radius: Some(2.5), path: Some(vec![[20., 0., 1.], [20., 8., 3.]]) };
+        let passage = Passage::new(&area, eye);
+        let point = |p| passage.meets(&Bounds { min: p, max: p });
+        for i in 0..=20 {
+            let t = i as f32 / 20.;
+            let at = Vec3::from(area.center).lerp(Vec3::new(20., 0., 1.), t);
+            assert!(point(eye.lerp(at + 2.94 * Vec3::X, 0.999)));
+        }
+        assert!(point(Vec3::new(20., 7., 4.)));
+        assert!(!point(Vec3::new(20., 0., 0.9)));
+        assert!(!point(Vec3::new(-8., 0., 8.)));
+    }
+
+    #[test]
     fn only_what_reaches_into_the_passage_can_be_cut() {
         let eye = Vec3::new(0., -40., 30.);
-        let passage = Passage::new(Vec3::new(0., 0., 1.), 3., eye);
+        let passage = Passage::new(&crate::Cutaway { center: [0., 0., 1.], radius: 3., path: None, path_radius: None }, eye);
         let at = |x: f32, y: f32, z: f32, half: f32| passage.meets(&Bounds { min: Vec3::new(x, y, z) - half, max: Vec3::new(x, y, z) + half });
         assert!(at(0., -20., 15., 1.) && at(5., -20., 15., 1.5), "beside the line, within its radius");
         assert!(!at(12., -20., 15., 1.) && !at(0., 20., 5., 1.) && !at(0., -60., 45., 1.));

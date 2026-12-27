@@ -24,7 +24,7 @@ impl Overlays {
     }
 
     pub(super) fn photo_wire(&self, device: &Device) -> Program<RenderPipeline> {
-        make(device, &self.module, true, Kind::Wire)
+        make(device, &self.module, true, Kind::Wire, true)
     }
 
     pub fn unbind(&mut self) {
@@ -41,7 +41,7 @@ impl Overlays {
         for (kind, used) in [Kind::Wire, Kind::Particle, Kind::Drop].into_iter().zip(active) {
             if used {
                 let p =
-                    self.programs[kind as usize].get_or_insert_with(|| make(device, &self.module, self.still, kind));
+                    self.programs[kind as usize].get_or_insert_with(|| make(device, &self.module, self.still, kind, false));
                 p.bind(device, entries, index);
             }
         }
@@ -95,7 +95,7 @@ impl Overlays {
     }
 }
 
-fn make(device: &Device, module: &ShaderModule, still: bool, kind: Kind) -> Program<RenderPipeline> {
+fn make(device: &Device, module: &ShaderModule, still: bool, kind: Kind, mirror: bool) -> Program<RenderPipeline> {
     let (vertex, name, buffers) = match kind {
         Kind::Wire => ("vsWire", "airWire", streams::model_layouts().to_vec()),
         Kind::Particle => (
@@ -117,8 +117,15 @@ fn make(device: &Device, module: &ShaderModule, still: bool, kind: Kind) -> Prog
     };
     let color = ColorTargetState {
         format: HDR,
-        blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        write_mask: ColorWrites::COLOR,
+        // Wires and droplets attenuate the disc, additive sparks leave it alone.
+        // A reflected photograph keeps range in alpha instead.
+        blend: Some(BlendState {
+            color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero, dst_factor: BlendFactor::OneMinusSrcAlpha, operation: BlendOperation::Add,
+            },
+        }),
+        write_mask: if mirror { ColorWrites::COLOR } else { ColorWrites::ALL },
     };
     let topology =
         if matches!(kind, Kind::Wire) { PrimitiveTopology::TriangleList } else { PrimitiveTopology::TriangleStrip };

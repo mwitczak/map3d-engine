@@ -10,7 +10,7 @@ function independent(name) {
 const modules = text => [...text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
   .matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"`])(.*?)\1/g)].map(m => m[2]);
 /** The optional packages build plain data and borrow only types from the engine. */
-const plugins = ['kit', 'city', 'osm', 'trees-pl', 'buildings-pl'];
+const plugins = ['kit', 'city', 'osm', 'trees-pl', 'buildings-pl', 'roads-pl'];
 /** Neither the engine nor another package needs a plugin, and a plugin needs nothing outside itself. */
 function separate(root, file, text) {
   for (const name of modules(text)) {
@@ -92,3 +92,8 @@ assert.throws(() => separate('osm', 'a.js', "import '@map3d/engine'"), /outside 
 assert.throws(() => declared('city', { dependencies: { other: '1' } }), /declared dependency/);
 assert.throws(() => declared('osm', { peerDependencies: { '@map3d/city': '1' } }), /declared dependency/);
 assert.throws(() => declared('sdk', { peerDependencies: { '@map3d/city': '1' } }), /declared dependency/);
+const roadPackage = JSON.parse(readFileSync('roads-pl/package.json', 'utf8'));
+assert.deepEqual(roadPackage.files.slice().sort(), ['compact.json', 'glyphs.json', 'index.d.ts', 'index.js', 'letters.json', 'markings.json', 'signs.json', 'sources.json']);
+assert.doesNotMatch(readFileSync('roads-pl/index.js', 'utf8'), /\b(?:fetch|eval|Function|XMLHttpRequest|WebSocket|Math|for|while)\b|\bhttps?:|@fragment|@vertex/);
+assert.throws(() => separate('city', 'index.js', "import '@map3d/roads-pl'"), /roads-pl dependency/);
+assert.throws(() => separate('roads-pl', 'index.js', "import '@map3d/city'"), /city dependency/);

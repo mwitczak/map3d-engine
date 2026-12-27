@@ -246,7 +246,7 @@ impl Job {
     pub fn bytes(&self, e: &Engine) -> u64 {
         let t = &e.targets;
         let mut bytes = PIXELS * (8 + 4 + 16 + 4 + 4) + self.shot.counter.size();
-        bytes += e.overlay.instance_bytes() + e.timer.as_ref().map_or(0, Timer::buffer_bytes);
+        bytes += t.veil.state.size() + e.overlay.instance_bytes() + e.timer.as_ref().map_or(0, Timer::buffer_bytes);
         bytes += e.moving.buffer.size()
             + self.live.detail.added_bytes(&e.detail)
             + e.shadows.added_bytes(&self.live.shadows);

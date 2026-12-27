@@ -116,8 +116,12 @@ impl Air {
         let surface = ColorTargetState {
             format: indirect::SURFACE, write_mask: ColorWrites::COLOR, ..color.clone()
         };
-        let targets = [Some(color), Some(surface)];
         let layer = |vertex, fragment, compare| {
+            // Only the falling particles use alpha as opacity. The sky can
+            // carry the solar disc in alpha without blending it into RGB.
+            let mut output = color.clone();
+            if vertex == "horizon" { output.blend = None; }
+            let targets = [Some(output), Some(surface.clone())];
             let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(vertex), layout: None,
                 vertex: VertexState {

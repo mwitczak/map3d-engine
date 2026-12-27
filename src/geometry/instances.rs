@@ -384,7 +384,11 @@ impl Instances {
         }
         self.bounds.include(bounds);
         let index = self.poses.len() as u32;
-        let flags = modes(signals, seconds);
+        // Seven light channels occupy bits 0..13. Mark the entire fixture so
+        // extending a cutaway never detaches a light from its support.
+        let extent = (b.max - b.min) * Vec3::from(state.scale);
+        let fixture = !model.lamps.is_empty() && extent.x.min(extent.y) < 1.;
+        let flags = modes(signals, seconds) | (u16::from(fixture) << 15);
         self.poses.push(Pose { at: state.at, scale: state.scale, rotation: rotation.to_array(),
             tint: state.tint.map(|c| (c * 65535.).round() as u16), flags });
         if let Some(last) = self.batches.last_mut().filter(|last|
@@ -797,6 +801,23 @@ mod tests {
         let mixed = sliced(&lib, &tiles[0], &models).unwrap();
         assert!(mixed.instances.poses.is_empty());
         assert_eq!(mixed.count(), lib.tile(&tiles[0]).unwrap().count());
+    }
+
+    #[test]
+    fn thin_light_fixtures_keep_their_support_at_every_heading() {
+        let (mut lib, mut tiles) = Library::build(fixture()).unwrap();
+        let light = Emitter { radiance: [1.; 3], reach: 8., trigger: Trigger::Downlight };
+        lib.effects.emitters.insert("clay".into(), light);
+        let (models, _) = Models::build(&lib);
+        let tile = &mut tiles[0];
+        tile.instances[0].scale = [0.2, 1., 1.];
+        tile.instances[1].scale = [1.; 3];
+        for yaw in [0., 0.82, 2.] {
+            tile.instances[0].yaw = yaw;
+            let poses = sliced(&lib, tile, &models).unwrap().instances.poses;
+            assert_eq!(poses[0].flags, poses[1].flags | 0x8000);
+            assert_eq!(poses[1].flags & 0x8000, 0);
+        }
     }
 
     #[test]

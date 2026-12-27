@@ -102,7 +102,8 @@ impl Volumetrics {
         });
         let over = BlendState {
             color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::SrcAlpha, operation: BlendOperation::Add },
-            alpha: BlendComponent { src_factor: BlendFactor::Zero, dst_factor: BlendFactor::One, operation: BlendOperation::Add },
+            // The input sky stores 1 - disc. Leave disc * cloud transmission in alpha.
+            alpha: BlendComponent { src_factor: BlendFactor::OneMinusDstAlpha, dst_factor: BlendFactor::Zero, operation: BlendOperation::Add },
         };
         Self {
             air: pass("lightAir", None), clouds: pass("lightClouds", None), compose: pass("composeAir", Some(over)),

@@ -96,9 +96,62 @@ fn fastSky(r: vec3f, beam: vec3f) -> vec3f {
     return wx.source.rgb * mix(ground,scatter,smoothstep(-0.15,0.0,r.z)) + vec3f(0.006,0.012,0.039)*wx.kinds.w;
 }
 
+// A few sections through the coverage field give the fast sky rounded tops
+// and dark bases. Reuse the same column at the solar intercept for shadows.
+// Integer octave transforms preserve the field's wrap as clouds travel.
+fn brokenCloud(color: vec3f, origin: vec3f, r: vec3f, hit: vec2f, beam: vec3f, pixel: f32) -> vec3f {
+    let band = wx.layers[0];
+    let visible = 1.0 - smoothstep(4100.0, 21000.0, hit.x);
+    if (visible <= 0.0) { return color; }
+    let footprint = max(0.0, pixel * (hit.x + hit.y) / r.z);
+    let towards = wx.sun.xy / max(wx.sun.z, 0.22) / 32000.0;
+    let phase = min(1.7, opticalPhase(wx.offsets[0].w, dot(r, wx.sun.xyz)));
+    let direct = beam * (wx.mean.y * wx.mean.z * wx.wind.w * (0.32 + 0.83*phase));
+    let diffuse = wx.source.rgb * wx.wind.z * vec3f(0.073, 0.100, 0.139) + vec3f(0.008*wx.kinds.w);
+    let thickness = band.y - band.x;
+    let drift = wx.offsets[0].xy;
+    let strength = wx.offsets[0].z;
+    var radiance = vec3f(0);
+    var clear = 1.0;
+    for (var k = 0u; k < 4u; k++) {
+        let u = (f32(k) + 0.5) * 0.25;
+        let depth = mix(hit.x, hit.y, u);
+        let uv = (origin.xy + r.xy*depth - drift) / 32000.0;
+        let field = textureSampleLevel(cloudField, periodic, uv, 0, 0.0);
+        // A broad modulation leaves clear blue lanes between cloud banks.
+        // The slow pattern repeats in 96 km, one third of the drift wrap.
+        let group = textureSampleLevel(cloudField, periodic, uv/3.0, 0, 0.0).z;
+        let border = field.x + band.z - 1.0 + (group-0.53)*0.46;
+        if (border < -0.40) { continue; }
+        let n = textureSampleLevel(cloudField, periodic, uv*5.0 + u*0.017, 0, 0.0);
+        let q = vec2f(uv.x-uv.y,uv.x+uv.y);
+        let rough = textureSampleLevel(cloudField, periodic, q*13.0 + n.yz*0.012, 0, 0.0).w - 0.5;
+        let erosion = (n.w-0.5)*0.43 + rough*0.32*(1.0 - smoothstep(12.0,78.0,footprint));
+        let shape = border + strength * erosion + 0.060 - 0.27*u*u;
+        let fill = smoothstep(-0.15, 0.21, shape);
+        if (fill <= 0.0) { continue; }
+        let opacity = 1.0 - exp(-0.25*band.w*fill*fill / max(0.12,r.z));
+        let delta = towards * (thickness * (1.0-u));
+        let shoulder = textureSampleLevel(cloudField, periodic, uv+0.32*delta, 0, 0.0).x;
+        let cap = textureSampleLevel(cloudField, periodic, uv+0.81*delta, 0, 0.0).x;
+        let shade = smoothstep(-0.16, 0.26, 0.67*shoulder + 0.33*cap + band.z - 1.08);
+        let tau = band.w * (1.0-u) * (0.16*fill + 0.47*shade) / max(0.18, wx.sun.z);
+        let lit = direct * (0.075 + exp(-0.8*tau));
+        let ambient = diffuse * (1.15 - 0.55*fill + 0.46*u + 0.15*(n.w-0.5));
+        radiance += clear * opacity * (lit + ambient);
+        clear *= 1.0-opacity;
+        if (clear < 0.015) { break; }
+    }
+    let haze = exp(-0.000113 * hit.x);
+    return mix(color, radiance + clear*color, visible * haze);
+}
+
 fn cloudSheet(color: vec3f, origin: vec3f, r: vec3f, i: u32, beam: vec3f, pixel: f32) -> vec3f {
     let hit = cloudInterval(origin,r,120000.0,i);
     if (hit.y <= hit.x) { return color; }
+    if (wx.fieldSeed.w != 0u && i == 0u && wx.kinds.x == 0.0 && origin.z < wx.layers[0].x) {
+        return brokenCloud(color, origin, r, hit, beam, pixel);
+    }
     let p = origin + r*(0.5*(hit.x+hit.y));
     let band = wx.layers[i];
     let mask = sheetMask(p.xy,i);

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "palette": {
+    "lane": { "color": [0.765, 0.756, 0.708], "roughness": 0.87, "finish": "wornAsphalt" },
+    "crossing": { "color": [0.825, 0.82, 0.783], "roughness": 0.84, "finish": "wornAsphalt" },
+    "cycleway": { "color": [0.44, 0.236, 0.21], "roughness": 0.85, "finish": "asphalt" }
+  },
+  "rules": {
+    "fastAbove": 70,
+    "fastClasses": ["motorway", "trunk"],
+    "throughClasses": ["motorway", "trunk", "primary", "secondary", "tertiary"],
+    "plainClasses": ["track", "service", "living_street"],
+    "minTwoWay": 5.8, "minUncounted": 6.5,
+    "minMotorLane": 2.75, "minBikeLane": 1, "bikeLane": 1.5,
+    "trackOneWay": 1.5, "trackTwoWay": 2.5, "shared": 3, "segregated": 4.5,
+    "cycleShare": 0.56, "cycleMini": 0.65, "arrowMini": 0.5,
+    "oneWayCrossing": 1.8, "twoWayCrossing": 3, "walkCrossing": 4,
+    "edgeInset": 0.18,
+    "short": { "line": "P-1b", "arrowPitch": 15, "suffix": "", "hatch": "P-21a", "busLength": 1.6 },
+    "long": { "line": "P-1a", "arrowPitch": 15, "suffix": ".long", "hatch": "P-21b", "busLength": 4 },
+    "arrowRows": 3,
+    "divider": "P-4", "closed": "P-2a", "special": "P-2b", "entry": "P-1c",
+    "guide": "P-1d", "wideGuide": "P-1e", "asymmetric": "P-3b",
+    "fastEdge": "P-7b", "openEdge": "P-7c", "cycleDivider": "P-2a",
+    "arrows": { "through": "P-8a", "left": "P-8b", "reverse": "P-8c", "right": "P-8d", "left;through": "P-8e", "right;through": "P-8f", "left;right": "P-8g", "left;right;through": "P-8h", "reverse;through": "P-8i" },
+    "controls": { "stop": "P-12", "give_way": "P-13", "traffic_signals": "P-14", "B-20": "P-12", "A-7": "P-13" },
+    "pedestrian": "P-10", "cycleCrossing": "P-11",
+    "bus": "P-22", "busPitch": 50, "busGap": 1.2,
+    "busEnds": { "inset": 5, "spacing": 18, "reach": 24 },
+    "bicycle": "P-23", "pedestrians": "P-26", "cyclePitch": 50,
+    "cycleStagger": 5, "symbolGap": 0.5, "islandSlope": 1,
+    "aliases": {
+      "P-1": "P-1b", "P-2": "P-2a", "P-3": "P-3a", "P-7": "P-7c", "P-21": "P-21a",
+      "solid": "P-2a", "double_solid": "P-4", "dashed": "P-1b",
+      "stop_line": "P-12", "give_way_line": "P-13", "yield_line": "P-13",
+      "zebra": "P-10", "cycle_crossing": "P-11", "bus": "P-22", "bicycle": "P-23"
+    },
+    "edges": { "solid": "P-7d", "dashed": "P-7c", "solid_wide": "P-7b", "dashed_wide": "P-7a" }
+  },
+  "patterns": {
+    "lines": {
+      "P-1a": [{ "width": 0.12, "dash": 4, "gap": 8 }],
+      "P-1b": [{ "width": 0.12, "dash": 2, "gap": 4 }],
+      "P-1c": [{ "width": 0.24, "dash": 2, "gap": 2 }],
+      "P-1d": [{ "width": 0.12, "dash": 1, "gap": 1 }],
+      "P-1e": [{ "width": 0.24, "dash": 1, "gap": 1 }],
+      "P-2a": [{ "width": 0.12 }],
+      "P-2b": [{ "width": 0.24 }],
+      "P-3a": [{ "offset": -0.12, "width": 0.12 }, { "offset": 0.12, "width": 0.12, "dash": 4, "gap": 2 }],
+      "P-3b": [{ "offset": -0.12, "width": 0.12 }, { "offset": 0.12, "width": 0.12, "dash": 1, "gap": 1 }],
+      "P-4": [{ "offset": -0.12, "width": 0.12 }, { "offset": 0.12, "width": 0.12 }],
+      "P-5": [{ "offset": -0.12, "width": 0.12, "dash": 4, "gap": 2 }, { "offset": 0.12, "width": 0.12, "dash": 4, "gap": 2 }],
+      "P-6": [{ "width": 0.12, "dash": 4, "gap": 2 }],
+      "P-6a": [
+        { "width": 0.12, "dash": 4, "gap": 14, "glyph": "P-6a", "glyphPhase": 8 },
+        { "width": 0.12, "dash": 4, "gap": 14, "phase": 12 }
+      ],
+      "P-7a": [{ "width": 0.24, "dash": 1, "gap": 1 }],
+      "P-7b": [{ "width": 0.24 }],
+      "P-7c": [{ "width": 0.12, "dash": 1, "gap": 1 }],
+      "P-7d": [{ "width": 0.12 }]
+    },
+    "rows": {
+      "P-12": { "depth": 0.5 },
+      "P-13": { "depth": 0.7, "width": 0.5, "gap": 0.25, "triangle": true },
+      "P-14": { "depth": 0.5, "width": 0.75, "gap": 0.25 }
+    },
+    "crossing": {
+      "stripe": 0.5, "gap": 0.5, "block": 0.5, "blockGap": 0.5,
+      "before": "P-14", "setback": 2, "cycleSetback": 0.5,
+      "minWalk": 2.5, "maxSkew": 0.3333333333
+    },
+    "hatches": {
+      "P-21a": { "width": 0.24, "gap": 0.39, "border": 0.24, "slope": 3 },
+      "P-21b": { "width": 0.6, "gap": 0.98, "border": 0.24, "slope": 3 }
+    }
+  }
+}

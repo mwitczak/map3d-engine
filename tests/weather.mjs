@@ -88,13 +88,29 @@ test('keyframes, sceneAt and frame build valid engine frames in both now and env
 test('migrated bielawa film and island cycle build valid frames', async () => {
   const bielawaData = JSON.parse(readFileSync(new URL('../examples/bielawa/bielawa.json', import.meta.url), 'utf8'));
   const { createLandscape } = await import('../examples/bielawa/landscape.js');
-  const { SCENES: bScenes, LENGTH: bLen, frameAt: bFrameAt } = await import('../examples/bielawa/film.js');
+  const { SCENES: bScenes, LENGTH: bLen, frameAt: bFrameAt, turnAt, TURN_SECONDS } = await import('../examples/bielawa/film.js');
   const land = createLandscape(bielawaData);
   for (let i = 0; i < bScenes.length; i++) {
     const out = bFrameAt(land, i * bLen + 4, 16 / 9);
     assert.ok(out.frame.camera.eye.every(Number.isFinite));
     assert.ok(out.frame.dynamics.environment.sunElevation !== undefined);
+    assert.equal(out.frame.dynamics.effects.sunVeil, undefined);
   }
+  for (const height of [5, 20, 60]) {
+    const time = TURN_SECONDS / 2;
+    const { choice, free } = turnAt(height, time);
+    const { frame, fade } = bFrameAt(land, time, 16 / 9, choice, free);
+    const { sunAzimuth, sunElevation } = frame.dynamics.environment;
+    const { eye, target, fovY } = frame.camera;
+    const [x, y, z] = target.map((v, i) => v - eye[i]);
+    assert.equal(fade, 1);
+    assert.ok(Math.abs(sunElevation / DEG - height) < 1);
+    assert.ok(Math.cos(Math.atan2(x, y) - sunAzimuth) > 0.99999);
+    assert.ok(Math.abs(Math.atan2(z, Math.hypot(x, y)) - sunElevation) < fovY / 2);
+    assert.deepEqual(turnAt(height, 0).free.eye, eye);
+    assert.deepEqual(turnAt(height, TURN_SECONDS).free.eye, eye);
+  }
+  assert.notDeepEqual(turnAt(20, 12, true).free.eye, turnAt(20, 12).free.eye);
 
   const { createIsland } = await import('../examples/island/island.js');
   const { LOOP: iLoop, frameAt: iFrameAt } = await import('../examples/island/cycle.js');

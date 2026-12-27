@@ -7,8 +7,13 @@
       "village": {"form":"gabled","pitchDeg10":[390,520],"maxRiseCm":550,"eavesCm":55,"parapetCm":0,"materialSet":"villageRoof"},
       "transition": {"form":"gabled","pitchDeg10":[330,480],"maxRiseCm":485,"eavesCm":44,"parapetCm":0,"materialSet":"transitionRoof"}
     },
+    "walls": {
+      "historic.main": [["tenementWall",55,1],["oldTenementWall",25,2],["brickWall",3,3],["bp.masonry",1,4],["bp.apricot",16,5]],
+      "rural.house": [["bp.linen",25,1],["oldWall",25,2],["brickWall",10,3],["woodenWall",40,4]],
+      "farm.barn": [["woodenWall",65,1],["brickWall",10,2],["bp.light",15,3],["bp.sheet",10,4]],
+      "farm.byre": [["oldWall",45,1],["brickWall",10,2],["bp.concrete",25,3],["woodenWall",20,4]]
+    },
     "palettes": {
-      "mixedWall": [["bp.timber",45,1],["bp.brick",30,2],["bp.grey",25,3]],
       "neutralWall": [["bp.white",30,1],["bp.linen",35,2],["bp.pearl",15,3],["bp.timber",20,4]]
     }
   },

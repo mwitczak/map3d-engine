@@ -496,6 +496,7 @@ impl Engine {
     pub(super) fn prepare_weather(&mut self, quality: u32) {
         let changed = self.optics.quality != quality;
         if changed {
+            self.targets.veil.unbind();
             self.weather = None;
             self.optics = Optics::new(&self.device, quality);
             self.gi.forget_optics();

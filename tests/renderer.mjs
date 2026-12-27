@@ -967,6 +967,30 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
   };
   const mean = data => data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (0.75 * data.length);
   try {
+    // Remove the back wall. The board in front of the camera covers the sun
+    // at 5 degrees and leaves a gap at 12 degrees.
+    const screen = boards([0.1, 0.3, 0.1]);
+    screen.tiles[0].meshes = screen.tiles[0].meshes.slice(-1);
+    finished.load(screen);
+    for (const quality of [null, 'fast', 'volume']) {
+      const sky = (sunElevation, sunAzimuth = 0) => {
+        const common = { sunAzimuth, sunElevation, daylight: 1, night: 0, wetness: 0 };
+        return quality ? { version: 2, environment: { ...common, medium: { quality } } }
+          : { environment: { ...common, rain: 0, snow: 0 } };
+      };
+      const open = sky(0.21);
+      const before = pixels({ sky: 1 }, open);
+      const veil = { sky: 1, sunVeil: 1 };
+      const after = pixels(veil, open);
+      const which = (quality ?? 'painted') + ' at ' + name;
+      check(changed(before, after) > 100 && mean(after) > mean(before), 'Visible solar veil on ' + which);
+      check(furthest(after, pixels(veil, open)) === 0, 'Repeated solar veil on ' + which);
+      check(furthest(before, pixels({ sky: 1, sunVeil: 0 }, open)) === 0, 'No residual veil on ' + which);
+      for (const hidden of [sky(0.087), sky(0.21, Math.PI), sky(0.6)]) {
+        check(furthest(pixels({ sky: 1 }, hidden), pixels(veil, hidden)) === 0, 'Hidden sun on ' + which);
+      }
+    }
+
     finished.load(boards([0.9, 0.05, 0.05]));
     const plain = pixels();
 

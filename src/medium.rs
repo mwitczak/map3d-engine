@@ -175,6 +175,10 @@ fn bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>, const MAX: usi
 
 named_record!(#[derive(PartialEq)] Medium {
     #[serde(default)] quality: WeatherQuality,
+    /// Trade spatial resolution for a longer air path and wider outer sun map.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] extended_range: bool,
+    /// Resolve sunlit cloud edges on the fast path, including in reflections.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] cloud_detail: bool,
     #[serde(default)] seed: u32,
     #[serde(default)] sample_index: u32,
     #[serde(default)] time_s: f64,
@@ -200,6 +204,8 @@ impl Default for Medium {
     fn default() -> Self {
         Self {
             quality: WeatherQuality::Fast,
+            extended_range: false,
+            cloud_detail: false,
             seed: 0,
             sample_index: 0,
             time_s: 0.,

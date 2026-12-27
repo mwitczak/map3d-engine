@@ -4,6 +4,8 @@ Check `CAPABILITIES.includes('weatherV2')` in `@map3d/engine`. Scene and pack fo
 
 The [standalone example](../examples/weather/index.html) has two synthetic sites, three lighting states and a time slider. Use Play to advance the cloud field or drag the slider to seek. Save PNG pauses the clock for a 16, 32 or 64 sample exposure. Press Escape or click Cancel to interrupt the exposure. Serve the repository root over localhost with a built SDK and open `/examples/weather/` in a WebGPU browser. The [site generator](../examples/weather/site.js) supplies the same geometry and terrain to each lighting state.
 
+[Mountain light](../examples/mountains/README.md) shows the extended range on three measured landscapes. Each has a local weather terrain field and at least 41 km of relief in every direction.
+
 ## From a snapshot to a frame
 
 The following uses an already loaded renderer, a lens in buffer pixels and an initial checkpoint at time zero.
@@ -42,6 +44,8 @@ V2 rejects `environment.atmosphere`, `heightFog`, `clouds`, `rain`, `snow` and t
 |---|---|
 | `seed`, `sampleIndex`, `timeS`, `reset` | Unsigned 32-bit seed and sample number, simulation seconds in [0, 10¹²] and a history reset flag. Zero and false by default. Advance the index with simulation samples and supply the same values when paused. Set reset for the first frame after a cut or seek. |
 | `quality` | `fast` by default. With `limitFrame`, omitted quality selects `fast` on low and medium, `volume` on high and ultra. The tier's `effects.volumetrics` switch controls eligibility. Explicit `fast` stays fast. The tier also caps precipitation copies at one or two respectively. |
+| `extendedRange` | Optional, false by default. In volume and photo views, extend broad haze from 32 to 64 km and the outer cloud shadow map from 16 to 96 km across. The texture sizes stay fixed, so the distance samples and outer shadows become coarser. The inner 4 km shadow map and 2,048 m terrain mist retain their resolution. |
+| `cloudDetail` | Optional boolean, default false. On the fast path, sample multiple levels in cumulus clouds and shade their edges. The [ocean](OCEAN.md) sees the same cloud field as the camera. |
 | `direct`, `diffuse` | Linear direct and diffuse light multipliers in [0, 16], default 1. Direct gain applies to the beam, solar disc and directional cloud scattering. Diffuse gain scales sky illumination on receivers. Use direct 0 for a diffuse-only scene. A beam is already attenuated by the cloud column. |
 | `air` | Optional clear atmosphere, described below. |
 | `mist` | Up to two overlapping components. Empty by default. |

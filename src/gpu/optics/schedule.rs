@@ -70,7 +70,12 @@ impl OpticalState {
             planet: [air.planet_radius_m, air.origin_altitude_m, air.aerosol_albedo, 0.5 / view.eye[3].max(1.)],
             rays: ray_basis(view.vp),
             blend: [1., 1., 0., 1.],
-            field_seed: [m.seed, 0, 0, 0],
+            field_seed: [
+                m.seed,
+                0,
+                u32::from(m.extended_range && quality >= 2),
+                u32::from(m.cloud_detail && quality == 1),
+            ],
             ..Default::default()
         };
         state.kinds[3] = view.direct[3];
@@ -255,7 +260,8 @@ impl Schedule {
         let eye = Vec2::from_slice(&view.eye);
         let jump = eye.distance_squared(Vec2::from_slice(&old.eye)) > 250. * 250.;
         let reset = first || m.reset || tick < self.tick || !(0.0..=0.25).contains(&dt) || jump;
-        let field = first || old.field_seed != state.field_seed;
+        let field = first || old.field_seed[0] != state.field_seed[0];
+        let range_changed = old.field_seed[2] != state.field_seed[2];
         let noise = state.flags[1] > 0. && self.noise_seed != Some(m.seed);
         if noise {
             self.noise_seed = Some(m.seed);
@@ -268,8 +274,9 @@ impl Schedule {
                 || old.planet[..3] != state.planet[..3]);
         let light = old.sun[..3] != state.sun[..3] || old.source != state.source || old.kinds[3] != state.kinds[3];
         let sky = full && (air || light || old.eye[2] != state.eye[2]);
-        let aerial = full && (sky || old.rays != state.rays);
+        let aerial = full && (sky || range_changed || old.rays != state.rays);
         let layers = field
+            || old.field_seed[3] != state.field_seed[3]
             || old.layers != state.layers
             || old.kinds != state.kinds
             || (0..3).any(|i| old.offsets[i][2..] != state.offsets[i][2..]);
@@ -296,7 +303,7 @@ impl Schedule {
             let footprint = eye - z * slope;
             let height = m.layers.iter().map(|l| l.top_z.abs().max(l.base_z.abs())).fold(1., f32::max);
             for (i, cache) in self.maps.iter_mut().enumerate().take(if full { 2 } else { 1 }) {
-                let span = [4000., 16000.][i];
+                let span = [4000., if m.extended_range { 96000. } else { 16000. }][i];
                 let size = match quality {
                     3 => 1024,
                     2 => 512,
@@ -307,6 +314,7 @@ impl Schedule {
                 let active = cache.current;
                 let separation = (center - Vec2::from_slice(&active.map)).abs().max_element();
                 let changed = invalidate
+                    || (i == 1 && range_changed)
                     || old.maps[0][2] == 0.
                     || old.planet[0] != state.planet[0]
                     || (photo && light)
@@ -390,6 +398,43 @@ mod tests {
         )
         .unwrap();
         (view, medium)
+    }
+
+    #[test]
+    fn fast_cloud_detail_is_independent_of_the_aerial_range() {
+        let (view, mut m) = fixture();
+        let mut schedule = Schedule::default();
+        m.extended_range = true;
+        let initial = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3]);
+        assert_eq!(initial.state.field_seed[2..], [0, 0]);
+        m.cloud_detail = true;
+        let fast = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3]);
+        assert_eq!(fast.state.field_seed[2..], [0, 1]);
+        assert!(fast.environment.is_some() && !fast.field);
+        let volume = schedule.prepare(2, &view, &m, [0.; 4], None, [1.; 3]);
+        assert_eq!(volume.state.field_seed[2..], [1, 0]);
+    }
+
+    #[test]
+    fn extending_range_keeps_the_near_map_and_refreshes_both_distance_tables() {
+        let (view, mut m) = fixture();
+        let mut schedule = Schedule::default();
+        let mut plan = |m: &Medium| schedule.prepare(2, &view, m, [0.; 4], None, [1.; 3]);
+        let normal = plan(&m);
+        assert_eq!(normal.state.maps[2][2], 1. / 16000.);
+        m.extended_range = true;
+        let long = plan(&m);
+        assert!(long.aerial && !long.field && !long.sky && !long.air);
+        assert_eq!(long.state.field_seed[2], 1);
+        assert_eq!(normal.state.maps[0], long.state.maps[0]);
+        assert!(long.shadow[0].is_none() && long.shadow[1].is_some());
+        assert_eq!(long.state.maps[2][2], 1. / 96000.);
+        assert_eq!(long.state.maps[2], long.state.maps[3]);
+        assert!(!plan(&m).aerial);
+        m.extended_range = false;
+        let back = plan(&m);
+        assert!(back.aerial && back.shadow[1].is_some());
+        assert_eq!(back.state.maps[2][2], normal.state.maps[2][2]);
     }
 
     #[test]

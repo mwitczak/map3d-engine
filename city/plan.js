@@ -63,7 +63,8 @@ export const nodeName = ([x, y]) => (Math.round(x * 100) / 100 + 0) + ',' + (Mat
 /** The straight pieces of all streets and paths, in the order of their names. From here on Y points south. */
 function pieces({ streets = [], paths = [] }, style, margin) {
   const unique = new Map();
-  function add(prefix, where, { line, nodes }, half, left, right, more) {
+  function add(prefix, where, { line, nodes, paint, material }, half, left, right, more) {
+    let distance = 0;
     for (let i = 1; i < line.length; i++) {
       const p = line[i - 1], q = line[i];
       const dx = q[0] - p[0], dy = p[1] - q[1];
@@ -90,6 +91,7 @@ function pieces({ streets = [], paths = [] }, style, margin) {
       unique.set(id, {
         id,
         where,
+        streetKey: street?.key,
         start,
         end,
         a: [a[0], -a[1]],
@@ -103,6 +105,12 @@ function pieces({ streets = [], paths = [] }, style, margin) {
         right: flip ? left : right,
         paved,
         ...(paved ? paintOf(street, flip, style) : { lanes: 0, divider: 0, oneway: 0 }),
+        ...(paint && (paved || path) ? {
+          paint, sign, progress: distance,
+          ...(paint.station !== undefined ? { station: paint.station + distance + (flip ? length : 0) } : {}),
+          ...(paint.flow ? { oneway: paint.flow * sign } : {}),
+        } : {}),
+        ...(material ? { material } : {}),
         ...(parking?.some(Boolean) ? { parking } : {}),
         ...(giveWay ? { yield: giveWay } : {}),
         ...(stop ? { stop } : {}),
@@ -114,6 +122,7 @@ function pieces({ streets = [], paths = [] }, style, margin) {
         } : {}),
         ...(street?.onGround ? { onGround: true } : {}),
       });
+      distance += length;
     }
   }
   for (const street of streets) {
@@ -244,7 +253,7 @@ export function streetPlan(city, style, margin, joints = []) {
         if (a.length === 1) ring.push(...across.map(w => at(s, from, w)).reverse());
         if (b.length === 1) ring.splice(2, 0, ...across.map(w => at(s, to, w)));
       }
-      areas.push({ id: s.id, role, ring });
+      areas.push({ id: s.id, role, ring, material: s.material });
     }
     for (const [id, arms] of nodes) {
       if (arms.length < 2 || !arms.some(({ s }) => enabled(s, role))) continue;
@@ -259,7 +268,11 @@ export function streetPlan(city, style, margin, joints = []) {
         }
       }
       const ring = hull(points);
-      if (ring.length >= 3) areas.push({ id, role, ring, arms });
+      // Rotated variants of the same paver may have different ids. Only fill the
+      // uncovered wedge of a path joint, using the material of a real arm.
+      const material = arms.find(({ s }) => s.material && s.material !== style.cycleway)?.s.material ??
+        arms[0].s.material;
+      if (ring.length >= 3) areas.push({ id, role, ring, arms, material });
       if (!fork) continue;
       const { main, sides } = fork;
       for (const [name, arm, side] of sides) {
