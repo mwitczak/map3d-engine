@@ -7,18 +7,14 @@ use wgpu::*;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Instance {
-    /// Centre, then the lift towards the camera in metres.
     center: [f32; 4],
-    /// Half the width as a vector, then softness.
     across: [f32; 4],
-    /// Half the length as a vector, then the shape.
     along: [f32; 4],
     color: [f32; 4],
 }
 
 impl From<&Decal> for Instance {
     fn from(d: &Decal) -> Self {
-        // Turn on level ground first, then lean onto the surface by the shortest way.
         let lean = d.normal.map_or(Quat::IDENTITY, |n| Quat::from_rotation_arc(Vec3::Z, Vec3::from(n).normalize()));
         let turn = lean * Quat::from_rotation_z(d.yaw);
         Self {
@@ -30,7 +26,6 @@ impl From<&Decal> for Instance {
     }
 }
 
-/// Decals keep their order, so that a later one lies on top.
 pub(super) fn collect(decals: &[Decal], out: &mut Vec<Instance>) {
     out.clear();
     out.extend(decals.iter().filter(|d| d.alpha > 0.).map(Instance::from));
@@ -72,7 +67,6 @@ mod tests {
         assert_eq!(size_of::<Instance>(), 64);
         let flat = Instance::from(&decal(serde_json::json!({})));
         assert_eq!(flat, Instance { center: [1., 2., 3., 0.02], across: [1., 0., 0., 0.], along: [0., 3., 0., 0.], color: [0., 0., 0., 1.] });
-        // The same turn that points the front of an actor towards -X.
         let turned = Instance::from(&decal(serde_json::json!({
             "yaw": std::f32::consts::FRAC_PI_2, "shape": "track", "softness": 0.5, "alpha": 0.25, "color": [0.5, 0.25, 1], "bias": 0,
         })));
@@ -90,7 +84,6 @@ mod tests {
             assert!((across.length() - 1.).abs() < 1e-5 && (along.length() - 3.).abs() < 1e-5);
             near(&across.cross(along).normalize().to_array(), Vec3::from(normal).normalize().to_array());
         }
-        // Uphill stays uphill on a slope that rises towards +Y.
         let slope = Instance::from(&decal(serde_json::json!({ "normal": [0, -1, 1] })));
         assert!(slope.along[1] > 2. && slope.along[2] > 2.);
     }

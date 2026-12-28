@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import * as sdk from '../sdk/index.js';
+import { sdk } from './support/wasm.mjs';
 
-await sdk.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
 const withEffects = effects => ({ ...base, dynamics: { ...base.dynamics, effects } });
 const withLights = lights => ({ ...base, dynamics: { ...base.dynamics, lights } });

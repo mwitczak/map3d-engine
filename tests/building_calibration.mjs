@@ -40,7 +40,6 @@ test('whole held-out cities improve the multiclass Brier score for both architec
     assert.equal(group.reduce((sum, r) => sum + r.test, 0), n);
     for (const weighted of [true, false]) assert(mean(group, 'after', weighted) < mean(group, 'before', weighted));
   }
-  // An average improvement does not imply a gain for each architectural type.
   assert(report.some(r => r.after > r.before));
 });
 

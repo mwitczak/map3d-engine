@@ -1,13 +1,11 @@
 import { earcut } from './earcut.js';
 import { GeometryLimitError, split } from './shape.js';
 
-/** The grid lines and the diagonals along which a cell of the ground folds. */
 const planes = [([x]) => x, ([, y]) => y, ([x, y]) => x - y];
 const lerp = (a, b, t) => (t === 1 ? b : a + (b - a) * t);
 const onGrid = n => (Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : n);
 const along = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
 
-/** Height inside a cell with the corners a, b in its northern and c, d in its southern row. It folds from a to d. */
 function triangleHeight(a, b, c, d, u, v) {
   if (u === 1) return lerp(b, d, v);
   if (v === 1) return lerp(c, d, u);
@@ -15,13 +13,11 @@ function triangleHeight(a, b, c, d, u, v) {
   return a + v * (c - a) + u * (d - c);
 }
 
-/** Places this near to the border of the ground lie on it. */
 const SNAP = 0.0001;
 const CONTOUR_SCALE = 2 ** 18;
 const toBorder = (v, min, max) => (Math.abs(v - min) <= SNAP ? min : Math.abs(v - max) <= SNAP ? max : undefined);
 const snap = (v, min, max) => toBorder(v, min, max) ?? Math.round(v * CONTOUR_SCALE) / CONTOUR_SCALE;
 
-/** Adds the places where a ring crosses a line of the border, so that both neighbours round them alike. */
 function pin(ring, axis, edge) {
   let a = ring.at(-1);
   let result;
@@ -39,19 +35,16 @@ function pin(ring, axis, edge) {
   return result ?? ring;
 }
 
-/** Two edges can each move one snap towards the border and then half a step of a 32-bit number towards each other. */
 function uncertainty(a, b) {
   const magnitude = Math.max(Math.abs(a), Math.abs(b));
   const step = 2 ** (Math.floor(Math.log2(magnitude)) - 23);
   return 2 * SNAP + step;
 }
 
-/** Twice the area of a triangle, with coordinates as `f` rounds them. */
 function area(a, b, c, f) {
   return (f(b[0]) - f(a[0])) * (f(c[1]) - f(a[1])) - (f(c[0]) - f(a[0])) * (f(b[1]) - f(a[1]));
 }
 
-/** Whether four places are a convex shape. Turns it to face up. */
 function convexQuad(points) {
   if (points.length !== 4) return false;
   let winding = 0;
@@ -67,7 +60,6 @@ function convexQuad(points) {
   return true;
 }
 
-/** Joins triangles over an edge that crosses cells, so that the cells cut one shape and not two. */
 function pairTriangles(points, indices, emit) {
   const next = i => (i % 3 === 2 ? i - 2 : i + 1);
   const at = i => points[indices[i]];
@@ -96,7 +88,6 @@ function pairTriangles(points, indices, emit) {
   return paired;
 }
 
-/** A sheet of ground cut into cells. Surfaces and walls laid on it follow each of its triangles. Y points south. */
 export class Ground {
   constructor({ columns, rows, points }, budget, profile) {
     this.columns = columns;
@@ -112,7 +103,6 @@ export class Ground {
     this.minSpan = Math.hypot(uncertainty(this.left, this.right), uncertainty(this.top, this.bottom));
   }
 
-  /** Its border as a polygon. */
   box() {
     const { left, top, right, bottom } = this;
     return [[[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]];
@@ -127,26 +117,22 @@ export class Ground {
     return Math.abs(d) < 1e-8 ? 0 : d;
   }
 
-  /** Fails for a width that rounding could close. */
   checkSpan(span, where = 'Streets') {
     if (span > 0 && span <= this.minSpan)
       throw new RangeError(`${where}: a width or gap of ${span} m is too small to draw this far from the scene centre`);
   }
 
-  /** A ring with its places rounded as every neighbour rounds them. */
   contour(ring) {
     ring = pin(pin(ring, 0, this.left), 0, this.right);
     ring = pin(pin(ring, 1, this.top), 1, this.bottom);
     return ring.map(([x, y]) => [snap(x, this.left, this.right), snap(y, this.top, this.bottom)]);
   }
 
-  /** A place in cells from the north-west corner. */
   grid([x, y]) {
     const { left, top, right, bottom } = this;
     function coordinate(value, min, max, cells) {
       const exact = onGrid(((value - min) / (max - min)) * cells);
       if (Number.isInteger(exact)) return exact;
-      // Rounding here could push a hole over the edge around it, and then triangles overlap.
       return (((toBorder(value, min, max) ?? value) - min) / (max - min)) * cells;
     }
     return [coordinate(x, left, right, this.columns), coordinate(y, top, bottom, this.rows)];
@@ -189,7 +175,6 @@ export class Ground {
     if (this.budget.left < 0) throw new GeometryLimitError(`${this.budget.where}: more indices than the limit`);
   }
 
-  /** Adds a convex ring, cut along the folds of the ground. */
   face(mesh, ring, lift, axis) {
     if (ring.length < 3) return;
     const plane = planes[axis];
@@ -226,7 +211,6 @@ export class Ground {
     }
   }
 
-  /** Adds a rectangular block of whole ground cells along the NW-to-SE fold without clipping. */
   groundBlock(mesh, col0, row0, span, lift = 0) {
     const col1 = Math.min(this.columns, col0 + span);
     const row1 = Math.min(this.rows, row0 + span);
@@ -248,7 +232,6 @@ export class Ground {
     }
   }
 
-  /** Adds polygons `lift` above the ground. */
   fill(mesh, polygons, lift) {
     for (const polygon of polygons) {
       const points = [];
@@ -277,7 +260,6 @@ export class Ground {
     }
   }
 
-  /** The part of an edge inside the border, if any. */
   clip(a, b) {
     const { left, top, right, bottom } = this;
     const dx = b[0] - a[0], dy = b[1] - a[1];
@@ -299,9 +281,6 @@ export class Ground {
     return [[a[0] + enter * dx, a[1] + enter * dy], [a[0] + exit * dx, a[1] + exit * dy]];
   }
 
-  /** Adds walls along the edges of polygons, from `low` to `high` above the ground. `high` can also be a function of
-   * the place, and where it gives `low` there is no wall. An edge on the eastern or
-   * southern border belongs to the neighbour. */
   walls(mesh, polygons, low, high, include, toGround = false) {
     for (const polygon of polygons)
       for (const ring of polygon) {
@@ -360,7 +339,7 @@ export class Ground {
   }
 }
 
-/** Level ground between two opposite corners, as a single cell. */
+/** Creates one level cell from opposite corners. */
 export function flatGround([x0, y0], [x1, y1], height = 0) {
   const [west, east] = [Math.min(x0, x1), Math.max(x0, x1)];
   const [south, north] = [Math.min(y0, y1), Math.max(y0, y1)];

@@ -9,8 +9,6 @@ const STRIDE: usize = size_of::<GpuVertex>();
 const STYLE: usize = STRIDE - POSITION;
 const PIECE: usize = 1 << 16;
 
-// Fixed widths let the WASM compiler lower each corner to plain loads
-// and stores. Positions remain contiguous for the shadow passes.
 fn plane<const FROM: usize, const WIDTH: usize>(out: &mut [u8], data: &[GpuVertex]) {
     for (dst, vertex) in out.chunks_exact_mut(WIDTH).zip(data) {
         dst.copy_from_slice(&bytemuck::bytes_of(vertex)[FROM..FROM + WIDTH]);
@@ -21,8 +19,6 @@ pub(super) fn size(vertices: usize, poses: usize) -> u64 {
     (vertices * STRIDE + poses * size_of::<Pose>()).max(4) as u64
 }
 
-/// Bytes to reserve for a stream that keeps growing. Steps of powers of two keep new buffers rare.
-/// `bytes` must fit into `limit`.
 pub(super) fn capacity(bytes: u64, limit: u64) -> u64 {
     bytes.checked_next_power_of_two().map_or(limit, |size| size.min(limit))
 }
@@ -30,7 +26,6 @@ pub(super) fn capacity(bytes: u64, limit: u64) -> u64 {
 pub(super) struct Streams {
     pub buffer: Buffer,
     vertices: usize,
-    /// Optional CPU diagnostics scope, independent of visibility and specialization.
     pub measured: bool,
 }
 
@@ -48,7 +43,6 @@ impl Streams {
         streams
     }
 
-    /// An empty stream with room for some bytes. `write` sets its layout.
     pub fn reserve(device: &Device, label: &'static str, bytes: u64) -> Self {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some(label), size: bytes, mapped_at_creation: false,
@@ -138,21 +132,14 @@ impl VertexUpload {
 
 type Pipeline = (RenderPipeline, BindGroup);
 
-/// Everything that a pipeline set needs besides the shader.
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
-    /// The far, near and spot shadow maps and the shelter map, or nothing for the passes that draw them.
     pub shadows: Option<[&'a TextureView; 4]>,
-    /// The scene in level water and in wet ground.
     pub mirrors: &'a TextureView,
-    /// The card styles of the scene, for leaf cards only.
     pub cards: &'a Buffer,
-    /// The window grids of the scene.
     pub grids: &'a Buffer,
-    /// Local lights storage buffer.
     pub lights: &'a Buffer,
-    /// 2D spatial light cell CSR storage buffer.
     pub light_cells: &'a Buffer,
     pub probes: &'a super::Probes,
     pub detail: &'a super::Detail,
@@ -164,23 +151,18 @@ pub(super) struct Style {
     pub samples: u32,
     pub indirect: bool,
     pub cutaway: bool,
-    /// Leave out surfaces that a mirrored view sees from behind.
     pub hollow: bool,
-    /// What surfaces other than models with leaf cards can have.
     pub rare: Rare,
 }
 
 #[derive(Clone)]
 pub(super) struct Pipelines {
     mesh: Pipeline,
-    /// Land, unless meshes look alike to this pass.
     ground: Option<Pipeline>,
     model: Pipeline,
     cutout: Option<Pipeline>,
     wire: Option<Pipeline>,
-    /// Only what the camera sees directly has blades.
     blades: Option<Pipeline>,
-    /// The share of their reach that blades keep.
     pub cover: f32,
     shadow: bool,
     style: Style,
@@ -189,12 +171,9 @@ pub(super) struct Pipelines {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind { Mesh, Ground, Model, Cutout, Wire, Blades }
 
-/// Bindings of the world that a shader reads.
 pub(super) enum Reads {
     All,
-    /// Light and air only: those of leaves.
     Light,
-    /// The same and the light between buildings: those of blades.
     Ground,
 }
 
@@ -203,7 +182,6 @@ impl Kind {
         match self { Self::Cutout => Reads::Light, Self::Blades => Reads::Ground, _ => Reads::All }
     }
 
-    /// What the shaders of the world leave in for this kind.
     pub fn constants(self, rare: Rare) -> [(&'static str, bool); 7] {
         let ground = self == Self::Ground;
         [("wallSurfaces", self == Self::Mesh), ("landSurfaces", matches!(self, Self::Ground | Self::Model)),
@@ -212,7 +190,6 @@ impl Kind {
     }
 }
 
-/// Where vertices are and how they look, as two streams.
 pub(super) fn model_layouts() -> [VertexBufferLayout<'static>; 2] {
     let pos = VertexBufferLayout {
         array_stride: POSITION as u64, step_mode: VertexStepMode::Vertex,
@@ -244,7 +221,6 @@ impl Pipelines {
         Self { mesh: create(Kind::Mesh), ground: (!shadow).then(|| create(Kind::Ground)), model: create(Kind::Model), cutout: None, wire: None, blades: None, cover: 0., shadow, style }
     }
 
-    /// A set for a pass of its own, without leaf cards. It gets the vertex shader and layout of each kind.
     pub fn custom(create: impl Fn(&'static str, &[VertexBufferLayout]) -> Pipeline) -> Self {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), ground: None, model: create("vsModel", &layouts(false, Kind::Model)),
@@ -253,44 +229,37 @@ impl Pipelines {
         }
     }
 
-    /// The same pipelines with other resources.
     pub fn with_groups(&self, group: impl Fn(&RenderPipeline) -> BindGroup) -> Self {
         let copy = |(pipeline, _): &Pipeline| (pipeline.clone(), group(pipeline));
         Self { mesh: copy(&self.mesh), ground: self.ground.as_ref().map(copy), model: copy(&self.model), cutout: None, wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style }
     }
 
-    /// Leaf cards need their own shaders. Build them once a scene has any.
     pub fn support_cutouts(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
         if self.cutout.is_none() {
             self.cutout = Some(Self::create(device, shader, inputs, self.style, Kind::Cutout));
         }
     }
 
-    /// Wires use dedicated coverage-preserving anti-aliased shaders. Build them when a scene has wires.
     pub fn support_wires(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
         if self.wire.is_none() && !self.shadow {
             self.wire = Some(Self::create(device, shader, inputs, self.style, Kind::Wire));
         }
     }
 
-    /// Build the pipeline for blades once a scene has any.
     pub fn support_blades(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
         if self.blades.is_none() { self.blades = Some(Self::create(device, shader, inputs, self.style, Kind::Blades)); }
     }
 
-    /// Build the pipelines without leaf cards again, once a scene has rare surfaces on something that they draw.
     pub fn support_rare(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs, rare: Rare) {
         let rare = self.style.rare.or(rare);
         if self.style.rare == rare || self.shadow { return; }
         let bark = rare.bark != self.style.rare.bark;
         let land = Rare { bark, ..rare } != Rare { bark, ..self.style.rare };
         self.style.rare = rare;
-        // Walls have none of them, and models have only bark.
         if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground)); }
         if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model); }
     }
 
-    /// Drop the leaf cards from what this set draws.
     pub fn without_cutouts(self) -> Self { Self { cutout: None, ..self } }
 
     pub fn has_cutouts(&self) -> bool { self.cutout.is_some() }
@@ -301,7 +270,6 @@ impl Pipelines {
 
     pub fn rare(&self) -> Rare { self.style.rare }
 
-    /// Point the shaders at new textures.
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {
         for ((pipeline, group), kind) in [(&mut self.mesh, Kind::Mesh), (&mut self.model, Kind::Model)].into_iter()
             .chain(self.ground.as_mut().map(|p| (p, Kind::Ground)))
@@ -312,7 +280,6 @@ impl Pipelines {
         }
     }
 
-    /// The same shadow pipelines for the view of another light.
     pub fn twin(&self, device: &Device, camera: &Buffer, cards: &Buffer) -> Self {
         let copy = |(pipeline, _): &Pipeline, kind| (pipeline.clone(), Self::caster_group(device, pipeline, camera, cards, kind));
         Self {
@@ -378,7 +345,6 @@ impl Pipelines {
         let Some((pipeline, group)) = &self.wire else { return };
         let mut active = false;
         for (streams, count) in items {
-            if count == 0 { continue; }
             if !active {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);
@@ -389,15 +355,12 @@ impl Pipelines {
         }
     }
 
-    /// Each model takes the detail for its distance from the eye, or full detail without one.
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
                     visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) -> crate::DrawRanges {
         self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false)), visible, eye, None)
     }
 
-    /// The same with a passage that is kept free. Whatever reaches into it takes the pipelines beside it, since
-    /// a shader that can leave out pixels slows down everything that it draws.
     pub fn draw_around<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                            items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool)>,
                            visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) -> crate::DrawRanges {
@@ -411,7 +374,6 @@ impl Pipelines {
             let kind = match draw {
                 Draw::Ground(_) if self.ground.is_some() => Kind::Ground,
                 Draw::Mesh(_) | Draw::Ground(_) => Kind::Mesh,
-                // A pass that leaves out crowns leaves out whole trees.
                 Draw::Wood(..) if self.cutout.is_none() => continue,
                 Draw::Model(..) | Draw::Wood(..) => Kind::Model, Draw::Cutout(..) => Kind::Cutout, Draw::Blades(..) => Kind::Blades,
             };
@@ -453,8 +415,6 @@ impl Pipelines {
 mod tests {
     use super::*;
 
-    // Keep shader diagnostics separate from ordinary tests and frame timings.
-    // Synchronous pipeline creation delimits Mesa output by entry and constants.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     #[ignore = "requires Intel Vulkan and an isolated compiler log"]
@@ -533,7 +493,6 @@ mod tests {
 
     #[test]
     fn capacity_never_exceeds_the_limit_of_the_device() {
-        // The limit itself may lie between two powers of two.
         for limit in [256 << 20, (256 << 20) + 4096, u64::MAX] {
             assert_eq!(capacity(limit, limit), limit);
             assert_eq!(capacity(limit - 1, limit), limit);

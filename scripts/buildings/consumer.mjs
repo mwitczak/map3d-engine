@@ -1,4 +1,3 @@
-// Copy beside harbour.json and author.js in the external package trial.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Buildings } from '@map3d/city';

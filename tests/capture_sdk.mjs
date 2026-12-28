@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { photoMode } from '../sdk/capture.js';
+import { photoMode, savePicture } from '../sdk/capture.js';
 
 function setup() {
   const canvas = { width: 400, height: 300 };
@@ -182,4 +182,64 @@ test('bound outstanding work, reject conflicts, ignore a late completion and can
   await assert.rejects(result, { name: 'AbortError' });
   assert.equal(photo.host.ended, 1);
   await assert.rejects(photo.capture({}, { onProgress() { photo.canvas.height++; } }), { name: 'AbortError' });
+});
+
+test('both PNG sources offer a file and retire the object URL', async t => {
+  const links = [], urls = [], revoked = [], progress = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'document', original);
+    else delete globalThis.document;
+  });
+  globalThis.document = {
+    createElement(name) {
+      assert.equal(name, 'a');
+      return { click() { links.push([this.download, this.href]); } };
+    },
+  };
+  t.mock.method(URL, 'createObjectURL', blob => 'blob:' + urls.push(blob));
+  t.mock.method(URL, 'revokeObjectURL', url => revoked.push(url));
+  t.mock.method(globalThis, 'setTimeout', fn => fn());
+  const frame = {}, { signal } = new AbortController();
+  const result = { png: new Blob(['photo']), stats: { peakBytes: 120 } };
+  const renderer = {
+    async capture(input, options) {
+      assert.equal(input, frame);
+      assert.equal(options.signal, signal);
+      assert.deepEqual([options.format, options.samples, options.seed], ['png', 16, 5]);
+      options.onProgress({ stage: 'accumulating', completed: 3, total: 16 });
+      return result;
+    },
+  };
+  const onProgress = p => progress.push(p.stage);
+  assert.equal(await savePicture('photo.png', { renderer, frame, signal, samples: 16, seed: 5, onProgress }), result);
+  const png = new Blob(['canvas']);
+  let encoded = false;
+  const canvas = { toBlob(done, type) { assert.equal(type, 'image/png'); encoded = true; done(png); } };
+  const pending = savePicture('canvas.png', { canvas, signal, onProgress });
+  assert.ok(encoded, 'reads the canvas before yielding to the browser');
+  assert.equal((await pending).png, png);
+  assert.deepEqual(progress, ['accumulating', 'developing', 'ready']);
+  assert.deepEqual(urls, [result.png, png]);
+  assert.deepEqual(links, [['photo.png', 'blob:1'], ['canvas.png', 'blob:2']]);
+  assert.deepEqual(revoked, ['blob:1', 'blob:2']);
+});
+
+test('a cancelled capture or failed canvas encoder offers no file', async t => {
+  t.mock.method(URL, 'createObjectURL', assert.fail);
+  const controller = new AbortController(), { signal } = controller;
+  const events = [];
+  let finish;
+  const pending = savePicture('still.png', {
+    canvas: { toBlob(done) { finish = done; } }, signal, onProgress: p => events.push(p.stage),
+  });
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  finish(new Blob());
+  assert.deepEqual(events, ['developing', 'cancelled']);
+  await assert.rejects(savePicture('still.png', { canvas: { toBlob: assert.fail }, signal }), { name: 'AbortError' });
+  await assert.rejects(savePicture('still.png', { canvas: { toBlob(done) { done(null); } } }), /PNG export failed/);
+  const photo = new AbortController();
+  const renderer = { async capture() { photo.abort(); return { png: new Blob() }; } };
+  await assert.rejects(savePicture('photo.png', { renderer, frame: {}, signal: photo.signal }), { name: 'AbortError' });
 });

@@ -1,3 +1,4 @@
+mod support;
 use map3d_engine::*;
 use serde_json::{json, Value};
 
@@ -18,7 +19,7 @@ fn source(pack: &Value, priority: i32) -> Source {
 }
 
 fn panel(material: &str) -> Mesh {
-    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], blend: None, creases: None }
+    Mesh { id: "panel".into(), material: material.into(), vertices: PANEL.to_vec(), indices: vec![0, 1, 2, 0, 2, 3], ageing: 0., blend: None, creases: None }
 }
 
 fn scene(packs: Vec<Source>, mesh: Mesh) -> Scene {
@@ -37,7 +38,6 @@ fn a_panel_bakes_as_its_four_corners_in_the_colour_of_the_wall() {
     let corners: Vec<_> = out.chunks(11).map(|v| [v[0], v[1], v[2]]).collect();
     assert_eq!(corners, [0, 1, 2, 0, 2, 3].map(|i| PANEL[i]));
     assert!(out.chunks(11).all(|v| v[6..] == [0.6, 0.3, 0.4, 0.25, 0.5]));
-    // A material with exactly this ID is an ordinary one.
     let mut exact = pack("city");
     exact["materials"]["windows/plaster"] = exact["materials"]["glass"].clone();
     let out = bake(scene(vec![source(&exact, 0)], panel("windows/plaster"))).unwrap();
@@ -125,7 +125,6 @@ fn grids_merge_by_priority_after_materials() {
     assert!(bake(scene(vec![base(), other(1, many(7))], mesh())).is_ok());
     assert_eq!(error(vec![base(), other(1, many(8))], mesh()), "more than eight window grids");
 
-    // A higher pack can replace a wall.
     let coat = json!({"format": 1, "id": "coat", "version": "1", "models": {},
         "materials": {"plaster": {"color": [0.7, 0.7, 0.7], "roughness": 1, "metallic": 0}}});
     let out = bake(scene(vec![base(), source(&coat, 1)], mesh())).unwrap();
@@ -172,7 +171,70 @@ fn packed_and_json_panels_give_the_same_geometry() {
     assert_eq!(bake(packed).unwrap(), json);
 }
 
-/// A wall with three columns and two rows of windows, as one panel or as single windows, or without them.
+#[cfg(not(target_arch = "wasm32"))]
+fn ageing_pair(mesh: Mesh, backing: Option<Mesh>, distance: f32, detail: bool) -> [Vec<u8>; 2] {
+    let frame = serde_json::from_value(json!({"tick": 0, "seconds": 0, "actors": [],
+        "camera": {"eye": [6, -distance - 0.045, 3.25], "target": [6, -0.045, 3.25], "up": [0, 0, 1],
+            "fovY": 2. * 0.3f32.atan(), "near": 0.1, "far": 200, "focus": distance, "blur": 0}})).unwrap();
+    let dynamics = serde_json::from_value(json!({"version": 1, "signals": {},
+        "environment": {"sunAzimuth": 3.1, "sunElevation": 0.6, "daylight": 1, "night": 0,
+            "wetness": 0, "rain": 0, "snow": 0},
+        "effects": {"tilt": 0, "srgbInput": true, "surfaceDetail": detail}})).unwrap();
+    [0., 1.].map(|ageing| {
+        let mut world = scene(vec![source(&pack("city"), 0)], mesh.clone());
+        world.tiles[0].meshes[0].ageing = ageing;
+        world.tiles[0].meshes.extend(backing.clone());
+        let mut bytes = Vec::new();
+        save_png_with_dynamics(world, &frame, Some(&dynamics), 480, 240, &mut bytes).unwrap();
+        support::rgba8(&bytes)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn ageing_only_streaks_the_infill_below_sills_on_a_grid_without_creases() {
+    let [clean, aged] = ageing_pair(panel("windows/plaster"), None, 10., true);
+    let mut changed = 0;
+    for (i, (a, b)) in clean.chunks_exact(4).zip(aged.chunks_exact(4)).enumerate() {
+        if a == b { continue; }
+        let x = (0.5 + (i % 480) as f32) / 40.;
+        let z = 6.25 - (0.5 + (i / 480) as f32) / 40.;
+        let corner = [1., 3., 5., 7., 9., 11.].iter().any(|&u| (x - u).abs() < 0.25);
+        assert!(corner && (3.0..4.08).contains(&z), "changed at {x}, {z}");
+        changed += 1;
+    }
+    assert!(changed > 0);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn ageing_reaches_below_single_row_sills_at_twenty_metres() {
+    let mut row = panel("windows/plaster");
+    row.id = "house/panes/~grid1-12345678/window-grid".into();
+    for (p, z) in row.vertices.iter_mut().zip([3., 3., 4.5, 4.5, 4.5, 4.5]) { p[2] = z; }
+    let mut wall = panel("plaster");
+    wall.id = "house/walls".into();
+    wall.vertices = vec![[0., 0., 0.], [12., 0., 0.], [12., 0., 6.], [0., 0., 6.]];
+    for m in [&mut row, &mut wall] {
+        m.creases = Some(m.vertices.iter().map(|p| [p[2], 99., 99., 99.]).collect());
+    }
+    let off = ageing_pair(row.clone(), Some(wall.clone()), 20., false);
+    assert!(off[0] == off[1]);
+    let [clean, aged] = ageing_pair(row, Some(wall), 20., true);
+    let mut darker = 0;
+    for (i, (a, b)) in clean.chunks_exact(4).zip(aged.chunks_exact(4)).enumerate() {
+        let x = (0.5 + (i % 480) as f32) / 20. - 6.;
+        let z = 9.25 - (0.5 + (i / 480) as f32) / 20.;
+        if (1.3..2.7).contains(&x) && (3.3..4.2).contains(&z) {
+            assert!(a.iter().zip(b).all(|(&c, &d)| c.abs_diff(d) <= 3), "glass at {x}, {z}");
+        }
+        if (2.55..2.85).contains(&z) && (1.0..1.15).contains(&x) && a[0].saturating_sub(b[0]) > 8 { darker += 1; }
+    }
+    assert!(darker >= 3, "missing sill runoff");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn facade(windows: Option<bool>, lit: bool, rain: bool) -> Vec<u8> {
     let quad = |id: String, material: &str, [x, z]: [f32; 2], [w, h]: [f32; 2], y: f32| {
@@ -207,10 +269,7 @@ fn facade(windows: Option<bool>, lit: bool, rain: bool) -> Vec<u8> {
         "effects": {"tilt": 0, "srgbInput": true, "sky": 1, "relief": 1, "reflections": 1}})).unwrap();
     let mut bytes = Vec::new();
     save_png_with_dynamics(scene, &frame, Some(&dynamics), 480, 270, &mut bytes).unwrap();
-    let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut pixels).unwrap();
-    pixels
+    support::rgba8(&bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -220,11 +279,8 @@ fn a_panel_looks_like_single_windows() {
     for (lit, rain) in [(false, false), (true, false), (false, true)] {
         let (single, grid) = (facade(Some(false), lit, rain), facade(Some(true), lit, rain));
         let (other, bare) = (facade(Some(true), !lit, rain), facade(None, lit, rain));
-        // The share of pixels whose colour differs by more than a rounding step.
-        // Edges are left out, since only a panel smooths the rims of its panes.
         let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 6);
         let at = |image: &[u8], i: usize| -> [u8; 4] { image[4 * i..][..4].try_into().unwrap() };
-        // Every window has a room of its own, so only their outlines and their mean brightness can agree.
         let glass: Vec<_> = (0..480 * 270).filter(|&i| !near(&at(&single, i), &at(&bare, i))).collect();
         let light = |image: &[u8]| glass.iter().map(|&i| at(image, i)[..3].iter().map(|c| f32::from(*c)).sum::<f32>()).sum::<f32>() / (3 * glass.len()) as f32;
         let (one, all, others) = (light(&single), light(&grid), light(&other));
@@ -244,7 +300,6 @@ fn a_panel_looks_like_single_windows() {
         };
         let (same, control) = (apart(&single, &grid), apart(&single, &other));
         println!("lit {lit}, rain {rain}: {same} against {control}");
-        // Here and there a room has the colour of the wall, and then its outline has a gap.
         assert!(same < 0.005, "lit {lit}, rain {rain}: {same} of the pixels differ");
         assert!(control > 0.1, "lit {lit}, rain {rain}: the control differs only at {control}");
     }

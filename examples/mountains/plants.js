@@ -26,8 +26,6 @@ const finishes = {
   render:'weatheredPlaster', ochre:'plaster', red:'tiles', slate:'standingSeam', copper:'standingSeam', timber:'timber',
   zinc:'standingSeam', stone:'concrete', trim:'timber', brick:'brick', bark:'bark',
 };
-// Turned sprays use linear RGB. Earlier beeches thin to reveal dark
-// branches as the later, lighter crowns retain pockets of summer green.
 const rust = [[0.178,0.047,0.008],[0.294,0.105,0.013],[0.119,0.028,0.006]];
 const copper = [[0.238,0.076,0.009],[0.335,0.137,0.018],[0.166,0.057,0.008]];
 const twigs = [0.048,0.036,0.024];
@@ -38,20 +36,16 @@ const cards = {
   rush:reeds([[0.164,0.124,0.053]],[0.145,0.161,0.071]),
 };
 
-// Crossed sprays and an irregular upper canopy. The lower edge of the
-// upright pair reaches the mesh even where an individual trunk is subpixel.
 function crown(leaves, heavy, fir) {
   const high = fir ? 17 : 15, wide = fir ? 8 : 14;
   const parts = [0,1.52].map(yaw=>part('card',leaves,[0,0,high*0.49],[high*1.04,wide,1],{yaw,tilt:-1.57}));
   if (!fir) parts.push(part('card',leaves,[0.6,0,high*0.72],[wide,wide*0.86,1],{yaw:0.91,tilt:-0.24}));
   if (leaves!=='brush' && leaves!=='needle') {
-    // The trunk penetrates the triangle independently of canopy alpha.
     for (const yaw of heavy ? [0.16,1.73] : [0.16])
       parts.push(part('card','bark',[0,0,3.8],[8.1,0.32,1],{yaw,tilt:Math.PI/2}));
   }
   if (heavy) for (let i=0;i<8;i++) {
     const yaw = i*2.4, size=wide*(0.6+0.12*Math.cos(yaw));
-    // Broadleaf sprays spread at the sides and close over the top.
     const reach=fir ? 0.23 : 0.32-0.18*step(3,7,i);
     const level=fir ? 0.36+0.047*i : 0.43+0.051*i;
     parts.push(part('card',leaves,[wide*reach,0,high*level],[size,size,1],{yaw,tilt:fir ? 0.52 : -0.75}));
@@ -59,8 +53,6 @@ function crown(leaves, heavy, fir) {
   return { parts };
 }
 
-// The foot of each bent leaf stays fixed. The native blade shader takes
-// care of gusts, snow, tip illumination and continuous distance fade.
 function sedge(seed,green,heads) {
   const next=random(seed), parts=[];
   for (let j=0;j<21;j++) {
@@ -165,9 +157,6 @@ export function materials(season,key) {
 
 const density = noise(7733), vigour = noise(1819);
 const { WOOD, SHRUB, LAKE, GRASS, ROCK } = coverType;
-// Cache a conservative horizon per bearing. A tree hidden even from a
-// raised eye, with a lateral guard on both sides, needs no GPU instance.
-// The cache never changes while the observer moves around the overlook.
 function behindRidge({site,mesh}) {
   const count=720, depth=145, step=60;
   const eye=mesh.height(0,0)+site.above+7, angles=new Float32Array(count*depth);
@@ -191,8 +180,6 @@ function behindRidge({site,mesh}) {
   };
 }
 
-// Two uneven, offset rings give the exposed granite a chipped shoulder.
-// Bury each rim below the local triangle, even on the lip of the cirque.
 function boulder(out,next,height,x,y,yaw,size,winter) {
   const count=5+Math.floor(next()*3), edge=[], rim=[];
   const h=height(x,y), rise=size*(0.14+0.46*next());
@@ -236,8 +223,6 @@ export function plants(land,snow,{cleared,avenues}) {
     const id=tile.id+'/'+model+'/'+tile.instances.length;
     tile.instances.push({ id,model,at:[x,y,z],yaw,scale:[width,width,tall],variation:0,tilt });
   }
-  // Neighbouring shoots share shelter, but each takes root at its own
-  // surveyed level. Use the same deposition field as the snow surface.
   function scrub(x,y,r,s,yaw) {
     const h=above(x,y), z=height(x,y);
     const buried=snow && alpine ? 1.52*snow[mesh.nearest(x,y)] : 0;
@@ -252,8 +237,6 @@ export function plants(land,snow,{cleared,avenues}) {
     if (h>0) ++surveyed;
     ++shrubs;
   }
-  // These bands are anchored to the survey origin. Moving the observer
-  // never rerolls the stand or substitutes a different model.
   for (const [from,to,spacing] of [[0,165,3.8],[165,850,4.8],[850,1710,6.45],[1710,2490,8.6],[2490,4680,12.6],[4680,6870,22]]) {
     for (let j=-to;j<to;j+=spacing) for (let i=-to;i<to;i+=spacing) {
       const x=i+spacing*(next()*1.34-0.17), y=j+spacing*(next()*1.34-0.17), r=Math.hypot(x,y);
@@ -285,8 +268,6 @@ export function plants(land,snow,{cleared,avenues}) {
         if (h>0) ++surveyed;
         const fir = alpine || (aerial && vigour(x/180,y/154)>0.21);
         const leaves = fir ? 'spruce' : vigour(x/57,y/84)+0.26*next()>0.34 ? 'canopy' : 'leaf';
-        // Along an open margin the crowns branch lower and spread sideways.
-        // Keep the measured tree heights and vary the outline in groups.
         const edge=!fir && r<2550 && (at(x-13,y)===GRASS || at(x+13,y)===GRASS ||
           at(x,y-13)===GRASS || at(x,y+13)===GRASS);
         const model = r<150 ? (fir?'fir':'close') : leaves+(r<950 || edge?'Mid':'Far');
@@ -300,7 +281,6 @@ export function plants(land,snow,{cleared,avenues}) {
       }
     }
   }
-  // Shorter streamside trees in the village interrupt the open parcels.
   for (const [a,b] of avenues) {
     const d=Math.hypot(a[0]-b[0],a[1]-b[1]);
     for (let k=next()*8;k<d;k+=6+8*next()) {
@@ -313,8 +293,6 @@ export function plants(land,snow,{cleared,avenues}) {
   }
   if (alpine) {
     const talus=new Shapes(), chip=random(596);
-    // Rock distribution follows grade and the mapped extent of scree. All
-    // outcrops intersect the same ground used by the vegetation.
     for (const [from,to,spacing] of [[0,70,0.98],[70,290,2.4],[290,1240,6.1],[2650,3690,11.8]]) {
       for (let j=-to;j<to;j+=spacing) for (let i=-to;i<to;i+=spacing) {
         const x=i+spacing*next(), y=j+spacing*next(), r=Math.hypot(x,y);
@@ -348,8 +326,6 @@ export function plants(land,snow,{cleared,avenues}) {
         const z=height(x,y);
         if (winter && next()>(alpine ? 0.065+patch*0.13 : 0.19+patch*0.28)) continue;
         if (from>=23) {
-          // Thin the clumps irregularly into the ground colour, without
-          // moving their boundary when the observer steps along the crest.
           const fade=step(72,319,r+48*patch);
           if (next()>=clamp(0.62+0.75*patch)*(1-fade)) continue;
           const yaw=next()*6.283, width=0.82+0.58*next()+0.54*step(96,198,r);

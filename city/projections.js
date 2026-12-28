@@ -23,8 +23,6 @@ function parapet(d, at, op, l, r, depth, low, top, inset) {
     }
     return;
   }
-  // Narrow uprights are concentrated in the close tier. The rail and slab
-  // have thickness even from a low camera. Exclude hidden faces at the wall.
   const posts = d.high && d.reduction < 2 ? Math.max(3, Math.round((r - l) / 0.7) + 1) : 2;
   d.panel('rails', rail, at, l, r, front, top - 0.074, top);
   if (d.high) d.quad('rails', rail, at(l, front, top), at(r, front, top), at(r, front - 0.075, top), at(l, front - 0.075, top));
@@ -39,7 +37,7 @@ function parapet(d, at, op, l, r, depth, low, top, inset) {
     d.quad('rails', rail, at(u, a, top - 0.085), at(u, b, top - 0.085), at(u, b, top), at(u, a, top));
 }
 
-function recess(d, side, op, cell, l, r, depth, low, top) {
+function recess(d, side, op, l, r, depth, low, top) {
   const { at } = side;
   side.holes.push({ l, r, low, top });
   d.panel('recesses', op.material, at, l, r, -depth, low, top);
@@ -50,12 +48,10 @@ function recess(d, side, op, cell, l, r, depth, low, top) {
   d.quad('soffits', op.material, at(l, -depth, top), at(r, -depth, top), at(r, 0, top), at(l, 0, top));
 }
 
-// On a stack of aligned loggias the middle view keeps the whole inset, including
-// the top and bottom, with one continuous pair of returns and individual spandrels.
 export function closeRecesses(d, side) {
   for (const stack of side.stacks.values()) {
     for (let i = 0, end; i < stack.length; i = end) {
-      const { op, cell, l, r, front, low } = stack[i];
+      const { op, l, r, front, low } = stack[i];
       end = i + 1;
       while (!d.near && end < stack.length && stack[end].cell.floor === stack[end - 1].cell.floor + 1 &&
           Math.abs(stack[end].low - stack[end - 1].top) < 0.8) ++end;
@@ -71,7 +67,7 @@ export function closeRecesses(d, side) {
         }
         continue;
       }
-      recess(d, side, op, cell, l, r, front, low, stack[end - 1].top);
+      recess(d, side, op, l, r, front, low, stack[end - 1].top);
       for (let j = i; j < end; j++) {
         const { low, top } = stack[j];
         const from = j === i ? low : stack[j - 1].top;
@@ -91,7 +87,6 @@ function balcony(d, side, op, cell, l, r, depth, low, top) {
   }
   const floor = low + SLAB;
   if (!d.near) {
-    // At range the slab edge and spandrel read as one surface.
     d.quad('slabs', op.material, at(l, depth, floor), at(r, depth, floor), at(r, 0, floor), at(l, 0, floor));
     d.panel('balconies', op.material, at, l, r, depth, low, top);
     return;
@@ -99,13 +94,11 @@ function balcony(d, side, op, cell, l, r, depth, low, top) {
   d.quad('slabs', op.material, at(l, depth, floor), at(r, depth, floor), at(r, 0, floor), at(l, 0, floor));
   d.quad('slabs', op.material, at(l, 0, low), at(r, 0, low), at(r, depth, low), at(l, depth, low));
   d.panel('slabs', op.material, at, l, r, depth, low, floor);
-  if (d.near && d.high) for (const [u, a, b] of [[l, 0, depth], [r, depth, 0]])
+  if (d.high) for (const [u, a, b] of [[l, 0, depth], [r, depth, 0]])
     d.quad('slabs', op.material, at(u, a, low), at(u, b, low), at(u, b, floor), at(u, a, floor));
   parapet(d, at, op, l, r, depth, floor, top, false);
 }
 
-/** Apply a resolved operation to an actual fitted opening. Return insets to the
- * wall cutter and the new depth to the panel allocator before either emits geometry. */
 export function project(d, side, cell, op) {
   const { at, face } = side;
   if (!op || (op.faces && !op.faces.includes(face.role)) ||
@@ -113,8 +106,6 @@ export function project(d, side, cell, op) {
   const [dx, dy, dz] = op.offset;
   const [w, depth, h] = op.size;
   if (op.op === 'column') {
-    // Section columns are the two supports of an accepted canopy. Keep
-    // both out of the doorway and seat their tops on the actual underside.
     const cover = cell.cover;
     if (!cover || dy < 0 || dy + depth > cover.front) return;
     const low = (cell.floor ? cell.bottom : cell.threshold) + dz;
@@ -142,8 +133,6 @@ export function project(d, side, cell, op) {
   if ((inset || op.style === 'enclosed') && (l + 0.04 > cell.l || r - 0.04 < cell.r || cell.low <= low || (inset && cell.high >= top))) return;
   if (!clear(d, side, l, r, front, low, top, inset)) return;
   if (!d.admit(op, [face.ring, face.edge, cell.floor, cell.slot].join('/'))) return;
-  // Only bays with an actual balcony need a door. Keep the lintel aligned
-  // with the other windows and the sill just above the walking surface.
   if (access) cell.low = threshold;
   if (inset || (d.far && op.op === 'balcony')) {
     if (inset) cell.wall = op.material;

@@ -1,5 +1,3 @@
-// One worker per open, immutable district. Entries for ordinary cells change
-// only when the release changes. Overview membership depends on the frustum.
 export function dispatch(scene, worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })) {
   const pending = new Map(), owners = new Set(), sent = new WeakMap();
   let next = 0, count = 0, failure;
@@ -26,13 +24,11 @@ export function dispatch(scene, worker = new Worker(new URL('./worker.js', impor
     if (failure) return Promise.reject(failure);
     const number = ++next;
     const owner = job.overview ? null : job.id + '/' + Boolean(job.lightBounds);
-    // A flight often changes just one edge of an owner. Reuse each immutable
-    // entry already sent on this worker port, including the street-level set.
     const geometry = owner && owners.has(owner) ? undefined : {
       entries: entries.map(entry => sent.get(entry) ?? entry), neighbours,
     };
     worker.postMessage({ number, job, owner, geometry });
-    // Advance only after a successful structured clone. The port is FIFO.
+    // postMessage can throw during cloning. Messages on one port arrive in order.
     if (geometry) for (const entry of geometry.entries) {
       if (typeof entry !== 'number') sent.set(entry, count++);
     }

@@ -36,7 +36,9 @@ exercises the exports without any relative package imports.
    city, `buildingEntries` can share immutable plan fields. Give either function
    the desired local `originCm` and optional local `ground(x, y)`. This moves
    ridge coordinates and mapped equipment along with the building, and lets
-   a doorway follow the street grade.
+   a doorway follow the street grade. An optional [`ageing(plan)`](SDK.md#building-ageing)
+   returns a strength from 0 to 1 for the projected building. It defaults
+   to zero and leaves the compiled data unchanged.
 
 Canonical rings are integer centimetres, with the outer ring counterclockwise
 and holes clockwise. Areas use square decimetres. Angles tagged `Deg10` and

@@ -328,6 +328,17 @@ fn frame_local_lights_validate_kind_reach_radiance_and_spot_direction() {
     }
 }
 
+#[test]
+fn spot_direction_must_have_a_finite_squared_length() {
+    use serde_json::{json, Value};
+    let mut frame: Value = serde_json::from_str(DYNAMIC).unwrap();
+    frame["dynamics"]["lights"] = json!([{
+        "at": [0, 0, 1], "radiance": [1, 1, 1], "reach": 10, "kind": "spot",
+        "direction": [1e30, 0, 0], "castShadow": true
+    }]);
+    assert_eq!(checked(&frame.to_string()).unwrap_err(), "invalid local light");
+}
+
 fn physical() -> serde_json::Value {
     use serde_json::json;
     let mut frame: serde_json::Value = serde_json::from_str(BASE).unwrap();
@@ -353,6 +364,29 @@ fn physical() -> serde_json::Value {
         }
     });
     frame
+}
+
+#[test]
+fn city_lights_use_the_same_optional_settings_in_both_weather_versions() {
+    use map3d_engine::{CityQuality, RenderEffects};
+    use serde_json::{json, Value};
+    assert!(serde_json::to_value(RenderEffects::default()).unwrap().get("cityLights").is_none());
+    let defaults: RenderEffects = serde_json::from_value(json!({"cityLights": {}})).unwrap();
+    let city = defaults.city_lights.unwrap();
+    assert_eq!((city.quality, city.outside_lm_per_m2), (CityQuality::High, 0.));
+    for mut frame in [serde_json::from_str::<Value>(DYNAMIC).unwrap(), physical()] {
+        let city = json!({"quality":"medium", "outsideLmPerM2":0.25, "color":[1.0, 0.5, 0.25]});
+        frame["dynamics"]["effects"]["cityLights"] = city.clone();
+        checked(&frame.to_string()).unwrap();
+        let read: FrameInput = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap()["dynamics"]["effects"]["cityLights"], city);
+        for bad in [json!(false), Value::Null, json!([]), json!({"outsideLmPerM2":-0.1}),
+            json!({"outsideLmPerM2":10.01}), json!({"color":[0,0,0]}), json!({"color":[1,1,1.1]}),
+            json!({"quality":"ultra"}), json!({"unknown":1})] {
+            frame["dynamics"]["effects"]["cityLights"] = bad;
+            assert!(checked(&frame.to_string()).is_err(), "{frame}");
+        }
+    }
 }
 
 #[test]
@@ -432,8 +466,6 @@ fn weather_lists_stop_before_decoding_excess_items() {
         let mut snapshot = snapshot.clone();
         let entries = snapshot[field].as_array_mut().unwrap();
         assert_eq!(entries.len(), max);
-        // An invalid element beyond the limit must trigger the count error,
-        // without attempting to interpret it as a weather record.
         entries.push(json!(null));
         let error = serde_json::from_str::<Medium>(&snapshot.to_string()).unwrap_err();
         assert!(error.to_string().contains(&format!("at most {max} weather layers")), "{error}");

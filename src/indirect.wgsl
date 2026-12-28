@@ -1,48 +1,3 @@
-struct Weather {
-    surface: vec4f,
-    fog: vec4f,
-    drift: vec4f,
-    field: vec4u,
-    layer: vec4f,
-    seasons: vec4f,
-}
-struct View {
-    vp: mat4x4f,
-    lightVP: mat4x4f,
-    eye: vec4f,
-    sun: vec4f,
-    lens: vec4f,
-    cutaway: vec4f,
-    direct: vec4f,
-    ambient: vec4f,
-    lightGrid: vec4f,
-    weather: Weather,
-    photo: vec4f,
-    effects: vec4f,
-    display: vec4f,
-    extra: vec4f,
-    look: vec4f,
-    volume: vec4f,
-    air: vec4f,
-    nearVP: mat4x4f,
-    spotVP: mat4x4f,
-    nearSun: vec4f,
-    spotShadow: vec4f,
-    shelterVP: mat4x4f,
-    groundVP: mat4x4f,
-    ground: vec4f,
-    shelter: vec4f,
-    bokeh: vec4f,
-    grade: vec4f,
-    roots: vec4f,
-    wallLight: array<vec4f, 2>,
-    veil: vec4f,
-    disc: vec4f,
-    pathInfo: vec4f,
-    pathBounds: vec4f,
-    pathPoints: array<vec4f, 9>,
-}
-@group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var surface: texture_2d<f32>;
@@ -107,8 +62,6 @@ fn normalAt(p: vec2i, z: f32) -> vec3f {
     let last = full() - vec2i(1);
     let n = cross(select(right, left, p.x > 0 && (p.x == last.x || abs(left.z) < abs(right.z))),
                   select(down, up, p.y > 0 && (p.y == last.y || abs(up.z) < abs(down.z))));
-    // A one-pixel leaf against sky can have four neighbours at the
-    // eye-space origin. No plane can be fitted to two parallel vectors.
     let norm2 = dot(n,n);
     if (norm2 < 1e-20) { return vec3f(0,0,-1); }
     return -normalize(n);

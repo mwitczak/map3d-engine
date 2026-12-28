@@ -71,8 +71,6 @@ async function generate(work, build, meter, concurrency, signal, record) {
       const result = reply(task.job, answer, meter);
       const previous = task.result;
       if (previous?.generation === task.job.generation) {
-        // A tighter budget can require a second pass in this same request.
-        // Retained results from earlier generations cost no worker time here.
         const timings = { ...result.timings };
         for (const k of ['geometry', 'lighting', 'packing']) timings[k] += previous.timings[k];
         task.result = { ...result, timings, lightCached: previous.lightCached && result.lightCached };
@@ -95,9 +93,6 @@ function ledger(jobs, planning = false) {
   return [...bins.values()].sort((a, b) => compare(a.id, b.id));
 }
 
-// Reserve all shells before discretionary work, including where the mandatory
-// share is split unevenly between owners. Use the original per-bin demand on
-// each update so a temporary scene reservation cannot ratchet quality down.
 function rebalance(jobs, config, other) {
   for (const task of jobs) task.requested ??= task.result.accounting;
   const bins = ledger(jobs, true);
@@ -107,11 +102,8 @@ function rebalance(jobs, config, other) {
   for (const b of bins) b.free = Math.max(0, Math.min(b.capacity, b.corners) - b.mandatory);
   let excess = sum(bins, b => b.free) - Math.max(0, available - mandatory);
   if (excess > 0 && available >= mandatory) {
-    // Take small reductions from the richest bins before resorting to
-    // entirely bare silhouettes. Keep nearby detail for as long as possible.
     const rank = { overview: 0, far: 1, middle: 2, near: 3 };
     bins.sort((a, b) => rank[a.detail] - rank[b.detail] || b.free - a.free || compare(a.id, b.id));
-    // Distant facades have little besides the main windows left to give.
     const trim = (b, allowance) => {
       const saved = Math.min(excess, allowance);
       b.free -= saved;
@@ -172,8 +164,6 @@ function admission(config, jobs, previous, retired, other) {
 
 const empty = () => freeze({ generation: 0, owners: [], picks: [], bins: [], corners: 0, bytes: 0, peak: 0, staged: 0, borrowed: 0 });
 
-/** A single writer for a reserved namespace. Worker work may overlap. Only one
- * replacement enters the renderer at a time, with its cancellation signal. */
 export function openStream(renderer, options, builder, meter, base) {
   const config = settings(options);
   const { build = builder?.build } = options;
@@ -260,13 +250,9 @@ export function openStream(renderer, options, builder, meter, base) {
       record(start);
       const publish = async () => {
         if (tiles.size) {
-          // Leave room for an indivisible decode, bake or transfer within a
-          // 1 ms driving slice. Initial delivery uses the renderer's budget.
           const sliceMs = currentRelease ? (config.tier === 'medium' ? 0.2 : 0.35) : undefined;
           await renderer.replaceTiles(ids, id => tiles.get(id), { signal, add, sliceMs });
         }
-        // Retired IDs were part of the same exchange as incoming IDs. Their
-        // placeholders are now empty and no longer own features or contacts.
         currentRelease = release;
         resident = next;
         presented = snapshot;

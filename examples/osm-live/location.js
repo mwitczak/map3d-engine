@@ -30,7 +30,6 @@ export function readView({ search, hash }) {
 
 export function viewHash(place, origin, { yaw, pitch, distance }, { season, weather, hour }) {
   const params = new URLSearchParams({ yaw: yaw.toFixed(5), pitch: pitch.toFixed(5), distance: distance.toFixed(2), season, weather, hour });
-  // Keeping the projection when sharing a pan also keeps the tile cache keys.
   const grid = pair(place) !== pair(origin) ? '&origin=' + pair(origin) : '';
   return '#' + pair(place) + grid + '&' + params;
 }

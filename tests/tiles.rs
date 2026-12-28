@@ -14,7 +14,7 @@ fn edits_keep_global_feature_order_across_buffers_and_aliases() {
     scene.tiles[0].instances[1].variation = 0.4;
     let original = bytes(bake(scene.clone()).unwrap());
     let mut middle = Tile {
-        id: "middle".into(), meshes: std::mem::take(&mut scene.tiles[0].meshes), instances: vec![], light: None,
+        id: "middle".into(), meshes: std::mem::take(&mut scene.tiles[0].meshes), instances: vec![], lamps: vec![], light: None,
     };
     let mut set = TileSet::new(scene.clone()).unwrap();
     let partial = bytes(set.bake());
@@ -44,7 +44,7 @@ fn edits_keep_global_feature_order_across_buffers_and_aliases() {
 fn invalid_edits_do_not_replace_resident_data() {
     let mut scene = island();
     let item = scene.tiles[0].instances.pop().unwrap();
-    let mut other = Tile { id: "new".into(), meshes: vec![], instances: vec![item], light: None };
+    let mut other = Tile { id: "new".into(), meshes: vec![], instances: vec![item], lamps: vec![], light: None };
     let mut set = TileSet::new(scene.clone()).unwrap();
     set.add_tile(other.clone()).unwrap();
     let before = bytes(set.bake());

@@ -1,12 +1,10 @@
 /**
- * A gabled building of `w` by `d` metres in a local frame, with its ridge along
- * X. `pitch` is the rise of the roof per metre. Leave out a material to leave
- * out what it is for.
+ * Local dimensions are in metres with the ridge along X.
+ * `pitch` is rise per metre. Omit a material to omit its part.
  */
 export function house(out, place, { w, d, tall, pitch, wall, roof, trim, plinth, window, chimney, canopy }) {
   const rise = d / 2 * pitch, e = 0.55, drop = e * pitch;
   if (plinth) out.box(plinth, place, [0, 0, 0.1], [w + 0.12, d + 0.12, 1.1]);
-  // Without a plinth the walls reach into the ground.
   const top = 0.4 + tall, foot = plinth ? 0.4 : -0.4;
   out.box(wall, place, [0, 0, (top + foot) / 2], [w, d, top - foot]);
   for (const k of [-1, 1]) {

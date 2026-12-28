@@ -1,7 +1,7 @@
-//! A camera-centred ocean. Geometry samples the long waves, shading adds the
-//! rest, and mip levels keep the slope energy that is smaller than a pixel.
 mod spectrum;
 mod spray;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod coverage;
 
 use super::{indirect, optics::Optics, overlay, wall_light::half, Library, View, HDR};
 use crate::{Ocean, SeaFloor, SeaState};
@@ -14,6 +14,15 @@ const FFT: &str = include_str!("ocean/fft.wgsl");
 const SURFACE: &str = include_str!("ocean/surface.wgsl");
 const SPRAY: &str = include_str!("ocean/spray.wgsl");
 const BANDS: u32 = SPANS.len() as u32;
+const CREST_BANDS: u32 = 2;
+
+fn statistic_layers(bands: u32) -> u32 {
+    1 + bands + (bands / BANDS) * CREST_BANDS
+}
+
+fn surface_shader(samples: u32) -> String {
+    overlay::after_world(&[DATA, SURFACE, &super::depth_shader(SPRAY, samples)].concat())
+}
 
 type Row = [f32; 4];
 
@@ -23,23 +32,40 @@ struct WaveField {
     wind: Row,
     span: Row,
     shape: Row,
+    breaking: Row,
+    foam: Row,
 }
 
-impl From<&SeaState> for WaveField {
-    fn from(state: &SeaState) -> Self {
+fn whitecap_fraction(speed: f32) -> f32 {
+    (3.84e-6 * speed.powf(3.41)).min(0.75)
+}
+
+fn breaking_threshold(fraction: f32, width: f32) -> f32 {
+    let p = fraction.sqrt();
+    let t = (-2. * p.min(1. - p).max(1e-12).ln()).sqrt();
+    let z = t - (2.515517 + t * (0.802853 + t * 0.010328))
+        / (1. + t * (1.432788 + t * (0.189269 + t * 0.001308)));
+    z.copysign(0.5 - p) * (1. + width * width / 5.).sqrt()
+}
+
+impl WaveField {
+    fn new(state: &SeaState, breaking: Row) -> Self {
         let v = glam::Vec2::from(state.wind_en);
         let speed = v.length();
         let d = v.try_normalize().unwrap_or(glam::Vec2::X);
         let length = 9.81 * state.peak_period.powi(2) / TAU;
         let steep = state.significant_height / length;
-        // Limit folding on steep, short seas. Keep the unresolved capillary
-        // tail separate from the variance in the four simulated bands.
         let chop = 1.55 / (1. + 13. * (steep - 0.045).max(0.));
         let tail = if state.significant_height == 0. { 0. } else { (speed * 0.00033).min(0.009) };
+        let width = 0.52;
+        let fraction = whitecap_fraction(speed);
+        let threshold = breaking_threshold(fraction, width);
         Self {
             wind: [d.x, d.y, speed, state.significant_height],
             span: SPANS.map(|span| span * length),
             shape: [TAU / state.peak_period, length, chop, tail],
+            breaking,
+            foam: [threshold, width, spectrum::CREST_WEIGHT, fraction],
         }
     }
 }
@@ -67,7 +93,7 @@ fn sampler(binding: u32, s: &Sampler) -> BindGroupEntry<'_> {
     BindGroupEntry { binding, resource: BindingResource::Sampler(s) }
 }
 
-fn bottom(device: &Device, queue: &Queue, map: Option<&SeaFloor>) -> (TextureView, Row) {
+fn bottom(device: &Device, queue: &Queue, map: Option<&SeaFloor>) -> (TextureView, Row, u64) {
     let (width, height) = map.map_or((1, 1), |m| (m.columns, m.rows));
     let size = Extent3d { width, height, depth_or_array_layers: 1 };
     let texture = device.create_texture(&TextureDescriptor {
@@ -89,13 +115,14 @@ fn bottom(device: &Device, queue: &Queue, map: Option<&SeaFloor>) -> (TextureVie
     } else {
         vec![[half(200.), half(1.)]]
     };
+    let data = bytemuck::cast_slice(&pixels);
     queue.write_texture(
         texture.as_image_copy(),
-        bytemuck::cast_slice(&pixels),
+        data,
         TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None },
         size,
     );
-    (texture.create_view(&Default::default()), grid)
+    (texture.create_view(&Default::default()), grid, data.len() as u64)
 }
 
 struct Step {
@@ -121,13 +148,18 @@ impl Step {
 }
 
 pub(super) struct Water {
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    pub(super) bytes: u64,
     pipeline: RenderPipeline,
     spray: spray::Spray,
     world: Option<BindGroup>,
     ocean: BindGroup,
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    probe_maps: (TextureView, Sampler),
     parameters: Buffer,
     grid: Row,
     layers: u32,
+    breaking: [Row; 2],
     horizontal: Step,
     vertical: Step,
     differentiate: Step,
@@ -139,8 +171,6 @@ pub(super) struct Water {
     outer: Sector,
 }
 
-// Only the near rings need room for crests to move in from behind the
-// camera. Reuse the same ring vertices at the join and at the 0/2π seam.
 #[derive(Default)]
 struct Sector {
     ring: u32,
@@ -148,9 +178,6 @@ struct Sector {
     count: u32,
 }
 
-// A narrow field of view can move the entire visible piece of ocean into
-// a few coarse rings. Concentrate the spacing at the intersection of the
-// optical axis and the local sea plane. At the horizon use angular detail.
 struct Mesh {
     segments: u32,
     rings: u32,
@@ -179,8 +206,6 @@ impl Mesh {
         let near = (1.2 + 0.25 * height.abs()) / zoom + focus * 0.72 / focal;
         let factor = ((1. + focus / near).log2() + (1. + (outer - focus) / near).log2()) / rings as f32;
         let mut mesh = Self { segments, rings, focus, near, factor, start: 0 };
-        // A cone containing all four rays sets a conservative lower
-        // bound on range. Leave space for high waves and the tilted datum.
         let extent = |row: glam::Vec4| {
             let shift = row.truncate().dot(front);
             (1. + shift.abs()) / (row.truncate() - front * shift).length().max(1e-6)
@@ -225,8 +250,6 @@ fn sector(vp: glam::Mat4, segments: u32, ring: u32) -> Sector {
         lo = lo.min(angle);
         hi = hi.max(angle);
     }
-    // At 16 significant wave heights, an azimuth margin of 0.21 rad
-    // accommodates over three heights of lateral motion in either direction.
     let center = horizontal.y.atan2(horizontal.x);
     let scale = segments as f32 / TAU;
     let first = ((center + lo - 0.21) * scale).floor() as i32;
@@ -237,8 +260,9 @@ fn sector(vp: glam::Mat4, segments: u32, ring: u32) -> Sector {
 impl Water {
     pub fn new(device: &Device, queue: &Queue, library: &Library, samples: u32, split: bool) -> Self {
         let map = library.sea_floor.as_ref();
+        let bounded = map.is_some_and(|f| f.bounded);
         let layers = if map.is_some_and(|f| !f.exposure.is_empty()) { 2 * BANDS } else { BANDS };
-        let (floor, grid) = bottom(device, queue, map);
+        let (floor, grid, mut bytes) = bottom(device, queue, map);
         let parameters = device.create_buffer(&BufferDescriptor {
             label: Some("sea state"),
             size: size_of::<Parameters>() as u64,
@@ -246,9 +270,11 @@ impl Water {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
         let mut seeds = spectrum::ripples(library.seed);
-        seeds.extend(spectrum::modes(library.seed));
-        if layers > BANDS {
-            seeds.extend(spectrum::modes(library.seed ^ 0x9186_3ac5));
+        let mut breaking = [[0.; 4]; 2];
+        for i in 0..(layers / BANDS) as usize {
+            let field = spectrum::modes(library.seed ^ [0, 0x9186_3ac5][i]);
+            breaking[i] = spectrum::breaking_scales(&field);
+            seeds.extend(field);
         }
         let modes = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("travelling waves"),
@@ -256,10 +282,14 @@ impl Water {
             contents: bytemuck::cast_slice(&seeds),
         });
         let scratch = super::storage_buffer(device, "wave rows", modes.size());
-        let texture = |name, mip_level_count| {
+        bytes += parameters.size() + modes.size() + scratch.size();
+        let mut texture = |name, mip_level_count: u32, depth_or_array_layers| {
+            for level in 0..mip_level_count {
+                bytes += u64::from((N >> level).pow(2) * depth_or_array_layers) * 8;
+            }
             device.create_texture(&TextureDescriptor {
                 label: Some(name),
-                size: Extent3d { width: N, height: N, depth_or_array_layers: 1 + layers },
+                size: Extent3d { width: N, height: N, depth_or_array_layers },
                 dimension: TextureDimension::D2,
                 mip_level_count,
                 sample_count: 1,
@@ -268,8 +298,8 @@ impl Water {
                 view_formats: &[],
             })
         };
-        let displacement = texture("wave displacement", 1).create_view(&Default::default());
-        let slopes = texture("slope statistics", N.ilog2() + 1);
+        let displacement = texture("wave displacement", 1, 1 + layers).create_view(&Default::default());
+        let slopes = texture("slope and crest statistics", N.ilog2() + 1, statistic_layers(layers));
         let level = |mip| {
             slopes.create_view(&TextureViewDescriptor {
                 base_mip_level: mip,
@@ -309,12 +339,8 @@ impl Water {
 
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("ocean surface"),
-            source: ShaderSource::Wgsl(
-                overlay::after_world(&[DATA, SURFACE, &super::depth_shader(SPRAY, samples)].concat()).into(),
-            ),
+            source: ShaderSource::Wgsl(surface_shader(samples).into()),
         });
-        // The last centimetres of run-up expose the underlying shore. Fade
-        // the diffuse target by the same amount, including its up cosine.
         let water =
             ColorTargetState { format: HDR, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL };
         let fade = BlendComponent {
@@ -340,7 +366,10 @@ impl Water {
             fragment: Some(FragmentState {
                 module: &shader,
                 entry_point: Some(if split { "oceanSplit" } else { "oceanColor" }),
-                compilation_options: Default::default(),
+                compilation_options: PipelineCompilationOptions {
+                    constants: &[("boundedWater".into(), f64::from(bounded))].into(),
+                    ..Default::default()
+                },
                 targets: &targets[..1 + usize::from(split)],
             }),
             primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
@@ -376,13 +405,17 @@ impl Water {
             ],
         });
         Self {
+            bytes,
             pipeline,
-            spray: spray::Spray::new(shader, [displacement, moments, floor], repeat),
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            probe_maps: (moments.clone(), repeat.clone()),
+            spray: spray::Spray::new(shader, [displacement, moments, floor], repeat, bounded),
             world: None,
             ocean,
             parameters,
             grid,
             layers,
+            breaking,
             horizontal,
             vertical,
             differentiate,
@@ -448,7 +481,10 @@ impl Water {
 
     pub fn prepare(&mut self, queue: &Queue, encoder: &mut CommandEncoder, view: &View, settings: &Ocean) {
         let seconds = view.extra[2];
-        let waves = [&settings.open, settings.sheltered.as_ref().unwrap_or(&settings.open)].map(WaveField::from);
+        let waves = [
+            WaveField::new(&settings.open, self.breaking[0]),
+            WaveField::new(settings.sheltered.as_ref().unwrap_or(&settings.open), self.breaking[1]),
+        ];
         let active = if settings.sheltered.is_some() { self.layers } else { BANDS };
         let curvature = settings.planet_radius.map_or(0., |r| 0.5 / r);
         let offset = view.eye[0].hypot(view.eye[1]);
@@ -476,8 +512,6 @@ impl Water {
             mesh: [self.segments as f32, mesh.focus, mesh.near, mesh.factor],
         };
         queue.write_buffer(&self.parameters, 0, bytemuck::bytes_of(&parameters));
-        // A paused view, a new solar angle or another sample of a photograph
-        // needs the same wave field. Camera movement never advances its phase.
         let key = (seconds, waves, active);
         if self.last == Some(key) {
             return;
@@ -493,7 +527,7 @@ impl Water {
         self.differentiate.run(&mut pass, N / 8, N / 8, active + 1);
         for (i, step) in self.mips.iter().enumerate() {
             let groups = (N >> (i + 1)).div_ceil(8);
-            step.run(&mut pass, groups, groups, active + 1);
+            step.run(&mut pass, groups, groups, statistic_layers(active));
         }
     }
 
@@ -526,6 +560,16 @@ impl Water {
 mod tests {
     use super::*;
     use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    #[test]
+    fn existing_sea_floors_stay_unbounded() {
+        let grid = serde_json::json!({
+            "origin": [0., 0.], "columnStep": [1., 0.], "columns": 2, "rows": 2, "depth": [2., 2., 2., 2.]
+        });
+        let floor: SeaFloor = serde_json::from_value(grid.clone()).unwrap();
+        assert!(!floor.bounded);
+        assert_eq!(serde_json::to_value(floor).unwrap(), grid);
+    }
 
     #[test]
     fn telephoto_mesh_preserves_detail_and_covers_the_waterline() {
@@ -566,10 +610,84 @@ mod tests {
     }
 
     #[test]
+    fn breaking_masks_follow_wind_and_remain_finite() {
+        let scales = spectrum::breaking_scales(&spectrum::modes(1410));
+        assert!(scales.iter().all(|v| v.is_finite() && *v > 0.));
+        assert_eq!(whitecap_fraction(0.), 0.);
+        assert_eq!(whitecap_fraction(75.), 0.75);
+        for speed in [0., 2.4, 6.7, 9.8, 12.3, 15.5, 18.9, 30.5, 35., 75.] {
+            let state = SeaState { wind_en: [speed, 0.], significant_height: speed * 0.1, peak_period: 7. };
+            let wave = WaveField::new(&state, scales);
+            assert!(bytemuck::cast_slice::<WaveField, f32>(&[wave]).iter().all(|v| v.is_finite()));
+            let [cut, width, _, target] = wave.foam;
+            let admitted: f32 = (-1024..1024).map(|i| {
+                let x = (i as f32 + 0.5) / 128.;
+                let t = ((x - cut + width) / (2. * width)).clamp(0., 1.);
+                t*t*(3. - 2.*t) * (-0.5*x*x).exp() / (128. * TAU.sqrt())
+            }).sum();
+            let expected = whitecap_fraction(speed);
+            assert_eq!(target, expected);
+            assert!((admitted.powi(2) - expected).abs() < 0.000002 + 0.006 * expected, "wind {speed}");
+        }
+    }
+
+    #[test]
     fn ocean_shaders_validate() {
-        for src in [[DATA, FFT].concat(), overlay::after_world(&[DATA, SURFACE, SPRAY].concat())] {
+        for src in [
+            [DATA, FFT].concat(),
+            surface_shader(1),
+            surface_shader(4),
+            #[cfg(not(target_arch = "wasm32"))]
+            overlay::after_world(&[DATA, SURFACE, coverage::PROBE].concat()),
+        ] {
             let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn calm_lake_keeps_the_misty_horizon_and_reflected_wall_inside_the_survey() {
+        use serde_json::json;
+        let scene = serde_json::from_value(json!({
+            "format": 1, "generator": 1, "seed": 3, "packs": [], "models": {},
+            "materials": { "red": { "color": [1,0,0], "roughness": 1, "metallic": 0 } },
+            "seaFloor": { "origin": [8,3], "columnStep": [0,8], "columns": 17, "rows": 3,
+                "depth": vec![30; 51], "bounded": true },
+            "tiles": [{ "id": "bank", "instances": [], "meshes": [{ "id": "wall", "material": "red",
+                "vertices": [[-25,15,0],[-5,15,0],[-5,15,6],[-25,15,6]], "indices": [0,1,2,0,2,3] }] }]
+        })).unwrap();
+        let frame = serde_json::from_value(json!({
+            "tick": 0, "seconds": 0, "actors": [],
+            "camera": { "eye": [0,0,1], "target": [0,10,1], "up": [0,0,1],
+                "fovY": 2. * 0.5_f32.atan(), "near": 0.1, "far": 300, "focus": 10, "blur": 0 }
+        })).unwrap();
+        let dynamics = serde_json::from_value(json!({
+            "version": 1, "signals": {},
+            "environment": { "sunAzimuth": 2, "sunElevation": 0.7, "daylight": 1, "night": 0,
+                "wetness": 0, "rain": 0, "snow": 0,
+                "atmosphere": { "fog": 0.3, "wind": 0, "sunScale": 0, "snowCover": 0 },
+                "heightFog": { "base": 0, "scale": 9, "haze": 0.25 } },
+            "effects": { "mirror": 0, "sky": 1, "clouds": 0.3, "cloudDepth": 1,
+                "ocean": { "open": { "windEN": [0,0], "significantHeight": 0, "peakPeriod": 1.25 } } }
+        })).unwrap();
+        let mut bytes = Vec::new();
+        crate::save_png_with_dynamics(scene, &frame, Some(&dynamics), 256, 128, &mut bytes).unwrap();
+        let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        reader.next_frame(&mut pixels).unwrap();
+        let rg = |x: usize, y: usize| {
+            let i = (256 * y + x) * 4;
+            [i32::from(pixels[i]), i32::from(pixels[i + 1])]
+        };
+        let sky = rg(128, 61)[1];
+        assert!((sky - rg(128, 66)[1]).abs() < 20, "dark band below the horizon");
+        assert!(sky - rg(128, 96)[1] > 30, "missing foreground water");
+        assert!((sky - rg(128, 120)[1]).abs() < 8, "water beyond the south edge");
+        assert!((sky - rg(1, 76)[1]).abs() < 8, "water beyond the west edge");
+        let [red, green] = rg(1, 90);
+        assert!(red - green > 30, "missing reflected wall at the left edge");
+        assert!((red - rg(16, 90)[0]).abs() < 15, "mirror fades inside the frame");
     }
 }

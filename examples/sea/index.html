@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Map3D Engine · Sea</title>
+<link rel="stylesheet" href="../viewer/viewer.css">
+<canvas tabindex="0" aria-label="Sea and coast. Drag to look around. Scroll to zoom. N looks down, C resets."></canvas>
+<output id="status">Opening the coast…</output>
+<nav><label>Viewpoint or scene<select id="view"></select></label></nav>
+<dialog id="options">
+  <p class="row"><span id="needle" data-icon="north"></span><span id="look"></span></p>
+  <button id="compare" data-icon="compare">Compare shores</button>
+  <button id="nadir" data-icon="nadir" aria-pressed="false">Look straight down</button>
+  <div class="row shortcuts" data-key="height" role="group" aria-label="Altitude">
+    <button value="0">0 m</button><button value="10">10 m</button><button value="60">60 m</button><button value="200">200 m</button>
+  </div>
+  <div class="row shortcuts" data-key="hour" role="group" aria-label="Solar time">
+    <button value="4.25">Dawn</button><button value="12">Noon</button><button value="19.75">Sunset</button><button value="23">Night</button>
+  </div>
+  <p id="wind"></p><p id="waves"></p>
+  <label>Sky<select id="sky">
+    <option value="auto">Sky follows wind</option><option value="clear">Clear sky</option>
+    <option value="fair">Scattered clouds</option><option value="overcast">Overcast</option>
+  </select></label>
+  <div class="row">
+    <label>Quality<select id="quality">
+      <option value="compact">Compact</option><option value="balanced">Balanced</option><option value="ultra">Ultra</option>
+    </select></label>
+    <label>Frame limit<select id="rate"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+  </div>
+  <button id="copy">Copy still link</button>
+</dialog>
+<small class="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> ·
+  <a href="https://www.geoportal.gov.pl/" target="_blank" rel="noopener">GUGiK</a></small>
+<noscript>Enable JavaScript and WebGPU to explore the coast.</noscript>
+<script type="importmap">
+{"imports":{
+  "@map3d/engine":"../node_modules/@map3d/engine/index.js",
+  "@map3d/kit":"../node_modules/@map3d/kit/index.js",
+  "@map3d/city":"../node_modules/@map3d/city/index.js"
+}}
+</script>
+<script type="module">
+  import('./main.js').catch(() => {
+    document.body.dataset.error = 'true';
+    document.getElementById('status').textContent =
+      'Could not load the Sea demo. Start the example server with node examples/sea/serve.mjs and open /sea/.';
+  });
+</script>
+</html>

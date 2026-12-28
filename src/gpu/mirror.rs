@@ -4,7 +4,6 @@ use crate::weather::Air;
 use glam::{Mat4, Vec3, Vec4};
 use wgpu::*;
 
-/// The scene seen from below level water or wet ground.
 pub(super) struct Mirror {
     pub color: TextureView,
     pub scratch: Option<TextureView>,
@@ -16,7 +15,6 @@ pub(super) struct Mirror {
     pub depth: TextureView,
 }
 
-/// What level water and wet ground show, as two layers of one texture.
 pub(super) struct Reflections {
     pub size: Extent3d,
     pub view: TextureView,
@@ -37,12 +35,11 @@ fn layered(device: &Device, half: Extent3d, layers: u32) -> Texture {
     })
 }
 
-/// The dimension is given, since a texture with one layer would otherwise become a plain picture.
+/// A single-layer 2D texture defaults to a 2D view even when the shader expects an array.
 fn all(texture: &Texture) -> TextureView {
     texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
 }
 
-/// One pixel for scenes that reflect nothing. Both layers read it.
 pub(super) fn blank(device: &Device) -> TextureView { all(&layered(device, Extent3d::default(), 1)) }
 
 fn halved(size: Extent3d) -> Extent3d {
@@ -55,8 +52,6 @@ impl Reflections {
         let layers = [0, 1].map(|layer| texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default()
         }));
-        // The two reflected views finish in sequence before the main view
-        // clears its attachments. Even half-resolution shots use this pair.
         let scratch = photo.map(|t| (t.hdr.clone(), t.depth.clone()));
         Self { size, view: all(&texture), layers, scratch }
     }
@@ -65,7 +60,6 @@ impl Reflections {
 }
 
 const SKIN: f32 = 0.05;
-/// How far below its level wet ground may lie and still reflect whole objects, in metres.
 const HOLLOW: f32 = 4.;
 
 impl Mirror {
@@ -81,7 +75,6 @@ impl Mirror {
         let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, indirect: false, cutaway: false, hollow, rare });
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
         if wires { pipeline.support_wires(device, shader, inputs); }
-        // A mirrored view draws the sky and leaves out rain and snow.
         let air = Air::new(device, shader, &camera, shelter, HDR, 1, false, world.optics);
         let index = layer.index;
         let (scratch, depth) = match &layer.reflections.scratch {
@@ -147,12 +140,8 @@ impl Mirror {
     }
 }
 
-/// Reflect a view in level water. The near plane lies just above the water, so
-/// that neither the surface nor anything below it shows up in the reflection.
 pub(super) fn view(vp: Mat4, level: f32) -> Mat4 { reflect(vp, level, level + SKIN) }
 
-/// Reflect a view in wet ground around a level. Real ground rises and falls, so the near
-/// plane lies deeper, between the mirrored camera and the ground. The pipelines must be hollow.
 pub(super) fn ground_view(vp: Mat4, level: f32, eye: f32) -> Mat4 {
     reflect(vp, level, level - HOLLOW.min(0.6 * (eye - level)))
 }

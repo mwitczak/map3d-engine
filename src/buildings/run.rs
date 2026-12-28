@@ -1,10 +1,5 @@
-//! Horizontal run of the broadest wing below a common pitched roof.
-//! Only simple orthogonal surveys qualify. More complex outlines keep the
-//! ordinary single profile. The mesher clips the planes to the original rings.
 use super::Outline;
 
-// A survey coordinate is rounded independently on each axis. Treat a spread
-// of at most two centimetres as one wall in the rotated frame.
 fn stations(mut values: Vec<f64>) -> Option<Vec<f64>> {
     values.sort_unstable_by(f64::total_cmp);
     let mut result = Vec::new();
@@ -18,8 +13,6 @@ fn stations(mut values: Vec<f64>) -> Option<Vec<f64>> {
     (2..=17).contains(&result.len()).then_some(result)
 }
 
-// Fill one bit per interval, toggling at each vertical edge of every ring.
-// The row intersection grows narrower as a candidate rectangle gets taller.
 fn broadest(rows: &[u32], xs: &[f64], ys: &[f64]) -> Option<f64> {
     let (mut width, mut count) = (0_f64, 0);
     for bottom in 0..rows.len() {
@@ -47,10 +40,9 @@ fn broadest(rows: &[u32], xs: &[f64], ys: &[f64]) -> Option<f64> {
 
 pub(super) fn wing_run(outline: &Outline, axis: f64) -> Option<f64> {
     let rings = || std::iter::once(&outline.outer).chain(&outline.holes);
-    if outline.outer.len() <= 4 && outline.holes.is_empty() || rings().map(Vec::len).sum::<usize>() > 64 {
+    if rings().map(Vec::len).sum::<usize>() > 64 {
         return None;
     }
-    // Fit a common rotation, treating parallel and perpendicular walls alike.
     let mut sum = [0.; 2];
     for ring in rings() {
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {

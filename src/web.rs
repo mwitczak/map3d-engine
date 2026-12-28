@@ -32,7 +32,6 @@ impl GeometryMeter {
     }
 }
 
-/// Own the parsed program for the life of a release. Workers receive only plain plans.
 #[wasm_bindgen]
 pub struct BuildingRules(crate::buildings::Program);
 
@@ -86,7 +85,6 @@ pub struct TileUpload {
     pending: crate::tiles::Pending<gpu::TileBuffer>,
     step: Option<TileStep>,
     expected: Option<crate::TileCost>,
-    /// What grows on the tile that comes next.
     plants: Option<Vec<u8>>,
 }
 
@@ -117,7 +115,7 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
         .map_err(|e| e.to_string())?;
     let adapter = gpu::adapter(&instance, Some(&surface)).await?;
     let (device, queue) = gpu::request_device(&adapter, timings).await?;
-    // Keep scene loading available while the canvas is hidden. Never configure a zero surface.
+    // WebGPU surface dimensions must be nonzero.
     let size = surface::size(canvas.width(), canvas.height())?.unwrap_or(gpu::extent(1, 1)?);
     let mut config = surface.get_default_config(&adapter, size.width, size.height)
         .ok_or("no canvas format")?;
@@ -176,20 +174,20 @@ impl CanvasRenderer {
         Ok(self.engine.load(scene)?)
     }
 
-    /// Load a scene with the forms of its plants, or keep the current one if anything about them is wrong.
+    /// The current scene survives a failed load.
     #[allow(clippy::too_many_arguments)]
     pub fn load_with_foliage(&mut self, json: &str, manifest: &str, a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), JsValue> {
         Ok(self.engine.load_with(self::json::<Scene>(json)?, Some((Foliage::read(manifest)?, [a, b, c, d])))?)
     }
 
-    /// Plants for the tile that was prepared last. They appear together with it.
+    /// Plants become visible with the last prepared tile.
     pub fn prepare_plants(&self, upload: &mut TileUpload, bytes: Vec<u8>) -> Result<(), JsValue> {
         if !matches!(upload.step, Some(TileStep::Building(..))) { return Err("missing tile geometry".into()); }
         upload.plants = Some(bytes);
         Ok(())
     }
 
-    /// Plants of all tiles, those in view at each level, draw calls of the view and of the rest, and bytes of records, textures and lists.
+    /// Returns plant totals, visible counts by level, draw counts and GPU byte counts.
     pub fn foliage_stats(&self) -> Option<Vec<f64>> {
         self.engine.foliage_stats().map(|s| std::iter::once(s.plants).chain(s.levels).chain([s.patches]).chain(s.draws).map(f64::from).chain(s.bytes.map(|b| b as f64)).collect())
     }
@@ -198,7 +196,7 @@ impl CanvasRenderer {
         self.capture.as_ref().map_or_else(|| self.engine.timings(), |job| job.live_timings()).map(|t| t.to_vec())
     }
 
-    /// For every frame whose result arrived since the last call: its number, whole GPU span and time of each part.
+    /// Returns newly completed frames with GPU span and per-part times in milliseconds.
     pub fn measured(&self) -> Vec<f64> {
         let rows = self.capture.as_ref().map_or_else(|| self.engine.measured(), |job| job.live_measured());
         measurements(rows)
@@ -255,8 +253,6 @@ impl CanvasRenderer {
         let Some(TileStep::Building(tile, build)) = &mut upload.step else {
             return Err("missing tile geometry".into());
         };
-        // Checked worker tiles frequently contain thousands of separate
-        // facade meshes. Yield between smaller groups of complete triangles.
         let quota = match (sliced, upload.expected.is_some()) {
             (false, _) => usize::MAX,
             (true, false) => 3 * 16384,
@@ -269,8 +265,6 @@ impl CanvasRenderer {
         Ok(done)
     }
 
-    // Pop both scopes synchronously. The promise owns the candidates, never a
-    // borrow of the renderer. Drawing and disposal stay legal while it waits.
     pub fn transfer_tile(&self, mut upload: TileUpload, sliced: bool) -> Result<Promise, JsValue> {
         let device = &self.engine.device;
         device.push_error_scope(ErrorFilter::OutOfMemory);
@@ -296,8 +290,7 @@ impl CanvasRenderer {
         Ok(self.engine.remove_tile(id)?)
     }
 
-    // The host applies the canvas tone mapping choice after wgpu configures
-    // the surface and before the browser acquires the presentation texture.
+    // Apply canvas tone mapping after surface configuration and before acquiring the presentation texture.
     pub fn sync_surface(&mut self, reset: bool, extended: bool, samples: u32) -> Result<bool, JsValue> {
         let Some(size) = surface::size(self.canvas.width(), self.canvas.height())? else {
             self.configured = false;
@@ -366,14 +359,13 @@ pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
 
 fn json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, JsValue> { Ok(serde_json::from_str(text).map_err(|e| e.to_string())?) }
 
-/// Check a foliage manifest and return its forms and rules.
 #[wasm_bindgen]
 pub fn read_foliage(manifest: &str) -> Result<String, JsValue> {
     let foliage = Foliage::read(manifest)?;
     Ok(serde_json::json!({ "forms": foliage.forms, "rules": foliage.rules }).to_string())
 }
 
-/// The bytes of a planted tile. The keys of dropped plants follow as JSON.
+/// Exposes packed tile bytes and a JSON list of dropped plant keys.
 #[wasm_bindgen]
 pub struct Planted { bytes: Vec<u8>, dropped: String, count: usize }
 
@@ -393,7 +385,7 @@ pub fn compile_foliage(site: &str, manifest: &str, seed: u32) -> Result<Planted,
     })
 }
 
-/// A planted tile as JSON, for tools and tests.
+/// Returns the planted tile as JSON.
 #[wasm_bindgen]
 pub fn unpack_foliage(bytes: &[u8]) -> Result<String, JsValue> {
     let tile = foliage::unpack_foliage(bytes, foliage::MAX_FORMS)?;
@@ -412,8 +404,7 @@ fn measurements(rows: Vec<gpu::Measured>) -> Vec<f64> {
     rows.into_iter().flat_map(|(frame, parts, span)| [frame as f64, span].into_iter().chain(parts)).collect()
 }
 
-// The promises own the completion signal, never a borrow of the renderer.
-// The host can dispose or cancel even while the GPU has a sample in flight.
+// The host can cancel or dispose of the renderer while a GPU sample is in flight.
 #[wasm_bindgen]
 impl CanvasRenderer {
     pub fn begin_capture(&mut self, input: &str, options: &str) -> Result<Promise, JsValue> {

@@ -1,15 +1,12 @@
 import { defined, measure, number, round, word } from './values.js';
 
-/** Metres from kerb to kerb where the map does not say. */
 const STREETS = new Map(Object.entries({
   motorway: 10.5, trunk: 11, primary: 11, secondary: 9.5, tertiary: 8.5,
   motorway_link: 5.5, trunk_link: 5.5, primary_link: 5.5, secondary_link: 5.5, tertiary_link: 6.5,
   unclassified: 7, residential: 6.5, road: 6.5, busway: 7, living_street: 5.5, service: 4.5, pedestrian: 7, track: 3,
 }));
 const PATHS = new Map(Object.entries({ footway: 2, path: 2, bridleway: 2, cycleway: 2.2, steps: 2.4 }));
-/** Streets that have sidewalks unless the map says otherwise. */
 const WALKED = new Set(['primary', 'secondary', 'tertiary', 'tertiary_link', 'unclassified', 'residential', 'road', 'living_street']);
-/** Streets without lane lines, unless their lanes are counted. */
 const PLAIN = new Set(['living_street', 'service', 'pedestrian', 'track', 'road']);
 const UNLIT = new Set(['motorway', 'service', 'track']);
 const MAJOR = new Set(['motorway', 'trunk', 'primary', 'secondary']);
@@ -17,7 +14,6 @@ const UNPAVED = new Set(['unpaved', 'compacted', 'fine_gravel', 'gravel', 'pebbl
   'grass', 'woodchips', 'clay', 'rock', 'salt', 'snow', 'ice']);
 const LANE = 3.2, BIKE = 1.5;
 
-/** 1 along the line, -1 against it and 0 for both ways. */
 function onewayOf(tags) {
   const value = word(tags.oneway);
   if (value === '-1' || value === 'reverse') return -1;
@@ -40,7 +36,6 @@ function widthOf(tags, oneway) {
   const lanes = number(tags.lanes);
   if (lanes >= 1) return round(Math.max(3.5, Math.min(30, lanes * LANE)));
   const usual = STREETS.get(tags.highway);
-  // One of two separate carriageways.
   return oneway && tags.highway !== 'motorway' ? Math.min(7, usual) : usual;
 }
 
@@ -87,19 +82,17 @@ function turnsOf(tags, lanes, oneway) {
   return Object.keys(turns).length ? turns : undefined;
 }
 
-/** `left` and `right` with what `read` finds for them, or nothing if both are missing. */
 function sides(read) {
   const both = defined({ left: read('left'), right: read('right') });
   return Object.keys(both).length ? both : undefined;
 }
 
-function walksOf(tags, paved, assumed) {
+function walksOf(tags, paved, assumed, drivingSide) {
   const whole = word(tags.sidewalk);
   const known = whole || ['left', 'right', 'both'].some(side => tags['sidewalk:' + side]);
   if (!known) {
     if (!assumed || !paved || !WALKED.has(tags.highway)) return;
-    // Nobody walks around the island of a roundabout.
-    return isRoundabout(tags) ? { right: assumed } : { left: assumed, right: assumed };
+    return isRoundabout(tags) ? { [drivingSide]: assumed } : { left: assumed, right: assumed };
   }
   return sides(side => {
     const own = word(tags['sidewalk:' + side] ?? tags['sidewalk:both'] ?? (whole === side || whole === 'both' ? 'yes' : whole));
@@ -108,10 +101,11 @@ function walksOf(tags, paved, assumed) {
   });
 }
 
-function bikesOf(tags, oneway, width) {
+function bikesOf(tags, oneway, width, drivingSide) {
   const bikes = sides(side => {
-    // A lane without a side lies on the right of the traffic.
-    const plain = !oneway || side === (oneway > 0 ? 'right' : 'left') ? tags.cycleway : undefined;
+    // OpenStreetMap side tags follow the way direction regardless of the driving side.
+    const along = side === drivingSide ? 1 : -1;
+    const plain = !oneway || oneway === along ? tags.cycleway : undefined;
     if (word(tags['cycleway:' + side] ?? tags['cycleway:both'] ?? plain) !== 'lane') return;
     return measure(tags, [`cycleway:${side}:width`, 'cycleway:both:width', 'cycleway:width'], 0.5, 4) ?? BIKE;
   });
@@ -134,16 +128,21 @@ function litOf(tags) {
   return UNLIT.has(tags.highway) ? false : undefined;
 }
 
-export function mapStreet(tags, { sidewalk = 2.2 } = {}) {
+export function checkDrivingSide(side) {
+  if (side !== 'right' && side !== 'left') throw new TypeError('OSM: drivingSide must be right or left');
+}
+
+export function mapStreet(tags, { sidewalk = 2.2, drivingSide = 'right' } = {}) {
+  checkDrivingSide(drivingSide);
   if (!STREETS.has(tags.highway) || tags.area === 'yes') return;
   const oneway = onewayOf(tags), paved = pavedOf(tags), width = widthOf(tags, oneway);
   const lanes = paved ? lanesOf(tags, oneway, width) : undefined;
   return defined({
     width,
-    walks: walksOf(tags, paved, sidewalk),
+    walks: walksOf(tags, paved, sidewalk, drivingSide),
     paved: paved ? undefined : false,
     lanes,
-    bikes: paved ? bikesOf(tags, oneway, width) : undefined,
+    bikes: paved ? bikesOf(tags, oneway, width, drivingSide) : undefined,
     turns: turnsOf(tags, lanes, oneway),
     parking: paved ? parkingOf(tags) : undefined,
     lit: litOf(tags),
@@ -177,7 +176,7 @@ export function mapPath(tags) {
   });
 }
 
-/** A place or a line where people cross. */
+/** Accepts crossings mapped as points or lines. */
 export function mapCrossing(tags) {
   const way = isCrossing(tags) && PATHS.has(tags.highway);
   if ((!way && tags.highway !== 'crossing') || tags.crossing === 'no') return;
@@ -196,7 +195,6 @@ export function mapCalming(tags) {
   return kind && { kind };
 }
 
-/** Whether the wire hangs above these tracks unless the map says otherwise. */
 const TRACKS = new Map(Object.entries({ tram: true, light_rail: true, rail: false, subway: false, narrow_gauge: false, funicular: false, preserved: false }));
 
 export function mapTrack(tags) {

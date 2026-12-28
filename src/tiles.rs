@@ -23,7 +23,6 @@ impl Frustum {
         }
     }
 
-    /// Grows with the distance from the near plane. Only good for putting places in order.
     pub fn depth(&self, p: Vec3) -> f32 { self.planes[4].dot(p.extend(1.)) }
 
     pub(crate) fn meets(&self, b: &Bounds) -> bool {
@@ -37,7 +36,6 @@ impl Frustum {
     }
 }
 
-/// The space between the camera and what it looks at, which a cutaway keeps free of whatever stands in it.
 #[derive(Clone, Copy)]
 pub(crate) struct Passage {
     from: Vec3,
@@ -47,7 +45,6 @@ pub(crate) struct Passage {
 }
 
 impl Passage {
-    /// The shader cuts up to this many radii from the line between the two, less and less towards the end.
     const EDGE: f32 = 1.35;
     pub const PATH_EDGE: f32 = 1.18;
 
@@ -58,14 +55,11 @@ impl Passage {
             low = low.min(point.into());
             high = high.max(point.into());
         }
-        // Every intermediate sightline lies within one half-extent of the middle
-        // sightline. Expanding each slab separately keeps a long thin path narrow.
         let half = (high - low) * 0.5;
         let reach = (Self::EDGE * area.radius).max(Self::PATH_EDGE * area.path_radius.unwrap_or(area.radius));
         Self { from: low + half, to: eye, radius: half + reach, floor: low.z }
     }
 
-    /// Whether the shader could cut anything in a box. It never cuts below the middle of what is looked at.
     pub fn meets(&self, b: &Bounds) -> bool {
         if b.min.x > b.max.x || b.max.z <= self.floor { return false; }
         let (low, high) = (b.min - self.radius, b.max + self.radius);
@@ -141,10 +135,6 @@ struct Resident<B> {
 
 type SpanDraw = (Range<u32>, bool);
 
-// Keep two ordered spans per dense facade buffer. If a third becomes
-// visible, join the adjacent pair that adds fewer clipped vertices or
-// sends fewer regular vertices through the more expensive cutaway path.
-// Neither merge can drop a visible triangle or turn off a required cut.
 fn pair_spans(mut spans: impl Iterator<Item = SpanDraw>) -> [Option<SpanDraw>; 2] {
     let extra = |(a, x): &SpanDraw, (b, y): &SpanDraw| {
         b.start - a.end + if x == y { 0 } else if *x { b.end - b.start } else { a.end - a.start }
@@ -165,7 +155,6 @@ fn pair_spans(mut spans: impl Iterator<Item = SpanDraw>) -> [Option<SpanDraw>; 2
 }
 
 impl<B> Resident<B> {
-    /// The second value tells what `near` says about the blocks of a part.
     fn parts<'a>(&'a self, range: Range<u32>, clip: &'a Frustum, casters: &'a Casters,
                  near: impl Fn(&Bounds) -> bool + 'a) -> impl Iterator<Item = (Range<u32>, bool)> + 'a {
         let mut at = range.start;
@@ -183,7 +172,6 @@ impl<B> Resident<B> {
             while at < range.end && meets(at) && near_at(at) == same { at = after(at); }
             Some((start..at, same))
         });
-        // Never bridge a gap excluded by a separate shadow caster test.
         let pair = if self.facade_batches && casters.planes.is_empty() { pair_spans(spans.by_ref()) } else { [None, None] };
         pair.into_iter().flatten().chain(spans)
     }
@@ -209,7 +197,6 @@ pub(crate) struct Pending<B> {
 }
 
 impl<B> Pending<B> {
-    /// The tile that came last and the box around everything in it.
     #[cfg(target_arch = "wasm32")]
     pub fn last(&mut self) -> Option<(&str, &mut B, &mut Bounds)> {
         self.tiles.last_mut().map(|tile| (tile.id.as_str(), &mut tile.buffer, &mut tile.bounds))
@@ -364,9 +351,6 @@ impl<B> TileStore<B> {
         if pending.tiles.len() != pending.ids.len() { return Err("incomplete tile edit".into()); }
         let total = self.budget(&pending, 0)?;
         for tile in &pending.tiles { self.ownership(&pending, &tile.features)?; }
-        // All ownership checks must precede the first mutation. Retain the
-        // index entries shared with the same owner, but release every key
-        // that is moving to a different owner before inserting any of them.
         for tile in &pending.tiles { self.detach(&tile.id, &tile.features); }
         for tile in pending.tiles { self.insert(tile); }
         self.count = total;
@@ -377,9 +361,6 @@ impl<B> TileStore<B> {
         let Candidate { id, buffer, bounds, blocks, facade_batches, count, draw_count, features, lights } = tile;
         let owner: Arc<str> = id.as_str().into();
         let mut keys = Vec::with_capacity(features.len());
-        // Most detail changes keep long runs of neighbouring feature IDs.
-        // Walk those runs in order instead of searching the whole index for
-        // every mesh. At a gap, seek again so interleaved owners stay cheap.
         let mut incoming = features.into_iter().peekable();
         while let Some((first, _)) = incoming.peek() {
             let before = keys.len();
@@ -409,8 +390,6 @@ impl<B> TileStore<B> {
     fn detach(&mut self, id: &str, replacement: &[(String, Range<u32>)]) -> bool {
         let Some(mut old) = self.tiles.remove(id) else { return false; };
         self.count -= old.count;
-        // Both sequences are sorted by canonical feature ID. The next
-        // insert refreshes retained ranges and repairs their boundaries.
         if !replacement.is_empty() {
             let mut next = replacement.iter().peekable();
             old.keys.retain(|key| {
@@ -471,14 +450,11 @@ impl<B> TileStore<B> {
         self.draws().map(|(tile, range)| (&tile.buffer, range))
     }
 
-    /// The same vertices in the same order, without tiles and blocks outside a
-    /// pass's own clip volume. A shadow pass must test its light, not the camera.
     pub fn visible<'a>(&'a self, clip: &'a Frustum,
                        casters: &'a Casters) -> impl Iterator<Item = (&'a B, Range<u32>)> + 'a {
         self.sorted(clip, casters, None).map(|(tile, range, _)| (tile, range))
     }
 
-    /// The same, and whether a part reaches into the passage.
     pub fn sorted<'a>(&'a self, clip: &'a Frustum, casters: &'a Casters,
                       passage: Option<Passage>) -> impl Iterator<Item = (&'a B, Range<u32>, bool)> + 'a {
         self.draws().filter(move |(tile, _)| clip.meets(&tile.bounds) && casters.include(&tile.bounds))
@@ -489,7 +465,6 @@ impl<B> TileStore<B> {
             })
     }
 
-    /// A resident tile and the box around everything in it.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resident(&mut self, id: &str) -> Option<(&mut B, &mut Bounds)> { self.tiles.get_mut(id).map(|t| (&mut t.buffer, &mut t.bounds)) }
 
@@ -502,7 +477,6 @@ impl<B> TileStore<B> {
         self.tiles.values().filter(move |tile| clip.meets(&tile.bounds)).map(|tile| &tile.buffer)
     }
 
-    /// The same tiles. The second value tells whether one reaches into the passage.
     pub fn sorted_tiles<'a>(&'a self, clip: &'a Frustum, passage: Option<Passage>) -> impl Iterator<Item = (&'a B, bool)> + 'a {
         self.tiles.values().filter(move |tile| clip.meets(&tile.bounds))
             .map(move |tile| (&tile.buffer, passage.is_some_and(|p| p.meets(&tile.bounds))))
@@ -516,7 +490,7 @@ impl<B> TileStore<B> {
     }
 }
 
-/// A scene with an immutable registry and independently replaceable tiles.
+/// The registry is immutable. Tiles can be replaced independently.
 pub struct TileSet(TileStore<Vec<Vertex>>);
 
 impl TileSet {
@@ -534,13 +508,12 @@ impl TileSet {
         self.0.commit(pending)
     }
 
-    /// Replace a connected set of resident tiles together, or preserve them all.
+    /// Replace a connected set of resident tiles atomically.
     pub fn replace_tiles(&mut self, tiles: Vec<Tile>) -> Result<()> {
         self.exchange_tiles(tiles, Vec::new())
     }
 
-    /// Transfer features atomically from resident tiles to new or resident
-    /// tiles. Exactly the IDs in `additions` must be absent at commit.
+    /// Transfer features atomically. Exactly the IDs in `additions` must be absent at commit.
     pub fn exchange_tiles(&mut self, tiles: Vec<Tile>, additions: Vec<String>) -> Result<()> {
         let ids = tiles.iter().map(|t| t.id.clone()).collect();
         let mut pending = Pending::exchange(ids, additions)?;
@@ -552,7 +525,7 @@ impl TileSet {
         self.0.remove(id)
     }
 
-    /// The same globally ordered layout as bake(scene).
+    /// Uses the global vertex order of `bake(scene)`.
     pub fn bake(&self) -> Vec<f32> {
         let mut result = Vec::with_capacity(self.0.count * 11);
         for (vertices, range) in self.0.ranges() {
@@ -571,8 +544,6 @@ mod tests {
 
     #[test]
     fn paired_spans_keep_every_visible_block_in_order_with_its_cut() {
-        // All combinations of skipped, regular and cutaway blocks. Neither
-        // boundary needs to agree with the first or last visibility block.
         for mut mask in 0..3_usize.pow(7) {
             let mut input = Vec::new();
             for i in 0..7 {
@@ -619,7 +590,6 @@ mod tests {
         assert!(!at(0., 0., -4., 4.5), "the ground below the middle stays");
         assert!(at(0., 0., 0., 400.));
         assert!(!passage.meets(&Bounds::EMPTY));
-        // Whatever the shader cuts lies in a box that meets the passage.
         for i in 0..2000 {
             let r = |k: u32| (i as f32 * 12.9898 + k as f32 * 78.233).sin() * 43758.547 % 1.;
             let p = Vec3::new(20. * r(0), -20. + 30. * r(1), 15. + 25. * r(2));
@@ -671,10 +641,10 @@ mod tests {
 
     fn piece(id: &str, keys: &[&str]) -> Tile {
         let meshes = keys.iter().map(|&name| crate::Mesh {
-            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2], blend: None, creases: None,
+            id: name.into(), material: "clay".into(), indices: vec![0, 1, 2], ageing: 0., blend: None, creases: None,
             vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
         }).collect();
-        Tile { id: id.into(), meshes, instances: vec![], light: None }
+        Tile { id: id.into(), meshes, instances: vec![], lamps: vec![], light: None }
     }
 
     fn draws(store: &TileStore<i32>) -> Vec<(i32, Range<u32>)> {
@@ -1048,7 +1018,7 @@ mod tests {
     fn only_a_successful_edit_swaps_the_selected_buffer() {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         let tile = Tile {
-            id: "second".into(), meshes: vec![], instances: vec![scene.tiles[0].instances.pop().unwrap()], light: None,
+            id: "second".into(), meshes: vec![], instances: vec![scene.tiles[0].instances.pop().unwrap()], lamps: vec![], light: None,
         };
         let mut store = TileStore::load(scene, |_| Ok(1)).unwrap();
         let add = store.prepare(tile.clone(), Edit::Add, |_| Ok(2)).unwrap();
@@ -1068,18 +1038,18 @@ mod tests {
     }
 
     fn row(count: u32) -> [Tile; 2] {
-        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![], blend: None, creases: None };
-        let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![], light: None };
+        let mut mesh = Mesh { id: "row".into(), material: "felt".into(), vertices: vec![], indices: vec![], ageing: 0., blend: None, creases: None };
+        let mut parts = Tile { id: "parts".into(), meshes: vec![], instances: vec![], lamps: vec![], light: None };
         for i in 0..count {
             let x = i as f32;
             let points = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]];
             mesh.indices.extend([0, 1, 2].map(|k| mesh.vertices.len() as u32 + k));
             mesh.vertices.extend(points);
             parts.meshes.push(Mesh {
-                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2], blend: None, creases: None,
+                id: format!("z{i:06}"), material: "felt".into(), vertices: points.to_vec(), indices: vec![0, 1, 2], ageing: 0., blend: None, creases: None,
             });
         }
-        [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![], light: None }, parts]
+        [Tile { id: "mesh".into(), meshes: vec![mesh], instances: vec![], lamps: vec![], light: None }, parts]
     }
 
     #[test]
@@ -1088,7 +1058,7 @@ mod tests {
         scene.tiles = row(BLOCK + 100).into();
         let mut wedge = scene.tiles[1].meshes[100].clone();
         wedge.id.push('a');
-        scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![], light: None });
+        scene.tiles.push(Tile { id: "wedge".into(), meshes: vec![wedge], instances: vec![], lamps: vec![], light: None });
         let store = TileStore::load(scene, Ok).unwrap();
         assert!(store.ranges().any(|(_, r)| r.start % BLOCK != 0));
         let far = BLOCK as f32;

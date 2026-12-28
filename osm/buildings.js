@@ -1,6 +1,5 @@
 import { defined, measure, number, round, word } from './values.js';
 
-/** Metres of a storey, to turn storeys into heights where only one of them is known. */
 const STOREY = 3;
 const NOT_BUILT = new Set(['', 'no', 'roof', 'construction', 'proposed', 'ruins', 'collapsed', 'demolished', 'destroyed']);
 
@@ -28,7 +27,6 @@ function kindOf(tags, type) {
   return use ?? (tags.shop ? 'retail' : tags.office ? 'office' : undefined);
 }
 
-/** Hue in degrees, saturation and lightness of a hexadecimal colour. */
 function tone(hex) {
   const full = hex.length === 3 ? [...hex].map(c => c + c).join('') : hex;
   const [r, g, b] = [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16) / 255);
@@ -38,7 +36,6 @@ function tone(hex) {
   return [hue * 60, range / (1 - Math.abs(2 * light - 1)), light];
 }
 
-/** One of a few words for any colour: white, grey, black, red, yellow, green or blue. */
 function colourOf(value) {
   const text = word(value);
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(text)?.[1];
@@ -137,8 +134,10 @@ const fact = (value, origin = 'mapped', source) => value === undefined || value 
   ? undefined : defined({ value, origin, source });
 const scaled = (n, scale, min, max) => n >= min && n <= max ? Math.round(n * scale) : undefined;
 
-/** Decode one or more already decompressed blocks. ID deltas restart for each element
- * type and block. Missing observations use zero. An era needs the release's own codebook. */
+/**
+ * Use decompressed blocks and the release's era codes.
+ * ID deltas restart per type and block. Zero marks missing observations.
+ */
 export function buildingRegister(blocks, { source, eras } = {}) {
   if (typeof source !== 'string' || !source.trim()) throw new TypeError('Expected register source and release');
   const rows = {};
@@ -174,7 +173,7 @@ function exactYear(date) {
   if (Number.isFinite(value.getTime()) && value.toISOString().startsWith(iso)) return +parts[1];
 }
 
-/** Preserve facts before reducing use, colour, roof shape or height for the legacy style. */
+/** Retains observed use, colour, roof shape and height before style mapping. */
 export function mapBuildingEvidence(tags, register) {
   const text = name => word(tags[name]) || undefined;
   const list = name => {

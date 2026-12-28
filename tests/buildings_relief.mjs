@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { Buildings, GeometryLimitError } from '../city/index.js';
 import { frame, house, Shapes } from '../kit/index.js';
-
-const cityUrl = new URL('../city/index.js', import.meta.url).href;
-registerHooks({ resolve: (name, context, next) => (name === '@map3d/city' ? { url: cityUrl, shortCircuit: true } : next(name, context)) });
 
 const style = {
   wallPalette: ['cream', 'ochre'],
@@ -78,7 +74,6 @@ test('architectural relief options are deterministic and strictly opt-in', () =>
   for (const role of ['/cornice', '/eaves', '/eaves/fascia', '/railing', '/canopy', '/steps', '/awnings', '/shopfront/lit', '/dormers', '/dormers/windows', '/chimneys', '/caps']) {
     assert.ok(find(a, role), `expected ${role} mesh`);
   }
-  // Chimneys and dormers remain strictly within building outer footprint; eaves never rise above eaves height.
   for (const role of ['/dormers', '/chimneys']) {
     const m = find(a, role);
     for (const [x, y] of m.vertices) assert.ok(pointIn(x, y, detailed.outer), `${role} vertex outside footprint at ${x},${y}`);
@@ -112,7 +107,6 @@ test('chimneys and dormers of turned houses have square corners', () => {
     const { vertices } = find(meshes, role);
     for (let i = 0; i < vertices.length; i += 24) {
       const apart = (a, b) => Math.hypot(...[0, 1, 2].map(k => vertices[i + a][k] - vertices[i + b][k]));
-      // The lid of a box is its fifth face.
       assert.ok(Math.abs(apart(16, 18) - apart(17, 19)) < 1e-9, `${role} ${i / 24}: ${apart(16, 18)} and ${apart(17, 19)}`);
     }
   }
@@ -154,7 +148,6 @@ test('minHeight creates cantilevered underside soffit and openGround creates col
   const soffit = find(skybridge, '/soffit');
   assert.ok(soffit && soffit.indices.length >= 6);
   assert.ok(Math.min(...walls.vertices.map(v => v[2])) >= 4.5 - 1e-6);
-  // Check -Z winding on soffit triangle
   const [a, b, c] = soffit.indices.slice(0, 3).map(i => soffit.vertices[i]);
   const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
   assert.ok(nz < 0, `expected downward -Z normal on soffit, got ${nz}`);
@@ -182,7 +175,6 @@ test('blindWalls suppresses openings and details along buried party walls', () =
     neighbours: [{ key: 'right', outer: box(12, 0, 12, 10), levels: 5 }],
   }, style).meshes('t');
   const win = find(party, '/windows');
-  // East party edge at x = 12 must have zero window vertices.
   assert.equal(win.vertices.some(([x]) => Math.abs(x - 12.045) < 0.01), false);
   const eaves = find(party, '/eaves');
   assert.equal(eaves.vertices.some(([x]) => x > 12.01), false);

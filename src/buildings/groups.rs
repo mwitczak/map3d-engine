@@ -34,16 +34,12 @@ fn span(members: &[String], index: &Map<&BuildingEvidence>) -> u64 {
     (0..2).map(|i| high[i].abs_diff(low[i])).max().unwrap_or_default()
 }
 
-// The difference between two measurements on the same address constrains
-// the roof, but is not a new mapped roof tag.
 pub(super) fn surveyed_rise(b: &BuildingEvidence) -> Option<u32> {
     let total = b.height_cm.as_ref().filter(|v| v.origin.confirmed())?;
     let wall = b.wall_height_cm.as_ref().filter(|v| v.origin.confirmed())?;
     u32::try_from(total.value - wall.value).ok()
 }
 
-// A rise and a pitch are different fields but both can contradict a form.
-// Only the program knows which mapped names describe a flat surface.
 pub(super) fn roof_conflict(r: &BuildingProgram, facts: &RoofEvidence, surveyed: Option<u32>) -> bool {
     let form = facts.form.as_ref().filter(|v| v.origin.confirmed())
         .and_then(|v| r.roof_forms.get(&v.value)).map(|f| f.shape == RoofForm::Flat);
@@ -52,8 +48,6 @@ pub(super) fn roof_conflict(r: &BuildingProgram, facts: &RoofEvidence, surveyed:
     indicators.contains(&Some(true)) && indicators.contains(&Some(false))
 }
 
-// Pairwise compatibility alone cannot detect two conflicting ends of a row
-// connected by untagged houses. Merge confirmed facts over the entire component.
 pub(super) fn roof_evidence<'a>(r: &BuildingProgram, members: impl Iterator<Item = &'a BuildingEvidence>) -> Option<RoofEvidence> {
     let mut row = None;
     let mut surveyed = None;
@@ -65,8 +59,6 @@ pub(super) fn roof_evidence<'a>(r: &BuildingProgram, members: impl Iterator<Item
             surveyed = Some(value);
         }
         let b = &member.roof;
-        // An inferred rise on the first address must not become a
-        // measurement for every later member of the row.
         let facts = row.get_or_insert_with(|| RoofEvidence {
             form: None, height_cm: None, pitch_deg10: None, direction_deg10: None,
             orientation: None, material: None, color: None,
@@ -89,8 +81,6 @@ pub(super) fn roof_evidence<'a>(r: &BuildingProgram, members: impl Iterator<Item
         merge!(material);
         merge!(color);
     }
-    // Let an isolated address keep its own conflicting observations for
-    // the resolver to diagnose. Do not spread them to other addresses.
     row.filter(|b| count == 1 || (!roof_conflict(r, b, surveyed)
         && surveyed.zip(b.height_cm.as_ref()).is_none_or(|(rise, tag)| i64::from(rise) == tag.value)))
 }
@@ -135,8 +125,6 @@ fn group(r: &BuildingProgram, g: &GroupRule, index: &Map<&BuildingEvidence>, pai
         let mut taken = BTreeSet::new();
         for (_, _, a, b) in edges {
             if taken.contains(a) || sets.contains_key(b) || taken.contains(b) { continue; }
-            // The limit counts matching auxiliaries. An anchor is a separate
-            // role, though it participates in the span and roof constraints.
             if sets.get(a).is_some_and(|s| s.len() - 1 >= max) { continue; }
             let mut candidates = sets.remove(a).unwrap_or_else(|| vec![a.clone()]);
             candidates.push(b.clone());
@@ -171,7 +159,6 @@ fn group(r: &BuildingProgram, g: &GroupRule, index: &Map<&BuildingEvidence>, pai
     sets
 }
 
-/// Run in declaration order. A later rule may refer to a previously established structural group.
 pub(super) fn resolve(r: &BuildingProgram, index: &Map<&BuildingEvidence>, site: &BuildingSite, facts: &mut Map<Facts>) -> Assignments {
     let mut assigned: Assignments = index.iter().map(|(key, b)| (key.clone(), b.context.groups.clone())).collect();
     for g in &r.groups {

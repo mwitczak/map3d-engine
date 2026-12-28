@@ -1,4 +1,4 @@
-# Mountain light
+# Mountains
 
 Look east from the grass crest of Połonina Caryńska, across Mały Staw towards Śnieżka or over the farm strips of Gładyszów towards Magura Małastowska. The same three viewpoints work in eight lighting and weather conditions. All the geometry and weather use the public APIs of `@map3d/engine` and `@map3d/kit`.
 
@@ -18,14 +18,16 @@ Use `--cache=DIR` to choose another source cache outside the checkout. Omit `--f
 
 ## Open the example
 
-From the repository root, build the WebAssembly SDK if needed and serve the tree. The build uses the Rust `wasm32-unknown-unknown` target and a `wasm-bindgen` CLI matching the lockfile. Set `WASM_BINDGEN` to select an existing executable.
+Use the [shared demo server](../../docs/getting-started.md#run-the-demos) and open
+[Mountains](http://127.0.0.1:8080/mountains/). To run just this example from
+the repository root, build the WebAssembly SDK if needed and serve the tree. The build uses the Rust `wasm32-unknown-unknown` target and a `wasm-bindgen` CLI matching the lockfile. Set `WASM_BINDGEN` to select an existing executable.
 
 ```sh
 bash scripts/build-wasm.sh
 python3 -m http.server 5435 --bind 127.0.0.1
 ```
 
-Open [Mountain light](http://127.0.0.1:5435/examples/mountains/) with WebGPU enabled. The import map resolves the two packages from this checkout. Only the small prepared layers are served. Keep the `.gz` files as ordinary binary responses without HTTP `Content-Encoding`. The client checks each SHA-256 before decompression.
+Open [Mountains](http://127.0.0.1:5435/examples/mountains/) with WebGPU enabled. The import map resolves the two packages from this checkout. Only the small prepared layers are served. Keep the `.gz` files as ordinary binary responses without HTTP `Content-Encoding`. The client checks each SHA-256 before decompression.
 
 Choose a place and a weather button. Links such as `?site=karpacz&weather=morning` preserve both choices. **Peaks** places the labels at the projected ground samples below the recorded summit coordinates. **Data & credits** includes live geometry counts, memory counters and the derived map download.
 
@@ -37,7 +39,7 @@ Choose a place and a weather button. Links such as `?site=karpacz&weather=mornin
 | P or R | Toggle summits or restore the camera |
 | 1 through 8 | Noon, cumulus, mist, front, clearing, autumn, snow, dusk |
 | Play wind or Space with the canvas focused | Advance or pause the scene clock |
-| Save photo | Pause and render a clean 1920 × 1080 PNG with 32 samples. Escape cancels |
+| Save photo | Pause and render a 1920 × 1080 PNG. Choose 16, 32 (default) or 64 samples under More. Escape cancels |
 
 The first two cameras start 1.65 m and 1.68 m above ground. The third is an elevated view 270 m above a field, high enough to see the village and the ridge behind it. This is a set of fixed overlooks. Individual trees cover the viewing sector, with a guard for camera motion. The wider landscape uses aggregated cover.
 

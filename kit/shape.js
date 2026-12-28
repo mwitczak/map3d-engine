@@ -1,4 +1,4 @@
-/** Seeded numbers in [0,1). The same seed always gives the same row. */
+/** The seed determines a repeatable sequence in [0, 1). */
 export function random(seed) {
   let state = seed >>> 0;
   return () => {
@@ -42,7 +42,7 @@ export function noise(seed) {
   };
 }
 
-/** Distance from a point to a segment on the ground. */
+/** Returns the shortest ground distance to the finite segment. */
 export function toSegment(x, y, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   const t = clamp(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1));
@@ -76,7 +76,6 @@ export function cut(polygon, field) {
   return [above, below];
 }
 
-/** One solid or card of a model, with everything that is usually left alone filled in. */
 export const part = (shape, material, center, size, extra = {}) => ({
   shape, material, center, size, yaw: 0, tilt: 0, repeat: 1, taper: 1, ...extra,
 });
@@ -85,7 +84,7 @@ export const part = (shape, material, center, size, extra = {}) => ({
 export class Shapes {
   groups = new Map();
 
-  /** Points may fade into a second material: `blend` is `[material, weights]` with a weight from 0 to 1 per point. */
+  /** The optional blend pairs a material with one weight from 0 to 1 per point. */
   polygon(material, points, blend) {
     if (points.length < 3) return;
     const [under, weights] = blend && blend[0] !== material && blend[1].some(w => w > 0) ? blend : [];
@@ -98,7 +97,7 @@ export class Shapes {
     for (let i = 2; i < points.length; i++) group.indices.push(first, first + i - 1, first + i);
   }
 
-  /** Add a flat polygon and turn it so that its front looks away from a point behind it. */
+  /** Orients the polygon front away from the reference point. */
   facing(material, points, behind) {
     const [a, b] = points, c = points.at(-1);
     const u = b.map((v, i) => v - a[i]), v = c.map((w, i) => w - a[i]), out = a.map((w, i) => w - behind[i]);

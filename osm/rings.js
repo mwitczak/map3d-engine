@@ -1,9 +1,7 @@
-/** The name that `@map3d/city` gives a place by itself, so that lines meet and joints match. */
 export const placeName = ([x, y]) => (Math.round(x * 100) / 100 + 0) + ',' + (Math.round(y * 100) / 100 + 0);
 
 const same = (a, b) => a[0] === b[0] && a[1] === b[1];
 
-/** Twice the area, positive for a ring that runs counter-clockwise. */
 export function doubleArea(ring) {
   let sum = 0;
   for (let i = 0; i < ring.length; i++) {
@@ -13,7 +11,6 @@ export function doubleArea(ring) {
   return sum;
 }
 
-/** A ring without repeated places and without the first place at its end, or nothing if it encloses no area. */
 export function cleanRing(points) {
   const ring = points.filter((p, i) => !i || !same(p, points[i - 1]));
   while (ring.length > 1 && same(ring[0], ring.at(-1))) ring.pop();
@@ -31,17 +28,16 @@ export function inside(ring, x, y) {
   return hit;
 }
 
-/** A place inside a ring: the middle of its widest part halfway up. */
-export function innerPlace(ring) {
-  const ys = [...new Set(ring.map(p => p[1]))].sort((a, b) => a - b);
+export function innerPlace(outer, holes = []) {
+  const rings = [outer, ...holes];
+  const ys = [...new Set(rings.flatMap(ring => ring.map(p => p[1])))].sort((a, b) => a - b);
   const middle = (ys[0] + ys.at(-1)) / 2;
-  // Between two corners, so that the line through it meets none.
   const above = ys.findIndex(y => y > middle);
   const y = (ys[above - 1] + ys[above]) / 2;
-  const xs = ring.flatMap(([a, b], i) => {
+  const xs = rings.flatMap(ring => ring.flatMap(([a, b], i) => {
     const [u, v] = ring[(i + 1) % ring.length];
     return b > y !== v > y ? [a + ((u - a) * (y - b)) / (v - b)] : [];
-  }).sort((a, b) => a - b);
+  })).sort((a, b) => a - b);
   let best = [0, xs[0]];
   for (let i = 1; i < xs.length; i += 2) if (xs[i] - xs[i - 1] > best[0]) best = [xs[i] - xs[i - 1], (xs[i] + xs[i - 1]) / 2];
   return [best[1], y];
@@ -58,7 +54,6 @@ export function boxOf(points) {
   return box;
 }
 
-/** Joins lines that share an end into closed rings. What stays open is left out. */
 export function joinRings(lines) {
   const rings = [], rest = [];
   for (const line of lines) if (line.length > 1) (same(line[0], line.at(-1)) ? rings : rest).push(line);
@@ -76,7 +71,6 @@ export function joinRings(lines) {
   return rings.map(cleanRing).filter(Boolean);
 }
 
-/** Outer rings with the holes that lie in them. */
 export function polygonsOf(outers, inners) {
   const polygons = outers.map(outer => ({ outer, holes: [], size: Math.abs(doubleArea(outer)) }));
   for (const hole of inners) {
@@ -93,7 +87,6 @@ function toSegment([x, y], [ax, ay], [bx, by]) {
   return Math.hypot(x - ax - t * dx, y - ay - t * dy);
 }
 
-/** The ring moved inwards, or nothing if there is no room for it. */
 export function shrink(ring, distance) {
   const sign = Math.sign(doubleArea(ring));
   const edges = ring.map(([x, y], i) => {

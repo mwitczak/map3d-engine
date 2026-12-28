@@ -1,5 +1,3 @@
-//! Whole plants as small records. A manifest names the forms that they can take, with a model for each distance and
-//! pictures for afar. The engine knows no species: it draws whatever forms a manifest brings.
 mod canopy;
 mod compile;
 mod plants;
@@ -13,40 +11,37 @@ use crate::{content_hash, Point, Result, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What an application asks for before it uses a manifest.
 pub const FOLIAGE_V1: &str = "foliageV1";
-/// A record holds the number of its form in 16 bits, and shaders keep all forms in one table.
 pub const MAX_FORMS: usize = 256;
-/// Pictures of this many forms fit into one atlas.
+/// Maximum number of form layers per atlas.
 pub const MAX_LAYERS: u32 = 8;
 /// Spray masks in one atlas.
 pub const SPRAYS: u32 = 12;
 
-/// One form that plants can take. Lengths are metres of the models, which plants stretch to their own size.
+/// Model dimensions are in metres before scaling to each plant.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Form {
     pub key: String,
-    /// Models for the distances up to 28 m, 80 m and until pictures take over.
+    /// Models for distances up to 28 m, up to 80 m and beyond until atlas images take over.
     pub models: [String; 3],
-    /// A model for afar. Only for a form without a layer, and needed there.
+    /// A distant model is required exactly when the form has no atlas layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far: Option<String>,
-    /// Which layer of the atlas holds its pictures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<u32>,
-    /// Width, depth and height of the models.
+    /// Model width, depth and height.
     pub size: Point,
-    /// Where the leaves are: the lower and the upper end and the radius.
+    /// Lower and upper crown heights, then radius.
     pub crown: Point,
-    /// The material of the leaves, which has a card style.
+    /// Leaf material must have a card style.
     pub leaves: String,
     pub wood: Wood,
-    /// The first of its spray masks and how many there are.
+    /// First spray mask and mask count.
     pub sprays: [u32; 2],
-    /// How far wind moves its tips at most.
+    /// Maximum wind displacement of the tips.
     pub bend: f32,
-    /// How much sunlight shines through its leaves, 0..1.
+    /// Fraction of sunlight transmitted by the leaves, from 0 to 1.
     pub transmission: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shrub: bool,
@@ -59,7 +54,7 @@ pub struct Wood {
     pub foot: Point,
     pub trunk: Point,
     pub twig: Point,
-    /// Up to this share of its height a stem looks like its foot.
+    /// Fraction of stem height with the foot's appearance.
     pub foot_height: f32,
 }
 
@@ -78,18 +73,17 @@ pub struct Asset {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Atlas {
-    /// Pictures from `2 * n * (n + 1) + 1` directions of the upper half of a sphere.
+    /// The upper hemisphere has `2 * n * (n + 1) + 1` views.
     pub n: u32,
-    /// Pixels from one picture to the next.
+    /// Pixel spacing between views.
     pub pitch: u32,
-    /// Empty pixels on each side of a picture.
+    /// Border in pixels on each side of a view.
     pub gutter: u32,
     pub assets: Vec<Asset>,
 }
 
 pub use crate::SourceRef;
 
-/// Pins everything that decides how plants look and where they stand. It stays outside the scene.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Manifest {
@@ -97,20 +91,19 @@ pub struct Manifest {
     pub requires: Vec<String>,
     pub min_engine: String,
     pub preset: String,
-    /// The packs that hold its models and materials. The scene must have exactly these.
+    /// The scene must include these packs with matching hashes and priorities.
     pub sources: Vec<SourceRef>,
-    /// Habitats and growth as JSON text, like the text of a pack.
+    /// Habitat and growth rules as JSON text.
     pub rules: String,
     pub rules_hash: String,
-    /// All forms as JSON text.
+    /// Form registry as JSON text.
     pub registry: String,
     pub registry_hash: String,
     pub atlas: Atlas,
-    /// Over the registry and all assets, see `bake_hash`.
     pub bake_hash: String,
 }
 
-/// How a manifest names the outcome of a bake: a hash over a line for the registry and one for each asset.
+/// Hash of the registry line followed by one line per atlas asset in manifest order.
 pub fn bake_hash(manifest: &Manifest) -> String {
     let mut text = format!("registry {}\n", manifest.registry_hash);
     for a in &manifest.atlas.assets { text += &format!("{} {}x{}x{} {}\n", a.role, a.width, a.height, a.layers, a.hash); }
@@ -122,13 +115,12 @@ fn bytes_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Which habitats there are and how forms grow in them.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Rules {
     pub version: u32,
     pub habitats: Vec<Habitat>,
-    /// Other names for forms, such as those that a map uses.
+    /// Alternate names for forms.
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
     pub growth: BTreeMap<String, Growth>,
@@ -138,21 +130,20 @@ pub struct Rules {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Habitat {
     pub role: String,
-    /// From where few plants stand to where many do.
+    /// Stem density range from sparse to dense.
     pub stems_per_ha: [f32; 2],
-    /// No two trunks stand closer, in metres.
+    /// Minimum distance between trunks in metres.
     pub min_spacing: f32,
-    /// Metres across a patch in which one form and age dominate.
+    /// Patch width range in metres for a dominant form and age.
     pub patch: [f32; 2],
     pub forms: Vec<Share>,
-    /// Share of plants that differ from their patch.
+    /// Fraction of plants that differ from their patch.
     pub mixing: f32,
-    /// Weights of young, half-grown, grown and old patches.
+    /// Weights for young, half-grown, mature and old patches.
     pub ages: [f32; 4],
-    /// What grows along the edge instead, and how deep.
+    /// Replacement vegetation and depth at the edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fringe: Option<Fringe>,
-    /// For plants in rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row: Option<Row>,
 }
@@ -169,18 +160,18 @@ pub struct Fringe { pub role: String, pub depth: [f32; 2] }
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub spacing: f32,
-    /// How far plants stray along the row and across it, as a share of the spacing.
+    /// Maximum displacement along and across the row as a fraction of spacing.
     #[serde(default)]
     pub jitter: f32,
-    /// Plants turn with the row, as those of a hedge do.
+    /// Orient plants along the row.
     #[serde(default)]
     pub aligned: bool,
-    /// Share of the plants that are missing.
+    /// Fraction of missing plants.
     #[serde(default)]
     pub gaps: f32,
 }
 
-/// Size of a grown plant in metres.
+/// Mature plant size in metres.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Growth { pub height: [f32; 2], pub diameter: [f32; 2] }
@@ -239,7 +230,7 @@ fn check_forms(forms: &[Form]) -> Result<()> {
     Ok(())
 }
 
-/// A manifest whose own hashes and references have been checked.
+/// Manifest with verified hashes and references.
 #[derive(Clone, Debug)]
 pub struct Foliage {
     pub manifest: Manifest,
@@ -267,11 +258,38 @@ impl Foliage {
         Ok(Self { manifest, forms, rules })
     }
 
-    /// The scene must hold the packs that the forms were made for, and nothing may replace what they use.
+    /// The scene must supply the original packs without overriding resources the forms use.
     pub fn check_sources(&self, packs: &[Source]) -> Result<()> {
+        let mut pinned = Vec::new();
         for wanted in &self.manifest.sources {
-            if !packs.iter().any(|p| p.sha256 == wanted.sha256 && p.priority == wanted.priority) {
-                return Err(format!("the scene lacks the pack {} of the foliage manifest", wanted.sha256));
+            let source = packs.iter().find(|p| p.sha256 == wanted.sha256 && p.priority == wanted.priority)
+                .ok_or_else(|| format!("the scene lacks the pack {} of the foliage manifest", wanted.sha256))?;
+            pinned.push(source);
+        }
+        pinned.sort_by_key(|s| s.priority);
+        let Some(first) = pinned.first() else { return Ok(()) };
+        let extra: Vec<_> = packs.iter().filter(|p| p.priority > first.priority
+            && !pinned.iter().any(|s| s.priority == p.priority && s.sha256 == p.sha256)).collect();
+        if extra.is_empty() { return Ok(()); }
+        let names: BTreeSet<_> = self.forms.iter().flat_map(|f| f.models.iter().chain(&f.far)).collect();
+        let mut models = BTreeMap::new();
+        let mut materials = BTreeMap::new();
+        for source in pinned {
+            let pack = crate::read_pack(source)?;
+            materials.extend(pack.materials.into_keys().map(|name| (name, source.priority)));
+            for (name, model) in pack.models {
+                if names.contains(&name) { models.insert(name, (source.priority, model)); }
+            }
+        }
+        let mut used: BTreeSet<_> = self.forms.iter().map(|f| &f.leaves).collect();
+        used.extend(models.values().flat_map(|(_, model)| model.parts.iter().map(|p| &p.material)));
+        for source in extra {
+            let pack = crate::read_pack(source)?;
+            if pack.models.keys().any(|id| models.get(id).is_some_and(|(priority, _)| *priority < source.priority)) {
+                return Err("model conflict".into());
+            }
+            if pack.materials.keys().any(|id| used.contains(id) && materials.get(id).is_some_and(|priority| *priority < source.priority)) {
+                return Err("material conflict".into());
             }
         }
         Ok(())
@@ -279,10 +297,9 @@ impl Foliage {
 }
 
 impl Atlas {
-    /// Pictures in a row and in a column.
+    /// Views per row and per column.
     pub fn grid(&self) -> [u32; 2] { if self.n == 3 { [5, 5] } else { [7, 6] } }
 
-    /// Bytes to a pixel.
     pub(crate) fn depth(role: &str) -> usize { if role == "C" { 2 } else { 4 } }
 
     fn check(&self, forms: &[Form]) -> Result<()> {
@@ -300,7 +317,7 @@ impl Atlas {
         Ok(())
     }
 
-    /// Check the bytes of an asset before they are used.
+    /// Checks asset length and hash against the manifest.
     pub fn verify(&self, role: &str, bytes: &[u8]) -> Result<&Asset> {
         let asset = self.assets.iter().find(|a| a.role == role).ok_or_else(|| format!("unknown asset {role}"))?;
         if bytes.len() != asset.bytes { return Err(format!("asset {role}: expected {} bytes and got {}", asset.bytes, bytes.len())); }

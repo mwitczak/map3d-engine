@@ -2,7 +2,6 @@ import { selectDetail } from './streaming.js';
 
 const NAMES = Object.freeze(['low', 'medium', 'high', 'ultra']);
 const MIB = 1024 * 1024;
-/** Profiles made here. Every other function can trust their values. */
 const made = new WeakSet();
 
 const PROFILES = {
@@ -15,7 +14,7 @@ const PROFILES = {
       shadowRange: 120, nearShadowRange: 0, softShadows: false, indirectLight: false,
       reflections: false, mirror: false, wetMirror: false, weatherShelter: 0,
       bokeh: false, depthOfField: false, autoExposure: false, bloom: false, sunVeil: false,
-      volumetrics: false, giProbes: false, surfaceDetail: false, wireAa: false, groundCover: 0, maxLights: 32,
+      volumetrics: false, cityLights: 'low', giProbes: false, surfaceDetail: false, wireAa: false, groundCover: 0, maxLights: 32,
     },
     streaming: {
       radius: 1, levels: [['near', 48], ['middle', 160], ['far', Infinity]], hysteresis: 24,
@@ -32,7 +31,7 @@ const PROFILES = {
       shadowRange: 180, nearShadowRange: 30, softShadows: true, indirectLight: false,
       reflections: true, mirror: false, wetMirror: false, weatherShelter: 60,
       bokeh: true, depthOfField: false, autoExposure: true, bloom: true, sunVeil: false,
-      volumetrics: false, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 0.7, maxLights: 128,
+      volumetrics: false, cityLights: 'medium', giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 0.7, maxLights: 128,
     },
     streaming: {
       radius: 1, levels: [['near', 96], ['middle', 320], ['far', Infinity]], hysteresis: 16,
@@ -49,7 +48,7 @@ const PROFILES = {
       shadowRange: 250, nearShadowRange: 40, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 100,
       bokeh: true, depthOfField: true, autoExposure: true, bloom: true, sunVeil: true,
-      volumetrics: true, giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 512,
+      volumetrics: true, cityLights: 'high', giProbes: false, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 512,
     },
     streaming: {
       radius: 2, levels: [['near', 160], ['middle', 480], ['far', Infinity]], hysteresis: 12,
@@ -66,7 +65,7 @@ const PROFILES = {
       shadowRange: 500, nearShadowRange: 60, softShadows: true, indirectLight: true,
       reflections: true, mirror: true, wetMirror: true, weatherShelter: 200,
       bokeh: true, depthOfField: true, autoExposure: true, bloom: true, sunVeil: true,
-      volumetrics: true, giProbes: true, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 2048,
+      volumetrics: true, cityLights: 'high', giProbes: true, surfaceDetail: true, wireAa: true, groundCover: 1, maxLights: 2048,
     },
     streaming: {
       radius: 3, levels: [['near', 320], ['middle', 800], ['far', Infinity]], hysteresis: 8,
@@ -92,7 +91,11 @@ const rangeOrNone = (value, at) => {
   if (value !== 0) number(1, 10_000)(value, at);
 };
 
-/** The ranges follow createRenderer, RenderEffects and createTileStreamer. */
+const cityQuality = ['low', 'medium', 'high'];
+function checkCityQuality(value, at) {
+  if (!cityQuality.includes(value)) throw new TypeError(`Expected low, medium or high at ${at}`);
+}
+
 const FIELDS = {
   renderer: {
     resolutionScale: number(0.25, 2), dprCap: number(0.5, 4), maxPixels: integer(65_536, 7680 * 4320),
@@ -106,6 +109,7 @@ const FIELDS = {
     nearShadowRange: rangeOrNone, softShadows: flag, indirectLight: flag,
     reflections: flag, mirror: flag, wetMirror: flag, weatherShelter: rangeOrNone,
     bokeh: flag, depthOfField: flag, autoExposure: flag, bloom: flag,
+    cityLights: checkCityQuality,
     sunVeil: flag, volumetrics: flag, giProbes: flag, surfaceDetail: flag, wireAa: flag, groundCover: number(0, 1), maxLights: integer(0, 2048),
   },
   streaming: {
@@ -135,11 +139,9 @@ function checkRecord(value, at, fields) {
 function make(name, sections) {
   const { streaming, frameBudget } = sections;
   const { levels, hysteresis } = streaming;
-  // The streamer applies its own rules for names and order.
   selectDetail(0, undefined, levels, hysteresis);
   if (levels.length > 1 && levels[0].maxDistance < hysteresis)
     throw new RangeError('Expected the first level to reach at least as far as hysteresis, or a tile never returns to it');
-  // The margin accepts rounded times such as 16.7 ms at 60 frames per second.
   if (frameBudget.budgetMs > 1000 / frameBudget.targetFps + 0.05)
     throw new RangeError('Expected budgetMs within the time of one frame at targetFps');
   streaming.levels = Object.freeze(levels.map(({ name, maxDistance }) => Object.freeze({ name, maxDistance })));
@@ -157,7 +159,7 @@ export const QUALITY_TIERS = Object.freeze(Object.fromEntries(NAMES.map(name => 
 
 const ORDERED = Object.freeze(NAMES.map(name => QUALITY_TIERS[name]));
 
-/** All profiles from `low` to `ultra`. */
+/** Profiles in ascending order from `low` to `ultra`. */
 export function listTiers() {
   return ORDERED;
 }
@@ -172,7 +174,7 @@ function profileOf(tier) {
   return made.has(tier) ? tier : getTier(tier);
 }
 
-/** Change single fields of a tier. Returns a new frozen profile with the same name. */
+/** Returns a new frozen profile with the original tier name. */
 export function resolveTier(name, overrides = {}) {
   const base = getTier(name);
   checkRecord(overrides, 'overrides', FIELDS);
@@ -194,11 +196,7 @@ export function resolveTier(name, overrides = {}) {
   return make(name, sections);
 }
 
-/**
- * Choose the first tier for a device. Missing or unusable values are ignored,
- * but `ultra` needs all of them. More memory, cores or texture size never
- * lower the result.
- */
+/** Ignores unavailable device values. Selecting `ultra` requires all of them. */
 export function pickTier(capabilities = {}) {
   if (!capabilities || typeof capabilities !== 'object') throw new TypeError('Expected a capabilities object');
   const { webgpu, software, mobile, tablet, integrated, vendor } = capabilities;
@@ -212,7 +210,6 @@ export function pickTier(capabilities = {}) {
 
   if (webgpu === false || software === true || texture < 8192 || memory <= 2 || cores <= 2) return 'low';
   if (tablet === true) return 'medium';
-  // Such a dense screen is a phone unless the caller says otherwise.
   if (mobile === true || (mobile === undefined && ratio >= 2.5)) return atLeast(8, 8) ? 'medium' : 'low';
   if (memory <= 4 || cores <= 4) return 'medium';
   const maker = typeof vendor === 'string' ? vendor.toLowerCase() : '';
@@ -238,11 +235,7 @@ function gpuTime(gpu) {
   return Object.entries(gpu).reduce((sum, [part, ms]) => sum + (milliseconds(ms, `gpu.${part}`) ?? 0), 0);
 }
 
-/**
- * Advise on a change of tier from measured frame times. Keeps no state and
- * changes nothing: the application passes the time since its last change and
- * decides what to do with the result.
- */
+/** Returns advice without changing tier. Supply the time since the last change. */
 export function recommendTierShift(currentTier, frameStats, options = {}) {
   const current = profileOf(currentTier);
   checkRecord(options, 'options', ADVICE);
@@ -279,16 +272,14 @@ export function recommendTierShift(currentTier, frameStats, options = {}) {
   if (samples < Math.max(1, minSamples)) return hold('samples');
   if (load === null && interval === undefined) return hold('unmeasured');
 
-  // Passes can overlap on the GPU, so their sum alone does not prove a late frame.
+  // GPU passes can overlap, so their summed durations may exceed the frame span.
   const late = interval === undefined ? load > downgradeRatio : interval > 1000 / targetFps * downgradeRatio;
   if (late) {
-    // The host limits the frame rate, or something outside the renderer is slow.
     if (gpu !== undefined && cpu !== undefined && load <= 1) return hold('elsewhere');
     if (rank === lowest) return hold('range');
     if (sinceChangeMs < downgradeCooldownMs) return hold('cooldown', downgradeCooldownMs - sinceChangeMs);
     return advise('downgrade', rank - 1, load === null || load <= 1 ? 'interval' : gpu === busy ? 'gpu' : 'cpu');
   }
-  // Without GPU time a display that waits for its refresh looks the same at any load.
   if (gpu === undefined || cpu === undefined) return hold('unmeasured');
   const next = ORDERED[Math.min(rank + 1, NAMES.length - 1)];
   const room = upgradeRatio * Math.min(budgetMs, next.frameBudget.budgetMs);
@@ -298,7 +289,6 @@ export function recommendTierShift(currentTier, frameStats, options = {}) {
   return advise('upgrade', rank + 1, 'headroom');
 }
 
-/** Options for `createRenderer`. Add your own callbacks to them. */
 export function tierRendererOptions(tier) {
   const { name, renderer, effects, streaming } = profileOf(tier);
   return {
@@ -313,22 +303,21 @@ export function tierRendererOptions(tier) {
   };
 }
 
-/** Options for `createTileStreamer`. Add `buildTile` and the renderer to them. */
+/** Supply `buildTile` and the renderer separately. */
 export function tierStreamerOptions(tier) {
   const { radius, levels, hysteresis, memoryBudgetBytes, maxConcurrent } = profileOf(tier).streaming;
   return { radius, levels: levels.map(level => ({ ...level })), hysteresis, memoryBudgetBytes, maxConcurrent };
 }
 
-// The renderer requests a device with the default WebGPU limits.
+// WebGPU's default maximum 2D texture dimension is 8192.
 const MAX_SIDE = 8192;
 
-/** Size of the drawing buffer for a canvas of `width` by `height` CSS pixels. */
+/** Converts CSS dimensions to drawing buffer pixels. */
 export function tierCanvasSize(tier, width, height, devicePixelRatio = 1) {
   const { name, renderer: { resolutionScale, dprCap, maxPixels } } = profileOf(tier);
   number(0, 1_000_000)(width, 'width');
   number(0, 1_000_000)(height, 'height');
   number(0.01, 100)(devicePixelRatio, 'devicePixelRatio');
-  // Zero suspends drawing.
   if (width === 0 || height === 0) return { width: 0, height: 0, ratio: 0 };
   const ratio = Math.min(
     Math.min(devicePixelRatio, dprCap) * resolutionScale,
@@ -340,8 +329,6 @@ export function tierCanvasSize(tier, width, height, devicePixelRatio = 1) {
   return { width: side(width), height: side(height), ratio };
 }
 
-// Keep the scale after writing back the capped size. Repeated draws must use
-// the same optics, including after a resize that maps to the previous output.
 export function canvasLimiter(canvas) {
   let lastWidth, lastHeight, scale;
   return () => {
@@ -361,7 +348,7 @@ export function canvasLimiter(canvas) {
   };
 }
 
-/** Convert the two pixel-space lens settings, leaving distances untouched. */
+/** Scales blur and depth-of-field radius in pixels. World distances stay unchanged. */
 export function scaleLens(frame, ratio) {
   number(0, 8)(ratio, 'ratio');
   if (ratio === 1) return frame;
@@ -378,30 +365,52 @@ export function scaleLens(frame, ratio) {
   return result;
 }
 
-/** What `environment.clouds` covers by default. */
 const CLOUD_COVER = 0.6;
 
-/** Effects that a tier switches off as a whole, by their names in RenderEffects. */
 const SWITCHES = [
   ['softShadows', 'softShadows'], ['reflections', 'reflections'], ['mirror', 'mirror'], ['wetMirror', 'wetMirror'],
   ['depthOfField', 'depthOfField'], ['autoExposure', 'autoExposure'], ['bloom', 'bloom'],
   ['volumetrics', 'volumetrics'], ['volumetrics', 'cloudDepth'], ['giProbes', 'giProbes'],
   ['sunVeil', 'sunVeil'], ['surfaceDetail', 'surfaceDetail'],
-  // Light between buildings needs maps of the city, so it goes with the detail.
   ['surfaceDetail', 'wallShelter'], ['surfaceDetail', 'wallBounce'],
 ];
 
-function limitEffects(allowed, effects) {
+export const tierChanges = new WeakMap();
+
+export function shadowRadius(focus) {
+  return Math.min(350, Math.max(16, 1.3 * focus));
+}
+
+function limitEffects(allowed, effects, removed) {
   const result = { ...effects };
-  for (const [name, field] of SWITCHES) if (!allowed[name]) delete result[field];
+  for (const [name, field] of SWITCHES) if (!allowed[name]) {
+    const value = effects[field];
+    if (value || ((field === 'mirror' || field === 'wetMirror') && value === 0)) removed.push(field);
+    delete result[field];
+  }
+  const city = effects.cityLights;
+  if (city !== undefined) {
+    if (!city || typeof city !== 'object' || Array.isArray(city)) throw new TypeError('Expected a cityLights object');
+    const quality = city.quality === undefined ? 'high' : city.quality;
+    checkCityQuality(quality, 'cityLights.quality');
+    if (cityQuality.indexOf(quality) > cityQuality.indexOf(allowed.cityLights))
+      result.cityLights = { ...city, quality: allowed.cityLights };
+  }
   for (const field of ['shadowRange', 'nearShadowRange', 'weatherShelter']) {
-    if (allowed[field] === 0) delete result[field];
+    if (allowed[field] === 0) {
+      if (result[field]) removed.push(field);
+      delete result[field];
+    }
     else if (result[field] > allowed[field]) result[field] = allowed[field];
   }
-  // The renderer steadies wires unless a frame says otherwise.
-  if (!allowed.wireAa) result.wireAa = false;
-  // Grass grows to its full reach by default.
-  if (allowed.groundCover < 1) result.groundCover = Math.min(result.groundCover ?? 1, allowed.groundCover);
+  if (!allowed.wireAa) {
+    if (effects.wireAa) removed.push('wireAa');
+    result.wireAa = false;
+  }
+  if (allowed.groundCover < 1) {
+    if (!allowed.groundCover && effects.groundCover > 0) removed.push('groundCover');
+    result.groundCover = Math.min(result.groundCover ?? 1, allowed.groundCover);
+  }
   return result;
 }
 
@@ -412,18 +421,24 @@ function nearestLights(lights, [x, y, z], count) {
   return kept.map(([, i]) => i).sort((a, b) => a - b).map(i => lights[i]);
 }
 
-/**
- * Apply the tier's effect limits and select its V2 sampling path. An explicit
- * request for fast weather stays fast. The input is unchanged.
- */
+/** Limits effects without changing the input. An explicit fast weather request stays fast. */
 export function limitFrame(tier, frame) {
-  const { effects: allowed } = profileOf(tier);
+  const { name, effects: allowed } = profileOf(tier);
+  const prior = tierChanges.get(frame);
+  const removed = prior ? prior.removed.slice() : [];
   const result = { ...frame };
-  if (!allowed.bokeh && frame.camera?.blur > 0) result.camera = { ...frame.camera, blur: 0 };
-  if (frame.dynamics) {
-    const { effects, environment, lights } = frame.dynamics;
-    result.dynamics = { ...frame.dynamics };
-    const physical = frame.dynamics.version === 2;
+  if (!allowed.bokeh && frame.camera?.blur > 0) {
+    removed.push('camera.blur');
+    result.camera = { ...frame.camera, blur: 0 };
+  }
+  const capShadow = name === 'low' && frame.dynamics?.effects?.shadowRange === undefined
+    && shadowRadius(frame.camera?.focus) > allowed.shadowRange;
+  const needEffects = capShadow || !allowed.wireAa || allowed.groundCover < 1;
+  if (frame.dynamics || needEffects) {
+    const dynamics = frame.dynamics ?? { version: 1, signals: {} };
+    const { effects, environment, lights } = dynamics;
+    result.dynamics = { ...dynamics };
+    const physical = dynamics.version === 2;
     if (physical) {
       for (const field of ['clouds', 'cloudDepth', 'fogGlow', 'volumetrics'])
         if (effects?.[field] !== undefined) throw new TypeError(`Legacy weather effect ${field} in dynamics V2`);
@@ -432,21 +447,75 @@ export function limitFrame(tier, frame) {
       if (m.quality !== undefined && !['volume', 'fast'].includes(m.quality))
         throw new TypeError('Expected fast or volume weather quality');
       const quality = allowed.volumetrics && m.quality !== 'fast' ? 'volume' : 'fast';
+      if (m.quality === 'volume' && quality === 'fast') removed.push('medium.quality');
       result.dynamics.environment = { ...environment, medium: { ...m, quality } };
     }
-    if (effects) {
-      result.dynamics.effects = limitEffects(allowed, effects);
-      if (physical && effects.precipitation > 1)
+    const flatten = !physical && environment?.clouds && !allowed.volumetrics;
+    if (effects || needEffects || flatten) {
+      result.dynamics.effects = limitEffects(allowed, effects ?? {}, removed);
+      if (capShadow) result.dynamics.effects.shadowRange = allowed.shadowRange;
+      if (physical && effects?.precipitation > 1)
         result.dynamics.effects.precipitation = Math.min(effects.precipitation, allowed.volumetrics ? 2 : 1);
     }
-    if (!physical && environment?.clouds && !allowed.volumetrics) {
-      // The same cover as flat clouds, without the pass that marches through them.
+    if (flatten) {
       const { clouds, ...rest } = environment;
       result.dynamics.environment = rest;
-      if (effects) result.dynamics.effects.clouds = clouds.cover ?? CLOUD_COVER;
+      result.dynamics.effects.clouds = clouds.cover ?? CLOUD_COVER;
+      removed.push('environment.clouds');
     }
-    if (lights?.length > allowed.maxLights)
+    if (lights?.length > allowed.maxLights) {
+      if (!allowed.maxLights) removed.push('lights');
       result.dynamics.lights = nearestLights(lights, frame.camera.target, allowed.maxLights);
+    }
   }
+  const implicitCover = prior?.implicitCover || (allowed.groundCover < 1 && frame.dynamics?.effects?.groundCover === undefined);
+  if (removed.length || implicitCover) tierChanges.set(result, { name, removed, implicitCover });
   return result;
+}
+
+/** Fills missing outdoor settings before applying tier limits. */
+export function applyLook(look, frame, { tier = 'medium', facts = {}, disable = [] } = {}) {
+  if (look !== 'outdoor-v1') throw new RangeError('Expected the outdoor-v1 look');
+  const profile = profileOf(tier), { name, effects: allowed } = profile;
+  const dynamics = frame.dynamics ?? { version: 1, signals: {} };
+  const effects = { ...dynamics.effects };
+  function fill(key, value) {
+    if (effects[key] === undefined) effects[key] = value;
+  }
+  fill('shadowRange', shadowRadius(frame.camera.focus));
+  if (dynamics.version === 1) fill('sky', 1);
+  fill('crownShading', 1);
+  if (facts.lamps) fill('cityLights', {});
+  if (facts.blades && allowed.groundCover) fill('groundCover', allowed.groundCover);
+  if (name !== 'low') {
+    const night = dynamics.environment?.night ?? facts.night ?? (facts.hour < 6 || facts.hour >= 20);
+    if (allowed.bloom) fill('bloom', 0.16);
+    if (allowed.softShadows && night < 0.5) fill('softShadows', 0.55);
+    fill('groundContact', 1);
+    if (facts.finishes) {
+      fill('relief', 0.5);
+      fill('groundVariation', 1);
+      if (allowed.surfaceDetail) fill('surfaceDetail', true);
+    }
+    if (facts.tileLight && allowed.surfaceDetail) {
+      fill('wallShelter', 0.6);
+      fill('wallBounce', 0.4);
+    }
+    const water = Number.isFinite(facts.waterPlane);
+    if (allowed.reflections && (water || facts.waterMaterials || facts.weatherMaterials ||
+        effects.mirror !== undefined || effects.wetMirror !== undefined)) fill('reflections', 1);
+    if (water && allowed.mirror && (name === 'high' || name === 'ultra') &&
+        effects.reflections > 0 && effects.wetMirror === undefined) fill('mirror', facts.waterPlane);
+    if (name === 'ultra' && allowed.giProbes && facts.allowHistory) fill('giProbes', true);
+  }
+  for (const key of disable) {
+    if (key === 'wireAa') effects.wireAa = false;
+    else if (key === 'groundCover' || key === 'shadeTint' || key === 'waves') effects[key] = 0;
+    else delete effects[key];
+    if (key === 'reflections') {
+      delete effects.mirror;
+      delete effects.wetMirror;
+    }
+  }
+  return limitFrame(profile, { ...frame, dynamics: { ...dynamics, effects } });
 }

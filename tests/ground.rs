@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Blended meshes and shade at the feet of models. Those that draw images need a GPU: cargo test --test ground -- --include-ignored
+mod support;
 use map3d_engine::{bake, content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
@@ -24,7 +24,6 @@ fn scene(meshes: Value, instances: Value) -> Scene {
     })).unwrap()
 }
 
-/// A square of turf that turns into earth towards the east, or stays turf.
 fn ground(weights: Option<[f32; 4]>, corners: [[f32; 3]; 4]) -> Value {
     let mut mesh = json!({ "id": "a/ground", "material": "turf", "vertices": corners, "indices": [0, 1, 2, 0, 2, 3] });
     if let Some(weights) = weights { mesh["blend"] = json!({ "material": "earth", "weights": weights }); }
@@ -35,7 +34,6 @@ fn stand(model: &str, at: [f32; 3]) -> Value {
     json!([{ "id": "it", "model": model, "at": at, "yaw": 0, "scale": [1, 1, 1], "variation": 0 }])
 }
 
-/// Looks down on a place from a height, with north at the top. One pixel covers `2 * high * tan(0.2) / SIZE` metres.
 fn above(scene: Scene, at: [f32; 2], high: f32, effects: Value) -> Image {
     weathered(scene, at, high, effects, json!({}))
 }
@@ -44,7 +42,6 @@ fn weathered(scene: Scene, at: [f32; 2], high: f32, effects: Value, weather: Val
     picture(scene, at, high, effects, weather).chunks_exact(4).map(|p| f32::from(p[1])).collect()
 }
 
-/// The same in all channels.
 fn picture(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather: Value) -> Vec<u8> {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
@@ -59,10 +56,7 @@ fn picture(scene: Scene, [x, y]: [f32; 2], high: f32, effects: Value, weather: V
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene, &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data
+    support::rgba8(&png)
 }
 
 fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
@@ -70,10 +64,8 @@ fn mean(v: impl IntoIterator<Item = f32>) -> f32 {
     sum / count
 }
 
-/// The light that a pixel stands for, up to a factor.
 fn light(v: f32) -> f32 { (v / 255.).powf(2.2) }
 
-/// A square of one material that turns into another towards the east.
 fn meeting(first: &str, second: &str) -> Value {
     let mut meshes = ground(WEST_TO_EAST, LEVEL);
     meshes[0]["material"] = json!(first);
@@ -81,14 +73,12 @@ fn meeting(first: &str, second: &str) -> Value {
     meshes
 }
 
-/// Eight strips from the west to the east edge of the square, or of the picture.
 fn strips(image: &Image, high: f32) -> Vec<f32> {
     let half = (20. * SIZE as f32 / (2. * high * 0.2f32.tan())).min(SIZE as f32 / 2.) as usize;
     let x = |i: usize| SIZE / 2 - half + 2 * half * i / 8;
     (0..8).map(|i| part(image, [x(i) + 1, x(i + 1) - 1], [SIZE / 2 - half + 2, SIZE / 2 + half - 2])).collect()
 }
 
-/// The mean of a rectangle of pixels.
 fn part(image: &Image, [left, right]: [usize; 2], [top, bottom]: [usize; 2]) -> f32 {
     mean((top..bottom).flat_map(|y| image[y * SIZE + left..y * SIZE + right].iter().copied()))
 }
@@ -140,7 +130,6 @@ fn rock_blends_on_either_side() {
         for [(first, from), (second, to)] in [[&turf, &stone], [&pale, &earth], [&stone, &turf], [&pale, &stone]] {
             let place = format!("{first} to {second}, {detail} {high}");
             let blended = strips(&above(scene(meeting(first, second), json!([])), [0., 0.], high, json!({ "surfaceDetail": detail })), high);
-            // How far each strip has come from the first material alone to the second.
             let come: Vec<_> = (0..8).map(|i| (light(blended[i]) - light(from[i])) / (light(to[i]) - light(from[i]))).collect();
             assert!(come[0] < 0.15 && come[7] > 0.85, "{place}: {come:?}");
             assert!(come.windows(2).all(|p| p[1] - p[0] > -0.06 && p[1] - p[0] < 0.45), "{place}: {come:?}");
@@ -151,7 +140,6 @@ fn rock_blends_on_either_side() {
 #[test]
 #[ignore = "needs a GPU"]
 fn weather_fades_across_a_blend() {
-    // Only earth gets wet and only turf keeps snow.
     for (second, weather) in [("earth", json!({ "wetness": 1 })), ("pale", json!({ "atmosphere": { "fog": 0, "wind": 0, "sunScale": 1, "snowCover": 1 } }))] {
         let look = |weather| strips(&weathered(scene(meeting("turf", second), json!([])), [0., 0.], 300., json!({}), weather), 300.);
         let change: Vec<_> = look(json!({})).iter().zip(look(weather.clone())).map(|(dry, wet)| (wet / dry).ln()).collect();
@@ -166,7 +154,6 @@ fn weather_fades_across_a_blend() {
 fn a_blend_stays_steady_while_the_camera_moves() {
     for detail in [false, true] {
         for high in [30., 150., 400.] {
-            // The camera moves by whole pixels, so that the same places fall on the same pixels.
             let step = 3. * 2. * high * 0.2f32.tan() / SIZE as f32;
             let look = |weights, x| above(scene(ground(weights, LEVEL), json!([])), [x, 0.], high, json!({ "surfaceDetail": detail, "groundVariation": 1 }));
             let change = |weights| {
@@ -181,13 +168,11 @@ fn a_blend_stays_steady_while_the_camera_moves() {
     }
 }
 
-/// How much darker each pixel gets by the shade, as a share of its light.
 fn shade(meshes: Value, instances: Value, at: [f32; 2], high: f32, detail: bool) -> Image {
     let look = |contact| above(scene(meshes.clone(), instances.clone()), at, high, json!({ "surfaceDetail": detail, "groundContact": contact }));
     look(0.).iter().zip(look(1.)).map(|(plain, shaded)| (plain - shaded) / plain.max(1.)).collect()
 }
 
-/// The mean shade of a ring around the middle of the picture, in metres.
 fn ring(shade: &Image, high: f32, from: f32, to: f32) -> f32 {
     let pixel = 2. * high * 0.2f32.tan() / SIZE as f32;
     let middle = SIZE as f32 / 2. - 0.5;
@@ -212,11 +197,9 @@ fn ground_darkens_softly_around_what_stands_on_it() {
 #[ignore = "needs a GPU"]
 fn shade_lies_on_slopes_and_not_under_what_hangs_or_far_away() {
     let slope = LEVEL.map(|[x, y, _]| [x, y, 0.4 * x]);
-    // The post stands off the middle, so that the ground under it is not at height zero.
     let steep = shade(ground(None, slope), stand("post", [5., 0., 2.]), [5., 0.], 14., false);
     let near = ring(&steep, 12., 0.45, 0.6);
     assert!(near > 0.06, "{near}");
-    // Another post uphill leaves the shade alone where its own does not reach.
     let slope = LEVEL.map(|[x, y, _]| [x, y, 0.4 * (x + y)]);
     let mut posts = stand("post", [0.; 3]);
     let corner = |posts: &Value| {
@@ -230,7 +213,6 @@ fn shade_lies_on_slopes_and_not_under_what_hangs_or_far_away() {
     assert!(alone > 0.05 && both > 0.95 * alone, "{alone} {both}");
     let hanging = shade(ground(None, LEVEL), stand("beam", [0.; 3]), [0., 0.], 12., false);
     assert!(ring(&hanging, 12., 0.45, 1.).abs() < 0.005);
-    // From the air the shade is gone, so it leaves no rings around trees.
     let aerial = shade(ground(None, LEVEL), stand("post", [0.; 3]), [0., 0.], 150., false);
     assert!(aerial.iter().all(|s| s.abs() < 0.01));
 }
@@ -239,14 +221,11 @@ fn shade_lies_on_slopes_and_not_under_what_hangs_or_far_away() {
 #[ignore = "needs a GPU"]
 fn up_close_the_higher_ground_wins_and_from_afar_the_blend_is_even() {
     let look = |meshes, high, detail| above(scene(meshes, json!([])), [0., 0.], high,
-        // Dark enough to stay on the straight part of the tone curve.
         json!({ "surfaceDetail": detail, "relief": 0, "exposure": if high > 100. { -2.5 } else { 0. } }));
     let plain = |id: &str, high, detail| { let mut meshes = ground(None, LEVEL); meshes[0]["material"] = json!(id); look(meshes, high, detail) };
     for detail in [false, true] {
-        // Two metres in the middle of the blend, where both weigh about the same.
         let between = |second: &str| {
             let [turf, other, both] = [plain("turf", 6., detail), plain(second, 6., detail), look(meeting("turf", second), 6., detail)];
-            // How many pixels show neither of the two but a mixture.
             mean((0..SIZE * SIZE).filter(|i| (turf[*i] - other[*i]).abs() > 25.).map(|i| (both[i] - other[i]) / (turf[i] - other[i]))
                 .map(|share| f32::from(u8::from(share > 0.2 && share < 0.8))))
         };
@@ -260,7 +239,6 @@ fn up_close_the_higher_ground_wins_and_from_afar_the_blend_is_even() {
     }
 }
 
-/// A house of 8 by 8 metres without a roof, with or without creases, and the ground around it.
 fn house(creases: bool) -> Value {
     let mut meshes = ground(None, LEVEL);
     let ring = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.]];
@@ -277,7 +255,6 @@ fn house(creases: bool) -> Value {
 #[test]
 #[ignore = "needs a GPU"]
 fn ground_darkens_along_walls_with_creases() {
-    // North of the house, 24 metres up, where a pixel covers 4 cm. The sun stands in the south-west.
     let place = [0., 6.];
     let row = |shade: &Image, north: f32| {
         let y = (SIZE as f32 / 2. - (north - 6.) * SIZE as f32 / (2. * 24. * 0.2f32.tan())) as usize;
@@ -291,7 +268,6 @@ fn ground_darkens_along_walls_with_creases() {
     assert!(without.iter().all(|s| s.abs() < 0.01));
 }
 
-/// A wall in the shade from ten metres north of it, 12 metres wide and 6 metres high.
 fn wall(creases: Option<[[f32; 4]; 4]>) -> Image {
     let mut mesh = json!({ "id": "a/wall", "material": "tar", "indices": [0, 1, 2, 0, 2, 3],
         "vertices": [[6, 0, 0], [-6, 0, 0], [-6, 0, 6], [6, 0, 6]] });
@@ -306,17 +282,13 @@ fn wall(creases: Option<[[f32; 4]; 4]>) -> Image {
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene(json!([mesh]), json!([])), &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| f32::from(p[1])).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| f32::from(p[1])).collect()
 }
 
 #[test]
 #[ignore = "needs a GPU"]
 fn walls_darken_towards_their_creases_only() {
     let plain = wall(None);
-    // Seen from the north, the left end of the wall is on the left of the picture.
     let dark = wall(Some([[0., 6., 0., 99.], [0., 6., 12., 99.], [6., 0., 12., 99.], [6., 0., 0., 99.]]));
     let share = |x: [f32; 2], z: [f32; 2]| {
         let pixel = SIZE as f32 / (2. * 14. * 0.2f32.tan());
@@ -326,7 +298,6 @@ fn walls_darken_towards_their_creases_only() {
     };
     let open = share([0., 2.], [2.5, 3.5]);
     assert!(open.abs() < 0.06, "{open}");
-    // The picture shows 2.8 metres to each side of the middle.
     for (name, x, z) in [("ground", [0., 2.], [0.2, 0.4]), ("overhang", [0., 2.], [5.6, 5.8])] {
         let near = share(x, z);
         assert!(near > open + 0.05, "{name}: {near} {open}");
@@ -335,7 +306,6 @@ fn walls_darken_towards_their_creases_only() {
     assert!(plain.iter().zip(&none).all(|(a, b)| (a - b).abs() <= 2.));
 }
 
-/// A square of one material seen from above, with the same creases at each corner or without any.
 fn slab(material: &str, corners: [[f32; 3]; 4], creases: Option<[f32; 4]>) -> Vec<u8> {
     let mut meshes = ground(None, corners);
     meshes[0]["material"] = json!(material);
@@ -363,7 +333,6 @@ fn glass_in_a_roof_looks_like_a_plain_sheet() {
     }
 }
 
-/// A plaster wall in the shade, 40 metres wide and 12 metres high, and what weathering makes of it.
 fn weather_on_a_wall(away: f32) -> f32 {
     let look = |creases: Value| {
         let mut mesh = json!({ "id": "a/wall", "material": "lime", "indices": [0, 1, 2, 0, 2, 3],
@@ -388,10 +357,7 @@ fn weather_on_a_wall(away: f32) -> f32 {
 fn pixels(scene: Scene, frame: &Frame, dynamics: &FrameDynamics, size: u32) -> Vec<u8> {
     let mut png = Vec::new();
     save_image(scene, frame, Some(dynamics), ImageOptions { width: size, height: size, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data
+    support::rgba8(&png)
 }
 
 #[test]

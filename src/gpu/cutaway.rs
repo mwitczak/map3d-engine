@@ -7,15 +7,18 @@ pub(super) const SEGMENTS: usize = 8;
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Opening {
-    // Segment count, radius times focal length, lowest elevation and farthest depth.
     info: [f32; 4],
     bounds: [f32; 4],
     points: [[f32; 4]; SEGMENTS + 1],
 }
 
 impl Opening {
-    /// Project once per view. Keep the pixel coordinates multiplied by depth so
-    /// that interpolation follows a straight line in metres, even towards the eye.
+    #[cfg(test)]
+    pub(super) const SHADER_FIELDS: [(&'static str, usize); 3] = {
+        use std::mem::offset_of;
+        [("pathInfo", offset_of!(Self, info)), ("pathBounds", offset_of!(Self, bounds)), ("pathPoints", offset_of!(Self, points))]
+    };
+
     pub fn project(camera: &Camera, vp: Mat4, size: Extent3d, focal: f32) -> Self {
         let mut result = Self::default();
         let Some(area) = &camera.cutaway else { return result };
@@ -23,7 +26,6 @@ impl Opening {
         let screen = Vec2::new(size.width as f32, size.height as f32);
         let (mut low, mut high) = (screen, Vec2::ZERO);
         let radius = area.path_radius.unwrap_or(area.radius) * focal;
-        // A foreground wall can open up to 1.5 times as wide on screen.
         let reach = radius * 1.5 * Passage::PATH_EDGE;
         result.info = [path.len() as f32, radius, area.center[2], 0.];
         for (out, &p) in result.points.iter_mut().zip(std::iter::once(&area.center).chain(path)) {
@@ -33,7 +35,6 @@ impl Opening {
             result.info[2] = result.info[2].min(p[2]);
             result.info[3] = result.info[3].max(clip.w);
             if clip.w <= camera.near {
-                // A segment crossing the eye plane has no finite screen bounds.
                 low = Vec2::ZERO;
                 high = screen;
             } else {

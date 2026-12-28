@@ -7,19 +7,20 @@ const TAG: &[u8] = b"M3T1";
 
 named_record!(Header {
     id: String, meshes: Vec<Entry>, instances: Vec<Instance>,
-    /// The size of the light. Its cells come last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lamps: Vec<crate::TileLamp>,
     #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
     light: Option<Cells>,
 });
 named_record!(Cells { at: [i32; 2], columns: u32, rows: u32 });
 named_record!(Entry {
     id: String, material: String, vertices: usize, indices: usize,
-    /// The second material of a blend. Its weights follow the indices of all meshes.
     #[serde(default, deserialize_with = "crate::contract::present", skip_serializing_if = "Option::is_none")]
     blend: Option<String>,
-    /// Whether the mesh has creases. They follow the weights of all meshes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     creases: bool,
+    #[serde(default, skip_serializing_if = "crate::contract::zero_strength")]
+    ageing: f32,
 });
 
 fn take<'a>(rest: &mut &'a [u8], count: usize, size: usize) -> crate::Result<&'a [u8]> {
@@ -48,7 +49,7 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         if vertices.as_flattened().iter().any(|v| !v.is_finite()) {
             return Err("invalid packed position".into());
         }
-        meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new(),
+        meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new(), ageing: entry.ageing,
             blend: entry.blend.map(|material| MeshBlend { material, weights: Vec::new() }), creases: entry.creases.then(Vec::new) });
         counts.push(entry.indices);
     }
@@ -76,7 +77,7 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         crate::Result::Ok(TileLight { at, columns, rows, ground, walls, sky })
     }).transpose()?;
     if !rest.is_empty() { return Err("trailing packed data".into()); }
-    Ok(Tile { id: header.id, meshes, instances: header.instances, light })
+    Ok(Tile { id: header.id, meshes, instances: header.instances, lamps: header.lamps, light })
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]

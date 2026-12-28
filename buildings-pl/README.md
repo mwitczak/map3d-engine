@@ -48,7 +48,12 @@ including the optional colour bank. Use a single writer for each namespace.
   renderer's tier independently. At most eight grid styles can coexist.
 * `PRESETS` lists `lowlands`, `foothills`, `urban` and `rural`. Each supplies
   a stable randomness key and weights. `look(preset)` returns optional
-  palette and weathering strengths for the application.
+  palette and weathering strengths for the application. The Village drive,
+  City and OSM live use `weatheringStrength` in the `ageing(plan)` callback
+  of `buildingRelease` or `buildingEntries`. They prefer a construction year,
+  use older classes when it is missing, and leave modern buildings clean.
+  An undated farmhouse with mapped roof windows or solar panels gets
+  little ageing.
 * `source(profile)` returns a priority-2 pack source. `manifest(preset, profile)`
   pins the pack, program text and content hashes. The defaults are
   `medium` and `lowlands`. Unknown selectors throw `RangeError`.
@@ -124,5 +129,6 @@ The source tree includes the samples, method and geographic evaluation in
 `buildings-pl/survey`. The four presets use the training split only. Rebuild
 from the repository root with `node scripts/buildings/bake.mjs buildings-pl`
 after building WASM. Add `--check` for a byte-for-byte comparison.
-The source tree also includes `docs/BUILDING_PROGRAM.md` and the runnable
-examples in `examples/buildings`.
+The source tree also includes `docs/BUILDING_PROGRAM.md` and the building
+catalogue in `examples/buildings`. See `examples/village` and `examples/city`
+for the rural and urban presets in use.

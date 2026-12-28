@@ -15,7 +15,6 @@
     "pitched": ["in","roof.form",["gabled","gable","hipped","half-hipped","mansard","gambrel","pitched"]],
     "near": ["le","streetDistanceCm",1000],
     "broadResidential": ["eq","residentialOrUnknown",true],
-    "utility": ["in","function",["utility","farm","byre","barn"]],
     "old": ["eq","old",true],
     "modern": ["eq","modernCover",true],
     "brick": ["eq","brick",true],
@@ -46,291 +45,56 @@
     ],
     "retail": ["in","function",["retail","market","pavilion","commercial"]],
     "industrial": ["in","function",["industry","warehouse"]],
-    "low": ["any",["missing","levels10"],["le","levels10",20]],
-    "known": ["present","function"]
+    "low": ["any",["missing","levels10"],["le","levels10",20]]
   },
+  "families": [
+    {"value":"house","labels":["house","detached","bungalow","farm","cabin","villa","single_family","holiday_house"]},
+    {
+      "value": "multi",
+      "labels": ["apartments","dormitory","multi_family","flats"],
+      "before": {"type":["in","typeList",["commercial;apartments","retail;apartments"]]}
+    },
+    {"value":"row","labels":["semidetached_house","terrace","semi","terraced_house"]},
+    {"value":"school","labels":["school","college","kindergarten"]},
+    {"value":"gym","labels":["sports_hall","gymnasium","sports_centre","gym"]},
+    {"value":"office","labels":["office"]},
+    {"value":"garage","labels":["garage","carport"]},
+    {"value":"garages","labels":["garages"]},
+    {"value":"utility","labels":["shed","workshop","service","hut","storage"]},
+    {"value":"farm","labels":["farm_auxiliary","agricultural"]},
+    {"value":"barn","labels":["barn","hay_barn"]},
+    {"value":"byre","labels":["cowshed","stable","livestock","sty","pigsty","barn_livestock"]},
+    {"value":"pavilion","labels":["pavilion","kiosk"]},
+    {"value":"market","labels":["supermarket","hypermarket"]},
+    {"value":"retail","labels":["retail","shop"]},
+    {"value":"commercial","labels":["commercial"]},
+    {"value":"industry","labels":["industrial","manufacture","factory","hangar"]},
+    {"value":"warehouse","labels":["warehouse","logistics"]},
+    {
+      "value": "civic",
+      "labels": [
+        "public","civic","hospital","university","library","hall","town_hall","community_centre",
+        "train_station","government","townhall","theatre","museum","hotel","police","fire_station"
+      ]
+    },
+    {
+      "value": "protected",
+      "labels": [
+        "church","cathedral","chapel","religious","place_of_worship","mosque","monastery",
+        "roof","tower","silo","water_tower","greenhouse","tank"
+      ]
+    }
+  ],
   "fields": [
     {
       "id": "subtype",
-      "choices": [
-        {
-          "when": ["in","partType",["house","detached","bungalow","farm","cabin","villa","single_family","holiday_house"]],
-          "value": "house"
-        },
-        {"when":["in","partType",["apartments","dormitory","multi_family","flats"]],"value":"multi"},
-        {"when":["in","partType",["semidetached_house","terrace","semi","terraced_house"]],"value":"row"},
-        {"when":["in","partType",["school","college","kindergarten"]],"value":"school"},
-        {"when":["in","partType",["sports_hall","gymnasium","sports_centre","gym"]],"value":"gym"},
-        {"when":["in","partType",["office"]],"value":"office"},
-        {"when":["in","partType",["garage","carport"]],"value":"garage"},
-        {"when":["in","partType",["garages"]],"value":"garages"},
-        {"when":["in","partType",["shed","workshop","service","hut","storage"]],"value":"utility"},
-        {"when":["in","partType",["farm_auxiliary","agricultural"]],"value":"farm"},
-        {"when":["in","partType",["barn","hay_barn"]],"value":"barn"},
-        {"when":["in","partType",["cowshed","stable","livestock","sty","pigsty","barn_livestock"]],"value":"byre"},
-        {"when":["in","partType",["pavilion","kiosk"]],"value":"pavilion"},
-        {"when":["in","partType",["supermarket","hypermarket"]],"value":"market"},
-        {"when":["in","partType",["retail","shop"]],"value":"retail"},
-        {"when":["in","partType",["commercial"]],"value":"commercial"},
-        {"when":["in","partType",["industrial","manufacture","factory","hangar"]],"value":"industry"},
-        {"when":["in","partType",["warehouse","logistics"]],"value":"warehouse"},
-        {
-          "when": [
-            "in",
-            "partType",
-            [
-              "public",
-              "civic",
-              "hospital",
-              "university",
-              "library",
-              "hall",
-              "town_hall",
-              "community_centre",
-              "train_station",
-              "government",
-              "townhall",
-              "theatre",
-              "museum",
-              "hotel",
-              "police",
-              "fire_station"
-            ]
-          ],
-          "value": "civic"
-        },
-        {
-          "when": [
-            "in",
-            "partType",
-            [
-              "church",
-              "cathedral",
-              "chapel",
-              "religious",
-              "place_of_worship",
-              "mosque",
-              "monastery",
-              "roof",
-              "tower",
-              "silo",
-              "water_tower",
-              "greenhouse",
-              "tank"
-            ]
-          ],
-          "value": "protected"
-        },
-        {
-          "when": ["in","type",["house","detached","bungalow","farm","cabin","villa","single_family","holiday_house"]],
-          "value": "house"
-        },
-        {"when":["in","typeList",["commercial;apartments","retail;apartments"]],"value":"multi"},
-        {"when":["in","type",["apartments","dormitory","multi_family","flats"]],"value":"multi"},
-        {"when":["in","type",["semidetached_house","terrace","semi","terraced_house"]],"value":"row"},
-        {"when":["in","type",["school","college","kindergarten"]],"value":"school"},
-        {"when":["in","type",["sports_hall","gymnasium","sports_centre","gym"]],"value":"gym"},
-        {"when":["in","type",["office"]],"value":"office"},
-        {"when":["in","type",["garage","carport"]],"value":"garage"},
-        {"when":["in","type",["garages"]],"value":"garages"},
-        {"when":["in","type",["shed","workshop","service","hut","storage"]],"value":"utility"},
-        {"when":["in","type",["farm_auxiliary","agricultural"]],"value":"farm"},
-        {"when":["in","type",["barn","hay_barn"]],"value":"barn"},
-        {"when":["in","type",["cowshed","stable","livestock","sty","pigsty","barn_livestock"]],"value":"byre"},
-        {"when":["in","type",["pavilion","kiosk"]],"value":"pavilion"},
-        {"when":["in","type",["supermarket","hypermarket"]],"value":"market"},
-        {"when":["in","type",["retail","shop"]],"value":"retail"},
-        {"when":["in","type",["commercial"]],"value":"commercial"},
-        {"when":["in","type",["industrial","manufacture","factory","hangar"]],"value":"industry"},
-        {"when":["in","type",["warehouse","logistics"]],"value":"warehouse"},
-        {
-          "when": [
-            "in",
-            "type",
-            [
-              "public",
-              "civic",
-              "hospital",
-              "university",
-              "library",
-              "hall",
-              "town_hall",
-              "community_centre",
-              "train_station",
-              "government",
-              "townhall",
-              "theatre",
-              "museum",
-              "hotel",
-              "police",
-              "fire_station"
-            ]
-          ],
-          "value": "civic"
-        },
-        {
-          "when": [
-            "in",
-            "type",
-            [
-              "church",
-              "cathedral",
-              "chapel",
-              "religious",
-              "place_of_worship",
-              "mosque",
-              "monastery",
-              "roof",
-              "tower",
-              "silo",
-              "water_tower",
-              "greenhouse",
-              "tank"
-            ]
-          ],
-          "value": "protected"
-        }
-      ]
+      "choices": [{"familyLabels":"partType"},{"familyLabels":"type"}]
     },
     {
       "id": "usage",
       "choices": [
-        {
-          "when": ["in","use",["house","detached","bungalow","farm","cabin","villa","single_family","holiday_house"]],
-          "value": "house"
-        },
-        {"when":["in","use",["apartments","dormitory","multi_family","flats"]],"value":"multi"},
-        {"when":["in","use",["semidetached_house","terrace","semi","terraced_house"]],"value":"row"},
-        {"when":["in","use",["school","college","kindergarten"]],"value":"school"},
-        {"when":["in","use",["sports_hall","gymnasium","sports_centre","gym"]],"value":"gym"},
-        {"when":["in","use",["office"]],"value":"office"},
-        {"when":["in","use",["garage","carport"]],"value":"garage"},
-        {"when":["in","use",["garages"]],"value":"garages"},
-        {"when":["in","use",["shed","workshop","service","hut","storage"]],"value":"utility"},
-        {"when":["in","use",["farm_auxiliary","agricultural"]],"value":"farm"},
-        {"when":["in","use",["barn","hay_barn"]],"value":"barn"},
-        {"when":["in","use",["cowshed","stable","livestock","sty","pigsty","barn_livestock"]],"value":"byre"},
-        {"when":["in","use",["pavilion","kiosk"]],"value":"pavilion"},
-        {"when":["in","use",["supermarket","hypermarket"]],"value":"market"},
-        {"when":["in","use",["retail","shop"]],"value":"retail"},
-        {"when":["in","use",["commercial"]],"value":"commercial"},
-        {"when":["in","use",["industrial","manufacture","factory","hangar"]],"value":"industry"},
-        {"when":["in","use",["warehouse","logistics"]],"value":"warehouse"},
-        {
-          "when": [
-            "in",
-            "use",
-            [
-              "public",
-              "civic",
-              "hospital",
-              "university",
-              "library",
-              "hall",
-              "town_hall",
-              "community_centre",
-              "train_station",
-              "government",
-              "townhall",
-              "theatre",
-              "museum",
-              "hotel",
-              "police",
-              "fire_station"
-            ]
-          ],
-          "value": "civic"
-        },
-        {
-          "when": [
-            "in",
-            "use",
-            [
-              "church",
-              "cathedral",
-              "chapel",
-              "religious",
-              "place_of_worship",
-              "mosque",
-              "monastery",
-              "roof",
-              "tower",
-              "silo",
-              "water_tower",
-              "greenhouse",
-              "tank"
-            ]
-          ],
-          "value": "protected"
-        },
-        {
-          "when": ["in","amenity",["house","detached","bungalow","farm","cabin","villa","single_family","holiday_house"]],
-          "value": "house"
-        },
-        {"when":["in","amenity",["apartments","dormitory","multi_family","flats"]],"value":"multi"},
-        {"when":["in","amenity",["semidetached_house","terrace","semi","terraced_house"]],"value":"row"},
-        {"when":["in","amenity",["school","college","kindergarten"]],"value":"school"},
-        {"when":["in","amenity",["sports_hall","gymnasium","sports_centre","gym"]],"value":"gym"},
-        {"when":["in","amenity",["office"]],"value":"office"},
-        {"when":["in","amenity",["garage","carport"]],"value":"garage"},
-        {"when":["in","amenity",["garages"]],"value":"garages"},
-        {"when":["in","amenity",["shed","workshop","service","hut","storage"]],"value":"utility"},
-        {"when":["in","amenity",["farm_auxiliary","agricultural"]],"value":"farm"},
-        {"when":["in","amenity",["barn","hay_barn"]],"value":"barn"},
-        {"when":["in","amenity",["cowshed","stable","livestock","sty","pigsty","barn_livestock"]],"value":"byre"},
-        {"when":["in","amenity",["pavilion","kiosk"]],"value":"pavilion"},
-        {"when":["in","amenity",["supermarket","hypermarket"]],"value":"market"},
-        {"when":["in","amenity",["retail","shop"]],"value":"retail"},
-        {"when":["in","amenity",["commercial"]],"value":"commercial"},
-        {"when":["in","amenity",["industrial","manufacture","factory","hangar"]],"value":"industry"},
-        {"when":["in","amenity",["warehouse","logistics"]],"value":"warehouse"},
-        {
-          "when": [
-            "in",
-            "amenity",
-            [
-              "public",
-              "civic",
-              "hospital",
-              "university",
-              "library",
-              "hall",
-              "town_hall",
-              "community_centre",
-              "train_station",
-              "government",
-              "townhall",
-              "theatre",
-              "museum",
-              "hotel",
-              "police",
-              "fire_station"
-            ]
-          ],
-          "value": "civic"
-        },
-        {
-          "when": [
-            "in",
-            "amenity",
-            [
-              "church",
-              "cathedral",
-              "chapel",
-              "religious",
-              "place_of_worship",
-              "mosque",
-              "monastery",
-              "roof",
-              "tower",
-              "silo",
-              "water_tower",
-              "greenhouse",
-              "tank"
-            ]
-          ],
-          "value": "protected"
-        },
+        {"familyLabels":"use"},
+        {"familyLabels":"amenity"},
         {"when":["present","office"],"value":"office"},
         {"when":["all",["eq","shop","supermarket"],["not",["eq","type","apartments"]]],"value":"market"}
       ]
@@ -354,66 +118,9 @@
     {
       "id": "function",
       "choices": [
-        {"when":["eq","subtype","house"],"value":"house"},
-        {"when":["eq","subtype","multi"],"value":"multi"},
-        {"when":["eq","subtype","row"],"value":"row"},
-        {"when":["eq","subtype","school"],"value":"school"},
-        {"when":["eq","subtype","gym"],"value":"gym"},
-        {"when":["eq","subtype","office"],"value":"office"},
-        {"when":["eq","subtype","garage"],"value":"garage"},
-        {"when":["eq","subtype","garages"],"value":"garages"},
-        {"when":["eq","subtype","utility"],"value":"utility"},
-        {"when":["eq","subtype","farm"],"value":"farm"},
-        {"when":["eq","subtype","barn"],"value":"barn"},
-        {"when":["eq","subtype","byre"],"value":"byre"},
-        {"when":["eq","subtype","pavilion"],"value":"pavilion"},
-        {"when":["eq","subtype","market"],"value":"market"},
-        {"when":["eq","subtype","retail"],"value":"retail"},
-        {"when":["eq","subtype","commercial"],"value":"commercial"},
-        {"when":["eq","subtype","industry"],"value":"industry"},
-        {"when":["eq","subtype","warehouse"],"value":"warehouse"},
-        {"when":["eq","subtype","civic"],"value":"civic"},
-        {"when":["eq","subtype","protected"],"value":"protected"},
-        {"when":["eq","usage","house"],"value":"house"},
-        {"when":["eq","usage","multi"],"value":"multi"},
-        {"when":["eq","usage","row"],"value":"row"},
-        {"when":["eq","usage","school"],"value":"school"},
-        {"when":["eq","usage","gym"],"value":"gym"},
-        {"when":["eq","usage","office"],"value":"office"},
-        {"when":["eq","usage","garage"],"value":"garage"},
-        {"when":["eq","usage","garages"],"value":"garages"},
-        {"when":["eq","usage","utility"],"value":"utility"},
-        {"when":["eq","usage","farm"],"value":"farm"},
-        {"when":["eq","usage","barn"],"value":"barn"},
-        {"when":["eq","usage","byre"],"value":"byre"},
-        {"when":["eq","usage","pavilion"],"value":"pavilion"},
-        {"when":["eq","usage","market"],"value":"market"},
-        {"when":["eq","usage","retail"],"value":"retail"},
-        {"when":["eq","usage","commercial"],"value":"commercial"},
-        {"when":["eq","usage","industry"],"value":"industry"},
-        {"when":["eq","usage","warehouse"],"value":"warehouse"},
-        {"when":["eq","usage","civic"],"value":"civic"},
-        {"when":["eq","usage","protected"],"value":"protected"},
-        {"when":["eq","register","house"],"value":"house"},
-        {"when":["eq","register","multi"],"value":"multi"},
-        {"when":["eq","register","row"],"value":"row"},
-        {"when":["eq","register","school"],"value":"school"},
-        {"when":["eq","register","gym"],"value":"gym"},
-        {"when":["eq","register","office"],"value":"office"},
-        {"when":["eq","register","garage"],"value":"garage"},
-        {"when":["eq","register","garages"],"value":"garages"},
-        {"when":["eq","register","utility"],"value":"utility"},
-        {"when":["eq","register","farm"],"value":"farm"},
-        {"when":["eq","register","barn"],"value":"barn"},
-        {"when":["eq","register","byre"],"value":"byre"},
-        {"when":["eq","register","pavilion"],"value":"pavilion"},
-        {"when":["eq","register","market"],"value":"market"},
-        {"when":["eq","register","retail"],"value":"retail"},
-        {"when":["eq","register","commercial"],"value":"commercial"},
-        {"when":["eq","register","industry"],"value":"industry"},
-        {"when":["eq","register","warehouse"],"value":"warehouse"},
-        {"when":["eq","register","civic"],"value":"civic"},
-        {"when":["eq","register","protected"],"value":"protected"},
+        {"familyValues":"subtype"},
+        {"familyValues":"usage"},
+        {"familyValues":"register"},
         {"when":["eq","type","residential"],"value":"residential"}
       ]
     },

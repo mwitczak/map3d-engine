@@ -12,14 +12,12 @@ const materials = { white: { color: [0.8, 0.8, 0.8] }, red: { color: [0.9, 0.15,
 const box = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 const house = (key, ring, height, more) => ({ key, outer: ring, height, roof: { shape: 'flat' }, ...more });
 const buildings = (list, more) => new Buildings({ buildings: list, ...more }, style);
-/** Open sky from 0 to 1 and its lean along X and Y, at one of the four heights. */
 function at(light, x, y, layer = 0) {
   const [i, j] = [Math.floor(x / 2.5) - light.at[0], Math.floor(y / 2.5) - light.at[1]];
   const [open, u, v] = light.sky.slice(3 * (4 * (j * light.columns + i) + layer));
   return [open / 255, (u - 128) / 127, (v - 128) / 127];
 }
 
-/** A courtyard of 10 m between walls of 12 m, a lane between houses of 15 m and one red wall. The images of the engine use it too. */
 const yard = [
   house('w', box(-12.5, -12.5, -5, 12.5), 12), house('e', box(5, -12.5, 12.5, 12.5), 12),
   house('s', box(-5, -12.5, 5, -5), 12), house('n', box(-5, 5, 5, 12.5), 12),
@@ -40,7 +38,6 @@ test('a courtyard sees less of the sky than a field, and more of it further up',
   assert.ok(levels[0] < 0.25 && levels[0] < levels[1] && levels[1] < levels[2] && levels[3] > 0.99, `${levels}`);
   assert.ok(at(light, -19, -19)[0] > 0.8);
   assert.ok(light.ground.every(z => z === 0));
-  // The middle of the yard has walls on all sides alike.
   for (const lean of [1, 2]) assert.ok(Math.abs(at(light, 1, 1)[lean] + at(light, -1, -1)[lean]) < 0.02);
 });
 
@@ -91,19 +88,14 @@ test('the light below a wide bridge comes in from its sides and fades towards th
       const row = places.map(x => at(whole, x, 1, layer));
       places.forEach((x, i) => {
         const [open, lean] = row[i], name = `${width} m wide, layer ${layer}, x ${x}: ${row.map(v => v[0].toFixed(2))}`;
-        // Both sides are alike, up to the places where the rays meet the edge.
         assert.ok(Math.abs(open - row.at(-1 - i)[0]) < 0.12, name);
         if (Math.abs(x) < half) assert.ok(open > 0.1 && open < 0.7, name);
-        // No step inwards makes it lighter by more than the edge of a cell can, and the ground has no hard edge.
         if (i && x < 0) assert.ok(open - row[i - 1][0] < 0.06 && (layer || row[i - 1][0] - open < 0.25), name);
-        // Light comes from the nearer side.
         if (Math.abs(x) < half && Math.abs(x) > 2.5) assert.ok(lean * x > 0, `${name}, lean ${lean}`);
       });
     }
-    // Walls below the bridge have its colour everywhere.
     const cell = 3 * (8 * whole.columns + 16);
     assert.deepEqual(whole.walls.slice(cell, cell + 3), color.map(v => Math.round(255 * v)), `${width}`);
-    // A border along the middle of the bridge or across it changes nothing.
     const west = light(width, [-40, -20, 0, 20]), south = light(width, [-40, -20, 40, 0]);
     for (const x of places) {
       if (x < 0) assert.deepEqual(at(west, x, 1), at(whole, x, 1));
@@ -113,7 +105,6 @@ test('the light below a wide bridge comes in from its sides and fades towards th
   });
   assert.ok(middles.every((v, i) => !i || v <= middles[i - 1] + 0.01), `${middles}`);
   assert.ok(middles[2] < 0.55 && middles[3] < 0.4, `${middles}`);
-  // Houses along the bridge hide part of what comes in.
   const houses = [-1, 1].map(side => ({ outer: box(...[side * 18, side * 30].sort((a, b) => a - b).flatMap((x, i) => [x, i ? 80 : -80])), base: 0, top: 12 }));
   assert.ok(at(light(24, [-40, -20, 40, 20], houses), 1, 1)[0] < middles[3] - 0.1);
 });

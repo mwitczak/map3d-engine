@@ -1,4 +1,3 @@
-//! Which plants stand where: one population from stands, rows and single plants, no matter how it is cut into tiles.
 mod grove;
 use grove::{foliage, site, SEED};
 use map3d_engine::foliage::*;
@@ -8,7 +7,6 @@ use std::collections::BTreeMap;
 const GLADE: [[f64; 2]; 4] = [[40., 60.], [90., 60.], [90., 110.], [40., 110.]];
 const HOUSE: [[f64; 2]; 4] = [[-60., 40.], [-40., 40.], [-40., 60.], [-60., 60.]];
 
-/// A wood that a road crosses, with a glade, a hedge over x = 0, an alley and a single tree.
 fn country(id: &str, bounds: [f32; 4]) -> Site {
     let mut s = site(id, bounds);
     s.stands = from_value(json!([{ "key": "w", "role": "wood", "rings": [[[-150, 10], [150, 10], [170, 160], [-140, 150]], [[-20, 90], [0, 90], [0, 120], [-20, 120]]] }])).unwrap();
@@ -84,7 +82,6 @@ fn roads_houses_glades_and_holes_stay_free() {
         assert!(!within(p, &HOUSE), "{id} stands in the house");
         assert!(id == "plant/seen" || !within(p, &GLADE), "{id} stands in the glade");
         assert!(!within(p, &[[-20., 90.], [0., 90.], [0., 120.], [-20., 120.]]), "{id} stands in the hole");
-        // The ground rises to 8 m at the origin.
         let slope = |v: f32| 1. - v.abs() / 256.;
         assert!((p.at[2] - 8. * slope(p.at[0]) * slope(p.at[1])).abs() < 1e-3);
     }
@@ -118,7 +115,6 @@ fn rows_follow_their_line_and_single_plants_keep_what_is_known() {
     let hedge: Vec<_> = all.iter().filter(|(id, _)| id.starts_with("row/h/")).map(|(_, p)| p).collect();
     assert!((140..170).contains(&hedge.len()), "{}", hedge.len());
     assert!(hedge.iter().any(|p| p.at[0] < -1.) && hedge.iter().any(|p| p.at[0] > 1.) && hedge.iter().all(|p| p.flags == PlantFlags::SHRUB));
-    // Aligned with the row, looking either way.
     let along = (4f64).atan2(120.) / std::f64::consts::TAU;
     for p in hedge.iter().filter(|p| p.at[0] < -2.) {
         let turn = (f64::from(p.yaw_turn) / 65_536. - along).rem_euclid(0.5);
@@ -127,6 +123,69 @@ fn rows_follow_their_line_and_single_plants_keep_what_is_known() {
     let alley: Vec<_> = all.iter().filter(|(id, _)| id.starts_with("row/a/")).map(|(_, p)| p.at[0]).collect();
     assert_eq!(alley.len(), 28, "29 places, one of them on the road");
     assert!(alley.windows(2).all(|p| ((p[1] - p[0]) / 9.).fract().abs() < 1e-3));
+}
+
+#[test]
+fn an_empty_site_still_needs_ordered_bounds() {
+    let f = foliage();
+    for bounds in [[2., 0., 1., 1.], [0., 2., 1., 1.], [1., 0., 1., 1.], [0., 1., 1., 1.]] {
+        assert_eq!(compile_foliage(&site("t", bounds), &f, SEED).err().unwrap(), "invalid bounds of a site");
+    }
+}
+
+#[test]
+fn patch_indices_leave_room_for_neighbours() {
+    let mut f = foliage();
+    let mut s = site("t", [-2e30, -2e30, 2e30, 2e30]);
+    s.plants.push(Single { key: "a".into(), role: Some("wood".into()), ..Default::default() });
+    for at in [[1e30, 0.], [0., -1e30]] {
+        s.plants[0].at = at;
+        assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "invalid coordinates in a site");
+    }
+    f.rules.habitats[0].patch = [1e-30; 2];
+    s.plants[0].at = [1., 0.];
+    assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "invalid coordinates in a site");
+}
+
+#[test]
+fn rows_can_check_neighbours_at_the_ends_of_the_proximity_grid() {
+    let f = foliage();
+    let mut s = site("t", [-3e20, 0., 3e20, 10.]);
+    for (key, x) in [("west", -2e20), ("east", 2e20)] {
+        s.rows.push(Line { key: key.into(), role: "alley".into(), line: vec![[x, 0.], [x, 9.]] });
+    }
+    assert_eq!(compile_foliage(&s, &f, SEED).unwrap().tile.plants.len(), 4);
+}
+
+#[test]
+fn stands_bound_the_grid_after_clipping_it_to_the_site() {
+    let f = foliage();
+    let mut s = site("t", [0., 0., 2e30, 2e30]);
+    s.stands.push(Stand { key: "w".into(), role: "wood".into(), rings: vec![vec![[0., 0.], [1e30, 0.], [0., 1e30]]] });
+    assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "invalid coordinates in a site");
+    s.bounds = [0., 0., 5000., 5000.];
+    assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "invalid bounds of a site");
+    s.bounds = [0., 0., 64., 64.];
+    assert!(!compile_foliage(&s, &f, SEED).unwrap().tile.plants.is_empty());
+    s.bounds = [-2e30, -2e30, -1e30, -1e30];
+    assert!(compile_foliage(&s, &f, SEED).unwrap().tile.plants.is_empty());
+}
+
+#[test]
+fn a_row_count_cannot_wrap_when_adding_its_last_plant() {
+    let f = foliage();
+    let mut s = site("t", [0., 0., 64., 64.]);
+    s.rows.push(Line { key: "a".into(), role: "hedge".into(), line: vec![[0., 0.], [1e30, 0.]] });
+    assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "row a is too long");
+}
+
+#[test]
+fn growth_references_are_checked_even_after_editing_the_rules() {
+    let mut f = foliage();
+    f.rules.growth.remove("lolly");
+    let mut s = site("t", [0., 0., 64., 64.]);
+    s.plants.push(Single { key: "a".into(), role: Some("alley".into()), ..Default::default() });
+    assert_eq!(compile_foliage(&s, &f, SEED).err().unwrap(), "habitat wood: unknown form lolly");
 }
 
 #[test]
@@ -150,7 +209,6 @@ fn a_site_says_what_is_wrong_with_it() {
     fails(&|s| s.ground.as_mut().unwrap().step = 10., "smaller than its tile");
 }
 
-/// The same land with a wood whose crowns close.
 fn closed(id: &str, bounds: [f32; 4]) -> FoliageTile {
     let mut s = country(id, bounds);
     s.stands[0].role = "dense".into();
@@ -158,7 +216,6 @@ fn closed(id: &str, bounds: [f32; 4]) -> FoliageTile {
     compile_foliage(&s, &foliage(), SEED).unwrap().tile
 }
 
-/// Height of the ground, of the canopy and how much it covers, at a place on the grid of its tile.
 fn node(tile: &FoliageTile, x: f32, y: f32) -> [f32; 3] {
     let at = |v: f32, from: f32| ((v - from) / 4.) as usize + 1;
     let b = &tile.canopy[(at(y, tile.bounds[1]) * CANOPY_NODES + at(x, tile.bounds[0])) * 4..][..4];
@@ -184,7 +241,6 @@ fn a_canopy_covers_the_inside_of_a_closed_wood_and_nothing_else() {
     assert!(covered > 0.6 && standing * 100 > under.len() * 97, "{covered} {standing} of {}", under.len());
     for (x, y) in [(64., 84.), (24., 60.), (24., 120.), (100., 0.), (128., 8.), (40., 100.)] { assert_eq!(node(&tile, x, y)[1..], [0., 0.], "{x} {y}"); }
     assert_eq!(node(&tile, 0., 0.)[0], 8.);
-    // A wood that lets the light in has none, and its plants say so.
     let open = compile_foliage(&country("t", [0., 0., 256., 256.]), &foliage(), SEED).unwrap().tile;
     assert!(open.canopy.is_empty() && open.overhang.is_empty() && open.plants.iter().all(|p| p.flags & PlantFlags::CANOPY == 0));
 }
@@ -196,7 +252,6 @@ fn canopies_of_neighbours_meet() {
     let shared: Vec<_> = rows.map(|y| (node(&west, 0., y), node(&east, 0., y))).collect();
     assert!(shared.iter().all(|(a, b)| a == b), "{shared:?}");
     assert!(shared.iter().filter(|(a, _)| a[1] > 0.).count() > 30);
-    // What reaches over the border are the plants of the neighbour, exactly.
     let known = |t: &FoliageTile| t.plants.iter().map(|p| p.seed).collect::<std::collections::BTreeSet<_>>();
     let over: Vec<_> = east.overhang.iter().filter(|p| p.at[0] < 0. && (0. ..256.).contains(&p.at[1])).collect();
     assert!(over.len() > 40 && over.iter().all(|p| known(&west).contains(&p.seed) && p.at[0] >= -18.));
@@ -211,7 +266,6 @@ fn pieces_of_a_hedge_meet_whatever_their_thickness() {
     let row = rules.habitats.iter().filter_map(|h| h.row.as_ref()).find(|r| r.aligned).unwrap();
     let pieces: Vec<_> = tile.plants.iter().filter(|p| f32::from(p.major_cm) == (row.spacing * 130.).round()).collect();
     assert!(pieces.len() > 20 && pieces.iter().all(|p| p.flags & PlantFlags::SHRUB != 0), "{}", pieces.len());
-    // They stand closer than they are long.
     let mut along: Vec<_> = pieces.iter().map(|p| p.at[0]).collect();
     along.sort_by(f32::total_cmp);
     assert!(along.windows(2).filter(|w| w[1] - w[0] > row.spacing * 1.3).count() < 4);

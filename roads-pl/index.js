@@ -4,7 +4,7 @@ import markings from './markings.json' with { type: 'json' };
 import glyphs from './glyphs.json' with { type: 'json' };
 import compact from './compact.json' with { type: 'json' };
 
-/** An independent copy used by the host. A change of viewing distance never changes a traffic instruction. */
+/** Returns an independent copy of the traffic instructions. */
 export function manifest(detail = 'full') {
   if (detail !== 'full' && detail !== 'compact') throw new RangeError('Unknown road marking detail');
   const { patterns, ...rules } = markings;

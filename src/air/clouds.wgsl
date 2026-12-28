@@ -1,9 +1,5 @@
-// The cloud history contains *only* slab radiance and transmission. Depth
-// controls visibility but never contaminates this history with surface colour.
 struct LowCloud {
     light: vec4f,
-    // Kilometres. w = 1 for a fresh trace, 2 for one reconstructed phase,
-    // -1 when hidden. The zero distance triple denotes an empty column.
     moments: vec4f,
 }
 
@@ -20,9 +16,6 @@ fn lowJitter(p: vec2i) -> vec3f {
     let r = vec3f(0.754877666,0.569840296,0.618033989);
     let h = scrambled(u32(p.x) ^ (u32(p.y) << 16u) ^ wx.fieldSeed.x);
     let offset = vec3f(vec3u(h,h>>10u,h>>20u) & vec3u(1023u)) / 1024.0;
-    // Use a scrambled interleaved pattern on a cut. Independent rotations
-    // prevent long diagonal runs along partially transparent cloud edges.
-    // On subsequent draws, each checkerboard phase covers opposite strata.
     let tile = scrambled(u32(p.x/2) ^ (u32(p.y/2)<<16u));
     var depth = 0.25*(f32((u32((p.x & 1)*2 + ((p.x ^ p.y) & 1)) + tile) & 3u)+offset.z);
     if (flight.phase.y != 0u) {
@@ -40,11 +33,8 @@ fn marchLow(p: vec2i, steps: u32) -> LowCloud {
     let r = normalize(pathRay(uv));
     let hit = cloudInterval(wx.eye.xyz,r,horizonDistance(r),0u);
     if (hit.y <= hit.x) { return emptyLow(1.0); }
-    // A single visible MSAA sample admits the entire band for reconstruction.
     if (1000.0*textureLoad(intervals,p,0).y < hit.x) { return emptyLow(-1.0); }
     let ds = (hit.y-hit.x)/f32(steps);
-    // Staggered rays cover a step together after a cut. Reduce the
-    // footprint by half a mip so the first frame keeps the billow edges.
     let footprint = select(ds,0.707107*ds,steps==16u);
     var result = emptyLow(1.0);
     var weight = 0.0;
@@ -90,9 +80,6 @@ fn currentLow(p: vec2i) -> LowCloud {
     return LowCloud(textureLoad(samplesNow,q,0),textureLoad(measuresNow,q,0));
 }
 
-// Convert all three old moments to distances from the new eye. Recover
-// the previous world ray without a second inverse matrix: the point which
-// we projected lies on it. Keep offsets unwrapped across a field seam.
 fn previousLow(ray: vec3f, m: vec3f) -> LowCloud {
     let translation = flight.previousEye.xyz + vec3f(flight.drift.xy,0) - wx.eye.xyz;
     let v = m.y * 1000.0 * ray - translation;

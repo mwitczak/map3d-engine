@@ -1,11 +1,9 @@
-import { part } from '@map3d/kit';
+import { finish, part } from '@map3d/kit';
 
 const TURN = Math.PI / 2;
 
-/** A round bar lying along the model's forward axis, +Y. */
-const bar = (material, [x, y, z], [width, length, height], extra = {}) =>
-  part('frustum', material, [y, -x, z], [height, width, length], { yaw: TURN, tilt: TURN, ...extra });
-/** A wheel or axle lying along X. */
+const bar = (material, [x, y, z], [width, length, height]) =>
+  part('frustum', material, [y, -x, z], [height, width, length], { yaw: TURN, tilt: TURN });
 const axle = (material, center, diameter, width) =>
   part('frustum', material, center, [diameter, diameter, width], { tilt: TURN });
 
@@ -31,7 +29,6 @@ const colors = {
 const metals = { steel: 0.8, brass: 0.7 };
 const smooth = { wetSand: 0.4, glass: 0.12, lit: 0.12, steel: 0.35, brass: 0.35, red: 0.45, navy: 0.5, gold: 0.5 };
 
-/** Sea colours from the shore to open water. Neighbours are close enough to read as a gradient. */
 export const SEA = Array.from({ length: 30 }, (_, i) => 'sea' + String(i).padStart(2, '0'));
 const shades = [[0.55, 0.88, 0.8], [0.25, 0.74, 0.74], [0.09, 0.53, 0.63], [0.05, 0.36, 0.5], [0.04, 0.27, 0.42]];
 function seaColor(t) {
@@ -88,7 +85,6 @@ const carriage = paint => ({ parts: [
   ...wheels([-1.3, 1.3], 0.66),
 ] });
 
-/** Every model is an assembly of the engine's four basic solids. */
 const models = {
   fir: conifer('fir', 6.4, 3.2, 6),
   pine: conifer('pine', 8, 3.4, 7),
@@ -208,7 +204,6 @@ SEA.forEach((id, i) => { materials[id] = { color: seaColor(i / (SEA.length - 1))
 const ground = ['grass', 'meadow', 'woodland', 'sand', 'wetSand', 'rock', 'cliff', 'path', 'ballast', 'soil'];
 const roofs = ['terracotta', 'brick', 'slate'];
 const crowns = ['pine', 'fir', 'leaf', 'lime', 'olive'];
-const finish = (kind, ids) => ids.map(id => [id, kind]);
 
 export const pack = {
   id: 'example.island', version: '1.0.0', format: 1, minEngine: '0.4.0',

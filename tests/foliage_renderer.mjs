@@ -1,11 +1,7 @@
-// Runs in a browser with WebGPU, on a page that maps the packages and serves the meadow example and the baked plants of tests/outback beside it.
-import { compileFoliage, createRenderer, createTileStreamer, packSource, packTile } from '@map3d/engine';
+import { compileFoliage, createTileStreamer, packSource, packTile } from '@map3d/engine';
 import * as trees from '@map3d/trees-pl';
-import { cameraAt, ground, land, landTiles, plainTiles, plants, siteOf } from './site.js';
-
-function check(value, message) {
-  if (!value) throw new Error(message);
-}
+import { cameraAt, ground, land, landTiles, plainTiles, plants, siteOf } from './scenes/meadow.js';
+import { check, makeCanvas, pixelReader, withRenderer } from './scenes/browser.js';
 async function refused(work, reason) {
   try { await work; } catch (error) { check(reason.test(String(error)), `Expected ${reason} and got ${error}`); return; }
   throw new Error('Nothing refused ' + reason);
@@ -13,21 +9,15 @@ async function refused(work, reason) {
 const bytesAt = async url => { const reply = await fetch(url); check(reply.ok, 'Fetch ' + url); return reply.arrayBuffer(); };
 const jsonAt = async url => (await fetch(url)).json();
 
-const canvas = document.createElement('canvas');
-[canvas.width, canvas.height] = [640, 360];
-const flat = document.createElement('canvas');
-[flat.width, flat.height] = [canvas.width, canvas.height];
-const reader = flat.getContext('2d', { willReadFrequently: true });
+const canvas = makeCanvas(640, 360), pixels = pixelReader(canvas);
 const differs = (a, b, least = 0) => { let count = 0; for (let i = 0; i < a.length; i += 4) if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2])) > least) count++; return count; };
 
-// Two sets of plants that have nothing in common but the format.
 const outback = await jsonAt('./outback/medium.json'), station = (await jsonAt('./outback/presets.json')).station;
 const sets = {
   'trees-pl': { source: trees.source(), manifest: trees.manifest('lakeMargin'), open: role => bytesAt(trees.assetUrl(role)) },
   outback: { source: outback.source, manifest: { ...outback.manifest, preset: 'station', rules: station.rules, rulesHash: station.rulesHash }, open: async role => new Uint8Array(await bytesAt(`./outback/assets/medium-${role.toLowerCase()}.bin`)) },
 };
 const [ownPack, plainPack] = await Promise.all([land, plants].map(pack => packSource(JSON.stringify(pack))));
-// Tall grass hides things as well, so the land comes without it.
 const base = landTiles({ middle: [0, 60], reach: 320, blades: false });
 const sceneOf = (packs, tiles = []) => ({ format: 1, generator: 1, seed: 3, packs, materials: {}, models: {}, tiles: [...base, ...tiles] });
 const summer = { spring: 0, summer: 1, autumn: 0, winter: 0 }, winter = { spring: 0, summer: 0, autumn: 0, winter: 1 };
@@ -40,23 +30,14 @@ const frameOf = (view, env = {}, effects = {}, camera = {}, car = [-60, -59]) =>
 });
 const corners = [[-256, -256], [0, -256], [-256, 0], [0, 0], [-512, 256], [-256, 256]];
 
-async function dispose(renderer) {
-  const { device } = canvas.getContext('webgpu').getConfiguration();
-  renderer.dispose();
-  await device.lost;
-}
-
 for (const [name, { source, manifest, open }] of Object.entries(sets)) for (const samples of name === 'outback' ? [1] : [1, 4]) {
   const label = `${name} at ${samples}x: `, ok = (value, what) => check(value, label + what);
-  const renderer = await createRenderer(canvas, { samples });
-  try {
+  await withRenderer(canvas, { samples }, async renderer => {
     const show = (...args) => {
       ok(renderer.draw(frameOf(...args)), 'Draw ' + args[0]);
-      reader.drawImage(canvas, 0, 0);
-      return reader.getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels();
     };
     const steady = (...args) => { const a = show(...args); ok(differs(a, show(...args)) === 0, `The view ${args[0]} is the same twice`); return a; };
-    // A scene without plants does not change by what could grow in it.
     const packs = [ownPack, plainPack, source], old = plainTiles({ middle: [0, 60] });
     renderer.load(sceneOf(packs, old));
     ok(renderer.foliageStats() === null, 'A plain scene has no counters');
@@ -64,7 +45,6 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     await renderer.loadWithFoliage(sceneOf(packs, old), manifest, open);
     ['drive', 'zenith'].forEach((view, i) => ok(differs(before[i], show(view)) === 0, `The view ${view} stays the same without plants`));
 
-    // Anything wrong with the plants leaves the scene alone.
     await refused(renderer.loadWithFoliage(sceneOf(packs), manifest, async role => { const bytes = new Uint8Array(await open(role)).slice(); if (role === 'C') bytes[99] ^= 1; return bytes; }), /asset C: incorrect hash/);
     await refused(renderer.loadWithFoliage(sceneOf([ownPack, plainPack]), manifest, open), /lacks the pack/);
     await refused(renderer.loadWithFoliage(sceneOf(packs), { ...manifest, requires: ['foliageV9'] }, open), /unsupported capability foliageV9/);
@@ -97,7 +77,6 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
       ok(renderer.foliageStats().visible.canopies > 0, 'From afar one surface stands for the inner trees');
     }
     ok(differs(wood, show('edge', { seasons: winter }), 6) > 3000, 'Leaves fall');
-    // Light from the other side: nothing baked may stay behind.
     const mean = pixels => { let sum = 0; for (let i = 0; i < pixels.length; i += 4) sum += pixels[i + 1]; return sum / pixels.length * 4; };
     const lit = [2.4, 2.4 + Math.PI].map(sunAzimuth => show('edge', { sunAzimuth }));
     ok(differs(...lit, 6) > 5000 && Math.abs(mean(lit[0]) - mean(lit[1])) < 40, 'The sun shines from both sides');
@@ -108,7 +87,6 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     })) ok(differs(full, show('drive', ...args)) > 500, `Plants take part in ${what}`);
     ok(renderer.foliageStats().draws > 0, 'Plants stay at night');
 
-    // A car behind the hedge shows only through its gaps, and one on the road hides it. Packed tiles of any age stay as they are.
     const old1 = old.find(tile => tile.instances.length > 20), packed = { id: old1.id, packed: packTile(old1) };
     await renderer.addTile(packed);
     const carAt = at => differs(show('hedge', {}, {}, {}, at), show('hedge', {}, {}, {}, null), 6);
@@ -120,7 +98,6 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     ok(behind < clear * 0.75 && front > alone * 0.9, `The hedge hides a car behind it, not one before it: ${behind} of ${clear}, ${front} of ${alone}`);
     ok(differs(full, show('drive')) === 0, 'The land is as before');
 
-    // Replace, cancel and remove. Every record goes back into the shared buffer.
     const [first] = tiles;
     await renderer.replaceTile(first.tile);
     ok(renderer.foliageStats().plants === all, 'The counters belong to the last picture');
@@ -136,12 +113,9 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     for (const { tile } of tiles) renderer.removeTile(tile.id);
     ok(differs(bare[0], show('drive')) === 0, 'The land without plants is back');
     ok(renderer.foliageStats().plants === 0 && renderer.tileMemory().liveBytes === empty, 'Nothing stays behind');
-  } finally {
-    await dispose(renderer);
-  }
+  });
 }
 
-// The streamer brings the plants of each tile along and drops them with it.
 {
   const { source, manifest, open } = sets['trees-pl'];
   const streamer = createTileStreamer({
@@ -160,6 +134,8 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
   streamer.draw(frameOf('drive'));
   check(streamer.stats().evictions > 0 && streamer.renderer.foliageStats().plants !== near, 'Plants leave with their tiles');
   const { renderer } = streamer;
-  await dispose({ dispose: () => streamer.dispose() });
+  const { device } = canvas.getContext('webgpu').getConfiguration();
+  streamer.dispose();
+  await device.lost;
   check(renderer !== undefined, 'The streamer had a renderer');
 }

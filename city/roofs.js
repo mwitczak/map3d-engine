@@ -2,10 +2,6 @@ import { earcut } from './earcut.js';
 import { OPEN, quad, reach, spend, split, surface } from './shape.js';
 import { broken, wingProfile } from './wings.js';
 
-/**
- * Axes and extents of a roof over a counter-clockwise outline. A direction of
- * the slope comes before `across`, then the shared ridge, then the longest edge.
- */
 export function roofFrame(outer, direction, acrossEdge, ridge, surveyed = false) {
   let front = 0, length = 0, longest = 0, ux = 1, uy = 0;
   for (let i = 0; i < outer.length; i++) {
@@ -49,13 +45,11 @@ export function roofFrame(outer, direction, acrossEdge, ridge, surveyed = false)
   return { front, length, ux, uy, along, across, u0, u1, v0, v1, width, span, houseShape };
 }
 
-/** The style's rules for a guessed roof. Any measured fact about the roof switches them off. */
 export function inferredRoof({ roof }, style) {
   if (roof.assumed && roof.height === undefined && roof.slope === undefined &&
     roof.direction === undefined && roof.orientation === undefined) return style.inferredRoof;
 }
 
-/** Eaves height, roof planes (heights above the eaves) and the longest edge of one building. */
 export function roofProfile(outer, building, style, base, rings = [outer, ...(building.holes ?? [])]) {
   const inferred = inferredRoof(building, style);
   const r = building.roof;
@@ -77,7 +71,6 @@ export function roofProfile(outer, building, style, base, rings = [outer, ...(bu
   const single = shape === 'skillion';
   const slope = r.slope ?? style.roofSlope;
   const run = width * (single ? 1 : 0.5);
-  // A total height includes the roof.
   const total = building.height !== undefined;
   const rise = Math.min(
     r.height ?? Math.min(inferred?.maxRise ?? 8, slope * run),
@@ -117,7 +110,6 @@ function fan(mesh, points) {
   if (mesh.indices.at(-1) >= start) mesh.vertices.push(...points);
 }
 
-/** Fills the mesh with the roof surface: the lowest of the planes over the outline. */
 export function cover(mesh, rings, roof) {
   if (roof.wings) {
     for (const facet of roof.wings.facets) fan(mesh, facet.map(([x, y, z]) => [x, y, z + roof.eaves]));
@@ -135,7 +127,6 @@ export function cover(mesh, rings, roof) {
     mesh.indices = indices;
     return;
   }
-  // Clip a convex plan as one face. This avoids an artificial diagonal through each roof plane.
   const convex = roof.resolved && !holes.length && !hollowsOrReflex(points);
   for (let i = 0; i < indices.length; i += convex ? indices.length : 3) {
     const triangle = convex ? points : indices.slice(i, i + 3).map(j => points[j]);
@@ -164,10 +155,6 @@ function hollowsOrReflex(points) {
   });
 }
 
-/**
- * One wall from `bottom` up to the roof. `near` tells the height of the ground and of an overhang,
- * and whether another wall meets this one at either end.
- */
 export function wall(mesh, a, b, bottom, roof, near) {
   const { eaves, planes } = roof;
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -211,14 +198,11 @@ export function wall(mesh, a, b, bottom, roof, near) {
     if (hi <= lo) continue;
     const at = u => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
     const l = at(lo), r = at(hi);
-    // At a hip corner two computed planes can differ by a rounding error.
-    // The encoder sees identical f32 endpoints and cannot draw that sliver.
     if (roof.resolved && Math.fround(l[0]) === Math.fround(r[0]) && Math.fround(l[1]) === Math.fround(r[1])) continue;
     face([...l, bottom], [...r, bottom], [...r, eaves + f(r)], [...l, eaves + f(l)]);
   }
 }
 
-/** Up to two chimneys on the widest roof triangles, turned along the longest edge. */
 export function chimneys(meshes, id, roof, profile, shell, body, coping, budget) {
   const halfWidth = 0.82, halfDepth = 0.44, capScale = 1.18;
   const clearance = capScale * Math.hypot(halfWidth, halfDepth) + 0.05;

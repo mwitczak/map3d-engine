@@ -1,5 +1,3 @@
-//! Camera-independent fields, lighting and clear-air transport. Each generation
-//! stays immutable until its consumers have crossed over to the next one.
 use super::{Part, Timer, View, HDR, PARTS};
 use crate::Medium;
 use wgpu::*;
@@ -65,7 +63,6 @@ fn buffer(binding: u32, buffer: &Buffer) -> BindGroupEntry<'_> {
 }
 
 pub(crate) struct Optics {
-    // Drop cached bind groups before their sampled and storage views.
     passes: Option<Passes>,
     pub quality: u32,
     pub bytes: u64,
@@ -318,7 +315,7 @@ impl Passes {
             source: ShaderSource::Wgsl(SHADER.into()),
         });
         let mut pipelines = std::collections::HashMap::new();
-        // Subresource views keep the producer disjoint from any sampled mip or array layer.
+        // WebGPU forbids sampling and writing the same texture subresource in this pass.
         let mut make = |name: &'static str, inputs: &[u32], extra: &[BindGroupEntry], size: [u32; 3]| {
             let pipeline = pipelines
                 .entry(name)

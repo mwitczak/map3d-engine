@@ -1,6 +1,5 @@
 import { defined, measure, word } from './values.js';
 
-/** Which cover each value of a tag gives, the more telling tags first. */
 const COVER = [
   ['natural', { water: 'water', wood: 'forest', scrub: 'scrub', heath: 'scrub', grassland: 'meadow', wetland: 'wetland', sand: 'sand', beach: 'sand', bare_rock: 'rock', scree: 'rock' }],
   ['waterway', { riverbank: 'water', dock: 'water' }],
@@ -52,7 +51,7 @@ export function mapBarrier(tags) {
 const CONIFERS = new Set(['abies', 'cedrus', 'chamaecyparis', 'cupressus', 'juniperus', 'larix', 'metasequoia', 'picea', 'pinus', 'pseudotsuga',
   'sequoia', 'sequoiadendron', 'taxodium', 'taxus', 'thuja', 'tsuga']);
 
-/** A tree or each tree of a row. */
+/** Applies to a single tree or each tree in a row. */
 export function mapTree(tags) {
   if (tags.natural !== 'tree' && tags.natural !== 'tree_row') return;
   const genus = word(tags.genus ?? tags.species ?? tags.taxon).split(/\s+/)[0] || undefined;

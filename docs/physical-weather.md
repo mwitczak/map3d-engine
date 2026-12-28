@@ -2,9 +2,9 @@
 
 Check `CAPABILITIES.includes('weatherV2')` in `@map3d/engine`. Scene and pack formats remain at version 1. Set only `frame.dynamics.version` to 2. A V2 frame requires `signals` and `environment.medium`. All positions use the scene's east, north and up axes in metres. Angles are radians.
 
-The [standalone example](../examples/weather/index.html) has two synthetic sites, three lighting states and a time slider. Use Play to advance the cloud field or drag the slider to seek. Save PNG pauses the clock for a 16, 32 or 64 sample exposure. Press Escape or click Cancel to interrupt the exposure. Serve the repository root over localhost with a built SDK and open `/examples/weather/` in a WebGPU browser. The [site generator](../examples/weather/site.js) supplies the same geometry and terrain to each lighting state.
+The [weather fixture](../tests/scenes/weather.js) supplies a valley and a meadow for the [browser tests](../tests/weather_renderer.mjs). Each site uses the same terrain and geometry under clear sun, broken cloud and valley mist. In the [demos](getting-started.md#run-the-demos), open **More** to [save a photo](photo-mode.md) with 16, 32 or 64 samples.
 
-[Mountain light](../examples/mountains/README.md) shows the extended range on three measured landscapes. Each has a local weather terrain field and at least 41 km of relief in every direction.
+The [Mountains example](../examples/mountains/README.md) shows the extended range on three measured landscapes. Each has a local weather terrain field and at least 41 km of relief in every direction.
 
 ## From a snapshot to a frame
 

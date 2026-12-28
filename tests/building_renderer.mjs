@@ -7,8 +7,6 @@ const next = () => new Promise(requestAnimationFrame);
 const aspect = 16 / 9;
 const seed = 7;
 
-// Exercise the real specialization, frustum culling and instance uploads in
-// addition to the worker's pre-cull estimate. No unrelated scene geometry.
 export async function equipment() {
   const engine = await import('@map3d/engine');
   const { mapBuildingEvidence } = await import('@map3d/osm');
@@ -54,8 +52,6 @@ export async function equipment() {
   } finally { meter.dispose(); program.dispose(); renderer.dispose(); await device.lost; }
 }
 
-// Matched architecture control with the same scene, lighting, outlines,
-// resolved heights and primary materials. No grid or attachment work.
 class Shells extends Buildings {
   geometry(name, options) {
     const members = new Map([...options.members.keys()].map(id => [id, { detail: 'far', reduction: 10 }]));
@@ -63,8 +59,8 @@ class Shells extends Buildings {
   }
 }
 
-async function valley(mode, preset) {
-  const place = (await import('../examples/buildings/place.js')).place(preset);
+async function valley(mode, preset, tier) {
+  const place = (await import('../examples/village/valley.js')).place(preset, tier);
   if (mode !== 'legacy') return place;
   const { mapBuilding } = await import('@map3d/osm');
   const buildings = place.survey.buildings.map(({ key, outer, evidence: e }) => ({
@@ -83,14 +79,19 @@ async function valley(mode, preset) {
   return place;
 }
 
-async function poznan(mode) {
-  const { createCity } = await import('../examples/poznan/city.js');
-  const { pack } = await import('../examples/poznan/pack.js');
-  const { frameAt } = await import('../examples/poznan/film.js');
-  const data = await (await fetch('/examples/poznan/poznan.json')).json();
-  const { tiles, ...city } = createCity(data, { separateBuildings: mode !== 'legacy' });
+async function cityDemo(mode, tier) {
+  const { createCity } = await import('../examples/city/city.js');
+  const { roadPack } = await import('../examples/city/pack.js');
+  const { pack } = roadPack(tier);
+  const { frameAt } = await import('../examples/city/film.js');
+  const data = await (await fetch('/examples/city/city.json')).json();
+  const { tiles, ...city } = createCity(data, tier);
+  if (mode === 'legacy') {
+    const control = (await import('./scenes/city.js')).legacyBuildings(data, city.ground);
+    for (const tile of tiles) if (control.has(tile.id)) tile.meshes.push(...control.get(tile.id));
+  }
   return { pack, tiles, ground: city.ground, frame: ({ time = 3, choice, camera }) => frameAt(city, time, aspect, choice, camera).frame,
-    site: async () => (await import('../examples/poznan/architecture.js')).district(data, city.ground) };
+    site: async () => (await import('../examples/city/architecture.js')).district(data, city.ground) };
 }
 
 function snapshot(s) {
@@ -103,14 +104,14 @@ function snapshot(s) {
 
 export async function setup({ mode = 'regional', tier = 'medium', profile = tier === 'ultra' ? 'high' : 'medium',
   samples, indirectLight, worker = true, preset = 'urban',
-  site = 'poznan', width = 1920, focus = [-90, -214], lighting = true, grid = 600 } = {}) {
+  site = 'city', width = 1920, focus = [-90, -214], lighting = true, grid = 600 } = {}) {
   const start = now();
   const canvas = Object.assign(document.createElement('canvas'), { width, height: width / aspect });
   document.body.append(canvas);
   if (!['legacy', 'regional', 'shell', 'empty'].includes(mode)) throw new Error('Unknown building comparison');
   const options = { ...tierRendererOptions(tier), timings: true,
     drawTilePrefix: mode === 'regional' || mode === 'shell' ? 'buildings/' : '' };
-  if (site === 'poznan') options.vertexLimit = 24_000_000;
+  if (site === 'city') options.vertexLimit = 24_000_000;
   if (samples !== undefined) options.samples = samples;
   if (indirectLight !== undefined) options.indirectLight = indirectLight;
   const renderer = await createRenderer(canvas, options);
@@ -120,14 +121,14 @@ export async function setup({ mode = 'regional', tier = 'medium', profile = tier
   device.pushErrorScope('validation');
   device.addEventListener('uncapturederror', event => errors.push(event.error.message));
   const created = now();
-  const app = site === 'poznan' ? await poznan(mode) : await valley(mode, preset);
+  const app = site === 'city' ? await cityDemo(mode, tier) : await valley(mode, preset, tier);
   const district = now();
   let world, prepared, planned, opened;
   if (mode === 'regional' || mode === 'shell') {
     const { prepare, openDistrict } = await import('../examples/buildings/prepare.js');
     const evidence = await app.site();
     prepared = now();
-    const arc = await prepare(evidence, app.pack, { preset, seed, ground: app.ground, profile, colorLimit: site === 'poznan' ? 0 : 16 });
+    const arc = await prepare(evidence, app.pack, { preset, seed, tier, ground: app.ground, profile, colorLimit: site === 'city' ? 0 : 16 });
     planned = now();
     world = await openDistrict(renderer, arc, app.tiles, { worker: worker && mode !== 'shell', grid, tier,
       Buildings: mode === 'shell' ? Shells : Buildings, limits: { sceneCorners: options.vertexLimit } });
@@ -160,9 +161,6 @@ export async function setup({ mode = 'regional', tier = 'medium', profile = tier
     const overview = camera.eye[2] > 420 ? { camera, aspect } : undefined;
     return world?.update({ focus: camera.eye, lighting, overview, ...stream });
   }
-  // Keep the surroundings in place. Measure the complete ring first and
-  // then each standalone owner at the same camera. Its bin allowance may
-  // differ from the shared one, so the two experiments are independent.
   async function ranges(view) {
     const f = frame(view);
     async function count(owners) {
@@ -186,8 +184,6 @@ export async function setup({ mode = 'regional', tier = 'medium', profile = tier
   }
   async function picture(view, shift = 0) {
     const f = frame(view);
-    // Apply the control offset to the actual evaluated camera, including
-    // cameras that come from an animation rather than the named view.
     f.camera.eye = [...f.camera.eye];
     f.camera.eye[0] += shift;
     const bytes = new TextEncoder().encode(JSON.stringify(f));

@@ -1,5 +1,3 @@
-// Clip each tap to the actual covered sample before combining columns.
-// The bilinear footprint expands only at an incompatible depth boundary.
 fn lowAt(uv: vec2f,d: f32,sky: bool) -> LowCloud {
     let q = uv*vec2f(flight.size.zw)-0.5;
     let start = vec2i(floor(q));
@@ -15,12 +13,8 @@ fn lowAt(uv: vec2f,d: f32,sky: bool) -> LowCloud {
         var w = 0.0;
         if (k<4) {
             let b = vec2f(1) - abs(q-vec2f(p));
-            // After a cut, combine all four subpixel strata on sky rays.
-            // Keep normal bilinear reconstruction on the following phases.
             w = select(b.x*b.y,mix(b.x*b.y,0.25,0.65),firstSky);
         } else {
-            // The first frame has no temporal neighbours. At a cloud
-            // boundary gather one more ring of independent sky strata.
             if (k==4 && total>0.85 && !(firstSky && opacity>0.025 && opacity<0.975*total)) { break; }
             p = vec2i(round(q))+vec2i((k-4)%3-1,(k-4)/3-1);
             if (all(p>=start) && all(p<=start+1)) { continue; }
@@ -51,8 +45,6 @@ fn lowAt(uv: vec2f,d: f32,sky: bool) -> LowCloud {
     return LowCloud(sum/total, vec4f(0,mean/opacity,0,1));
 }
 
-// Insert each layer once from far to near. The prefix of mixed clear air
-// and local fog stays in front of the layer rather than being dimmed twice.
 fn volumePath(uv: vec2f, ray: vec3f, d: f32, sky: bool) -> vec4f {
     let end = min(d,aerialRange());
     var path = gridAir(uv,ray,end);
@@ -61,8 +53,6 @@ fn volumePath(uv: vec2f, ray: vec3f, d: f32, sky: bool) -> vec4f {
         let clear = clearSky(ray);
         let tail = max(clear.rgb - baseline.rgb,vec3f(0));
         let t = min(1.0,path.a/max(0.0001,baseline.a));
-        // A sky ray has no surface behind it. Carry only the disc through
-        // each cloud in alpha, without a second projected cloud shadow.
         path = vec4f(path.rgb + tail*t, clear.a*t);
     }
     for (var k=0u;k<3u;k++) {
@@ -113,14 +103,10 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
                       textureLoad(hitDepth,p,2),textureLoad(hitDepth,p,3));
     let lo = min(min(depth.x,depth.y),min(depth.z,depth.w));
     let hi = max(max(depth.x,depth.y),max(depth.z,depth.w));
-    // Group slopes within one centimetre too. A single foreground sample
-    // against sky must always take the per-sample branch.
     if (lo==hi || (hi<1.0 && hitZ(hi)-hitZ(lo)<0.01)) {
         return singleColor(p,uv,v,dot(depth,vec4f(0.25)));
     }
     let coverage = dot(select(vec4f(0),vec4f(0.25),depth<vec4f(1)),vec4f(1));
-    // Recover the mean of the direct samples while applying each path.
-    // The hardware resolve is then free as an HDR destination after GI.
     var direct = vec3f(0);
     var throughput = 0.0;
     var disc = 0.0;

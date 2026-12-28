@@ -1,5 +1,3 @@
-/** Freeze a complete geographic release before any owner or camera selection.
- * All coordinates in this module after projection are integer centimetres. */
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const order = (a, b) => a[0] - b[0] || a[1] - b[1];
 const byKey = (a, b) => compare(a.key, b.key);
@@ -27,8 +25,6 @@ function bounds(points) {
 const center = ([x, y, u, v]) => [Math.round((x + u) / 2), Math.round((y + v) / 2)];
 const near = (a, b, d) => a[0] <= b[2] + d && a[2] >= b[0] - d && a[1] <= b[3] + d && a[3] >= b[1] - d;
 
-// Keep a release-wide index for repeated local queries. Splitting along the
-// longest side also handles surveys of long, thin transport corridors.
 function index(items) {
   if (items.length <= 16) return (box, d = 0, out = []) => {
     for (const i of items) if (near(i.box, box, d)) out.push(i);
@@ -58,7 +54,6 @@ function canonical(points, exterior) {
   return ring.slice(start).concat(ring.slice(0, start));
 }
 
-/** Minimum-area rectangle of the convex hull. Resolve equal boxes by the half-turn angle. */
 function rectangle(points) {
   const sorted = [...points].sort(order);
   const chain = list => {
@@ -110,9 +105,6 @@ function contains(lines, [x, y]) {
   return inside;
 }
 
-// Test entire edges against a concave lot, including a possible island completely
-// enclosed by the building. Different sources quantize shared boundaries
-// independently. Allow the stated rounding error, including on cut spans.
 function withinLot(lot, exterior, tolerance) {
   const inside = p => contains(lot.lines, p) || lot.lines.some(([a, b]) => distance(p, nearest(p, a, b)) <= tolerance);
   if (!exterior.every(inside)) return false;
@@ -131,10 +123,6 @@ function withinLot(lot, exterior, tolerance) {
   return !lot.holes.some(h => h.some(p => contains(sides, p)));
 }
 
-// Sweep the union once for the whole release, independent of owner windows.
-// Outer rings run counter-clockwise, holes clockwise. Going north, a
-// rightward edge therefore adds one solid and a leftward edge removes one.
-// The order is fixed between consecutive endpoints and crossings.
 function unionStrips(polygons) {
   const events = new Set(), edges = [];
   for (const { lines } of polygons) for (const [a, b] of lines) {
@@ -172,7 +160,6 @@ function unionStrips(polygons) {
         if (depth === 0) bottom = e;
         depth += e.step;
         if (depth !== 0) continue;
-        // An event outside this strip need not split it.
         const prev = bottom.span;
         if (prev?.end === last && prev.top === e) prev.end = end;
         else {
@@ -189,8 +176,6 @@ function unionStrips(polygons) {
 
 const yAt = (e, x) => e.left[1] + (x - e.left[0]) * e.slope;
 
-// Average height of a straight edge clipped to the north and south window
-// limits. Integrate the ramp and the part above the upper limit separately.
 function mean(e, x0, x1, south, height) {
   const a = yAt(e, x0) - south, b = yAt(e, x1) - south;
   const lo = Math.min(a, b), hi = Math.max(a, b);
@@ -250,7 +235,6 @@ function shared(face, a, b, c, d, key) {
   const project = p => dot(v, minus(p, a)) / len;
   const lo = Math.max(0, project(d)), hi = Math.min(len, project(c));
   if (hi - lo < Math.max(120, Math.min(0.35 * len, 300))) return 0;
-  // Measure separation only over the common run, not the overhanging ends.
   const separation = x => Math.abs(cross(v, minus(c, a)) + cross(v, w) * (x - project(c)) / (project(d) - project(c))) / len;
   if (Math.max(separation(lo), separation(hi)) > 135) return 0;
   face.sharedIntervalsCm.push([Math.round(lo), Math.round(hi)]);
@@ -309,8 +293,6 @@ function relation(a, b, barriers) {
   };
 }
 
-/** A plain city entry without source evidence is an authored building. A decoder which
- * supplied evidence may also have guessed some legacy fields. Never promote those guesses. */
 function authored(b) {
   const facts = { attributes: {}, roof: {}, wall: {} };
   if (b.kind) facts.attributes.type = b.kind;
@@ -435,7 +417,6 @@ export function buildingSite(city, options = {}) {
     if (landCover) Object.assign(metrics, landAt([x, y], landCover));
     summaries.set(key, metrics);
   }
-  // Sweep in X so far-apart owners need no pairwise geometry tests.
   const west = [...sorted].sort((a, b) => a.box[0] - b.box[0] || byKey(a, b));
   for (let i = 0; i < west.length; i++) {
     const a = west[i];
@@ -456,15 +437,15 @@ export function buildingSite(city, options = {}) {
   return { format: 1, evidenceVersion: 1, release, groupRevision, frame, buildings: sorted.map(f => f.data), pairs };
 }
 
-/** Convert once per session origin. Only geometry and its stable key enter a city
- * worker. In particular a shared ridge must be translated in its own coordinate frame. */
-export function buildingEntries(site, compiled, { originCm = [0, 0], ground } = {}) {
+/** Convert once per session origin. Shared ridges use their own coordinate frame. */
+export function buildingEntries(site, compiled, { originCm = [0, 0], ground, ageing } = {}) {
   const { revision, plans } = compiled;
   if (revision.frame !== site.frame || revision.sourceRelease !== site.release || revision.evidenceVersion !== site.evidenceVersion ||
       revision.groupRevision !== (site.groupRevision ?? site.release) || compiled.format !== 1 || compiled.generator !== 1)
     throw new RangeError('Building plans and site must belong to the same revision');
   if (originCm.length !== 2 || !originCm.every(Number.isSafeInteger)) throw new TypeError('Expected an integer building origin');
   if (ground !== undefined && typeof ground !== 'function') throw new TypeError('Expected a building ground sampler');
+  if (ageing !== undefined && typeof ageing !== 'function') throw new TypeError('Expected a building ageing function');
   const [x, y] = originCm.map(n => n / 100);
   const local = p => [(p[0] - originCm[0]) / 100, (p[1] - originCm[1]) / 100];
   const outlines = new Map(site.buildings.map(b => [b.key, b.outline]));
@@ -473,6 +454,8 @@ export function buildingEntries(site, compiled, { originCm = [0, 0], ground } = 
     const outline = outlines.get(plan.key);
     if (!outline) throw new RangeError('Unknown or duplicate building plan ' + plan.key);
     outlines.delete(plan.key);
+    const strength = ageing ? ageing(plan) : 0;
+    if (!Number.isFinite(strength) || strength < 0 || strength > 1) throw new RangeError('Invalid ageing for ' + plan.key);
     const roof = structuredClone(plan.roof);
     if (roof.ridge?.extent) {
       const { axis: [u, v], extent } = roof.ridge;
@@ -484,8 +467,6 @@ export function buildingEntries(site, compiled, { originCm = [0, 0], ground } = 
       'panelSeed', 'maxRows', 'maximumProjection', 'seamMaterial', 'accentMaterial', 'parapetMaterial'])
       if (plan[k] !== undefined) layout[k] = plan[k];
     layout.attachments = layout.attachments.map(a => a.at ? { ...a, at: [a.at[0] - x, a.at[1] - y] } : a);
-    // Sample only accessible faces. Every worker sees the same serializable
-    // street grade, including when the building runs across more than one tile.
     if (ground && !plan.minHeight) layout.faces = layout.faces.map(face => {
       if (!face.bands.some(b => b.floors.first === 0 && b.pattern.some(p => ['entrance', 'door'].includes(p.role)))) return face;
       const ring = face.ring ? outline.holes[face.ring - 1] : outline.outer;
@@ -502,7 +483,7 @@ export function buildingEntries(site, compiled, { originCm = [0, 0], ground } = 
       key: plan.parent, part: plan.part, outer: outline.outer.map(local), holes: outline.holes.map(r => r.map(local)),
       base: plan.base, foot: plan.foot, levels: plan.levels, minHeight: plan.minHeight,
       ...(plan.height === undefined ? { wallHeight: plan.wallHeight } : { height: plan.height }),
-      roof, eaves: plan.eaves, layout,
+      roof, eaves: plan.eaves, layout, ...(strength && { ageing: strength }),
     };
   });
 }

@@ -1,9 +1,8 @@
-// Run one engine at a time. Use --pictures independently of --bench.
 import { parseArgs } from 'node:util';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { inBrowser } from './browser.mjs';
+import { inBrowser, withTrial } from './browser.mjs';
 import { collect } from './comparison.mjs';
 import { frames, recordings, options } from './views.mjs';
 import { assessment, comparisons, summarize } from './metrics.mjs';
@@ -29,19 +28,14 @@ async function run(site, mode, selection) {
   const paths = prior ? { source: baseline } : { packages };
   const id = site + '-' + mode;
   const result = await inBrowser(async (page, device) => {
-    const report = await page.evaluate(async opts => {
-      const fixture = await import('/tests/building_renderer.mjs');
-      window.trial = await fixture.setup(opts);
-      return window.trial.report;
-    }, config);
     const data = {};
     let pageBytes;
-    try {
+    const report = await withTrial(page, config, async report => {
       assert.deepEqual(report.size, [1920, 1080]);
       assert.equal(report.samples, ultra ? 4 : 1);
       if (intel) assert(report.adapter.vendor === 'intel' && !report.adapter.isFallbackAdapter);
       if (pictures) {
-        const compare = mode === 'regional' ? 'legacy' : mode === 'legacy' && baseline && site === 'poznan' ? 'previous' : undefined;
+        const compare = mode === 'regional' ? 'legacy' : mode === 'legacy' && baseline && site === 'city' ? 'previous' : undefined;
         Object.assign(data, await collect(page, output, site, mode, selection, compare, report, device));
       } else {
         for (const [name, request] of Object.entries(selection)) {
@@ -61,7 +55,7 @@ async function run(site, mode, selection) {
         }
         pageBytes = await page.evaluate(async () => (await import('/tests/building_record.mjs')).memory());
       }
-    } finally { await page.evaluate(() => window.trial.close()); }
+    });
     return { config, device, report, data, pageBytes };
   }, { intel, ...paths });
   await writeFile(join(output, id + '.json'), JSON.stringify(result, null, 2));
@@ -82,8 +76,8 @@ else if (inspection) {
   const { inspect } = await import('./inspection.mjs');
   await inBrowser((page, device) => inspect(page, device, inspection), { intel, packages });
 }
-else for (const site of values.site ? [values.site] : ['poznan', 'valley']) {
-  assert(Object.hasOwn(frames, site), 'Expected poznan or valley');
+else for (const site of values.site ? [values.site] : ['city', 'valley']) {
+  assert(Object.hasOwn(frames, site), 'Expected city or valley');
   const matrix = pictures ? frames[site] : recordings[site];
   const selection = {};
   for (const key of values.only?.split(',') ?? Object.keys(matrix)) {
@@ -91,7 +85,7 @@ else for (const site of values.site ? [values.site] : ['poznan', 'valley']) {
     selection[key] = matrix[key];
   }
   const sets = {};
-  const legacy = baseline && site === 'poznan' ? ['previous'] : [];
+  const legacy = baseline && site === 'city' ? ['previous'] : [];
   const modes = values.modes?.split(',') ?? [...legacy, 'legacy', ...(bench ? ['shell'] : []), 'regional'];
   for (const mode of modes) {
     assert(['legacy', 'regional', 'shell', 'empty', ...legacy].includes(mode), 'Unknown trial variant');

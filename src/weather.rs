@@ -20,6 +20,13 @@ pub(crate) struct Weather {
 }
 
 impl Weather {
+    #[cfg(test)]
+    pub(crate) const SHADER_FIELDS: [(&'static str, usize); 6] = {
+        use std::mem::offset_of;
+        [("surface", offset_of!(Self, surface)), ("fog", offset_of!(Self, fog)), ("drift", offset_of!(Self, drift)),
+            ("field", offset_of!(Self, field)), ("layer", offset_of!(Self, layer)), ("seasons", offset_of!(Self, seasons))]
+    };
+
     pub fn new(environment: Option<&Environment>, seconds: f32, background: Vec3,
                seeds: [u32; 2], size: Extent3d, density: f32) -> Self {
         let air = environment.and_then(|e| e.atmosphere.as_ref());
@@ -39,11 +46,8 @@ impl Weather {
         }
     }
 
-    /// The V1 height layer is absent in V2. Reuse its first two lanes
-    /// so the shadow casters and the colour pass see the same velocity.
     pub fn wind(&mut self, velocity: [f32;2]) { self.layer[..2].copy_from_slice(&velocity); }
 
-    /// Wetness, snow cover and the weight of each season.
     pub fn cover(&self) -> [f32; 6] {
         let ([wet, snow, ..], [a, b, c, d]) = (self.surface, self.seasons);
         [wet, snow, a, b, c, d]
@@ -54,17 +58,14 @@ impl Weather {
         self.drift[1] = y;
     }
 
-    /// Standing water and ice. Puddles dry up with the ground around them.
     pub fn ground(environment: Option<&Environment>) -> [f32; 2] {
         environment.map_or([0.; 2], |e| [e.puddles * (5. * e.wetness).min(1.), e.ice_cover])
     }
 
-    /// Whether anything lies on the ground: a film of water, puddles, snow or ice.
     pub fn settles(environment: &Environment) -> bool {
         environment.wetness > 0. || environment.ice_cover > 0. || environment.atmosphere.as_ref().is_some_and(|a| a.snow_cover > 0.)
     }
 
-    /// Whether rain or snow falls in the frame.
     pub fn falls(&self) -> bool { !self.instances().is_empty() }
 
     pub(crate) fn instances(&self) -> Range<u32> {
@@ -117,8 +118,6 @@ impl Air {
             format: indirect::SURFACE, write_mask: ColorWrites::COLOR, ..color.clone()
         };
         let layer = |vertex, fragment, compare| {
-            // Only the falling particles use alpha as opacity. The sky can
-            // carry the solar disc in alpha without blending it into RGB.
             let mut output = color.clone();
             if vertex == "horizon" { output.blend = None; }
             let targets = [Some(output), Some(surface.clone())];
@@ -152,7 +151,6 @@ impl Air {
         }
     }
 
-    /// Point the precipitation at a new map of what covers the ground.
     pub fn bind(&mut self, device: &Device, camera: &Buffer, shelter: &TextureView, optics: &Optics) {
         self.sky.group = group(device, &self.sky.pipeline, camera, None, optics);
         self.precipitation.group = group(device, &self.precipitation.pipeline, camera, Some(shelter), optics);

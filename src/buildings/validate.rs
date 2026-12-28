@@ -179,8 +179,6 @@ pub(super) fn program(r: &BuildingProgram, scene: &Scene, effects: &Effects) -> 
             if let Some(m) = &a.secondary_material { material(m)?; }
             if let Some(m) = &a.model {
                 let model = scene.models.get(m).ok_or("unknown attachment model")?;
-                // This unit volume reserves the support checked by the city and
-                // keeps the prototype clear of the renderer's ground-foot plane.
                 require(a.op == AttachmentOp::RoofBox && model.distant.is_none() && model.reach.is_none()
                     && (1..=8).contains(&model.parts.len())
                     && model.parts.iter().any(|p| (p.center[2] - p.size[2] / 2. - 1.).abs() < 1e-6)
@@ -230,8 +228,6 @@ fn valid_number(f: &Option<NumberFact>, min: i64, max: i64) -> bool {
     f.as_ref().is_none_or(|f| (min..=max).contains(&f.value))
 }
 
-/// One verified register release per feature, whether the source was
-/// attached to the record as a whole or only to individual observations.
 pub(super) fn register_source(b: &BuildingEvidence) -> Result<Option<&str>> {
     let mut source = match b.attributes.get("registerSource") {
         Some(Scalar::Text(s)) if !s.trim().is_empty() => Some(s.as_str()),

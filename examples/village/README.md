@@ -1,8 +1,24 @@
-# Village and fields
+# Village
 
-A made-up village in a valley, at true scale. Everything is generated: the
-hills, the strips of fields, the stream, the houses and the trees. It uses no
-map data and no image files.
+[Start the local server](../../docs/getting-started.md#run-the-demos) and open
+[Village](http://127.0.0.1:8080/village/). The title menu connects a seasonal
+film with a drive through a fictional valley. Both landscapes use generated
+terrain, fields, buildings and trees. Neither needs map data or image files.
+
+## Valley road
+
+Choose [Farmyard](http://127.0.0.1:8080/village/?view=farm), Houses, Estate,
+Market or Aerial. Press **Drive** or Space to follow traffic towards town.
+Drag to orbit, Shift-drag to pan and select a building to see its family,
+floors, roof and detail level. Use **More → Road region** to compare Lowlands
+and [Foothills](http://127.0.0.1:8080/village/?view=farm&region=foothills).
+Both presets use the same 152 footprints. Add `&sync` to build locally
+without a worker. Choose **Seasonal film** in the title menu to return to the fields.
+
+[The survey](valley.js) defines the parcels, houses and viewpoints. The
+[road and traffic](road.js) use the same crops and trees as the film.
+
+## Seasonal film
 
 - `land.js` lays out the fields and cuts them around roads, woods and the
   village. Fields look different in every season, so the page replaces the

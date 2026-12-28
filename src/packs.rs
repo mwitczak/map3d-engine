@@ -17,7 +17,6 @@ fn release(text: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(version)
 }
 
-/// Refuse what needs a newer engine than this one.
 pub(crate) fn require_engine(min: &str, what: &str) -> Result<()> {
     let required = release(min).ok_or("invalid minEngine")?;
     let current = release(env!("CARGO_PKG_VERSION")).ok_or("expected a stable engine release")?;
@@ -25,8 +24,7 @@ pub(crate) fn require_engine(min: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Read authoring rules from one hash-checked source. Final registry
-/// conflicts, overrides and model references are checked at scene load.
+/// Checks one source hash. The scene loader checks conflicts, overrides and model references.
 pub fn read_pack(source: &Source) -> Result<PackInput> {
     if content_hash(&source.text) != source.sha256 { return Err("incorrect pack hash".into()); }
     let pack: PackInput = serde_json::from_str(&source.text).map_err(|e| e.to_string())?;
@@ -34,16 +32,18 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         return Err("invalid or duplicate pack".into());
     }
     if let Some(min) = &pack.min_engine { require_engine(min, &format!("pack {}", pack.id))?; }
-    // A JSON number may overflow f32. Serializing that value back to a
-    // script would silently substitute null, even in a shadowed entry.
+    // JSON numbers can overflow f32. Serialization then turns nonfinite values into null.
     let materials_ok = pack.materials.values().all(|m| {
         m.color.into_iter().all(f32::is_finite) && m.roughness.is_finite() && m.metallic.is_finite()
     });
-    let parts_ok = pack.models.values().flat_map(|m| &m.parts).all(|p| {
-        p.center.into_iter().chain(p.size).all(f32::is_finite)
-            && p.yaw.is_finite() && p.tilt.is_finite() && p.taper.is_finite()
+    let models_ok = pack.models.values().all(|m| {
+        m.reach.is_none_or(f32::is_finite) && m.distant.as_ref().is_none_or(|d| d.from.is_finite())
+            && m.parts.iter().all(|p| {
+                p.center.into_iter().chain(p.size).chain([p.yaw, p.tilt, p.taper]).chain(p.flare).all(f32::is_finite)
+                    && p.triangles.iter().flatten().all(|face| face.iter().flatten().all(|v| v.is_finite()))
+            })
     });
-    if !materials_ok || !parts_ok { return Err("nonfinite pack number".into()); }
+    if !materials_ok || !models_ok { return Err("nonfinite pack number".into()); }
     if let Some(s) = &pack.streets {
         for id in [&s.road, &s.sidewalk, &s.kerb, &s.lane, &s.crossing].into_iter().chain(&s.cycleway) {
             if id.is_empty() || !pack.materials.contains_key(id) {
@@ -195,7 +195,6 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
         }
         style.validate().map_err(|e| format!("card material {id}: {e}"))?;
     }
-    // Bark keeps its place on a stem where other surfaces keep their radiance.
     if let Some((id, _)) = pack.finishes.iter().find(|(id, f)| **f == Finish::Bark
         && pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(*id))) {
         return Err(format!("bark material {id} has an emitter"));
@@ -233,8 +232,7 @@ fn validate_regions(pack: &PackInput) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a named preset once, before partitioning the map. Role lookup
-/// is independent of source iteration order and requires no GPU.
+/// Resolves a regional preset from one verified source without a GPU.
 pub fn read_region(source: &Source, name: &str) -> Result<Region> {
     let mut pack = read_pack(source)?;
     let preset = pack.regions.get(name).ok_or("unknown regional preset")?;
@@ -270,13 +268,9 @@ pub(crate) struct Effects {
     pub emitters: BTreeMap<String, Emitter>,
     pub surfaces: BTreeMap<String, u8>,
     pub wires: BTreeSet<String>,
-    /// Materials with the finish `bark`, whose tag is that of timber.
     pub barks: BTreeSet<String>,
-    /// The number of the variant for finishes without a tag of their own, with the turn of its rows above 5 bits.
     pub variants: BTreeMap<String, u8>,
-    /// Card styles in the order of their material tags.
     pub cards: Vec<cards::Style>,
-    /// Window grids by name, in the order of their places in the shader.
     pub grids: Vec<(String, grids::Style)>,
 }
 
@@ -284,13 +278,11 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
     resolve_with(scene, |_, _| {})
 }
 
-/// Inspect the same validated declarations that produce the winning resources.
 pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &PackInput)) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
     let mut models = BTreeMap::new();
     let mut windows = BTreeMap::new();
-    let mut wire_hints: BTreeMap<String, (i32, bool)> = BTreeMap::new();
     for source in &scene.packs {
         let pack = read_pack(source)?;
         inspect(source, &pack);
@@ -334,10 +326,6 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
                 return Err("material conflict".into());
             }
         }
-        for wire_id in pack_wires {
-            let replace = wire_hints.get(&wire_id).is_none_or(|(p, _)| source.priority >= *p);
-            if replace { wire_hints.insert(wire_id, (source.priority, true)); }
-        }
         for (name, grid) in pack.window_grids {
             if windows.insert((source.priority, name), grid).is_some() {
                 return Err("window grid conflict".into());
@@ -352,7 +340,7 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((priority, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant))) in materials {
+    for ((_, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant))) in materials {
         if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
         match variant {
             Some(v) => effects.variants.insert(id.clone(), v),
@@ -373,12 +361,8 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
         } else {
             leafy.remove(&id);
         }
-        let replace = wire_hints.get(&id).is_none_or(|(p, _)| priority >= *p);
-        if replace { wire_hints.insert(id.clone(), (priority, is_wire)); }
+        if is_wire { effects.wires.insert(id.clone()); } else { effects.wires.remove(&id); }
         scene.materials.insert(id, m);
-    }
-    for (id, (_, is_wire)) in wire_hints {
-        if is_wire { effects.wires.insert(id); }
     }
     for (id, style) in leafy {
         let slot = effects.cards.iter().position(|s| *s == style).unwrap_or(effects.cards.len());
@@ -387,7 +371,6 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
         *effects.surfaces.entry(id).or_default() |= (cards::FIRST + slot as u8) << 3;
     }
     for ((_, id), m) in models { scene.models.insert(id, m); }
-    // Later entries have a higher priority. Glass takes the materials that won.
     let windows: BTreeMap<_, _> = windows.into_iter().map(|((_, name), grid)| (name, grid)).collect();
     if windows.len() > grids::STYLES { return Err("more than eight window grids".into()); }
     for (name, grid) in windows {

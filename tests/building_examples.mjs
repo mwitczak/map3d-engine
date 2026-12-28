@@ -3,14 +3,62 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import '../scripts/buildings/examples.mjs';
-import * as engine from '../sdk/index.js';
+import { sdk as engine } from './support/wasm.mjs';
 import { Buildings } from '../city/index.js';
 
-await engine.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const { prepare, follow } = await import('../examples/buildings/prepare.js');
 
+test('the live worker packs older walls and worn streets with their mapped finishes', async () => {
+  const { districtScene } = await import('../examples/osm-live/scene.js');
+  const { scene, style } = await districtScene();
+  const { finishes, weather } = JSON.parse(scene.packs[0].text);
+  for (const [kind, finish] of [['wetland', 'wetland'], ['homeLawn', 'lawn'], ['meadow', 'meadow']]) {
+    const material = style.land.cover[kind];
+    assert.equal(finishes[material], finish);
+    assert(weather.snow.includes(material));
+  }
+  for (const material of ['gravel', 'dirt']) {
+    assert.equal(finishes[material], material);
+    assert(weather.wet.includes(material) && weather.snow.includes(material));
+  }
+  assert.equal(finishes['sign-white'], 'retroreflective');
+  assert.equal(finishes[style.roads.streets.lane], 'wornAsphalt');
+  assert.equal(style.wear.asphalt, style.streets.road);
+  assert(style.wear.paving.includes(style.streets.sidewalk));
+  const { createBuilder } = await import('../examples/osm-live/worker.js');
+  const { createProjection, tileAt } = await import('../osm/index.js');
+  const urls = ['sdk', 'osm', 'city', 'kit', 'buildings-pl'].map(id => new URL('../' + id + '/index.js', import.meta.url).href);
+  const build = await createBuilder({ urls, scene, style });
+  const origin = { lat: 52.41, lon: 16.91 }, projection = createProjection(origin);
+  const tile = { ...tileAt([0, 0]), inside: true, stamp: 1 };
+  const box = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+  const way = (id, tags, ring) => ['way/' + id, { type: 'way', id, tags, geometry: ring.map(projection.toLatLon) }];
+  const elements = new Map([
+    way(1, { building: 'house', start_date: '1920' }, box(-40, 15, 15, 10)),
+    way(2, { building: 'house', start_date: '2016' }, box(24, 15, 15, 10)),
+    way(3, { highway: 'service', width: '3.8', surface: 'asphalt' }, [[-170, 3], [170, 3]]),
+    way(4, { landuse: 'meadow' }, box(-180, -10, 360, 20)),
+    ['node/5', { type: 'node', id: 5, tags: { 'traffic_sign:forward': 'PL:B-33[30]' }, ...projection.toLatLon([90, 3]) }],
+  ]);
+  const { value: { changes: [change] }, signatures } = await build({ origin, tiles: [tile], elements });
+  const length = new DataView(change.packed).getUint32(4, true);
+  const { meshes, instances } = JSON.parse(new TextDecoder().decode(new Uint8Array(change.packed, 8, length)));
+  assert(instances.some(p => p.model === 'sign-B-33-30'));
+  assert(change.cost.logicalCorners > 0 && change.cost.gpuBytes > 0);
+  const walls = meshes.filter(m => m.id.endsWith('/walls'));
+  assert(walls.some(m => m.ageing > 0) && walls.some(m => !('ageing' in m)));
+  assert(meshes.some(m => m.blend === 'meadow'));
+  assert(change.decals.length > 0 && change.decals.length <= 128);
+  const kept = await build({ origin, tiles: [{ ...tile, signature: signatures.get(tile.id) }], elements });
+  assert.deepEqual(kept.value.changes, []);
+  elements.get('node/5').tags['traffic_sign:forward'] = 'PL:B-33[40]';
+  const edited = await build({ origin, tiles: [{ ...tile, signature: signatures.get(tile.id) }], elements });
+  assert.equal(edited.value.changes.length, 1);
+  assert.notEqual(edited.signatures.get(tile.id), change.signature);
+});
+
 test('local source refresh matches closed rings in either direction and rejects stale or ambiguous IDs', async () => {
-  const { observations } = await import('../examples/poznan/observations.mjs');
+  const { observations } = await import('../examples/city/observations.mjs');
   const { epsg2180ToWgs84, wgs84ToEpsg2180 } = await import('../osm/index.js');
   const outer = [[0, 0], [24, 0], [24, 12], [0, 12]];
   const data = { lon: 16.906, lat: 52.4158, buildings: [{ key: 'w7', outer }] };
@@ -34,11 +82,11 @@ test('local source refresh matches closed rings in either direction and rejects 
   assert.notEqual(collect([way]).buildingsSha256, source.buildingsSha256);
 });
 
-test('Jeżyce preserves matched observations and leaves other heights and guessed roofs derived', async () => {
-  const { district } = await import('../examples/poznan/architecture.js');
-  const { pack } = await import('../examples/poznan/pack.js');
-  const data = JSON.parse(readFileSync(new URL('../examples/poznan/poznan.json', import.meta.url), 'utf8'));
-  const overlay = JSON.parse(readFileSync(new URL('../examples/poznan/observations.json', import.meta.url), 'utf8'));
+test('City preserves matched observations and leaves other heights and guessed roofs derived', async () => {
+  const { district } = await import('../examples/city/architecture.js');
+  const { pack } = await import('../examples/city/pack.js');
+  const data = JSON.parse(readFileSync(new URL('../examples/city/city.json', import.meta.url), 'utf8'));
+  const overlay = JSON.parse(readFileSync(new URL('../examples/city/observations.json', import.meta.url), 'utf8'));
   const ground = (x, y) => 4 + 0.02 * x - 0.01 * y;
   const site = await district(data, ground);
   assert.equal(site.release, overlay.buildingsSha256 + '/' + overlay.sourceSha256);
@@ -58,12 +106,21 @@ test('Jeżyce preserves matched observations and leaves other heights and guesse
   assert.equal(byKey.get('w164647369').archetype, 'public.school');
   assert.equal(byKey.get('w534625061').height, 55);
   assert.deepEqual(site.buildings.find(b => b.key === 'w237491724').year, { origin: 'mapped', value: 1908 });
+  assert(release.items.find(i => i.pick.sourceKey === 'w237491724').entry.ageing > 0.35);
+  const old = release.items.filter(({ pick }) => pick.archetype === 'historic.main' &&
+    pick.outer.some(([x, y]) => Math.abs(x) < 100 && Math.abs(y) < 210));
+  assert(old.length && old.every(i => i.entry.ageing > 0.35));
+  const fronts = new Buildings({ buildings: old.map(i => i.entry) }).meshes('fronts', { detail: 'near' });
+  const panes = fronts.filter(m => m.id.endsWith('/window-grid'));
+  const walls = fronts.filter(m => m.id.endsWith('/walls'));
+  assert(walls.length && walls.every(m => m.ageing > 0.35));
+  assert(panes.length && panes.every(m => m.ageing > 0.35));
+  assert(panes.some(m => m.vertices.some((_, i, v) => i % 6 === 0 && m.creases[i][0] >= 0.8 &&
+    m.creases[i][0] < 40 && v[i + 2][2] === v[i + 4][2])));
   const street = byKey.get('w37059301');
   assert.equal(street.faces.find(f => f.role === 'street').edge, 3);
   assert(street.faces[3].bands[0].pattern.some(b => b.role === 'entrance'));
   assert.equal(street.context, 'core');
-  // The snapshot is specific to the exported input. Even a single changed
-  // footprint disables the join and changes the release.
   const edited = structuredClone(data);
   edited.buildings[0].outer[0][0] += 0.05;
   const fallback = await district(edited, ground);
@@ -75,6 +132,17 @@ test('Jeżyce preserves matched observations and leaves other heights and guesse
   }
   assert.equal(release.items.length, original.size);
   assert(release.items.some(i => i.entry.layout.faces.some(f => f.grade)));
+  const materials = new Set(scene.packs.flatMap(p => Object.keys(JSON.parse(p.text).materials)));
+  const districtMeshes = new Buildings({ buildings: release.items.map(i => i.entry) })
+    .meshes('district', { detail: 'far', reduction: 10 });
+  for (const role of ['walls', 'roof']) {
+    const surfaces = districtMeshes.filter(m => m.id.endsWith('/' + role));
+    assert(surfaces.length > 250, role);
+    for (const m of surfaces) {
+      assert(materials.has(m.material), m.material);
+      assert(m.vertices.every(v => v.length === 3 && v.every(Number.isFinite)), m.id);
+    }
+  }
   const renderer = { replaceTiles() {}, removeTile() {} };
   const stream = await engine.createBuildingStream(renderer, { scene, Buildings });
   try {
@@ -82,8 +150,6 @@ test('Jeżyce preserves matched observations and leaves other heights and guesse
     assert.equal(result.borrowed, 0);
     assert.equal(result.picks.length, original.size);
     for (const p of result.picks) assert.equal(stream.feature(p.path + '/walls').sourceKey, p.sourceKey);
-    // The full infrastructure and terrain leave only this fraction of the
-    // default renderer's six million corners available to the district.
     const reserved = { corners: 5859246 };
     const dense = await stream.update(release, { focus: [3, -27], reserved });
     assert(dense.corners + reserved.corners <= 6000000);
@@ -114,7 +180,7 @@ test('moving cameras coalesce requests and finish on the latest street location'
 
 test('worker flights send each entry once and preserve bytes across failed and overlapping requests', async t => {
   const { dispatch } = await import('../examples/buildings/dispatch.js');
-  const { place, cameras } = await import('../examples/buildings/place.js');
+  const { place, cameras } = await import('../examples/village/valley.js');
   const app = place();
   const { scene, release } = await prepare(app.site(), app.pack);
   const port = new Worker(new URL('workers/district.mjs', import.meta.url));
@@ -163,7 +229,7 @@ test('worker flights send each entry once and preserve bytes across failed and o
 });
 
 test('two releases share a surveyed valley, through a local drive, night signals and all outlying farms', async () => {
-  const { place, cameras } = await import('../examples/buildings/place.js');
+  const { place, cameras } = await import('../examples/village/valley.js');
   const low = place('lowlands'), high = place('foothills');
   const site = low.site();
   assert.deepEqual(high.site(), site);
@@ -180,6 +246,17 @@ test('two releases share a surveyed valley, through a local drive, night signals
   assert.equal(get('pre-estate').archetype, 'house.cube');
   assert.equal(get('estate/568').archetype, 'panel.low');
   assert.equal(get('market/4').minHeight, 4.2);
+  const strength = key => a.release.items.find(item => item.pick.key === key).entry.ageing;
+  assert(strength('market/2') > strength('estate/568') && strength('estate/568') > 0);
+  assert(strength('orchard/home') > 0);
+  assert(get('orchard/home').attachments.some(a => a.op === 'roofLight' && a.at));
+  assert.equal(Math.round(strength('orchard/home') * 7), 1);
+  assert.equal(strength('renewal'), undefined);
+  assert.equal(low.pack.finishes.gravel, 'gravel');
+  assert.equal(low.pack.finishes.rock, 'rock');
+  assert(low.tiles.some(t => t.meshes.some(m => m.material === 'asphalt' && m.blend?.material === 'shoulder')));
+  assert(!low.tiles.some(t => t.meshes.some(m => ['paint', 'kerb'].includes(m.material) && m.blend)));
+  assert(Object.values(cameras).some(camera => low.frame({ camera }).dynamics.decals?.length));
   const lights = (hour, weather) => low.frame({ camera: cameras.estate, choice: { hour, weather } });
   for (const [view, signal] of [[lights(12, 'clear'), false], [lights(22, 'clear'), true], [lights(11, 'storm'), true]]) {
     await engine.validateFrame(view);

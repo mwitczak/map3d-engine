@@ -1,13 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import * as engine from '../sdk/index.js';
+import { sdk as engine } from './support/wasm.mjs';
 import { mapBuildingEvidence as map } from '../osm/index.js';
 import { Buildings, GeometryLimitError } from '../city/index.js';
 import { catalogueCity, specimen, rectangle } from '../examples/buildings/catalogue.js';
 import * as pl from '../buildings-pl/index.js';
 
-await engine.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const source = pl.source(), seed = 20261220;
 const program = await engine.readBuildingProgram(pl.manifest(), [source]);
 const scene = { format: 1, generator: 1, seed, packs: [source], materials: {}, models: {}, tiles: [] };

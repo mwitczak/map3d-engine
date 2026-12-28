@@ -3,8 +3,6 @@
  * (https://github.com/mfogel/polygon-clipping) with splaytree 3.2.3
  * (https://github.com/w8r/splay-tree) and robust-predicates 3.0.3
  * (https://github.com/mourner/robust-predicates), bundled into one module.
- * The size limits no longer come from the environment. The order and rounding
- * of the results are part of the output of this package.
  *
  * polygon-clipping: The MIT License (MIT)
  *
@@ -38,15 +36,15 @@
 
 
 var f = class {
-  constructor(t, e) {
-    this.next = null, this.key = t, this.data = e, this.left = null, this.right = null;
+  constructor(t) {
+    this.key = t, this.left = null, this.right = null;
   }
 };
 function d(n, t) {
   return n > t ? 1 : n < t ? -1 : 0;
 }
 function u(n, t, e) {
-  const r = new f(null, null);
+  const r = new f(null);
   let l = r, i = r;
   for (; ; ) {
     const o = e(n, t.key);
@@ -68,176 +66,44 @@ function u(n, t, e) {
   }
   return l.right = t.left, i.left = t.right, t.left = r.right, t.right = r.left, t;
 }
-function c(n, t, e, r) {
-  const l = new f(n, t);
+function c(n, e, r) {
+  const l = new f(n);
   if (e === null)
     return l.left = l.right = null, l;
   e = u(n, e, r);
   const i = r(n, e.key);
   return i < 0 ? (l.left = e.left, l.right = e, e.left = null) : i >= 0 && (l.right = e.right, l.left = e, e.right = null), l;
 }
-function m(n, t, e) {
-  let r = null, l = null;
-  if (t) {
-    t = u(n, t, e);
-    const i = e(t.key, n);
-    i === 0 ? (r = t.left, l = t.right) : i < 0 ? (l = t.right, t.right = null, r = t) : (r = t.left, t.left = null, l = t);
-  }
-  return { left: r, right: l };
-}
-function w(n, t, e) {
-  return t === null ? n : (n === null || (t = u(n.key, t, e), t.left = n), t);
-}
-function _(n, t, e, r, l) {
-  if (n) {
-    r(`${t}${e ? "└── " : "├── "}${l(n)}
-`);
-    const i = t + (e ? "    " : "│   ");
-    n.left && _(n.left, i, false, r, l), n.right && _(n.right, i, true, r, l);
-  }
-}
 var z = class {
   constructor(t = d) {
     this._root = null, this._size = 0, this._comparator = t;
   }
-  /**
-   * Inserts a key, allows duplicates
-   */
-  insert(t, e) {
-    return this._size++, this._root = c(t, e, this._root, this._comparator);
+  insert(t) {
+    return this._size++, this._root = c(t, this._root, this._comparator);
   }
-  /**
-   * Adds a key, if it is not present in the tree
-   */
-  add(t, e) {
-    const r = new f(t, e);
+  add(t) {
+    const r = new f(t);
     this._root === null && (r.left = r.right = null, this._size++, this._root = r);
     const l = this._comparator, i = u(t, this._root, l), o = l(t, i.key);
     return o === 0 ? this._root = i : (o < 0 ? (r.left = i.left, r.right = i, i.left = null) : o > 0 && (r.right = i.right, r.left = i, i.right = null), this._size++, this._root = r), this._root;
   }
-  /**
-   * @param  {Key} key
-   * @return {Node|null}
-   */
   remove(t) {
     this._root = this._remove(t, this._root, this._comparator);
   }
-  /**
-   * Deletes i from the tree if it's there
-   */
   _remove(t, e, r) {
     let l;
     return e === null ? null : (e = u(t, e, r), r(t, e.key) === 0 ? (e.left === null ? l = e.right : (l = u(t, e.left, r), l.right = e.right), this._size--, l) : e);
   }
-  /**
-   * Removes and returns the node with smallest key
-   */
   pop() {
     let t = this._root;
     if (t) {
       for (; t.left; ) t = t.left;
-      return this._root = u(t.key, this._root, this._comparator), this._root = this._remove(t.key, this._root, this._comparator), { key: t.key, data: t.data };
-    }
-    return null;
-  }
-  /**
-   * Find without splaying
-   */
-  findStatic(t) {
-    let e = this._root;
-    const r = this._comparator;
-    for (; e; ) {
-      const l = r(t, e.key);
-      if (l === 0) return e;
-      l < 0 ? e = e.left : e = e.right;
+      return this._root = u(t.key, this._root, this._comparator), this._root = this._remove(t.key, this._root, this._comparator), { key: t.key };
     }
     return null;
   }
   find(t) {
     return this._root && (this._root = u(t, this._root, this._comparator), this._comparator(t, this._root.key) !== 0) ? null : this._root;
-  }
-  contains(t) {
-    let e = this._root;
-    const r = this._comparator;
-    for (; e; ) {
-      const l = r(t, e.key);
-      if (l === 0) return true;
-      l < 0 ? e = e.left : e = e.right;
-    }
-    return false;
-  }
-  forEach(t, e) {
-    let r = this._root;
-    const l = [];
-    let i = false;
-    for (; !i; )
-      r !== null ? (l.push(r), r = r.left) : l.length !== 0 ? (r = l.pop(), t.call(e, r), r = r.right) : i = true;
-    return this;
-  }
-  /**
-   * Walk key range from `low` to `high`. Stops if `fn` returns a value.
-   */
-  range(t, e, r, l) {
-    const i = [], o = this._comparator;
-    let s = this._root, h;
-    for (; i.length !== 0 || s; )
-      if (s)
-        i.push(s), s = s.left;
-      else {
-        if (s = i.pop(), h = o(s.key, e), h > 0)
-          break;
-        if (o(s.key, t) >= 0 && r.call(l, s))
-          return this;
-        s = s.right;
-      }
-    return this;
-  }
-  /**
-   * Returns array of keys
-   */
-  keys() {
-    const t = [];
-    return this.forEach(({ key: e }) => {
-      t.push(e);
-    }), t;
-  }
-  /**
-   * Returns array of all the data in the nodes
-   */
-  values() {
-    const t = [];
-    return this.forEach(({ data: e }) => {
-      t.push(e);
-    }), t;
-  }
-  min() {
-    return this._root ? this.minNode(this._root).key : null;
-  }
-  max() {
-    return this._root ? this.maxNode(this._root).key : null;
-  }
-  minNode(t = this._root) {
-    if (t) for (; t.left; ) t = t.left;
-    return t;
-  }
-  maxNode(t = this._root) {
-    if (t) for (; t.right; ) t = t.right;
-    return t;
-  }
-  /**
-   * Returns node at given index
-   */
-  at(t) {
-    let e = this._root, r = false, l = 0;
-    const i = [];
-    for (; !r; )
-      if (e)
-        i.push(e), e = e.left;
-      else if (i.length > 0) {
-        if (e = i.pop(), l === t) return e;
-        l++, e = e.right;
-      } else r = true;
-    return null;
   }
   next(t) {
     let e = this._root, r = null;
@@ -267,116 +133,10 @@ var z = class {
     }
     return r;
   }
-  clear() {
-    return this._root = null, this._size = 0, this;
-  }
-  toList() {
-    return k(this._root);
-  }
-  /**
-   * Bulk-load items. Both array have to be same size
-   */
-  load(t, e = [], r = false) {
-    let l = t.length;
-    const i = this._comparator;
-    if (r && g(t, e, 0, l - 1, i), this._root === null)
-      this._root = a(t, e, 0, l), this._size = l;
-    else {
-      const o = y(
-        this.toList(),
-        x(t, e),
-        i
-      );
-      l = this._size + l, this._root = p({ head: o }, 0, l);
-    }
-    return this;
-  }
-  isEmpty() {
-    return this._root === null;
-  }
   get size() {
     return this._size;
   }
-  get root() {
-    return this._root;
-  }
-  toString(t = (e) => String(e.key)) {
-    const e = [];
-    return _(this._root, "", true, (r) => e.push(r), t), e.join("");
-  }
-  update(t, e, r) {
-    const l = this._comparator;
-    let { left: i, right: o } = m(t, this._root, l);
-    l(t, e) < 0 ? o = c(e, r, o, l) : i = c(e, r, i, l), this._root = w(i, o, l);
-  }
-  split(t) {
-    return m(t, this._root, this._comparator);
-  }
-  *[Symbol.iterator]() {
-    let t = this._root;
-    const e = [];
-    let r = false;
-    for (; !r; )
-      t !== null ? (e.push(t), t = t.left) : e.length !== 0 ? (t = e.pop(), yield t, t = t.right) : r = true;
-  }
 };
-function a(n, t, e, r) {
-  const l = r - e;
-  if (l > 0) {
-    const i = e + Math.floor(l / 2), o = n[i], s = t[i], h = new f(o, s);
-    return h.left = a(n, t, e, i), h.right = a(n, t, i + 1, r), h;
-  }
-  return null;
-}
-function x(n, t) {
-  const e = new f(null, null);
-  let r = e;
-  for (let l = 0; l < n.length; l++)
-    r = r.next = new f(n[l], t[l]);
-  return r.next = null, e.next;
-}
-function k(n) {
-  let t = n;
-  const e = [];
-  let r = false;
-  const l = new f(null, null);
-  let i = l;
-  for (; !r; )
-    t ? (e.push(t), t = t.left) : e.length > 0 ? (t = i = i.next = e.pop(), t = t.right) : r = true;
-  return i.next = null, l.next;
-}
-function p(n, t, e) {
-  const r = e - t;
-  if (r > 0) {
-    const l = t + Math.floor(r / 2), i = p(n, t, l), o = n.head;
-    return o.left = i, n.head = n.head.next, o.right = p(n, l + 1, e), o;
-  }
-  return null;
-}
-function y(n, t, e) {
-  const r = new f(null, null);
-  let l = r, i = n, o = t;
-  for (; i !== null && o !== null; )
-    e(i.key, o.key) < 0 ? (l.next = i, i = i.next) : (l.next = o, o = o.next), l = l.next;
-  return i !== null ? l.next = i : o !== null && (l.next = o), r.next;
-}
-function g(n, t, e, r, l) {
-  if (e >= r) return;
-  const i = n[e + r >> 1];
-  let o = e - 1, s = r + 1;
-  for (; ; ) {
-    do
-      o++;
-    while (l(n[o], i) < 0);
-    do
-      s--;
-    while (l(n[s], i) > 0);
-    if (o >= s) break;
-    let h = n[o];
-    n[o] = n[s], n[s] = h, h = t[o], t[o] = t[s], t[s] = h;
-  }
-  g(n, t, e, s, l), g(n, t, s + 1, r, l);
-}
 
 
 var epsilon = 11102230246251565e-32;
@@ -683,13 +443,6 @@ var CoordRounder = class {
     this.tree = new z();
     this.round(0);
   }
-  // Note: this can rounds input values backwards or forwards.
-  //       You might ask, why not restrict this to just rounding
-  //       forwards? Wouldn't that allow left endpoints to always
-  //       remain left endpoints during splitting (never change to
-  //       right). No - it wouldn't, because we snap intersections
-  //       to endpoints (to establish independence from the segment
-  //       angle for t-intersections).
   round(coord) {
     const node = this.tree.add(coord);
     const prevNode = this.tree.prev(node);
@@ -774,7 +527,6 @@ var intersection$1 = (pt1, v1, pt2, v2) => {
   };
 };
 var SweepEvent = class _SweepEvent {
-  // for ordering sweep events in the sweep event queue
   static compare(a2, b) {
     const ptCmp = _SweepEvent.comparePoints(a2.point, b.point);
     if (ptCmp !== 0) return ptCmp;
@@ -782,7 +534,6 @@ var SweepEvent = class _SweepEvent {
     if (a2.isLeft !== b.isLeft) return a2.isLeft ? 1 : -1;
     return Segment.compare(a2.segment, b.segment);
   }
-  // for ordering points in sweep line order
   static comparePoints(aPt, bPt) {
     if (aPt.x < bPt.x) return -1;
     if (aPt.x > bPt.x) return 1;
@@ -790,7 +541,6 @@ var SweepEvent = class _SweepEvent {
     if (aPt.y > bPt.y) return 1;
     return 0;
   }
-  // Warning: 'point' input will be modified and re-used (for performance)
   constructor(point, isLeft) {
     if (point.events === void 0) point.events = [this];
     else point.events.push(this);
@@ -809,8 +559,6 @@ var SweepEvent = class _SweepEvent {
     }
     this.checkForConsuming();
   }
-  /* Do a pass over our linked events and check to see if any pair
-   * of segments match, and should be consumed. */
   checkForConsuming() {
     const numEvents = this.point.events.length;
     for (let i = 0; i < numEvents; i++) {
@@ -834,16 +582,6 @@ var SweepEvent = class _SweepEvent {
     }
     return events;
   }
-  /**
-   * Returns a comparator function for sorting linked events that will
-   * favor the event that will give us the smallest left-side angle.
-   * All ring construction starts as low as possible heading to the right,
-   * so by always turning left as sharp as possible we'll get polygons
-   * without uncessary loops & holes.
-   *
-   * The comparator function has a compute cache such that it avoids
-   * re-computing already-computed values.
-   */
   getLeftmostComparator(baseEvent) {
     const cache = /* @__PURE__ */ new Map();
     const fillCache = (linkedEvent) => {
@@ -882,19 +620,6 @@ var SweepEvent = class _SweepEvent {
 };
 var segmentId = 0;
 var Segment = class _Segment {
-  /* This compare() function is for ordering segments in the sweep
-   * line tree, and does so according to the following criteria:
-   *
-   * Consider the vertical line that lies an infinestimal step to the
-   * right of the right-more of the two left endpoints of the input
-   * segments. Imagine slowly moving a point up from negative infinity
-   * in the increasing y direction. Which of the two segments will that
-   * point intersect first? That segment comes 'before' the other one.
-   *
-   * If neither segment would be intersected by such a line, (if one
-   * or more of the segments are vertical) then the line to be considered
-   * is directly on the right-more of the two left inputs.
-   */
   static compare(a2, b) {
     const alx = a2.leftSE.point.x;
     const blx = b.leftSE.point.x;
@@ -953,8 +678,6 @@ var Segment = class _Segment {
     if (a2.id > b.id) return 1;
     return 0;
   }
-  /* Warning: a reference to ringWindings input will be stored,
-   *  and possibly will be later modified */
   constructor(leftSE, rightSE, rings, windings) {
     this.id = ++segmentId;
     this.leftSE = leftSE;
@@ -982,7 +705,6 @@ var Segment = class _Segment {
     const rightSE = new SweepEvent(rightPt, false);
     return new _Segment(leftSE, rightSE, [ring], [winding]);
   }
-  /* When a segment is split, the rightSE is replaced with a new sweep event */
   replaceRightSE(newRightSE) {
     this.rightSE = newRightSE;
     this.rightSE.segment = this;
@@ -1003,7 +725,6 @@ var Segment = class _Segment {
       }
     };
   }
-  /* A vector from the left point to the right */
   vector() {
     return {
       x: this.rightSE.point.x - this.leftSE.point.x,
@@ -1013,19 +734,6 @@ var Segment = class _Segment {
   isAnEndpoint(pt) {
     return pt.x === this.leftSE.point.x && pt.y === this.leftSE.point.y || pt.x === this.rightSE.point.x && pt.y === this.rightSE.point.y;
   }
-  /* Compare this segment with a point.
-   *
-   * A point P is considered to be colinear to a segment if there
-   * exists a distance D such that if we travel along the segment
-   * from one * endpoint towards the other a distance D, we find
-   * ourselves at point P.
-   *
-   * Return value indicates:
-   *
-   *   1: point lies above the segment (to the left of vertical)
-   *   0: point is colinear to segment
-   *  -1: point lies below the segment (to the right of vertical)
-   */
   comparePoint(point) {
     if (this.isAnEndpoint(point)) return 0;
     const lPt = this.leftSE.point;
@@ -1043,21 +751,6 @@ var Segment = class _Segment {
     if (point.y === yFromXDist) return 0;
     return point.y < yFromXDist ? -1 : 1;
   }
-  /**
-   * Given another segment, returns the first non-trivial intersection
-   * between the two segments (in terms of sweep line ordering), if it exists.
-   *
-   * A 'non-trivial' intersection is one that will cause one or both of the
-   * segments to be split(). As such, 'trivial' vs. 'non-trivial' intersection:
-   *
-   *   * endpoint of segA with endpoint of segB --> trivial
-   *   * endpoint of segA with point along segB --> non-trivial
-   *   * endpoint of segB with point along segA --> non-trivial
-   *   * point along segA with point along segB --> non-trivial
-   *
-   * If no non-trivial intersection exists, return null
-   * Else, return null.
-   */
   getIntersection(other) {
     const tBbox = this.bbox();
     const oBbox = other.bbox();
@@ -1096,18 +789,6 @@ var Segment = class _Segment {
     if (!isInBbox(bboxOverlap, pt)) return null;
     return rounder.round(pt.x, pt.y);
   }
-  /**
-   * Split the given segment into multiple segments on the given points.
-   *  * Each existing segment will retain its leftSE and a new rightSE will be
-   *    generated for it.
-   *  * A new segment will be generated which will adopt the original segment's
-   *    rightSE, and a new leftSE will be generated for it.
-   *  * If there are more than two points given to split on, new segments
-   *    in the middle will be generated with new leftSE and rightSE's.
-   *  * An array of the newly generated SweepEvents will be returned.
-   *
-   * Warning: input array of points is modified
-   */
   split(point) {
     const newEvents = [];
     const alreadyLinked = point.events !== void 0;
@@ -1130,7 +811,6 @@ var Segment = class _Segment {
     }
     return newEvents;
   }
-  /* Swap which event is left and right */
   swapEvents() {
     const tmpEvt = this.rightSE;
     this.rightSE = this.leftSE;
@@ -1141,8 +821,6 @@ var Segment = class _Segment {
       this.windings[i] *= -1;
     }
   }
-  /* Consume another segment. We take their rings under our wing
-   * and mark them as consumed. Use for perfectly overlapping segments */
   consume(other) {
     let consumer = this;
     let consumee = other;
@@ -1175,7 +853,6 @@ var Segment = class _Segment {
     consumee.leftSE.consumedBy = consumer.leftSE;
     consumee.rightSE.consumedBy = consumer.rightSE;
   }
-  /* The first segment previous segment chain that is in the result */
   prevInResult() {
     if (this._prevInResult !== void 0) return this._prevInResult;
     if (!this.prev) this._prevInResult = null;
@@ -1236,7 +913,6 @@ var Segment = class _Segment {
     }
     return this._afterState;
   }
-  /* Is this segment part of the final result? */
   isInResult() {
     if (this.consumedBy) return false;
     if (this._isInResult !== void 0) return this._isInResult;
@@ -1408,8 +1084,6 @@ var MultiPolyIn = class {
   }
 };
 var RingOut = class _RingOut {
-  /* Given the segments from the sweep line pass, compute & return a series
-   * of closed rings from all the segments marked to be part of the result */
   static factory(allSegments) {
     const ringsOut = [];
     for (let i = 0, iMax = allSegments.length; i < iMax; i++) {
@@ -1506,7 +1180,6 @@ var RingOut = class _RingOut {
     }
     return this._enclosingRing;
   }
-  /* Returns the ring that encloses this one, if any */
   _calcEnclosingRing() {
     let leftMostEvt = this.events[0];
     for (let i = 1, iMax = this.events.length; i < iMax; i++) {
@@ -1551,7 +1224,6 @@ var PolyOut = class {
 };
 var MultiPolyOut = class {
   constructor(rings) {
-    this.rings = rings;
     this.polys = this._composePolys(rings);
   }
   getGeom() {
@@ -1680,8 +1352,6 @@ var SweepLine = class {
     }
     return newEvents;
   }
-  /* Safely split a segment that is currently in the datastructures
-   * IE - a segment other than the one that is currently being processed. */
   _splitSafely(seg, pt) {
     this.tree.remove(seg);
     const rightSE = seg.rightSE;

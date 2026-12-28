@@ -1,5 +1,11 @@
 # Photo Mode
 
+In any [demo](getting-started.md#run-the-demos), open **More**, choose **Photo samples**
+and select **Save photo**. The viewer holds the scene still while it renders
+a 1920 × 1080 PNG. Press Escape or select Cancel to stop without downloading
+a partial image. The camera button copies the preview at its current size,
+except in Mountains, where it also starts a full exposure.
+
 A renderer with the `photoMode` capability can take a still of a resident scene. The result is always 1920 × 1080, even when the preview is smaller. Frame the shot at 16:9 to match the horizontal field of view. Pause the animation loop and tile publication for the duration of the request. The camera, actor poses and weather come from one frame.
 
 ```js
@@ -27,7 +33,7 @@ try {
 }
 ```
 
-See the [standalone example](../examples/web/index.html). The public types are `CaptureSamples`, `CaptureOptions`, `CaptureProgress` and `CaptureResult` in `@map3d/engine`. The API is on `StreamingRenderer`, the result of `createRenderer`.
+See the [shared viewer](../examples/viewer/ui.js) for the download and cancellation controls. The public types are `CaptureSamples`, `CaptureOptions`, `CaptureProgress` and `CaptureResult` in `@map3d/engine`. The API is on `StreamingRenderer`, the result of `createRenderer`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -78,7 +84,7 @@ Pixels and timestamps can arrive independently. At the `developing` stage the SD
 
 With Playwright available and a matching WASM build, run `node scripts/weather-chromium.mjs --capture` to check the frozen snapshot, repeated pixels, progress, cancellation, buffer destruction and first resumed 4× frame. Add `--bench` to select the Intel hardware benchmark with required GPU timestamps. The default suite tests real-time weather. Use `--renderer` separately to test the general renderer lifecycle.
 
-The benchmark frames the valley example under broken cloud, completes one live 1080p ultra frame and captures 16, 32 and 64 samples on the same renderer. After each export it draws another 4× frame and checks the tile, weather and capture payloads against the baseline. Standard output contains JSON with the adapter, timings and per-sample records. Check the reported architecture before attributing results to any particular GPU.
+The benchmark frames the [valley fixture](../tests/scenes/weather.js) under broken cloud, completes one live 1080p ultra frame and captures 16, 32 and 64 samples on the same renderer. After each export it draws another 4× frame and checks the tile, weather and capture payloads against the baseline. Standard output contains JSON with the adapter, timings and per-sample records. Check the reported architecture before attributing results to any particular GPU.
 
 ## Native verification
 

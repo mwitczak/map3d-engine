@@ -29,9 +29,7 @@ function timings(log, rows, parts) {
   }
 }
 
-// A frame, its resident resources and a device are pinned from shutter release
-// until teardown. Mutating the live renderer invalidates that ownership.
-export function photoMode(live, canvas, parts) {
+export function photoMode(live, canvas, parts, onCapture) {
   let active;
   function cancelCapture() {
     if (!active) return;
@@ -82,6 +80,7 @@ export function photoMode(live, canvas, parts) {
       check();
       signal?.addEventListener('abort', abort, { once: true });
       const snapshot = JSON.stringify(frame);
+      onCapture?.(frame);
       progress('preparing');
       await yieldTask();
       check();
@@ -95,8 +94,6 @@ export function photoMode(live, canvas, parts) {
       while (completed < samples) {
         check();
         const began = now();
-        // Completion is an asynchronous map on the GPU queue. Await each one
-        // to bound the pending work and give the browser a chance to dispatch input.
         const image = await current.capture_sample();
         check();
         log.push({ sample: ++completed, wallMs: now() - began, gpuMs: null, parts: null });
@@ -107,8 +104,7 @@ export function photoMode(live, canvas, parts) {
       const readableMs = now() - start;
       if (!(rgba instanceof Uint8Array) || rgba.length !== width * height * 4) throw new Error('Incomplete capture');
       progress('developing');
-      // The GPU maps timestamps and pixels independently. Wait only for
-      // outstanding maps, never for a missing query or a failed read.
+      // WebGPU can complete pixel and timestamp maps in either order.
       const deadline = now() + timingBudgetMs;
       do {
         await yieldTask();
@@ -129,7 +125,7 @@ export function photoMode(live, canvas, parts) {
     } catch (error) {
       try { check(); } catch (reason) { error = reason; }
       job.release();
-      try { progress(error?.name === 'AbortError' ? 'cancelled' : 'failed'); } catch { /* Preserve the original failure. */ }
+      try { progress(error?.name === 'AbortError' ? 'cancelled' : 'failed'); } catch {}
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
@@ -139,4 +135,56 @@ export function photoMode(live, canvas, parts) {
   }
 
   return { capture, cancelCapture, captureBytes: () => live().capture_bytes() };
+}
+
+function checkSave(signal) {
+  if (signal?.aborted) throw new DOMException('Picture cancelled', 'AbortError');
+}
+
+// Start toBlob while the canvas still holds the presented frame.
+async function snapshot(canvas, { signal, onProgress }) {
+  const progress = (stage, completed = 0) => onProgress?.({ stage, completed, total: 1 });
+  try {
+    checkSave(signal);
+    progress('developing');
+    checkSave(signal);
+    const png = await new Promise((resolve, reject) => {
+      const cancel = () => reject(new DOMException('Picture cancelled', 'AbortError'));
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        canvas.toBlob(blob => {
+          signal?.removeEventListener('abort', cancel);
+          resolve(blob);
+        }, 'image/png');
+      } catch (error) {
+        signal?.removeEventListener('abort', cancel);
+        reject(error);
+      }
+    });
+    checkSave(signal);
+    if (!png) throw new Error('PNG export failed');
+    progress('ready', 1);
+    checkSave(signal);
+    return { png };
+  } catch (error) {
+    progress(error.name === 'AbortError' ? 'cancelled' : 'failed');
+    throw error;
+  }
+}
+
+/** Saves a PNG from the current canvas or an exclusive photo capture. */
+export async function savePicture(filename, { canvas, renderer, frame, ...options }) {
+  const result = canvas ? await snapshot(canvas, options) :
+    await renderer.capture(frame, { ...options, format: 'png' });
+  checkSave(options.signal);
+  const url = URL.createObjectURL(result.png);
+  try {
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = url;
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+  return result;
 }

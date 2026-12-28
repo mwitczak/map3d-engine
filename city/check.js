@@ -4,7 +4,6 @@ const orientations = ['along', 'across'];
 const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isKey = v => (typeof v === 'string' && v !== '') || Number.isFinite(v);
 
-/** Rules of one value: a test and the words for what it expects. */
 const number = [Number.isFinite, 'a finite number'];
 const positive = [v => Number.isFinite(v) && v > 0, 'a positive number'];
 const size = [v => Number.isFinite(v) && v >= 0, 'a number that is not negative'];
@@ -16,6 +15,7 @@ const word = words => [v => words.includes(v), 'one of ' + words.join(', ')];
 const key = [isKey, 'text that is not empty or a finite number'];
 
 const cityRules = {
+  drivingSide: word(['right', 'left']),
   buildings: list, neighbours: list, streets: list, paths: list, crossings: list, tracks: list,
   areas: list, waterways: list, roundabouts: list, calming: list, tunnels: list, hatches: list,
   barriers: list, planters: list, lamps: list, signals: list, stops: list,
@@ -25,6 +25,7 @@ const balconyStyles = ['solid', 'railing', 'bay'];
 const positiveInt = [v => Number.isInteger(v) && v >= 1, 'a whole number from 1'];
 const buildingRules = {
   key,
+  ageing: [v => Number.isFinite(v) && v >= 0 && v <= 1, 'a number from 0 to 1'],
   layout: object,
   evidence: object,
   part: [v => Number.isInteger(v) && v >= 0, 'a whole number from 0'],
@@ -116,7 +117,6 @@ function fail(where, message) {
   throw new TypeError(`${where}: ${message}`);
 }
 
-/** Known fields only, each as its rule says. A field that is undefined counts as left out. */
 function fields(value, rules, where, path = '') {
   if (!isObject(value)) fail(where, `${path.slice(0, -1) || 'value'} must be an object`);
   for (const name of Object.keys(value)) {
@@ -207,10 +207,9 @@ export function checkCity(city) {
       keys.set(text, building.key);
     });
   }
-  checkWays(city);
+  checkWays(city, true);
 }
 
-/** A street or path with its line and the names of the places on it. Returns the words for it in errors. */
 function checkWay(way, rules, at, name) {
   if (!isObject(way)) fail(at, 'must be an object');
   const where = isKey(way.key) ? `${name} ${JSON.stringify(way.key)}` : at;
@@ -309,7 +308,6 @@ function checkTrack(track, at) {
   });
 }
 
-/** What `Tracks` reads. Everything else stays unchecked here. */
 export function checkTracks(city) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
@@ -322,7 +320,6 @@ export function checkTracks(city) {
   });
 }
 
-/** What the generator needs from a rail style. `readPack` of the engine checks more. */
 export function checkRailStyle(style) {
   if (!isObject(style)) fail('Style', 'must be an object');
   for (const name of ['ballast', 'steel', 'wire', 'mast']) if (!text[0](style[name])) fail('Style', `${name} must be text`);
@@ -331,7 +328,6 @@ export function checkRailStyle(style) {
   if (!size[0](style.bedMargin)) fail('Style', 'bedMargin must be a number that is not negative');
 }
 
-/** What `Streets` reads. Buildings are for `Buildings` and stay unchecked here. */
 export function checkStreets(city, patterns) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
@@ -344,7 +340,6 @@ export function checkStreets(city, patterns) {
     });
 }
 
-/** What the generator needs from a street style. `readPack` of the engine checks more. */
 export function checkStreetStyle(style) {
   if (!isObject(style)) fail('Style', 'must be an object');
   for (const name of ['road', 'sidewalk', 'kerb', 'lane', 'crossing'])
@@ -363,9 +358,11 @@ export function checkGround(ground, margin, where = 'Streets') {
   const { columns, rows, points } = ground;
   if (!(columns > 0 && rows > 0)) fail(where, 'ground needs one or more columns and rows');
   if (points?.length !== (columns + 1) * (rows + 1)) fail(where, 'ground.points must have a point for each corner of the cells');
-  for (let i = 0; i < points.length; i++)
-    if (!(Array.isArray(points[i]) && points[i].length === 3 && points[i].every(Number.isFinite)))
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!(Array.isArray(p) && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])))
       fail(where, `ground.points[${i}] must be three finite numbers`);
+  }
   if (!(points[0][0] < points.at(-1)[0] && points[0][1] > points.at(-1)[1]))
     fail(where, 'ground.points must run from the north-west to the south-east');
   const [west, north] = points[0], [east, south] = points.at(-1);
@@ -390,12 +387,10 @@ export function checkBridgeStyle(style, where, path) {
   for (const name of ['slab', 'parapet']) if (!text[0](style[name])) fail(where, `${path}.${name} must be text`);
   for (const name of ['thickness', 'parapetHeight'])
     if (!positive[0](style[name])) fail(where, `${path}.${name} must be a positive number`);
-  // A pier is almost 1.5 m long.
   const { pierSpacing } = style;
   if (pierSpacing !== undefined && !(Number.isFinite(pierSpacing) && pierSpacing >= 2)) fail(where, `${path}.pierSpacing must be a number from 2`);
 }
 
-/** A height with its folds, in an option of its own if `path` names one. */
 export function checkRise(rise, where, path, more = []) {
   if (path) {
     if (!isObject(rise)) fail(where, `${path} must be an object`);
@@ -447,7 +442,6 @@ export function checkStreetDetail(detail, where = 'Streets') {
   if (!valid(detail)) fail(where, `detail must be ${expected}`);
 }
 
-/** What the generator needs from a style. `readPack` of the engine checks more. */
 export function checkStyle(style) {
   if (!isObject(style)) fail('Style', 'must be an object');
   const filled = v => Array.isArray(v) && v.length > 0;
@@ -554,7 +548,6 @@ function checkWaterway(way, at) {
   if (way.width === undefined) fail(where, 'width is missing');
 }
 
-/** What `Land` reads. Everything else stays unchecked here. */
 export function checkLand(city) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
@@ -618,15 +611,13 @@ const furnitureStyleRules = {
   shrubScale: positive,
 };
 
-function checkPointItem(item, rules, where, required = []) {
+function checkPointItem(item, rules, where) {
   if (!isObject(item)) fail(where, 'must be an object');
   const label = isKey(item.key) ? `${where} ${JSON.stringify(item.key)}` : where;
   fields(item, rules, label);
   if (!isPlace(item.at)) fail(label, 'at must be a place of two finite numbers');
-  for (const name of required) if (item[name] === undefined) fail(label, `${name} is missing`);
 }
 
-/** What `Furniture` reads. Other city fields stay unchecked here. */
 export function checkFurniture(city) {
   if (!isObject(city)) fail('City', 'must be an object');
   fields(city, cityRules, 'City');
@@ -736,13 +727,11 @@ export function checkHorizonOptions(options) {
   if (sectors !== undefined && !(Number.isInteger(sectors) && sectors >= 1)) failHorizon('sectors must be a whole number from 1');
 }
 
-/** A height that the application gives. */
 export function checkHeight(z, x, y) {
   if (!Number.isFinite(z)) failHorizon(`height(${x}, ${y}) must be a finite number`);
   return z;
 }
 
-/** The triangles of a mesh are not checked one by one, because `Streets` and `Tracks` made them. */
 export function checkDeckLayers(layers, name) {
   const where = 'DeckSurface';
   if (!Array.isArray(layers)) fail(where, `${name} must be a list`);
@@ -804,8 +793,6 @@ const serviceRules = {
   repeat: word([1]), taper: size, fixedColor: truth,
 };
 
-// Reuse structural checks only within this construction. The same template
-// still needs its attachment names resolved on each individual building.
 function checkBands(bands, given, where) {
   const references = [];
   for (const band of bands) {

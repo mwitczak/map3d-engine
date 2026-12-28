@@ -1,4 +1,3 @@
-/** Turn an independently authored format-1 pack and rules into SDK inputs. */
 export async function author(engine, { pack, program }, preset = 'default', profile = 'medium') {
   const source = await engine.packSource(JSON.stringify(pack), 2);
   const { text: rules, sha256: rulesHash } = await engine.packSource(JSON.stringify(program));

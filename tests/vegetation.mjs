@@ -244,7 +244,6 @@ test('undergrowth is made of blades that rise from the ground and end at a reach
 test('leaning lays a plant on the slope for every yaw', () => {
   for (const [a, b] of [[0, 0], [0.5, 0], [0, -0.7], [0.3, 0.6]]) for (let yaw = 0; yaw < 6; yaw += 0.7) {
     const [x, y] = kit.leaning((px, py) => a * px + b * py + 4, 3, 5, yaw);
-    // The upright of the plant after the turns about X, Y and Z.
     const up = [Math.sin(y) * Math.cos(x), -Math.sin(x), Math.cos(y) * Math.cos(x)], long = Math.hypot(a, b, 1);
     const turned = [up[0] * Math.cos(yaw) - up[1] * Math.sin(yaw), up[0] * Math.sin(yaw) + up[1] * Math.cos(yaw), up[2]];
     [-a / long, -b / long, 1 / long].forEach((v, k) => near(turned[k], v));

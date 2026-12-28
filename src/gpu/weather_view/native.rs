@@ -1,5 +1,3 @@
-// Native readback shares the exact engine and render graph of the canvas.
-// Kept separate from release code and from wall-clock qualification on hardware.
 use super::*;
 
 fn state(medium: serde_json::Value) -> crate::FrameInput {
@@ -72,8 +70,6 @@ fn weather_replay_and_transfer() {
     let allocation = e.weather_memory();
     assert_eq!(allocation[2..7], [0; 5]);
     assert!(allocation[8] < 1024 * 1024);
-    // Absorption still attenuates the background, but cannot create
-    // radiance in the near volume, the broad tail or the fast sky.
     for quality in ["fast", "volume"] {
         let bank = |albedo: f32| {
             state(json!({
@@ -138,8 +134,6 @@ fn cancel_reflected_capture_keeps_live_light_and_cloud_history() {
     assert_eq!(mae(&before, &live(&mut e, &frame)), 0.0, "capture changed the held live sample");
 }
 
-/// Optional export of an ordered set of snapshots. The file names identify
-/// poses and modes. Caller supplies a pre-existing, writable destination.
 #[test]
 #[ignore = "needs a GPU and MAP3D_LIVE_FRAMES"]
 fn weather_pngs() {
@@ -181,9 +175,6 @@ fn weather_pngs() {
     }
 }
 
-/// A pair of panels whose linear radiances differ by one has contrast T
-/// after passing through the same column. Exercise the exact WGSL used by
-/// the material, grid and camera integrators without a tone curve or noise.
 #[test]
 #[ignore = "needs a GPU"]
 fn contrast_follows_optical_depth_even_at_grazing_angles() {
@@ -258,7 +249,6 @@ fn panels(@builtin(global_invocation_id) id: vec3u) {
         let observed = f32::from_le_bytes(bytes[12..16].try_into().unwrap()) as f64;
         let [a, b, d, _] = segment.map(f64::from);
         let [base, h, sigma, haze] = layer.map(f64::from);
-        // Independent double precision quadrature, including the base crossing.
         const N: usize = 32768;
         let density = (0..N)
             .map(|i| {

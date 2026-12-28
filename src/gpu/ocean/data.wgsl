@@ -1,20 +1,29 @@
 struct WaveField {
-    // Unit downwind vector, U10 in m/s and significant height.
     wind: vec4f,
-    // Side lengths of the tiles in metres.
     span: vec4f,
-    // Angular frequency and wavelength at the peak, horizontal gain and unresolved slope variance.
     shape: vec4f,
+    breaking: vec4f,
+    foam: vec4f,
 }
+
+fn slopeBase(index: u32) -> u32 { return 1u + 6u * index; }
+
+fn crestFoam(crest: vec2f, compression: f32, speed: f32) -> vec3f {
+    let breeze = smoothstep(3.5,12.5,speed);
+    let gale = smoothstep(11.0,35.0,speed);
+    let peak = 0.74 * compression + 0.71 * crest.x + 0.20 * crest.y;
+    let threshold = 0.80 - 0.42*breeze - 0.18*gale;
+    let cap = smoothstep(threshold, threshold+0.28, peak) * smoothstep(3.0, 7.0, speed);
+    let train = smoothstep(threshold-0.18,threshold+0.15,0.25*compression+0.88*crest.y+0.15*crest.x);
+    let foam = smoothstep(0.18, 0.61, peak + 0.38 * crest.y);
+    return vec3f(max(cap,train*(0.54*breeze+0.32*gale)),train,foam);
+}
+
 struct OceanData {
     waves: array<WaveField, 2>,
-    // Level, reciprocal of twice the radius, fine sampling switch and time.
     surface: vec4f,
-    // Origin and inverse column step of the coastal grid.
     grid: vec4f,
     water: vec4f,
-    // RGB extinction per metre and the size of the capillary tile.
     loss: vec4f,
-    // Angular count, focus ring, inner length and logarithmic spacing.
     mesh: vec4f,
 }

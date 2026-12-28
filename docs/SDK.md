@@ -101,7 +101,7 @@ hash separately to detect subsequent changes. Both bake(scene) and renderer.load
 resolve and validate the same inputs. Bake emits 11 floats per vertex. Compare
 exact bytes on one target, identical integer decisions and geometry within
 0.0005 metres per component across WASM/native for local example coordinates.
-The dry and wet compositions in examples/desert share a single data pack.
+The [dry and wet test scenes](../tests/desert/region.js) share a [single data pack](../tests/desert/dunes.json).
 
 Every source must pass decoding, integrity and conflict checks. Model references
 and material ranges are validated on the effective registry after overrides.
@@ -198,10 +198,11 @@ one before it becomes too small for the image. Pale material colours show
 moving light on the sea bed, and strong wind adds foam. Like `water`, the
 waves need `reflections` and repeat every four seconds.
 
-For a displaced surface that extends to the horizon, use
-[`effects.ocean`](OCEAN.md). It can blend two independent wind seas over
-a `scene.seaFloor` grid. The [Jastarnia example](../examples/jastarnia/README.md)
-shows both shores, from the waterline to 200 m.
+[`effects.ocean`](OCEAN.md) displaces the surface and can blend two wind
+seas over a `scene.seaFloor` grid. The sea extends to the horizon by default,
+as in [Sea](../examples/sea/README.md). For a lake, set
+`scene.seaFloor.bounded` to `true` to stop the water at the outermost
+samples, as in [Lake island](../examples/lake-island/README.md).
 
 ### More specific finishes
 
@@ -265,6 +266,7 @@ cards close to the camera get a second layer of leaves behind the first.
   leave out the high spots of the ground.
 - From afar a surface keeps the mean colour that it has without the detail.
   Reflections in `mirror` and `wetMirror` and the light of `giProbes` use the simple patterns.
+  Mirrors retain the broad marks of [building ageing](#building-ageing).
 
 The first frame that asks for the detail makes the textures on the GPU. They
 take 18.7 MiB and stay until the renderer is disposed. Without such a frame the
@@ -413,7 +415,7 @@ apart. Each has 420 blades or 1,260 vertices, which all count towards
 `vertexLimit`, so plant where cameras come close. Patches of `meadow` have uncut
 grass, dry stalks, herbs, flower heads and seed spikes. Lay them 2 metres apart
 over ground with the finish `meadow`, mix several of them, and keep a strip of
-`turf` along a road. The example `examples/meadow` does so.
+`turf` along a road. See the [meadow fixture](../tests/scenes/meadow.js).
 
 ### Models for the distance
 
@@ -492,8 +494,8 @@ Measured roof dimensions and explicit materials take precedence.
 An application can also supply a declarative program alongside the scene
 packs. [Building programs](BUILDING_PROGRAM.md) describes the format, the
 evidence frame, material banks, streaming budgets and worker protocol.
-[Harbour](../examples/buildings/harbour.js) authors a complete example from
-plain JSON. The engine includes the interpreter. It has no default regional
+The [harbour fixture](../tests/scenes/harbour.js) builds a scene from
+[plain JSON](../fixtures/harbour.json). The engine includes the interpreter. It has no default regional
 rules and imports no geometry package.
 
 ```js
@@ -597,6 +599,7 @@ const { bytes } = await compileFoliage({
 await renderer.addTile({ id: '4/7', base: { id: '4/7', meshes, instances }, foliageV1: bytes });
 ```
 
+- Each explicit plant needs `role`, `kind` or both. A kind can be a form name or an alias.
 - The bytes depend only on the site, the manifest and the seed. Tiles agree about
   the plants at their border in any order, as long as each one gets everything
   within 32 m beyond its bounds and lines as a whole.
@@ -678,8 +681,9 @@ Wet surfaces can reflect local light. Mesh surfaces have no part centre and
 only glow. Headlight beams point along
 the actor's local +Y. Active sources light nearby surfaces without occlusion
 or additional shadows. One [frame light](#lights-for-a-frame) can cast shadows.
-Of more than 2048, those closest to the camera target
-count. Emitters beyond that still glow. Static sources are committed and removed with their
+The regular light grid keeps the 2048 sources closest to the camera target.
+Other emitters still glow. [City lights](#city-lights) can index static
+downlights separately. Static sources are committed and removed with their
 tiles. The GPU vertex stride is 28 bytes, with 8 bits per color
 channel. Repeated models can share a vertex buffer across tiles and actors.
 Only adjacent instances of the same model are batched, preserving the global
@@ -696,7 +700,7 @@ The following table describes version 1.
 `draw(frame)` accepts the original JSON and [extended frames](../fixtures/dynamic.json).
 Keep `tick` as a u32 and `seconds` finite and nonnegative. Every frame is
 self-contained. Omission clears prior metadata. An optional `dynamics`
-object carries `version: 1`, a required `signals` map and optional
+object carries `version: 1`, a required `signals` map (use `{}` for no signals) and optional
 `environment`, `effects` and `tilts`. Omit absent objects. Explicit null and unknown fields fail.
 The optional lists `decals` and `particles` are described [below](#decals-and-particles).
 
@@ -792,11 +796,14 @@ fall also leave the shadow. All zero preserves the source palette.
 The `water` finish uses world coordinates for ripples. With reflections
 enabled, the water normal follows frame time and wind. Sky and local light
 reflections use the view direction and material normal. Set the `mirror`
-effect to the height of level water to reflect the scene in it. This draws
+effect to the height of level water to reflect the scene in it. Zero is a
+real plane. Omit the field for no mirror. With the eye more than 1 cm above
+the plane, even a dry view or zero `reflections` can pay for the draw.
+Ordinary water needs positive `reflections` to show the image. This draws
 the scene once more at half the output size, for one water level per frame.
 Water more than 0.25 metres above or below it still reflects the sky. `waves`
 lowers the `sea` finish from open sea at 1 to a sheltered lake at 0.
-Without it, water reflects only the sky. Refraction is outside this model.
+Without a mirror, reflective water still shows the sky. Refraction is outside this model.
 The optional sky gradient and disc follow the same light as the scene.
 `clouds` adds moving clouds and their shadows, from a few at 0.2 to a closed
 cover at 1. It needs `sky`, and shows stars on clear nights. Clouds drift at
@@ -822,7 +829,8 @@ at the thin edge of a crown. With `crownShading` they also do so in the shade of
 their own crown, but not behind a building.
 
 Shadows cover a circle around the camera target. `shadowRange` sets its
-radius in metres. Raise `shadowSize` in `createRenderer` with it to keep
+radius in metres. Omission gives 1.3 times `camera.focus`, clamped to 16–350 m.
+Raise `shadowSize` in `createRenderer` with it to keep
 the edges sharp over a wide landscape. `softShadows` from 0 to 1 widens the
 edge of a shadow with the distance to the object that casts it. Leaf cards
 keep the plain edge.
@@ -931,6 +939,77 @@ has 2048 × 2048 pixels (16 MiB) and is drawn again only after the camera moves 
 by an eighth of the range or a tile changes. Frames without these options look
 and cost the same as before.
 
+#### City lights
+
+Set `dynamics.effects.cityLights` to an object to light streets at night.
+Omit it to keep ordinary lighting. Both weather versions use
+`environment.night` for the fade. At zero the city pass is skipped.
+
+```js
+frame.dynamics.effects.cityLights = {
+  outsideLmPerM2: 0.3, color: [1, 0.54, 0.25], quality: 'medium'
+};
+```
+
+An empty object derives all upward light from resident downlights of
+positive reach up to 64 m. The engine estimates 1000 lumens per unit
+of linear luminance at 20 m reach, scaled by the square of the reach,
+with 10% escaping upwards. Two blurred fields spread this flux over at
+least 137 m for nearby air and 549 m for distant air and clouds (standard
+deviations). The estimate depends on the pack's radiance calibration.
+For an isolated town or coast leave `outsideLmPerM2` at zero. For a city
+that continues beyond the loaded streets, supply its upward luminous
+exitance in lm/m² (0 to 10). Only distant sky and clouds use this extension.
+Dark areas in the resident field do not block light from beyond the district.
+`color` sets its relative linear RGB, each component in 0 to 1 with at least
+one positive. The default is `[1, 0.53, 0.23]`.
+
+Use the usual `downlight` emitter on the bulb of a model. Where a distant
+street needs no geometry, supply heads in `tile.lamps` in scene metres.
+Both JSON tiles and the packed tile header accept up to 65,536 per tile.
+Use a downlight with reach greater than 0 and at most 64 m. For a point
+window on a distant block, use a `window` or `archedWindow` material with
+trigger `night`, zero reach and a finite `facing` angle. It points out of
+the wall, counterclockwise from +X in radians. A window point has no
+mesh, pool or upward flux. Avoid duplicating an existing bulb or pane.
+Both point types are inactive with city lights off. Rust tile literals
+use `lamps: vec![]` for no points and `facing: None` on street heads.
+
+```js
+tile.lamps = [
+  { at: [220, -60, 7], material: 'lampLed' },
+  { at: [225, -69, 5], material: 'litGlass', facing: Math.PI / 2 },
+];
+```
+
+Resident downlights have their own bounded grid. Other local sources and
+downlight overflow stay in the regular grid. At night, overlapping pools
+have a soft luminance limit. Pools use surface normals and exclude water,
+tiles, standing seams and roofing felt. Untagged roofs below lamp height
+can catch light. There are no additional shadow maps. Lamp heads and
+individual lit mesh windows use filtered points with opaque depth rejection.
+Panels filter the light of neighbouring panes. Warm, cool and dim rooms
+keep their identities as the camera moves. The tone curve preserves more
+highlight colour. Scattering uses air density, precipitation, sight distance
+and a projected cloud footprint. It works with bloom off.
+
+| Maximum quality | Resident heads | Street grid | Lights per cell | Upward fields | Air samples |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `low` | 16,384 | 128² | 6 | 64² + 32² | 2 |
+| `medium` | 32,768 | 256² | 10 | 96² + 48² | 4 |
+| `high` (default) | 65,536 | 384² | 16 | 128² + 64² | 6 |
+
+One additive pass uses the existing HDR colour and depth before the lens.
+Low quality limits halo radius and skips halos of resolved windows.
+The street data uses 48 bytes per indexed lamp, 8 bytes per street cell,
+4 per retained reference and 4 per upward texel, cached on CPU and GPU.
+Point windows use a separate allowance equal to the resident head limit.
+Each retained point uses 48 bytes on CPU and GPU and draws four vertices.
+Extra window points beyond that allowance are skipped. The GPU reserves
+96 KiB for regular light records when either kind of point is present.
+The buffers retain capacity. Tile uploads keep CPU draw ranges for lit
+windows (8 bytes per range) and reuse the mesh on the GPU.
+
 #### Light in the air
 
 `effects.volumetrics` shows the light that air scatters on its way: shafts of
@@ -959,7 +1038,8 @@ without the light in the air.
 #### Clouds with a volume
 
 `environment.clouds` replaces the `clouds` and `cloudDepth` effects with a deck that
-is marched in three dimensions. It needs the `sky` effect. The sun lights it from its
+is marched in three dimensions. Positive `sky` shows the V1 deck. Its shadow
+pattern and lightning can still affect the scene without that pass. The sun lights it from its
 real direction, and the shadows on the ground lie below the same clouds.
 
 ```js
@@ -983,6 +1063,167 @@ bloom, `depthOfField` and `autoExposure`. Together they take about 3.5 MiB at
 air with the pass that lays both over the scene as `volumetrics`. Frames without
 these options create no passes, textures or buffers for them and keep their pixels.
 
+## Loading a scene
+
+Pass a pack object or an existing source. For several, use `packs: [base, details]`.
+The loader accepts a synchronous or asynchronous iterable and packs tiles as it
+uploads them. Each nested array is committed together under the renderer's
+upload budget. Cancellation with an `AbortSignal` keeps earlier commits.
+
+```js
+import { loadScene } from '@map3d/engine';
+
+await loadScene(renderer, {
+  seed: 7, pack, seaFloor, tiles, signal,
+  onProgress: ({ completed, total }) => console.log(completed, total),
+});
+```
+
+The sea floor is optional. Progress starts at zero and counts committed tiles.
+An array supplies the total. Use `mode: 'add'` or `mode: 'replace'` with
+`tiles` to edit the current scene while keeping its packs and seed.
+
+## Running a canvas page
+
+Give the canvas a CSS size. For an outdoor scene, start with a complete
+scene and a view of its subject. The page owns its renderer.
+
+```js
+import { runPage } from '@map3d/engine';
+import { cameraFrom } from '@map3d/kit';
+
+const page = runPage(canvas, {
+  look: 'outdoor-v1', continuous: false,
+  setup: ({ renderer }) => renderer.load(scene),
+  frame: () => ({
+    tick: 0, seconds: 0, actors: [],
+    camera: cameraFrom({ eye: [20, -35, 18], target: [0, 0, 3] }),
+  }),
+});
+```
+
+A tier supplies buffer sizing and renderer defaults and now limits the
+returned frame before drawing. The look defaults to medium and always
+applies its tier. Without a look, omitting the tier passes frames through.
+Remove a manual `limitFrame` with the same tier. Applying the same limits
+twice has the same result. On a page without a look, set `limitFrames: false`
+to keep the earlier sizing and creation behaviour. You can
+also cap the device ratio with `pixelRatio` or set a `maxPixels` budget.
+
+```js
+import { loadScene, runPage } from '@map3d/engine';
+
+const page = runPage(canvas, {
+  tier: 'medium', continuous: false,
+  setup: ({ renderer, signal }) => loadScene(renderer, { pack, tiles, signal }),
+  frame: ({ aspect }) => frameAt(time, aspect),
+  onError: error => console.error(error),
+});
+slider.oninput = () => { time = slider.valueAsNumber; page.request(); };
+```
+
+Continuous drawing is the default. A still redraws on request, resize or
+resume and retries skipped presentations. Returning `undefined` skips the
+draw. `onDraw(info, frame)` receives the frame sent to the renderer and can
+return a promise to delay the next frame.
+Drawing pauses in hidden tabs. Device loss and errors stop the page and
+call `onError`. A non-persisted `pagehide` or `page.dispose()` aborts the
+signal, calls any cleanup returned by `setup` and disposes the renderer.
+
+### Outdoor look
+
+`outdoor-v1` is opt-in. It fills missing effects on a copy, honours explicit
+zeros and `false`, applies `disable`, then calls `limitFrame`. The renderer
+itself keeps its defaults. The look leaves the grade, colour table weight,
+exposure and blur to the author. A tier can still cap or remove an effect.
+
+```js
+import { applyLook } from '@map3d/engine';
+
+const view = applyLook('outdoor-v1', frame, {
+  tier: 'high',
+  facts: { ...renderer.facts, waterPlane: 0 },
+  disable: ['bloom'],
+});
+renderer.draw(view);
+```
+
+On a page, `facts` can be an object or a function of `(info, frame)`. Its
+fields override the current `renderer.facts`. The renderer tracks downlights
+and point lamps, blade instances, tile light and a loaded colour table
+(`lamps`, `blades`, `tileLight`, `lut`). It also reports available finishes
+and water and weather tags (`finishes`, `waterMaterials`, `weatherMaterials`).
+For a direct call, read the snapshot after any tile changes.
+
+- All tiers get crown shading and a resolved shadow radius. Missing dynamics
+  become V1 with empty signals. V1 gets a sky. V2 keeps its physical sky,
+  weather layers and replay data. With lamps the look requests `cityLights: {}`
+  even by day. At zero night the pass is idle. Low keeps a sharp view.
+- From medium the look adds bloom, ground contact and daytime soft shadows.
+  Tagged surfaces get detail, relief and ground variation. Tile light enables
+  wall shelter and bounce. Water or weather tags enable reflections.
+  `environment.night` takes precedence over a `night` hint or a local `hour`
+  (before 6 or from 20 counts as night). Hints only guide shadow softness.
+  Supply an environment to change the actual light.
+- Low disables `surfaceDetail`, including building ageing. Medium, high and
+  ultra enable it for finishes unless disabled. The look never chooses a
+  building's age or generates [street wear](#street-wear). Pass the same
+  tier to the street generator when preparing tiles.
+- On high and ultra, supply `waterPlane` in metres only while that water is
+  visible. Zero is a valid height. The look adds one mirror if reflections
+  are positive and neither plane was supplied. It never guesses a level
+  from materials. Ultra adds probes only with `allowHistory: true`.
+
+Pass effect names in `disable` to override even explicit requests. Disabling
+`wireAa` writes false, `groundCover` writes zero, and `mirror` or `wetMirror`
+omits that plane. Disabling `reflections` removes both planes.
+
+### Option warnings
+
+By default the renderer uses `console.warn` for `input` and `replaced` warnings.
+Only a callback receives `tier` reports, since `stageFrame` and presets can
+request more than a tier allows. Each option and cause is reported once per
+renderer. Pass `onWarning: false` to `createRenderer` for silence, or supply a
+callback there or in a page's `rendererOptions`.
+
+```js
+const rendererOptions = {
+  onWarning({ option, cause, message }) { console.info(option, cause, message); },
+};
+```
+
+`input` points to a missing prerequisite, such as a positive `lut` with no
+table or wall shading without any resident `tile.light`. `replaced` explains
+which pass takes over, such as layered focus replacing simple blur. `tier`
+reports explicit requests removed by the limiter. Pass its returned frame
+directly to the renderer to keep these diagnostics. They stay outside frame
+JSON. Numeric caps and the ordinary day/night fade are silent.
+
+The renderer reads pack declarations on load and tracks resident tile inputs
+on commit and removal. `renderer.facts` is an immutable snapshot. Checks use
+that data and frame settings. They cannot establish visibility, coverage at
+the camera or which surfaces actually receive weather.
+
+## Saving a PNG
+
+Pause live drawing for a renderer capture. The result includes capture
+statistics. For a quick snapshot, pass the canvas immediately after drawing.
+
+```js
+import { savePicture } from '@map3d/engine';
+
+const photo = new AbortController();
+cancel.onclick = () => photo.abort();
+if (quick) {
+  if (renderer.draw(frame)) await savePicture('preview.png', { canvas, signal: photo.signal });
+} else {
+  await savePicture('scene.png', { renderer, frame, samples: 32, signal: photo.signal, onProgress });
+}
+```
+
+Both sources accept `signal` and `onProgress`. Canvas encoding counts as
+one step. Cancellation rejects with `AbortError` before offering the file.
+
 ## Renderer lifetime
 
 The browser uses one sample per pixel by default. Pass
@@ -1005,8 +1246,8 @@ load. The device, tile buffers and pending edits survive the switch.
 ### Optics and colour
 
 All `dynamics.effects` fields are optional. An empty object restores the default
-look. The maximum blur still comes from `camera.blur`. A radius of zero keeps
-the whole image sharp.
+look. `camera.blur` sets the simple blur. When present, `depthOfField`
+replaces it even at radius zero, which keeps the whole image sharp.
 
 | Control | Range and default | What it changes |
 |---|---|---|
@@ -1022,17 +1263,18 @@ the whole image sharp.
 | `groundContact` | 0 to 1, 0 | Darker ground close around walls with creases, trunks, posts and shrubs |
 | `wallShelter` | 0 to 1, 0 | Darker streets, courtyards and walls where [buildings hide the sky](#light-between-buildings) |
 | `wallBounce` | 0 to 1, 0 | Light and colour from sunlit walls and ground nearby |
-| `shadeTint` | 0 to 1, 1 | Blue light of a clear sky in the shade by day |
+| `shadeTint` | 0 to 1, 1 | Blue light of a clear sky in the shade by day with a V1 environment. V2 uses physical lighting. |
 | `groundCover` | 0 to 1, 1 | How much of their `reach` blades of grass keep |
 | `relief` | 0 to 1, 0 | Fine surface normals on tagged masonry, roofs, wood and ground |
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
-| `sky` | 0 to 1, 0 | Blend the background towards a directional sky with a sun or moon disc |
+| `sky` | 0 to 1, 0 | V1 blend towards a directional sky with a sun or moon disc. V2 draws its physical sky even at zero. |
 | `wireAa` | Boolean, true | Keep thin overhead wires steady instead of flickering in the distance |
 | `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
 | `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
 | `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |
 | `surfaceDetail` | Boolean, false | Grain, stains and pores on tagged surfaces, described under [Baked surface detail](#baked-surface-detail) |
 | `volumetrics` | Object, absent | Sunlight and lamps in the air, described under [Weather](#light-in-the-air) |
+| `cityLights` | Object, absent | [Street lamps, filtered windows and upward light](#city-lights) in either weather version |
 
 Bloom allocates two quarter-width, quarter-height floating point images on the
 first enabled frame, about 0.88 MiB at 1280 × 720. It skips both passes at zero
@@ -1057,7 +1299,7 @@ tracks visibility immediately. Supply simulation time in `frame.seconds`.
 Repeated frames hold the result. A camera cut, a time reversal, a gap over
 0.25 s or a paused edit resets the filter. To reproduce a transition, replay
 from the last reset, including the cloud history for physical weather.
-For example, try `?turn=5&sunVeil=1&t=12` in the Bielawa viewer.
+For example, try `?turn=5&sunVeil=1&t=12` in the Lake island viewer.
 
 #### Depth of field
 
@@ -1540,6 +1782,42 @@ with `blend`. Glass, water, plants, bark, wires and lights ignore it, and a
 window grid reads only the distance to the ground. It costs no vertices and no
 extra pass. `@map3d/city` gives creases to walls and trim.
 
+#### Building ageing
+
+Give each mesh of an older building an `ageing` strength from 0 to 1.
+Omission and zero keep its existing appearance. The GPU rounds to the
+nearest seventh. These marks require `effects.surfaceDetail`. They stay
+in world space through dry weather and rain and fade as pixels grow.
+
+- `plaster`, `brick`, `concrete` and their weathered variants use creases
+  for runoff below eaves and cornices and damp near the ground, especially
+  on north faces (+Y) and in inside corners. Window grids add streaks
+  below sill ends between rows. City panels with at least 0.8 m of wall
+  below them also shade the first 0.6 m below the lowest sill or balcony
+  threshold. This leaves the glass and low entrances in place.
+- Upward `tiles` darken slightly. Small grey-green lichen specks fade
+  before the moss along joints and lower lips. Growth favours north slopes,
+  low courses and valleys. Use one mesh per roof for the height range.
+  Valley detection matches shared edges on roofs of up to 512 triangles.
+  Give the same strength to the roof and its eaves. Blends and other
+  finishes ignore the field.
+- Ageing reuses the two filtered wall samples. An aged tile roof takes two
+  extra samples nearby. The texture set, vertex size and triangle count stay
+  the same. `bake` keeps the original geometry and colours.
+
+The same value on a [city building](#buildings) reaches walls, window
+grids, roof and eaves. For a building program, `buildingEntries` and
+`buildingRelease` take an optional `ageing(plan)` in their projection options.
+For example, the following choice leaves undated buildings clean.
+
+```js
+const release = buildingRelease(site, compiled, {
+  ageing: plan => (plan.provenance.year?.value ?? Infinity) < 1960 ? 0.6 : 0,
+});
+```
+
+#### Packed tiles
+
 For large meshes, call `packTile(tile)` in a worker. It needs no GPU or WASM
 initialization. Transfer the resulting buffer with
 `postMessage({ id: tile.id, packed }, [packed])` and pass the message data to
@@ -1554,7 +1832,7 @@ adding it to a tile set. Fields appear in this order, all little-endian.
 |---|---|
 | Tag | The four bytes `M3T1` |
 | Header length | `u32`, in bytes |
-| Header | UTF-8 JSON `{ id, meshes, instances }`, with `light: { at, columns, rows }` for a tile with [light](#light-between-buildings). Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. A blended mesh adds `blend` with the ID of its second material, and one with creases adds `creases: true` |
+| Header | UTF-8 JSON `{ id, meshes, instances }`, with `light: { at, columns, rows }` for a tile with [light](#light-between-buildings). Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. Optional fields are `blend` with the second material ID, `creases: true` and numeric `ageing` |
 | Positions | `f32` x, y, z of every vertex, mesh by mesh |
 | Indices | `u32` per index, mesh by mesh, relative to the mesh |
 | Weights | `f32` per vertex of every mesh with `blend`, mesh by mesh |
@@ -1663,7 +1941,7 @@ what your application knows about the device.
 | `dprCap` × `resolutionScale` | 1.5 × 0.85 | 1.5 × 1 | 2 × 1 | 2 × 1 |
 | `samples` | 1 | 1 | 4 | 4 |
 | `shadowSize`, most `shadowRange` | 1024, 120 m | 1536, 180 m | 2048, 250 m | 4096, 500 m |
-| `nearShadowSize`, most `nearShadowRange` | None | 1024, 30 m | 2048, 40 m | 3072, 60 m |
+| `nearShadowSize`, most `nearShadowRange` | 512, off | 1024, 30 m | 2048, 40 m | 3072, 60 m |
 | `spotShadowSize` | 512 | 512 | 1024 | 2048 |
 | Most `weatherShelter` | None | 60 m | 100 m | 200 m |
 | `softShadows`, `reflections`, `bloom`, `bokeh`, `autoExposure`, `surfaceDetail`, `wireAa` | No | Yes | Yes | Yes |
@@ -1671,6 +1949,7 @@ what your application knows about the device.
 | `giProbes` | No | No | No | Yes |
 | Most `groundCover` | None | 0.7 | 1 | 1 |
 | `maxLights` | 32 | 128 | 512 | 2048 |
+| Highest requested `cityLights.quality` | low | medium | high | high |
 | Tiles, `radius` | 3 × 3, 1 | 3 × 3, 1 | 5 × 5, 2 | 7 × 7, 3 |
 | `near` and `middle` up to | 48, 160 m | 96, 320 m | 160, 480 m | 320, 800 m |
 | `memoryBudgetBytes` | 96 MiB | 192 MiB | 384 MiB | 768 MiB |
@@ -1701,15 +1980,23 @@ a tier accepts a name or a profile from `getTier`, `listTiers` or
 - `limitFrame` returns a copy of the frame without what the tier does not
   allow. It lowers `shadowRange`, `nearShadowRange` and `weatherShelter`,
   removes effects, sets `camera.blur` to zero without `bokeh` and keeps the
-  `maxLights` lights closest to the camera target. It never adds an effect.
+  `maxLights` dynamic lights closest to the camera target. Low also caps the
+  implicit shadow radius. Medium and higher retain the renderer fallback for
+  omitted radii. The table gives their caps for explicit values.
   Lights of tiles and actors stay. Without `depthOfField` a frame falls back to
   its `camera.blur`.
 - `volumetrics` of a tier covers `volumetrics` and `cloudDepth` of a frame and
   `environment.clouds`. Without it, `limitFrame` turns those clouds into flat
   ones with the same `cover`, so storm and lightning are missing.
-  V2 keeps all layers and switches the weather sampling path instead.
-- `wireAa` is on in the renderer by default. `limitFrame` writes
-  `wireAa: false` into the `effects` of a frame for a tier without it.
+  V2 keeps all layers and selects fast on low and medium, volume on high
+  and ultra unless fast was explicitly requested. V2 caps `precipitation`
+  at 1 on tiers without volumetrics and 2 elsewhere. V1 keeps its density.
+- Missing `effects` works like `{}`. The limiter supplies V1 and empty signals
+  if needed, turns off default wire smoothing on low, and caps the default
+  blade reach at zero on low and 0.7 on medium.
+- Kit's `stageFrame({ now, ... })` supplies film choices including a mirror at
+  0 m and precipitation 8. Its explicit effects merge last. With V2 omit
+  legacy `clouds`, `cloudDepth`, `fogGlow` and `volumetrics`, even at zero.
 - `tierCanvasSize` preserves aspect ratio and returns zeroes when either side
   is zero. On `ultra` both sides are capped at 1920 by 1080, even with a larger
   `maxPixels`. Use `scaleLens(frame, ratio)` for a lens specified in CSS pixels.
@@ -1877,7 +2164,9 @@ const tram = convoy(street, time * 8, [9, 9, 9], { mode: 'pingpong' });
 
 A place on a line has `at`, `yaw`, `pitch`, a `tangent` and `reversed`. Use
 `[pitch, 0]` as the tilt of its actor. The modes are `clamp`, `loop` and
-`pingpong`. `base` is the distance between the axles that stand on the line,
+`pingpong`. At an interior vertex, `polyline(points, { incoming: true })`
+uses the direction of the preceding segment. The default uses the next one.
+`base` is the distance between the axles that stand on the line,
 which leads a long vehicle smoothly through corners. `convoy` keeps the
 sections of a train together and never turns it round at the end of a line. To
 run a symmetric train with its cab in front on the way back, assign the models
@@ -1934,6 +2223,28 @@ const place = screenToGround(camera, viewport, [event.offsetX, event.offsetY]);
   look for hills between the eye and the target.
 - Motion: `damp`, `dampAngle`, `smoothDamp`, `ease`, `mixPoint`, `mixAngle` and
   `wrapAngle`.
+
+### Looking around from a fixed eye
+
+`attachLook` turns clockwise from north and pitches upward, in radians.
+Drag to turn and use the wheel or pinch to change the vertical field of view.
+Heading wraps unless you set limits. Limits may also be a function of the
+current viewpoint.
+
+```js
+import { attachLook } from '@map3d/kit';
+
+let view = { heading: 0, pitch: 0, fovY: 0.75 };
+const detach = attachLook(canvas, {
+  read: () => view,
+  write(next) { view = next; page.request(); },
+  limits: { minPitch: -0.5, maxPitch: 0.3, minFovY: 0.2, maxFovY: 1.4 },
+});
+```
+
+Both controllers return a function that removes their listeners.
+For a fixed ground movement per pixel, set `attachOrbit`'s `panSpeed` to
+a fraction of the orbit distance. Both accept `wheelDelta` for custom wheel units.
 
 ### Labels
 
@@ -2026,6 +2337,7 @@ await renderer.addTile({ id: 'quarter', meshes: buildings.meshes('quarter'), ins
 - Walls, trim and window panels carry [creases](#creases) for the ground, a
   cornice or eaves above and inner corners of the outline, so they
   darken there. On a slope the ground lies between `base` and `foot`.
+  Set [`ageing`](#building-ageing) on individual buildings for persistent stains and growth.
 - Chimneys stand on buildings of two or more storeys with an assumed roof, if
   `roofMaterials.chimney` is there. A total `height` leaves them out.
 - A wall has at most 12 rows of windows, or `maxWindowRows` of the profile.
@@ -2040,7 +2352,7 @@ engine. The types in `index.d.ts` describe every field.
 #### Resolved layouts
 
 For [building programs](#building-programs), pass
-`buildingEntries(site, compiled, { originCm, ground })` as `buildings`.
+`buildingEntries(site, compiled, { originCm, ground, ageing })` as `buildings`.
 When every entry has a `layout` the style can be `undefined`. A resolved
 layout supplies the actual materials, storey heights, face bands and
 attachment anchors. It uses stable panel seeds. The rules above for
@@ -2074,8 +2386,15 @@ const ground = flatGround([-50, -50], [50, 50]);
 await renderer.addTile({ id: 'quarter', meshes: streets.meshes('quarter', { ground }), instances: [] });
 ```
 
-- A street has a `key`, a centre `line` and a `width` from kerb to kerb. Left
-  and right are as seen along the line. Traffic keeps right.
+- `Streets` requires `key`, `line` and `width` for every street and path.
+  Street width runs from kerb to kerb. Left and right are physical sides
+  seen along the line. Traffic keeps right by default. Set
+  `city.drivingSide = 'left'` for left-hand traffic. This moves the opposing
+  lane groups, divider and approaches, including stop and yield rows.
+  List turn arrows left to right as seen by each driver. Explicit paint
+  offsets, parking and bike sides stay as supplied. Kit's `bus`, `tram` and
+  `tramSections` accept the same `drivingSide` option for doors. An explicit
+  platform `side` (1 right, −1 left) takes precedence.
 - Streets join where their lines share a place, rounded to a centimetre, or a
   name in `nodes`. Lines that cross elsewhere are no junction, but their
   surfaces do not overlap either.
@@ -2106,13 +2425,51 @@ await renderer.addTile({ id: 'quarter', meshes: streets.meshes('quarter', { grou
 - Cycle lanes, cycle paths and cycle crossings need a `cycleway` in the
   [street profile](#street-profiles). Without it they are not painted.
 - `detail: 'middle'` and `'far'` draw a kerb as one wall instead of two.
-- Tunnels and traffic on the left are not covered.
+- Draw tunnel approaches on a separate level.
 - The style's `sidewalkWidth` is for the application. `walks` has no default.
 - One `Streets` can hold a whole city for many tiles. Each tile takes time for
   all of it, so with thousands of streets give each tile only those near it.
   Leave out places of a line that are closer than a metre or so: hundreds of
   short pieces in one curve take seconds.
 - Bad data fails with the key of the street. `limit` works as for buildings.
+
+#### Street wear
+
+Call `streetWear` once per tile after choosing street materials. Pass the
+complete ground-level street meshes, including markings and kerbs. For
+`ground`, pass only the adjacent grass and soil meshes from `Land`.
+Both sides must be valid [blend materials](#editing-tiles). Keep bridges
+and tunnel approaches separate.
+
+```js
+import { streetWear, streetDecals } from '@map3d/city';
+
+const roads = streets.meshes(id, { ground });
+const worn = streetWear(roads, {
+  tier, seed, asphalt: style.road, paving: [style.sidewalk],
+  ground: landMeshes.filter(m => ['grass', 'soil'].includes(m.material)),
+});
+const tile = { id, meshes: [...landMeshes, ...worn.meshes], instances: [] };
+// Once the tile is resident, add nearby marks to each fresh frame.
+const marks = streetDecals(worn.decals, frame);
+frame.dynamics.decals = [...(frame.dynamics.decals ?? []), ...marks];
+```
+
+- Without the call, `Streets.meshes` is unchanged. Low returns the input
+  and no marks. Medium (default), high and ultra use the same bounds.
+  Changing the frame tier alone cannot undo geometry or remove application decals.
+- Only the `asphalt`, `sidewalk` and `path` ID suffixes with selected material
+  IDs are eligible. The generator samples outside the edge and cuts narrow
+  bands in the original triangle planes. Their weights taper to zero at
+  corners. Up to 768 bands add 12 indices each, stopping at `limit`
+  (default 6,000,000 total street indices). The original street coverage stays intact.
+- The seed (default 0) picks older stretches of the nominated asphalt.
+  Each tile keeps at most one repair per 18 m square. Larger clear areas
+  get priority for the 128 [decals](#decals-and-particles) per tile.
+  Keep the lists with their committed tiles, dropping them on replacement or
+  removal. `streetDecals` fades thin marks sooner than broad ones, accounts
+  for snow and ice, and gives nearer marks priority for the frame's remaining
+  decal slots. Decals use the main view only.
 
 ### Ramps and bridges
 
@@ -2271,8 +2628,8 @@ and `city/earcut.js` contains Earcut. Their licences are in these files.
 ## OpenStreetMap
 
 `@map3d/osm` is a separate optional package that turns OpenStreetMap elements
-and height grids into the data that `@map3d/city` reads. It works on data in
-memory, loads nothing itself and depends on no other package.
+and height grids into the data that `@map3d/city` reads. The in-memory
+adapters and the optional browser stream have no package dependencies.
 The [OSM live example](../examples/osm-live/) streams Overpass tiles into a 3D map.
 
 ```js
@@ -2293,16 +2650,85 @@ const meshes = [
 
 - `createProjection` puts its origin at scene zero. `local` works everywhere.
   `epsg2180` keeps the axes of the Polish national grid, so its height grids
-  need no resampling.
+  need no resampling. Use `lonLatToEpsg2180(lon, lat)` and
+  `epsg2180ToLonLat(easting, northing)` for that grid. `toGrid` and
+  `wgs84ToEpsg2180` alias the first and `epsg2180ToWgs84` the second.
+  Local conversion uses `latLonToMeters(lat, lon, origin)`.
 - `parseAsciiGrid` reads Esri ASCII grids. `createHeights` joins several and
   returns NaN where there is no data, and `level` is the height of scene zero.
+  The grid defaults to local metres without a projection and EPSG:2180
+  with one. Outside a broad envelope around Poland (14–24.2° E, 48.9–56° N)
+  the latter default throws at creation. The envelope leaves room for border
+  sheets. Set `crs` explicitly to `'wgs84'` for longitude
+  and latitude in degrees, `'local'` for scene metres or `'epsg2180'` for the
+  Polish grid.
 - `osmToCity` takes an answer of Overpass or a list of elements. `city` holds what
   lies on the ground. Each entry of `bridges` and `tunnels` has a `layer`, a
   `city` of its own and the `joints` for `Streets`.
+- `osmToCity`, `mapStreet` and `createOsmStream` accept `drivingSide: 'left'`
+  or `'right'` (default). Unsided one-way cycle lanes and assumed roundabout
+  walks follow traffic. Explicit OSM side tags follow the way. `osmToCity`
+  carries left-hand traffic into each returned city, including structures.
 - `trees` has mapped trees and those of rows. The application picks the models.
 - `mapStreet`, `mapPath`, `mapTrack`, `mapBuilding`, `areaKind` and the other
   `map` functions read the tags of single elements.
 - Applications that show OpenStreetMap data have to credit its contributors.
+
+### Moving tile window
+
+Supply an Overpass interpreter and optionally a Terrarium XYZ template.
+The stream has no default endpoints. This example uses a loaded renderer,
+the application's styles and its orbit controls. The renderer is independent
+of the stream. Call `move` on pan and zoom, and pass a new projection to reset.
+
+```js
+import { createOsmStream, projectionAt, terrainHeight } from '@map3d/osm';
+import { Land, Streets } from '@map3d/city';
+
+const resident = new Set();
+let height = terrainHeight(null);
+const map = createOsmStream({
+  api: '/map', heights: '/terrain/{z}/{x}/{y}.png',
+  changed: invalidate,
+  remove(id) {
+    renderer.removeTile(id);
+    resident.delete(id);
+  },
+  async present({ tiles, city, field }, signal) {
+    const land = new Land(city, landStyle);
+    const streets = new Streets(city, streetStyle);
+    const ids = tiles.map(tile => tile.id);
+    await renderer.replaceTiles(ids, id => {
+      const { ground } = tiles.find(tile => tile.id === id);
+      return { id, meshes: [
+        ...land.meshes(id + '/land', { ground }),
+        ...streets.meshes(id + '/roads', { ground, margin: 100 }),
+      ], instances: [] };
+    }, { signal, add: ids.filter(id => !resident.has(id)) });
+    for (const id of ids) resident.add(id);
+    height = terrainHeight(field, { triangles: true });
+  },
+});
+map.move(orbit, projectionAt({ lat: 50.77685, lon: 15.72410 }));
+// On the next pan or zoom call map.move(orbit). On disposal call map.close().
+```
+
+The module worker merges complete answers, projects the features and returns
+one survey with matching ground grids. Pass the committed `height` to
+`clearTerrain` or use it for point features. `field` is null for level ground,
+including a failed height window. Show `map.status().message` and offer
+`map.refresh()` to retry. The queue debounces moves, throttles Overpass and
+backs off on 429/504. Height requests share a separate three-slot queue.
+Both caches use one-hour freshness. Credit the map and terrain providers.
+
+For worker-side styling, `builder` takes a module URL. Its
+`createBuilder(setup)` returns a function from `TileWindow` to
+`{ value, signatures?, transfer? }`. Both functions may be async.
+The worker sends `value` to `present`. Use relative imports or pass resolved
+URLs in `setup`. The [live example](../examples/osm-live/worker.js) adds
+water levels, buildings, structures, picking and geometry budgets this way.
+
+### Building evidence
 
 Use `osmToCity(data, { projection, evidence: true })` to keep original building
 and roof tags alongside the reduced city fields. For external records pass

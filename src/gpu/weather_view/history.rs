@@ -41,8 +41,6 @@ impl Sample {
         Mat4::from_cols_array(&self.vp).transpose().w_axis.truncate()
     }
 
-    /// Movement is continuous across the wrap of the GPU field, because the
-    /// offsets here still use the host's unwrapped double precision metres.
     fn delta(&self, before: &Self) -> [f32; 2] {
         std::array::from_fn(|i| (self.offset()[i] - before.offset()[i]) as f32)
     }
@@ -80,8 +78,6 @@ impl Sample {
     }
 }
 
-/// A history is private to one live size and sample count. A photograph
-/// never writes to the ping-pong buffers.
 #[derive(Default)]
 pub(super) struct History {
     last: Option<Sample>,
@@ -113,13 +109,9 @@ impl History {
         if change != Update::None {
             self.read ^= 1;
             self.full_trace = change == Update::All;
-            // Rendering can skip simulation ticks. Toggle on distinct draws
-            // so a fixed even stride still covers both sets of pixels.
             self.parity = if self.full_trace { m.sample_index & 1 } else { self.parity ^ 1 };
         }
         let [dx, dy] = current.delta(old);
-        // Both periodic mist octaves tile after 245760 m. Keep the host
-        // integral in double precision until it is in range for the shader.
         let wind = m.mist_offset_en.map(|d| ((d + 122880.).rem_euclid(245760.) - 122880.) as f32);
         let index = shot.map_or(m.sample_index, |s| s.index);
         let flight = Flight {

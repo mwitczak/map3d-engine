@@ -2,12 +2,9 @@ use super::{attachment, depth_shader, HDR};
 use crate::{Camera, DepthOfField};
 use wgpu::*;
 
-/// Side of a tile in `focus.wgsl`. The widest blur in layer pixels fits into one.
 const TILE: u32 = 16;
-/// Largest blur radius in output pixels.
 pub(crate) const WIDEST: f32 = 2. * TILE as f32;
 
-/// Blur with separate layers in front of the focus and behind it.
 pub(super) struct Focus {
     separate: RenderPipeline,
     widest: RenderPipeline,
@@ -18,15 +15,13 @@ pub(super) struct Focus {
 }
 
 pub(super) struct Targets {
-    /// Back and front layer, twice, because a pass cannot read what it writes.
+    /// WebGPU forbids sampling a subresource while writing it as a render attachment.
     layers: [[TextureView; 2]; 2],
     tiles: [TextureView; 2],
     groups: [BindGroup; 6],
     pub color: TextureView,
 }
 
-/// Focus distance and largest radius, then the falloff in front of the focus and behind it.
-/// Nothing when no pixel can get blurred.
 pub(super) fn uniform(options: Option<&DepthOfField>, camera: &Camera) -> Option<[f32; 4]> {
     options.filter(|o| o.radius > 0.)
         .map(|o| [o.focus.unwrap_or(camera.focus), o.radius, o.near_falloff, o.far_falloff])
@@ -38,9 +33,8 @@ fn smaller(size: Extent3d, by: u32) -> Extent3d {
 
 impl Focus {
     pub fn new(device: &Device, samples: u32, indirect: bool) -> Self {
-        let source = concat!(include_str!("../lens.wgsl"), include_str!("../focus.wgsl"));
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("focus"), source: ShaderSource::Wgsl(depth_shader(source, samples)),
+            label: Some("focus"), source: ShaderSource::Wgsl(depth_shader(super::source::FOCUS, samples)),
         });
         let constants = [("contact".into(), f64::from(!indirect)), ("halfContact".into(), f64::from(!indirect && samples == 1)),
             ("depthSamples".into(), f64::from(samples))].into();
@@ -78,7 +72,7 @@ impl Focus {
         let sampler = device.create_sampler(&SamplerDescriptor {
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
         });
-        // Automatic layouts hold only the bindings that a pass reads.
+        // Automatic layouts include only bindings used by the pipeline.
         let group = |pipeline: &RenderPipeline, scene: bool, views: &[(u32, &TextureView)]| {
             let mut entries: Vec<_> = views.iter().map(|&(binding, view)| BindGroupEntry {
                 binding, resource: BindingResource::TextureView(view),

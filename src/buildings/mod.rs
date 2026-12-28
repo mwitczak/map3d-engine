@@ -1,4 +1,3 @@
-//! Bounded, data-driven architecture. A release is compiled once, before visibility or LOD.
 mod contract;
 mod evaluate;
 mod groups;
@@ -30,7 +29,7 @@ fn error(kind: ErrorKind, message: impl ToString) -> BuildingError {
     BuildingError { kind, message: message.to_string() }
 }
 
-/// Reusable validated rules and the same winning resources as the renderer.
+/// Validated rules use the renderer's resource priorities.
 pub struct Program {
     rules: BuildingProgram,
     version: String,
@@ -84,8 +83,7 @@ pub fn compile_buildings(site: &BuildingSite, program: &Program, seed: u32) -> R
     compile_with_colors(site, program, seed, 0)
 }
 
-/// Reserve up to `limit` material declarations for explicit colours before loading the scene.
-/// Zero works with an already loaded scene and selects the nearest compatible existing material.
+/// Reserve up to `limit` colours before scene load. Zero selects the nearest compatible existing material.
 pub fn compile_with_colors(site: &BuildingSite, program: &Program, seed: u32, limit: u32) -> Result<CompiledBuildings, BuildingError> {
     validate::site(site).map_err(|e| error(ErrorKind::Evidence, e))?;
     if limit > 4096 { return Err(error(ErrorKind::Resources, "colour bank limit exceeds 4096")); }

@@ -10,8 +10,6 @@ function distance(p, a, b) {
   return Math.hypot(x - u * t, y - v * t);
 }
 
-// Replacing two adjacent edges by their chord must neither cross another
-// edge nor sweep away a whole hole. Walls and courtyard walls share this test.
 function clear(a, b, c, rings) {
   for (const ring of rings) for (let i = 0; i < ring.length; i++) {
     const p = ring[i], q = ring.at(i - 1);
@@ -36,7 +34,6 @@ function simplify(ring, rings, tolerance) {
       const next = sum - cross(a, b, c);
       if (Math.abs(next / original - 1) > 0.18 || distance(b, a, c) > best) continue;
       let error = 0;
-      // Measure from all original points, including previously removed ones.
       for (let j = links.get(a) + 1; source[j % source.length] !== c; j++) {
         error = Math.max(error, distance(source[j % source.length], a, c));
         if (error > best) break;
@@ -53,8 +50,6 @@ function simplify(ring, rings, tolerance) {
   }
 }
 
-/** A pitched roof on four edges can be covered without a triangle fan
- * through each hip. Fit only shallow returns along the true roof axes. */
 function rectangle(volume, tolerance) {
   const { shell, profile: { frame: { ux, uy } } } = volume;
   const { u0, u1, v0, v1, width, span } = roofFrame(shell, undefined, false, { axis: [ux, uy] });
@@ -64,8 +59,6 @@ function rectangle(volume, tolerance) {
   if (near(ring, shell) && near(shell, ring)) return ring;
 }
 
-/** Bounded overview simplification. Keep the source, ridge, elevations,
- * picking geometry and lighting geometry unchanged. Never drop a ring. */
 export function overviewVolume(volume, tolerance, style) {
   const { rings, building, profile, base } = volume;
   if (!tolerance || !building.layout || rings.reduce((s, r) => s + r.length, 0) > 512) return volume;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { barycentric, triangles } from './support/triangles.mjs';
 import { MessageChannel } from 'node:worker_threads';
 import { DeckSurface, Streets, Tracks, buildDeckSurface, flatGround } from '../city/index.js';
 
@@ -20,7 +21,6 @@ const walks = { left: 2, right: 2 };
 const draw = (city, options) => new Streets(city, style).meshes('t', { ground: field, ...options });
 const near = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-5, message ?? `${a} is not ${b}`);
 
-/** A street that climbs 6 m over 35 m from both sides and crosses another one. */
 const rise = y => 6 * Math.max(0, Math.min(1, (55 - Math.abs(y)) / 35));
 const height = (x, y, z) => (Math.abs(x) < 9 ? z + rise(y) : z);
 const folds = [-55, -20, 20, 55].map(y => [[0, y], [1, y]]);
@@ -53,6 +53,14 @@ test('a flat street has its surfaces above the ground, and the ground lies aroun
   assert.deepEqual(probe, { height: 7, kind: 'ground', level: undefined, normal: undefined });
 });
 
+test('a subnormal cell size still builds a bounded deck index', () => {
+  const meshes = [{ id: 't/road', vertices: [[0, 0, 3], [1, 0, 3], [0, 1, 3]], indices: [0, 1, 2] }];
+  const deck = buildDeckSurface([{ meshes }], [], { cellSize: Number.MIN_VALUE });
+  const { columns, rows, cell } = deck.pack();
+  assert.ok(Number.isFinite(cell) && columns * rows <= 2 ** 20);
+  near(deck.contactHeight(0.2, 0.2, 3, 0), 3);
+});
+
 test('the heights are those of the drawn meshes everywhere, without gaps at seams', () => {
   const bumpy = { columns: 12, rows: 12, points: [] };
   for (let row = 0; row <= 12; row++) for (let column = 0; column <= 12; column++)
@@ -62,15 +70,11 @@ test('the heights are those of the drawn meshes everywhere, without gaps at seam
     crossings: [{ at: [20, 2.8] }],
   };
   const meshes = draw(city, { ground: bumpy });
-  /** The slow way: every triangle, without an index. */
   const drawn = (x, y) => {
     let top;
-    for (const m of meshes) for (let i = 0; i < m.indices.length; i += 3) {
-      const [a, b, c] = m.indices.slice(i, i + 3).map(j => m.vertices[j]);
-      const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-      if (Math.abs(det) < 1e-9) continue;
-      const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / det, v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
-      if (u >= 0 && v >= 0 && u + v <= 1) top = Math.max(top ?? -Infinity, a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]));
+    for (const m of meshes) for (const face of triangles(m)) {
+      const hit = barycentric(face, x, y);
+      if (hit && hit.u >= 0 && hit.v >= 0 && hit.u + hit.v <= 1) top = Math.max(top ?? -Infinity, hit.z);
     }
     return top;
   };
@@ -84,7 +88,6 @@ test('the heights are those of the drawn meshes everywhere, without gaps at seam
       else assert.ok(Math.abs(z - expected) < 1e-4, `${x},${y}: ${z} is not ${expected}`), found++;
     }
     assert.ok(found > 200);
-    // Along the middle of a street, over all its joints and folds.
     for (let y = -49.9; y < 49.9; y += 0.0371) assert.notEqual(deck.contactHeight(0, y, 0, -500), -500, `${y}`);
   }
 });
@@ -96,10 +99,8 @@ test('the level nearest to the vehicle counts, on the bridge, below it and on th
     near(deck.contactHeight(0.1, 0.1, refZ, 0, probe), z, `${refZ}`);
     assert.equal(probe.level, level);
   }
-  // Beside the lower street there is only the ground below the bridge.
   assert.equal(deck.contactHeight(0.1, 12, 0, 0), 0);
   near(deck.contactHeight(0.1, 12, 6, 0), 6.12);
-  // The slab, the piers and the parapets are not surfaces to stand on.
   near(deck.contactHeight(0.1, 12, 5.4, 0), 6.12);
   assert.equal(deck.contactHeight(0.1, 12, -50, -50), -50);
 });
@@ -119,7 +120,6 @@ test('a drive over the bridge and one below it each stay on their level', () => 
 
 test('a probe keeps its level until another one is clearly nearer', () => {
   const deck = viaduct();
-  // The middle between the levels is at 3.12 m.
   const shaken = [3.4, 2.9, 3.3, 2.8, 3.5];
   const go = (start, heights, use = deck) => {
     const probe = {};
@@ -131,13 +131,11 @@ test('a probe keeps its level until another one is clearly nearer', () => {
   assert.deepEqual(go(6, [2.7, 2.5, 3.5, 3.7]), [1, 0, 0, 1]);
   assert.deepEqual(go(6, shaken, viaduct({ hysteresis: 0 })), [1, 0, 1, 0, 1]);
   assert.deepEqual(shaken.map(z => deck.contactHeight(0.1, 0.1, z, 0) > 3), [true, false, true, false, true], 'nothing is kept without a probe');
-  // It also works if all meshes are one layer, and for the ground below a bridge.
   assert.deepEqual(go(6, shaken, buildDeckSurface([{ meshes: [...low, ...high] }])), [1, 1, 1, 1, 1]);
   const probe = {};
   deck.contactHeight(0.1, 12, 0, 0, probe);
   assert.equal(deck.contactHeight(0.1, 12, 3.3, 0, probe), 0);
   near(deck.contactHeight(0.1, 12, 3.7, 0, probe), 6.12);
-  // A probe from far away does not hold on to anything.
   near(deck.contactHeight(0.1, 0.1, 3.3, 0, { height: 40 }), 6.12);
 });
 
@@ -184,7 +182,6 @@ test('a train stands on the rails and a car on the street around them', () => {
   assert.equal(bridge.contactHeight(0, 3, 0, 0), 0);
 });
 
-/** Queries all over the viaduct, to compare two surfaces. */
 const survey = deck => {
   const result = [];
   for (let x = -12; x < 12; x += 1.7) for (let y = -58; y < 58; y += 3.1) for (const refZ of [0, 6]) {
@@ -234,13 +231,11 @@ test('a surface works after a transfer, and the one that it came from says that 
 test('a car on a ramp is as steep as the ramp, whichever way it looks', () => {
   const deck = viaduct();
   const slope = Math.atan(6 / 35), z = 0.12 + rise(-37.5);
-  // Turned as the engine turns an actor, the plane of the wheels must be that of the ramp.
   for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2, 0.3, 2.5]) {
     const { height, pitch, roll } = deck.wheelTilt(0.1, -37.5, yaw, 2.7, 1.6, z, 0);
     near(height, z);
     const [cx, sx, cy, sy] = [Math.cos(pitch), Math.sin(pitch), Math.cos(roll), Math.sin(roll)];
     for (const [x, y] of [[0.8, 1.35], [-0.8, 1.35], [0.8, -1.35]]) {
-      // About X, then about Y, then the heading.
       const [u, v, w] = [x * cy + y * sx * sy, y * cx, -x * sy + y * sx * cy];
       const north = Math.sin(yaw) * u + Math.cos(yaw) * v;
       near(w, (north * 6) / 35, `${yaw}`);
@@ -249,7 +244,6 @@ test('a car on a ramp is as steep as the ramp, whichever way it looks', () => {
   near(deck.wheelTilt(0.1, -37.5, 0, 2.7, 1.6, z, 0).pitch, slope);
   near(deck.wheelTilt(0.1, -37.5, 0, 2.7, 1.6, z, 0).roll, 0);
   near(deck.wheelTilt(0.1, -37.5, Math.PI, 2.7, 1.6, z, 0).pitch, -slope);
-  // Looking west, uphill to the north is on the right.
   near(deck.wheelTilt(0.1, -37.5, Math.PI / 2, 2.7, 1.6, z, 0).roll, -slope);
   near(deck.wheelTilt(0.1, 37.5, Math.PI / 2, 2.7, 1.6, z, 0).roll, slope);
 });
@@ -257,23 +251,18 @@ test('a car on a ramp is as steep as the ramp, whichever way it looks', () => {
 test('a car tilts over folds, kerbs and the ground, but not over the edge of a bridge', () => {
   const deck = viaduct();
   assert.deepEqual(deck.wheelTilt(30, 40, 1, 2.7, 1.6, 0, 0), { height: 0, pitch: 0, roll: -0 });
-  // Half of the car is already on the flat bridge.
   const fold = deck.wheelTilt(0.1, -20, 0, 2.7, 1.6, 6.12, 0);
   near(fold.pitch, Math.atan(6 / 35 / 2));
   near(fold.height, 6.12 - (6 / 35) * 1.35 / 2);
-  // The right wheels stand on the kerb of the street below.
   const kerb = deck.wheelTilt(30, -3.8, -Math.PI / 2, 2.7, 1.6, 0.12, 0);
   near(kerb.roll, -Math.atan(0.12 / 1.6));
   near(kerb.pitch, 0);
-  // The right wheels are past the edge, 6 m above the ground.
   const edge = deck.wheelTilt(6, 10, 0, 2.7, 1.6, 6.24, 0);
   near(edge.height, 6.24);
   near(edge.roll, 0);
-  // Each wheel asks for the ground at its own place.
   const hill = deck.wheelTilt(30, 40, 0, 2, 2, 3, x => x / 10);
   near(hill.height, 3);
   near(hill.roll, -Math.atan(0.1));
-  // Below the bridge and on it, with a probe that keeps the level.
   const probe = {};
   near(deck.wheelTilt(0.1, 0.1, 0, 2.7, 1.6, 6, 0, probe).height, 6.12);
   near(deck.wheelTilt(0.1, 0.1, 0, 2.7, 1.6, 2.9, 0, probe).height, 6.12);

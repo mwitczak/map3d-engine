@@ -5,7 +5,6 @@ import { mapBuildingEvidence } from '@map3d/osm';
 import { manifest, source } from '@map3d/buildings-pl';
 import { catalogueCity } from './catalogue.js';
 
-// The gallery and the distance comparison share exactly the same geometry and daylight.
 export async function studio(canvas) {
   const seed = 20261220, packs = [source('high')];
   const site = engine.buildingSite(catalogueCity(mapBuildingEvidence, 300), { release: 'sample-1', frame: 'metres' });
@@ -25,9 +24,10 @@ export async function studio(canvas) {
   const now = conditions({ season: 'summer', hour: 10.1, weather: 'clear' }, { latitude: 0.91 });
   function draw(pose) {
     const frame = stageFrame({ ...pose, aspect: canvas.width / canvas.height, near: 0.2, far: 225,
-      fovY: 0.68, time: 4, now, blur: 0, effects: { shadowRange: 158, nearShadowRange: 42, surfaceDetail: true,
+      fovY: 0.68, time: 4, now, blur: 0, effects: { shadowRange: 158, nearShadowRange: 42,
         vignette: 0, groundVariation: 0, warmth: 0 } });
-    if (!renderer.draw(engine.limitFrame('medium', frame))) throw new Error('Empty catalogue frame');
+    const view = engine.applyLook('outdoor-v1', frame, { tier: 'medium', facts: renderer.facts });
+    if (!renderer.draw(view)) throw new Error('Empty catalogue frame');
   }
   return { buildings, plans: result.plans, draw, dispose: () => renderer.dispose() };
 }

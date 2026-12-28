@@ -1,37 +1,47 @@
-import { createRenderer, limitFrame, pickBuildingRay, tierCanvasSize, tierRendererOptions } from '@map3d/engine';
-import { attachOrbit, clamp, limitOrbit, orbitPose, panOrbit, screenRay, worldToScreen } from '@map3d/kit';
+import { applyLook, createRenderer, pickBuildingRay, tierCanvasSize, tierRendererOptions } from '@map3d/engine';
+import { attachOrbit, clamp, clearTerrain, limitOrbit, orbitPose, panOrbit, screenRay, worldToScreen } from '@map3d/kit';
 import { createProjection } from '@map3d/osm';
+import { streetDecals } from '@map3d/city';
 import { frame } from '../viewer/frame.js';
 import { conditions, SEASONS, WEATHER } from '../viewer/weather.js';
+import { climate, viewer } from '../viewer/ui.js';
 import { districtScene } from './scene.js';
 import { limits, stream } from './stream.js';
-import { height, presets, projectionAt } from './tiles.js';
+import { presets, projectionAt } from './tiles.js';
+import { terrainPose } from './ground.js';
 import { geocoder } from './requests.js';
 import { coordinates, openingView, pair, readView, viewHash } from './location.js';
 
 const $ = selector => document.querySelector(selector);
 const canvas = $('canvas'), places = $('#places'), query = $('#query');
+const ui = viewer('OSM live', {
+  dock: '<button id="find" data-icon="search">Find</button>' + climate(SEASONS, WEATHER),
+  help: 'Drag to orbit. Shift-drag, right-drag, use two fingers or press arrows to pan. Scroll, pinch or use + and − to zoom. R resets. Select a building for its tags.',
+  filename: () => 'osm-live.png',
+});
 const params = new URLSearchParams(location.search);
 const findPlace = geocoder(params.get('geocoder'));
 const orbitLimits = { minDistance: 12, maxDistance: 320, minPitch: 0.12, maxPitch: 1.53 };
 const fovY = 0.62;
 let renderer, map, orbit, projection, choice, camera, selected, request, searchMessage, hasTiles;
-let pendingFrame, animation, statusTimer, urlTimer, noticeTimer, stopped;
+let pendingFrame, animation, statusTimer, urlTimer, stopped;
 
 function status() {
-  if (stopped || !map) return;
+  if (stopped || !map || ui.capture) return;
   const { count, info, message, loading, oldest } = map.status();
-  const note = searchMessage || message;
-  if ($('#message').textContent !== (note || '')) $('#message').textContent = note || '';
+  const note = searchMessage || message || (count ? '' : info);
+  if ($('#message').textContent !== note) $('#message').textContent = note;
+  if ($('#search-state').textContent !== (searchMessage || '')) $('#search-state').textContent = searchMessage || '';
   if ($('#status').textContent !== info) $('#status').textContent = info;
   const date = count ? 'Oldest source · ' + new Date(oldest).toLocaleString() : '';
   if ($('#status').title !== date) $('#status').title = date;
+  if (hasTiles !== (count > 0)) ui.canSave(count > 0);
   hasTiles = count > 0;
+  $('#status').hidden = !hasTiles;
   canvas.classList.toggle('empty', !hasTiles);
-  canvas.classList.toggle('waiting', loading && !hasTiles);
-  $('header').classList.toggle('busy', loading || !!request);
-  $('header').classList.toggle('problem', !!note && !request);
+  document.body.classList.toggle('fetching', loading && !hasTiles);
   $('#refresh').disabled = loading || !navigator.onLine;
+  $('#retry').hidden = !message || !!searchMessage || $('#refresh').disabled;
 }
 
 function fail(error) {
@@ -42,10 +52,8 @@ function fail(error) {
   clearTimeout(animation);
   map?.close();
   renderer?.dispose();
-  $('header').className = 'panel problem';
   $('#status').textContent = 'Map unavailable';
-  $('#message').textContent = error.message || String(error);
-  for (const control of document.querySelectorAll('button, input, select')) control.disabled = true;
+  ui.fail(error);
 }
 
 function resize() {
@@ -60,13 +68,11 @@ function invalidate() {
 function draw(stamp) {
   pendingFrame = undefined;
   clearTimeout(animation);
-  if (stopped || document.hidden || !hasTiles) return;
+  if (stopped || document.hidden || !hasTiles || ui.capture) return;
   try {
     resize();
     const latitude = projection.toLatLon(orbit.target).lat * Math.PI / 180;
     const now = conditions(choice, { latitude: Math.abs(latitude), clear: 1.6 });
-    // Keep the selected season local. North and south exchange places below
-    // the equator, while sunrise is still in the east.
     if (latitude < 0) {
       const reflect = angle => (3 * Math.PI - angle) % (2 * Math.PI);
       now.environment.sunAzimuth = now.sun.azimuth = reflect(now.sun.azimuth);
@@ -75,12 +81,17 @@ function draw(stamp) {
     now.environment.puddles = 0.6 * now.environment.wetness;
     now.environment.iceCover = choice.season === 'winter' ? 0.35 : 0;
     const picture = frame({
-      ...orbitPose(orbit), aspect: canvas.width / canvas.height, fovY, near: 0.3, far: 1800,
+      ...terrainPose({ clearTerrain, orbitPose }, orbit, map.height),
+      aspect: canvas.width / canvas.height, fovY, near: 0.3, far: 1800,
       blur: 2.4, now, time: stamp / 1000,
-      effects: { shadowRange: 180, surfaceDetail: true, wallShelter: 0.65, wallBounce: 0.4,
+      effects: { shadowRange: 180, wallShelter: 0.65,
+        cityLights: map.builtUp() ? { outsideLmPerM2: 0.12 } : {},
         saturation: 1, focusBand: 0.2, vignette: 0.22, weatherShelter: 70 },
     });
-    if (!renderer.draw(limitFrame('medium', picture))) return invalidate();
+    picture.dynamics.decals = streetDecals(map.decals, picture);
+    const view = applyLook('outdoor-v1', picture, { tier: 'medium', facts: renderer.facts });
+    if (!renderer.draw(view)) return invalidate();
+    ui.presented({ renderer, request: invalidate }, view, map.pending);
     camera = picture.camera;
     if (selected) {
       const p = worldToScreen(camera, canvas.getBoundingClientRect(), selected.point);
@@ -138,6 +149,7 @@ function move(next, reset = false) {
     if (!reset && Math.hypot(x, y) > 1) {
       places.options[0].text = place.lat.toFixed(5) + ', ' + place.lon.toFixed(5);
       places.value = '';
+      ui.place(places.options[0].text);
     }
     map.move(orbit, reset ? projection : undefined);
   }
@@ -147,10 +159,10 @@ function move(next, reset = false) {
 }
 
 function visit(place, view = openingView(place)) {
+  if (ui.capture) return ui.capture.then(() => { if (!stopped) visit(place, view); });
   request?.abort();
   request = searchMessage = undefined;
   inspect();
-  // Use the precision of the shared link for the grid and for its cache keys.
   const centre = coordinates(pair(place));
   projection = projectionAt(view.origin ? coordinates(pair(view.origin)) : centre, createProjection);
   let [x, y] = projection.toMeters(centre);
@@ -161,16 +173,17 @@ function visit(place, view = openingView(place)) {
   const preset = presets.findIndex(p => pair(p) === pair(place));
   places.options[0].text = place.name || place.lat.toFixed(5) + ', ' + place.lon.toFixed(5);
   places.value = preset >= 0 ? String(preset) : '';
+  ui.place(places.selectedOptions[0].text);
+  $('#destinations').close();
+  $('#reset').onclick = () => visit(place, view);
   query.value = '';
-  move({ ...view, target: [x, y, height(x, y) + 3] }, true);
+  move({ ...view, target: [x, y, 3] }, true);
   shareView();
 }
 
 function lighting() {
   choice = { season: $('#season').value, hour: $('#hour').valueAsNumber, weather: $('#weather').value };
-  const minutes = Math.round(choice.hour * 60);
-  $('#clock').textContent = [Math.floor(minutes / 60), minutes % 60].map(v => String(v).padStart(2, '0')).join(':');
-  $('#hour').setAttribute('aria-valuetext', $('#clock').textContent);
+  ui.hour(choice.hour);
   clearTimeout(urlTimer);
   urlTimer = setTimeout(shareView, 150);
   invalidate();
@@ -178,8 +191,8 @@ function lighting() {
 
 function restore() {
   const view = readView(location);
-  $('#season').value = Object.hasOwn(SEASONS, view.season) ? view.season : 'summer';
-  $('#weather').value = Object.hasOwn(WEATHER, view.weather) ? view.weather : 'clear';
+  ui.set('season', Object.hasOwn(SEASONS, view.season) ? view.season : 'summer');
+  ui.set('weather', Object.hasOwn(WEATHER, view.weather) ? view.weather : 'clear');
   $('#hour').value = String(clamp(view.hour, 0, 23.95));
   lighting();
   visit(view.place, view);
@@ -214,24 +227,21 @@ function controls() {
   places.options[0].disabled = true;
   presets.forEach(({ name }, i) => places.add(new Option(name, String(i))));
   places.onchange = () => visit(presets[places.value]);
-  $('form').onsubmit = search;
+  $('form[role=search]').onsubmit = search;
+  $('#find').onclick = () => { $('#title').click(); query.focus(); };
   query.oninput = () => { request?.abort(); searchMessage = undefined; status(); };
-  for (const [selector, options] of [['#season', SEASONS], ['#weather', WEATHER]]) {
-    for (const key of Object.keys(options)) $(selector).add(new Option(key[0].toUpperCase() + key.slice(1), key));
-    $(selector).onchange = lighting;
-  }
+  $('#season').onchange = $('#weather').onchange = lighting;
   $('#hour').oninput = lighting;
   $('#north').onclick = () => move({ ...orbit, yaw: -Math.PI / 2 });
-  $('#refresh').onclick = () => { inspect(); searchMessage = undefined; map.refresh(); };
+  $('#retry').onclick = $('#refresh').onclick = () => { $('#destinations').close(); inspect(); searchMessage = undefined; map.refresh(); };
   $('#dismiss').onclick = () => inspect();
   $('#share').onclick = async () => {
+    $('#options').close();
     shareView();
     try {
       await navigator.clipboard.writeText(location.href);
-      $('#notice').textContent = 'View link copied';
-    } catch { $('#notice').textContent = 'Copy the URL from your address bar.'; }
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => { $('#notice').textContent = ''; }, 2500);
+      ui.notice('View link copied');
+    } catch { ui.notice('Copy the URL from your address bar.'); }
   };
   const zoom = scale => move({ ...orbit, distance: orbit.distance * scale });
   $('#closer').onclick = () => zoom(0.8);
@@ -243,7 +253,8 @@ function controls() {
     if (!camera || !down || !hasTiles || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const rect = canvas.getBoundingClientRect();
     const ray = screenRay(camera, rect, [e.clientX - rect.x, e.clientY - rect.y]);
-    inspect(pickBuildingRay(map.picks(), ray, { near: camera.near, far: camera.far, projections: false }));
+    const hit = pickBuildingRay(map.picks(), ray, { near: camera.near, far: camera.far, projections: false });
+    inspect(map.visible(hit, ray));
   });
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   canvas.onkeydown = e => {
@@ -253,7 +264,7 @@ function controls() {
     } else if (e.key === '+') zoom(0.8);
     else if (e.key === '-') zoom(1.25);
   };
-  addEventListener('keydown', e => { if (e.key === 'Escape') inspect(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('dialog[open]')) inspect(); });
   addEventListener('hashchange', restore);
   addEventListener('online', status);
   addEventListener('offline', status);
@@ -273,9 +284,11 @@ async function start() {
     if (selected && !map.picks().includes(selected.building)) inspect();
     status();
     invalidate();
-  });
+  }, params.get('heights'), () => ui.capture);
   controls();
+  ui.busy('');
   restore();
+  status();
   statusTimer = setInterval(status, 1000);
   addEventListener('pagehide', event => {
     if (event.persisted) return;

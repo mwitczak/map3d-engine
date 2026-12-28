@@ -5,7 +5,6 @@ import * as kit from '../kit/index.js';
 const TURN = Math.PI * 2;
 const SHAPES = ['box', 'taperedBox', 'frustum', 'crown', 'card'];
 
-/** Corners of a solid in a unit cube, as the engine builds it. */
 function corners({ shape, taper }) {
   if (shape === 'crown') return [[0.5, 0, 0], [-0.5, 0, 0], [0, 0.5, 0], [0, -0.5, 0], [0, 0, 0.5], [0, 0, -0.5]];
   const wide = z => 0.5 * (z > 0 && shape !== 'box' ? taper : 1);
@@ -13,7 +12,6 @@ function corners({ shape, taper }) {
     [Math.cos(i * TURN / 8) * wide(z), Math.sin(i * TURN / 8) * wide(z), z]));
   return [-0.5, 0.5].flatMap(z => [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([x, y]) => [x * wide(z), y * wide(z), z]));
 }
-/** The corners of a part in its model: scaled, tilted about Y, moved and turned about Z. */
 const placed = p => Array.from({ length: p.repeat }, (_, i) => p.yaw + TURN * i / p.repeat).flatMap(yaw => corners(p).map(v => {
   const [x, y, z] = v.map((n, i) => n * p.size[i]), [c, s] = [Math.cos(p.tilt), Math.sin(p.tilt)];
   return kit.frame([0, 0, 0], yaw)(p.center[0] + x * c + z * s, p.center[1] + y, p.center[2] + z * c - x * s);
@@ -98,6 +96,17 @@ test('lamps are not buried in the bodywork', () => {
       const up = (z - p.center[2]) / p.size[2] + 0.5, reach = p.center[1] + p.size[1] / 2 * (p.shape === 'box' ? 1 : 1 + (p.taper - 1) * up);
       assert.ok(front > reach - 1e-9 || p.material === lamp.material, `${name}: ${p.material} covers a lamp`);
     }
+  }
+});
+
+test('transit doors face the kerb unless a platform side is explicit', () => {
+  for (const make of [o => kit.bus({ ...road, ...o }), o => kit.tram({ ...rail, ...o }),
+    o => kit.tramSections(3, { ...rail, ...o })[1]]) {
+    const right = make({ door: 'door' });
+    assert.deepEqual(make({ door: 'door', drivingSide: 'right' }), right);
+    assert.deepEqual(make({ door: 'door', drivingSide: 'left', side: 1 }), right);
+    const doors = make({ door: 'door', drivingSide: 'left' }).parts.filter(p => p.material === 'door');
+    assert.ok(doors.length && doors.every(p => p.center[0] < 0));
   }
 });
 

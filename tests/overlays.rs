@@ -1,5 +1,4 @@
-//! Decals and particles: the frame contract and, with a GPU, the images.
-//! cargo test --test overlays -- --include-ignored
+mod support;
 use map3d_engine::{validate_frame, Blend, DecalShape, FrameInput, MAX_DECALS, MAX_PARTICLES};
 use serde_json::{json, Value};
 
@@ -93,7 +92,6 @@ fn malformed_overlays_are_rejected_with_a_reason() {
         }
         for list in [Value::Null, json!({}), json!([[0, 0, 0]])] { assert!(checked(&with(key, list)).is_err()); }
     }
-    // Light can be brighter than any colour.
     let mut spark = edited(&particle, "color", json!([8, 8, 8]));
     assert!(checked(&with("particles", json!([spark]))).is_err());
     spark["blend"] = json!("additive");
@@ -126,7 +124,6 @@ mod images {
 
     const SIZE: u32 = 200;
 
-    /// A grey floor with a wall across the back, seen from above under an even sky.
     fn draw(indirect_light: bool, overlays: Value) -> Vec<u8> {
         let quad = |id: &str, v: Value| json!({ "id": id, "material": "grey", "vertices": v, "indices": [0, 1, 2, 0, 2, 3] });
         let scene = json!({
@@ -151,10 +148,7 @@ mod images {
         let mut png = Vec::new();
         save_image(serde_json::from_value(scene).unwrap(), &frame, dynamics.as_ref(),
             ImageOptions { width: SIZE, height: SIZE, indirect_light }, &mut png).unwrap();
-        let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-        let mut data = vec![0; reader.output_buffer_size()];
-        reader.next_frame(&mut data).unwrap();
-        data
+        support::rgba8(&png)
     }
 
     fn middle(image: &[u8]) -> [i32; 3] {
@@ -190,7 +184,6 @@ mod images {
             let plain = draw(indirect, json!({}));
             let shadow = |y: f32| draw(indirect, json!({ "decals": [{ "at": [0, y, 0], "width": 3, "length": 3, "shape": "ellipse", "softness": 1 }] }));
             assert!(middle(&shadow(0.))[1] < middle(&plain)[1] / 2);
-            // Ten metres behind a wall of six metres.
             assert_eq!(shadow(10.), plain);
         }
     }
@@ -201,7 +194,6 @@ mod images {
         let plain = draw(true, json!({}));
         let sparks: Vec<_> = (-3..=3).map(|x| json!({ "at": [x, 5.5, 0.5], "size": 0.4, "color": [8, 0, 0], "blend": "additive" })).collect();
         let lit = draw(true, json!({ "particles": sparks }));
-        // The sparks cover only a few rows near the foot of the wall.
         let changed = |rows: std::ops::Range<u32>| {
             let part = (rows.start * SIZE * 4) as usize..(rows.end * SIZE * 4) as usize;
             plain[part.clone()].iter().zip(&lit[part]).any(|(a, b)| a != b)
@@ -224,7 +216,6 @@ mod images {
             assert!(smoke[1] < base[1] / 2, "smoke {smoke:?} over {base:?}");
             let spark = middle(&one("additive", json!([0.5, 0, 0]), 0.));
             assert!(spark[0] > base[0] && (spark[1] - base[1]).abs() <= 6, "spark {spark:?} over {base:?}");
-            // The floor is less than a metre behind, so a long fade nearly hides the smoke.
             let faded = middle(&one("alpha", json!([0, 0, 0]), 20.));
             assert!(faded[1] > smoke[1] && faded[1] > base[1] * 9 / 10, "faded {faded:?}");
         }

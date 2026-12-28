@@ -1,7 +1,6 @@
 @group(0) @binding(48) var lutOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(49) var aerialOut: texture_storage_3d<rgba16float, write>;
 
-/// Positive distance to space or negative distance to ground. Rationalize short distances.
 fn atmosphereEnd(h: f32, mu: f32) -> f32 {
     let radius = wx.planet.x;
     let along = (radius+h)*mu;
@@ -38,8 +37,6 @@ fn transmittance(@builtin(global_invocation_id) id: vec3u) {
     textureStore(lutOut, id.xy, vec4f(exp(-total),1.0));
 }
 
-/// Isotropic incident and return fractions from a Fibonacci sphere. Bound the
-/// geometric series per channel even for a perfectly reflecting lower boundary.
 @compute @workgroup_size(8,8)
 fn multiScatter(@builtin(global_invocation_id) id: vec3u) {
     let uv = (vec2f(id.xy)+0.5) / vec2f(textureDimensions(lutOut));

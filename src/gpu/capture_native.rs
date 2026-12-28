@@ -1,5 +1,3 @@
-// Tests use the same job as CanvasRenderer. Only the native test driver waits
-// on the device. Web clients await the asynchronous mapping callback.
 use std::{env, fs, time::Instant};
 
 fn setup(scene: Scene, size: Extent3d, shadows: u32, indirect: bool) -> Engine {
@@ -22,7 +20,6 @@ fn read(device: &Device, buffer: &Buffer, size: u64) -> Vec<u8> {
     bytes
 }
 
-/// Small, row-aligned live image before and after the shutter.
 fn live(engine: &mut Engine, frame: &crate::FrameInput) -> Vec<u8> {
     let size = engine.size;
     let (frame, dynamics) = frame.clone().into_parts();
@@ -71,7 +68,6 @@ fn cancel_and_resume_4x() {
     let material = engine.detail.changing().map(Clone::clone);
     assert!(engine.shadows.near.is_none());
     let mut input = serde_json::to_value(&frame).unwrap();
-    // Require cold resources that the live frame has never allocated.
     input["dynamics"]["effects"] = serde_json::json!({
         "nearShadowRange": 9, "surfaceDetail": true, "groundContact": 1.0,
     });
@@ -99,6 +95,32 @@ fn cancel_and_resume_4x() {
     assert!(before == resumed, "the first resumed frame must match the live 4× control");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn ocean_capture_keeps_the_live_4x_pipeline_separate() {
+    let scene = serde_json::from_str(include_str!("../../fixtures/hello.json")).unwrap();
+    let mut input: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/dynamic.json")).unwrap();
+    input["dynamics"]["effects"] = serde_json::json!({
+        "ocean": { "open": { "windEN": [9, 0], "significantHeight": 1, "peakPeriod": 4 } }
+    });
+    let frame: crate::FrameInput = serde_json::from_value(input).unwrap();
+    let mut engine = setup(scene, extent(128, 72).unwrap(), 512, false);
+    let mut expose = |had_ocean| {
+        let mut job = Job::begin(&mut engine, frame.clone(), Options::new(16, 5)).unwrap();
+        assert!(engine.ocean.is_none());
+        let before = job.bytes(&engine);
+        let (fence, _) = job.sample(&mut engine).unwrap();
+        read(&engine.device, &fence, 4);
+        let waves = engine.ocean.as_ref().unwrap().bytes;
+        assert!(waves > 0 && job.bytes(&engine) >= before + waves);
+        job.end(&mut engine);
+        assert_eq!(engine.ocean.is_some(), had_ocean);
+        live(&mut engine, &frame)
+    };
+    let first = expose(false);
+    assert!(first == expose(true), "the first resumed ocean frame changed");
+}
+
 fn load_terrain(engine: &mut Engine, bytes: &[u8]) {
     const CELLS: usize = terrain::SIDE * terrain::SIDE;
     let remaining = bytes.len().checked_sub(16 + 4 * CELLS).expect("missing terrain transform or heights");
@@ -116,9 +138,6 @@ fn number(key: &str, default: u32) -> u32 {
     env::var(key).map(|s| s.parse().expect("expected an unsigned integer")).unwrap_or(default)
 }
 
-/// A diagnostic can reuse the unmapped staging buffer after a fence or
-/// after reading the final image. Keep the integrator budget and seed fixed
-/// while comparing 16, 32 and 64 sample prefixes of the same exposure.
 fn checkpoint(engine: &Engine, job: &Job, staging: &Buffer, folder: &std::path::Path, n: u32) {
     let mut encoder = engine.device.create_command_encoder(&Default::default());
     let row = u64::from(SIZE.width) * 16;
@@ -135,8 +154,6 @@ fn checkpoint(engine: &Engine, job: &Job, staging: &Buffer, folder: &std::path::
     fs::write(folder.join(format!("mean-{n}.f32")), data).unwrap();
 }
 
-/// Opt-in diagnostic. Avoid a full-resolution render in routine test runs.
-/// Supply scene and frame JSON, an output PNG path and optionally a terrain field.
 #[test]
 #[ignore = "needs a GPU and MAP3D_CAPTURE_OUTPUT"]
 fn capture_png() {
@@ -227,8 +244,6 @@ fn capture_png() {
             "postBytes": post, "diagnosticMs": diagnostics, "prewarmed": warm,
         })
     );
-    // Keep this draw outside the shutter and PNG timings. The same held
-    // scene must still be readable after every private target has retired.
     if let Some(control) = control {
         let resumed = live(&mut engine, &frame);
         let changed = resumed.iter().zip(&control).filter(|(a, b)| a != b).count();

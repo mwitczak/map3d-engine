@@ -1,8 +1,6 @@
 import { createRenderer, limitFrame, tierRendererOptions } from '@map3d/engine';
-
-function check(value, message) {
-  if (!value) throw new Error(message);
-}
+import { validTimings } from './scenes/timers.js';
+import { check, makeCanvas, pixelReader } from './scenes/browser.js';
 
 function adapterInfo(device) {
   const { vendor, architecture, description, device: id, isFallbackAdapter } = device.adapterInfo ?? {};
@@ -22,8 +20,8 @@ async function cancelled(promise) {
 }
 
 async function benchmark() {
-  const { scene, frame, terrain } = await import('../examples/weather/site.js');
-  const canvas = Object.assign(document.createElement('canvas'), { width: 1920, height: 1080 });
+  const { scene, frame, terrain } = await import('./scenes/weather.js');
+  const canvas = makeCanvas(1920, 1080);
   const renderer = await createRenderer(canvas, { ...tierRendererOptions('ultra'), timings: true });
   const { device } = canvas.getContext('webgpu').getConfiguration();
   const state = limitFrame('ultra', frame('cumulus', 'volume', 0, 'valley'));
@@ -70,9 +68,7 @@ async function benchmark() {
       };
       console.log('Photo benchmark', JSON.stringify(trial));
       result.trials.push({ ...trial, log });
-      check(log.every((entry, i) => entry.sample === i + 1 && (entry.gpuMs === null ||
-        (Object.keys(entry.parts).length === 21 && Number.isFinite(entry.parts.accumulate) &&
-          Object.values(entry.parts).every(v => Number.isFinite(v) && v >= 0)))),
+      check(log.every((entry, i) => entry.sample === i + 1 && (entry.gpuMs === null || validTimings(entry.parts, true))),
         'Invalid capture timing layout');
       if (!missingQueries) check(stats.gpuMs === log.reduce((sum, entry) => sum + entry.gpuMs, 0),
         'Incorrect capture GPU total');
@@ -98,8 +94,6 @@ else result.trials.push(await smoke());
 async function smoke() {
   const scene = await (await fetch('./hello.json')).json();
   const frame = await (await fetch('./dynamic.json')).json();
-  // Keep the small packaged fixture and exercise a real volume and history
-  // on every live, captured, cancelled and resumed frame.
   frame.camera.target[2] = 4;
   frame.camera.far = 6000;
   const { rain, snow, ...environment } = frame.dynamics.environment;
@@ -110,7 +104,7 @@ async function smoke() {
     mist: [{ baseZ: 0, scaleM: 90, sigmaPerM: 0.001 }],
   } };
   frame.dynamics.effects = { sky: 1 };
-  const canvas = Object.assign(document.createElement('canvas'), { width: 640, height: 360 });
+  const canvas = makeCanvas(640, 360);
   const renderer = await createRenderer(canvas, { samples: 4, timings: true, shadowSize: 512 });
   const context = canvas.getContext('webgpu');
   const { device } = context.getConfiguration();
@@ -131,14 +125,10 @@ async function smoke() {
     result.adapter = adapterInfo(device);
     device.pushErrorScope('validation');
     renderer.load(scene);
-    const copy = document.createElement('canvas');
-    copy.width = canvas.width;
-    copy.height = canvas.height;
-    const pixels = copy.getContext('2d', { willReadFrequently: true });
+    const pixels = pixelReader(canvas);
     const present = () => {
       check(renderer.samples === 4 && renderer.draw(frame), 'Expected a live 4× draw');
-      pixels.drawImage(canvas, 0, 0);
-      return pixels.getImageData(0, 0, copy.width, copy.height).data;
+      return pixels();
     };
     const live = present();
     check(live.some((v, i) => i % 4 === 0 && v !== live[0]), 'Empty real-time control');
@@ -161,8 +151,6 @@ async function smoke() {
     photo.dynamics.effects = { sky: 1, autoExposure: {}, depthOfField: {}, giProbes: true, bloom: 0.1 };
     const snapshot = structuredClone(photo);
     const completed = [];
-    // A rejected timestamp read must leave its slot reusable. Keep the
-    // missing sample visible in the log while collecting later samples.
     let failedMap, recovered = false;
     GPUBuffer.prototype.mapAsync = function (...args) {
       if (this.label === 'timings read') {
@@ -208,8 +196,6 @@ async function smoke() {
     const replay = await renderer.capture(snapshot, { ...options, format: 'rgba' });
     check(replay.rgba.every((v, i) => v === still.rgba[i]), 'Frozen scene and sampling sequence must replay');
     verify(3);
-    // Cancel with an actual asynchronous map outstanding, not just at a
-    // progress boundary. Defer until the call into WASM has returned.
     let pending = false;
     GPUBuffer.prototype.mapAsync = function (...args) {
       const result = mapAsync.apply(this, args);
@@ -222,8 +208,7 @@ async function smoke() {
     await cancelled(renderer.capture(frame, options));
     check(pending, 'Missing pending capture map');
     verify(4);
-    // Abort after the map fulfils and before wgpu observes that fulfilment.
-    // The completed mapping now belongs to a destroyed readback buffer.
+    // A map promise can settle before wgpu processes its result.
     const late = new AbortController();
     GPUBuffer.prototype.mapAsync = function (...args) {
       const result = mapAsync.apply(this, args);

@@ -5,11 +5,9 @@ import {
 } from '../kit/index.js';
 
 const screen = { width: 800, height: 400 };
-/** Looks along +Y from the origin. With this angle a point at distance d shows 200 / d pixels per metre. */
 const camera = { eye: [0, 0, 0], target: [0, 10, 0], up: [0, 0, 1], fovY: Math.PI / 2, near: 1, far: 101 };
 const ahead = viewProjection(camera, 2);
 const close = (a, b, message, within = 1e-6) => assert.ok(Math.abs(a - b) < within, `${message}: ${a} is not ${b}`);
-/** A line that is already on the screen, all at one distance. */
 const flat = points => [points.map(([x, y], at) => ({ x, y, depth: 0.5, w: 10, at }))];
 
 test('known points land on known pixels', () => {
@@ -33,7 +31,6 @@ test('a tilted camera keeps its target in the middle and up on top', () => {
   close(p.w, Math.hypot(30, 60, 85), 'distance');
   close(above.x, 400, 'x above');
   assert.ok(above.y < p.y);
-  // The camera looks to the north west, so its right hand is to the north east.
   assert.ok(projectPoint(m, [110, 25, 5], screen).x > 400);
 });
 
@@ -54,7 +51,6 @@ test('a line that passes the camera is cut at the near plane', () => {
   close(run[0].x, 800, 'x at the near plane');
   close(run[0].at, 0.5, 'half of the segment');
   close(run[1].x, 400 + 400 / 11, 'far end');
-  // The reverse line is cut in the same place.
   const [back] = projectPath(ahead, [[2, 11, 0], [2, -9, 0]], screen, Infinity);
   close(back[1].x, 800, 'reversed');
   close(back[1].at, 0.5, 'reversed place');
@@ -69,16 +65,12 @@ test('lines are cut at the sides of the screen and split into runs', () => {
   const [wide] = projectPath(ahead, [[-100, 10, 0], [100, 10, 0]], screen, 50);
   close(wide[0].x, -50, 'left margin');
   close(wide[1].x, 850, 'right margin');
-  // Out on the right and back in again.
   const runs = projectPath(ahead, [[0, 10, 0], [10, 10, 0], [40, 10, 0], [40, 10, 2], [10, 10, 2], [0, 10, 2]], screen);
   assert.deepEqual(runs.map(r => r.length), [3, 3]);
   close(runs[0].at(-1).x, 800, 'leaves');
   close(runs[1][0].x, 800, 'returns');
-  // Both ends are off the screen but the middle is not.
   assert.equal(projectPath(ahead, [[-30, 10, 0], [30, 10, 0]], screen).length, 1);
-  // Both ends are off different sides and the line misses the corner.
   assert.deepEqual(projectPath(ahead, [[-30, 10, 0], [0, 10, 30]], screen), []);
-  // A broken point leaves a gap.
   assert.equal(projectPath(ahead, [[0, 10, 0], [1, 10, 0], [NaN, 10, 0], [2, 10, 0], [3, 10, 0]], screen).length, 2);
   assert.deepEqual(projectPath(ahead, [], screen), []);
   assert.deepEqual(projectPath(ahead, [[0, 10, 0]], screen), []);
@@ -127,7 +119,6 @@ test('street names follow the street and read the same in both directions', () =
 });
 
 test('the text goes on a straight part that is long enough', () => {
-  // A zigzag, a straight part of just over the width of the text, and another zigzag.
   const line = [[0, 100], [30, 140], [60, 100], [90, 140], [120, 100], [222, 100], [252, 140], [282, 100], [312, 140], [342, 100]];
   const p = labelSegment(flat(line), { width: 100, height: 12 });
   close(p.angle, 0, 'level', 0.1);
@@ -136,7 +127,6 @@ test('the text goes on a straight part that is long enough', () => {
   assert.equal(labelSegment(flat(line), { width: 160, height: 12 }), undefined, 'no part is long enough');
   assert.equal(labelSegment(flat([[0, 0], [99, 0]]), { width: 100, height: 12 }), undefined, 'shorter than the text');
   assert.ok(labelSegment(flat([[0, 0], [100, 0]]), { width: 100, height: 12 }), 'exactly as long as the text');
-  // There and back is long enough only along the line.
   assert.equal(labelSegment(flat([[0, 0], [60, 0], [0, 0]]), { width: 100, height: 12 }), undefined);
   assert.equal(labelSegment(flat([[5, 5], [5, 5]]), { width: 10, height: 5 }), undefined);
   assert.deepEqual(labelSegments([], { width: 10, height: 5 }), []);
@@ -151,7 +141,6 @@ test('a gentle curve carries text through its middle and a sharp one does not', 
   const p = labelSegment(arc(300), { width: 100, height: 14 });
   close(p.angle, 0, 'level at the top', 1e-6);
   close(p.x, 400, 'top');
-  // The rise of the arc over the text is shared between both sides.
   const rise = 300 * (1 - Math.cos(50 / 300));
   close(p.y, 200 + rise / 2, 'between top and ends', 0.05);
   close(p.bend, rise / 2, 'bend', 0.05);
@@ -179,7 +168,6 @@ test('a name stays at its place in the world while the camera moves', () => {
     previous = labelSegment(view(x), { ...options, previous });
     close(previous.at, first, `at ${x}`, 1e-6);
   }
-  // A place that has left the screen is given up.
   const gone = labelSegment(view(45), { ...options, previous });
   assert.ok(gone && Math.abs(gone.at - first) > 0.1);
 });
@@ -190,10 +178,8 @@ test('turned boxes overlap only where they really meet', () => {
   assert.ok(!labelsOverlap(box(0, 0), box(100, 0)), 'touching');
   assert.ok(labelsOverlap(box(0, 0), box(101, 0), 2), 'gap');
   assert.ok(labelsOverlap(box(0, 0), box(0, 0, Math.PI / 2)), 'a cross');
-  // Parallel diagonal streets: the upright boxes around them overlap, the texts do not.
   assert.ok(!labelsOverlap(box(0, 0, Math.PI / 4), box(20, 0, Math.PI / 4)));
   assert.ok(labelsOverlap(box(0, 0, Math.PI / 4), box(12, 0, Math.PI / 4)));
-  // Compare with points sampled over both boxes.
   const next = random(9);
   const holds = (b, x, y) => {
     const c = Math.cos(b.angle), s = Math.sin(b.angle), dx = x - b.x, dy = y - b.y;
@@ -209,7 +195,6 @@ test('turned boxes overlap only where they really meet', () => {
     }
     if (shared) { met++; assert.ok(labelsOverlap(a, b), 'a shared point'); }
     assert.equal(labelsOverlap(a, b), labelsOverlap(b, a));
-    // Boxes that reach well into each other share one of the samples.
     if (labelsOverlap(a, b, -4)) assert.ok(shared, 'a deep overlap');
   }
   assert.ok(met > 50 && met < 350);
@@ -222,10 +207,8 @@ test('higher priority wins and equal priority keeps the order of the input', () 
   assert.deepEqual(ids([label('street', 100, 100), label('district', 110, 100, { priority: 5 }), label('point', 300, 100)]), ['district', 'point']);
   assert.deepEqual(ids([label('a', 100, 100), label('b', 110, 100)]), ['a']);
   assert.deepEqual(ids([label('b', 110, 100), label('a', 100, 100)]), ['b']);
-  // The label of the last frame stays, but not against a higher priority.
   assert.deepEqual(ids([label('a', 100, 100), label('b', 110, 100)], { previous: ['b'] }), ['b']);
   assert.deepEqual(ids([label('a', 100, 100, { priority: 1 }), label('b', 110, 100)], { previous: new Set(['b']) }), ['a']);
-  // One name from two tiles shows once.
   assert.deepEqual(ids([label('a', 100, 100), label('a', 300, 100)]), ['a']);
   assert.deepEqual(ids([]), []);
 });
@@ -235,12 +218,10 @@ test('a label moves to its next free place or is left out', () => {
   const [, second, third] = layoutLabels([label('a', 100, 100, { priority: 1 }), label('b', 0, 0, moved), label('c', 0, 0, moved)]);
   assert.deepEqual(second, { id: 'b', x: 100, y: 120, angle: 0, width: 60, height: 12, place: 2 });
   assert.equal(third, undefined);
-  // Controls and the edge of the screen are kept free as well.
   const blocked = [{ x: 100, y: 100, width: 50, height: 50 }];
   assert.deepEqual(layoutLabels([label('a', 100, 100)], { blocked }), []);
   assert.deepEqual(layoutLabels([label('a', 29, 100), label('b', 200, 395), label('c', 770, 6)], { viewport: screen }).map(l => l.id), ['c']);
   assert.deepEqual(layoutLabels([label('a', NaN, 100), label('b', 100, 100)]).map(l => l.id), ['b']);
-  // A place that is turned needs more room towards the edge.
   assert.deepEqual(layoutLabels([label('a', 0, 0, { places: [{ x: 400, y: 20, angle: 1.5 }] })], { viewport: screen }), []);
 });
 
@@ -258,7 +239,6 @@ test('a crowded map gives the same layout every time and no overlaps', () => {
   assert.deepEqual(layoutLabels(make(), options), placed);
   assert.ok(placed.length > 20 && placed.length < 300);
   placed.forEach((a, i) => placed.slice(i + 1).forEach(b => assert.ok(!labelsOverlap(a, b, 3))));
-  // Each label that is missing would meet one of at least its own priority in every place.
   const priority = new Map(labels.map(l => [l.id, l.priority])), ids = new Set(placed.map(l => l.id));
   for (const l of labels) if (!ids.has(l.id)) for (const p of l.places) {
     const box = { ...p, width: l.width, height: l.height };

@@ -1,48 +1,3 @@
-struct Weather {
-    surface: vec4f,
-    fog: vec4f,
-    drift: vec4f,
-    field: vec4u,
-    layer: vec4f,
-    seasons: vec4f,
-}
-struct View {
-    vp: mat4x4f,
-    lightVP: mat4x4f,
-    eye: vec4f,
-    sun: vec4f,
-    lens: vec4f,
-    cutaway: vec4f,
-    direct: vec4f,
-    ambient: vec4f,
-    lightGrid: vec4f,
-    weather: Weather,
-    photo: vec4f,
-    effects: vec4f,
-    display: vec4f,
-    extra: vec4f,
-    look: vec4f,
-    volume: vec4f,
-    air: vec4f,
-    nearVP: mat4x4f,
-    spotVP: mat4x4f,
-    nearSun: vec4f,
-    spotShadow: vec4f,
-    shelterVP: mat4x4f,
-    groundVP: mat4x4f,
-    ground: vec4f,
-    shelter: vec4f,
-    bokeh: vec4f,
-    grade: vec4f,
-    roots: vec4f,
-    wallLight: array<vec4f, 2>,
-    veil: vec4f,
-    disc: vec4f,
-    pathInfo: vec4f,
-    pathBounds: vec4f,
-    pathPoints: array<vec4f, 9>,
-}
-@group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var depth: texture_depth_2d;
 @group(0) @binding(3) var glow: texture_2d<f32>;
@@ -92,7 +47,6 @@ fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
     return ambientOcclusion(at, distanceFromDepth(d));
 }
 
-/// The share of ambient light that reaches a pixel.
 fn contactAt(p: vec2i, d: f32) -> f32 {
     if (!contact || view.grade.w >= 2.0 || d >= 1.0) { return 1.0; }
     if (halfContact) {
@@ -166,7 +120,6 @@ fn aperture(p: vec2i, z: f32) -> vec3f {
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-/// The AgX film curve. Bright saturated colours fade towards white instead of clipping.
 fn agx(color: vec3f) -> vec3f {
     let inset = mat3x3f(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974);
     let outset = mat3x3f(1.196879005, -0.052896852, -0.052971636, -0.098020881, 1.15190313, -0.098043450, -0.09902974, -0.098961177, 1.151073673);
@@ -178,7 +131,6 @@ fn agx(color: vec3f) -> vec3f {
     return pow(clamp(outset * curve, vec3f(0), vec3f(1)), vec3f(2.2));
 }
 
-/// Light of the scene through the lens, before exposure.
 fn gathered(p: vec2i) -> vec3f {
     let d = textureLoad(depth, p, 0);
     let z = distanceFromDepth(d);
@@ -193,14 +145,12 @@ fn gathered(p: vec2i) -> vec3f {
     if (view.veil.w > 0.0 && solar.x > 0.0) {
         let pixel = vec2f(p) + 0.5 - 0.5 * vec2f(textureDimensions(hdr));
         let q = max(0.0, 1.0 - dot(normalize(vec3f(pixel, view.eye.w)), view.veil.xyz));
-        // Feather the inverse-square tail between 8 and 25 degrees.
         let spread = (1.0 - smoothstep(0.009732, 0.093692, q)) / (1.0 + q * 54.0);
         x += vec3f(0.045 * view.veil.w * solar.x * spread);
     }
     return x;
 }
 
-/// Colour within the range of the display, and in A how far a highlight goes beyond it.
 fn developed(p: vec2i, light: vec3f) -> vec4f {
     var x = light;
     let uv = (vec2f(p) + vec2f(0.5)) / vec2f(textureDimensions(hdr));
@@ -211,6 +161,12 @@ fn developed(p: vec2i, light: vec3f) -> vec4f {
     x = clamp(mix(vec3f(luma), x, view.photo.w), vec3f(0), vec3f(65504));
     var mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
     if (view.look.z > 0.0) { mapped = agx(x); }
+    if (view.city.x > 0.0) {
+        let peak = max(x.r, max(x.g, x.b));
+        let white = max(mapped.r, max(mapped.g, mapped.b));
+        mapped = mix(mapped, x * (white / max(peak, 0.0001)),
+                     0.68 * view.direct.w * smoothstep(0.35, 2.4, peak));
+    }
     if (view.display.x <= 1.0) { return vec4f(mapped, 1); }
     let energy = max(luma, 0.5 * max(x.r, max(x.g, x.b)));
     let excess = max(0.0, energy - mix(0.55, 0.78, view.direct.w));
@@ -231,7 +187,6 @@ fn photo(p: vec2i) -> vec3f {
     return film.rgb * film.a;
 }
 
-/// The same picture with the measured exposure and the colour table, which works on sRGB values.
 fn graded(p: vec2i) -> vec3f {
     var light = gathered(p);
     if (view.grade.z > 0.0) { light *= exp2(correction.y); }

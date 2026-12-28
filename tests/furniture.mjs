@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Furniture, flatGround } from '../city/index.js';
+import { Furniture, GeometryLimitError, flatGround } from '../city/index.js';
 
 const style = {
   fence: 'fence',
@@ -69,6 +69,28 @@ test('barriers build meshes across all six barrier kinds', () => {
   }
 });
 
+test('fences and guard rails charge shared posts once, including at a tile seam and a closed end', () => {
+  const ground = flatGround([-1, -1], [11, 6]);
+  for (const [kind, material, rails] of [['fence', 'post', 2], ['guard_rail', 'railPost', 1]]) {
+    const make = line => new Furniture({ barriers: [{ kind, line }] }, style);
+    const f = make([[0, 0], [10, 0]]);
+    const count = meshes => meshes.find(m => m.material === material).indices.length / 36;
+    const limit = 36 * (5 + 2 * rails);
+    assert.equal(count(f.meshes('b', { ground, limit })), 5);
+    assert.throws(() => f.meshes('b', { ground, limit: limit - 1 }), GeometryLimitError);
+    assert.equal(count(f.meshes('b', { ground: flatGround([-1, -1], [5, 6]) })), 2);
+    assert.equal(count(f.meshes('b', { ground: flatGround([5, -1], [11, 6]) })), 3);
+    const loop = make([[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]]);
+    assert.equal(count(loop.meshes('b', { ground })), 8);
+  }
+});
+
+test('an excessive barrier length fails before subdivision', () => {
+  const ground = flatGround([-1, -1], [11, 6]);
+  const f = new Furniture({ barriers: [{ kind: 'fence', line: [[0, 0], [1e18, 0]] }] }, style);
+  assert.throws(() => f.meshes('b', { ground, limit: Infinity }), GeometryLimitError);
+});
+
 test('planters build stone rims, soil slabs and shrub placements on top', () => {
   const g = flatGround([-20, 20], [20, -20], 5);
   const f = new Furniture({
@@ -104,6 +126,15 @@ test('stops build platforms for shelters and skip platforms for bare stop poles'
   assert.deepEqual(inst.map(i => i.model).sort(), ['shelter', 'stopPole']);
   assert.ok(inst.find(i => i.model === 'shelter').at[2] > 0.2);
   assert.equal(inst.find(i => i.model === 'stopPole').at[2], 0);
+});
+
+test('procedural lamps reject excessive counts and unsafe station indices', () => {
+  const ground = flatGround([0, -10], [40, 10]);
+  const streets = [{ key: 's', width: 4, line: [[1, 0], [33, 0]] }];
+  const lamps = (lampSpacing, map) => new Furniture({ streets }, { ...style, lampSpacing }).placements('p', { ground, map });
+  assert.throws(() => lamps(1e-18), GeometryLimitError);
+  assert.throws(() => lamps(1e-5), GeometryLimitError);
+  assert.throws(() => lamps(30, [[1e18, 10], [1e18 + 1024, -10]]), GeometryLimitError);
 });
 
 test('procedural road lamps respect lit, carriageways, bridges, free() and cross-tile consistency', () => {

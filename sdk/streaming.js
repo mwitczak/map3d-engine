@@ -14,7 +14,6 @@ const AGGREGATE_LIMIT_NAMES = new Set([
   'TileVertexLimitError',
   'TileBudgetError',
 ]);
-// What the engine rejects with over `tileBudgetBytes` or without room for more plants: plain text, not an Error.
 const TILE_BUDGET_MESSAGES = new Set(['tile buffer budget exceeded', 'too many plants']);
 
 function namedError(error) {
@@ -26,6 +25,10 @@ function namedError(error) {
 
 function compareIds(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function nearestFirst(a, b) {
+  return a.distance - b.distance || compareIds(a.id, b.id);
 }
 
 function isAbortError(error) {
@@ -97,10 +100,7 @@ function isResultWrapper(value) {
   );
 }
 
-/**
- * Compute an axis-aligned ring of tile descriptors around a focus point,
- * ordered deterministically by nearest AABB distance then tile ID.
- */
+/** Orders tiles by distance to their nearest bounding box point, then by tile ID. */
 export function tileRing(focus, {
   tileSize = 256,
   radius = 1,
@@ -149,14 +149,11 @@ export function tileRing(focus, {
       tiles.push(desc);
     }
   }
-  tiles.sort((a, b) => a.distance - b.distance || compareIds(a.id, b.id));
+  tiles.sort(nearestFirst);
   return tiles;
 }
 
-/**
- * Compute screen-space detail reach in metres from a characteristic feature
- * size and focal scale, clamped to a stable range.
- */
+/** Returns a clamped detail range in metres from feature size and focal scale. */
 export function nearReach(featureSize, focalPixels, { min = 120, max = 240 } = {}) {
   if (!Number.isFinite(featureSize) || featureSize < 0) {
     throw new RangeError('Expected finite non-negative featureSize');
@@ -170,10 +167,7 @@ export function nearReach(featureSize, focalPixels, { min = 120, max = 240 } = {
   return Math.min(max, Math.max(min, featureSize * focalPixels));
 }
 
-/**
- * Choose a detail level for a tile with symmetric threshold hysteresis so
- * boundary oscillation does not flicker between LOD tiers.
- */
+/** Uses symmetric hysteresis around each detail threshold. */
 export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, hysteresis = 8) {
   if (!Number.isFinite(distance) || distance < 0) {
     throw new RangeError('Expected finite non-negative distance');
@@ -196,10 +190,8 @@ export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, h
   return normalized[idx].name;
 }
 
-/** What the relief of a closed canopy takes on the GPU: six levels of a square of 256 texels with six bytes each. */
 const CANOPY_RELIEF_BYTES = 524160;
 
-/** Whether the compiled plants of a tile have a closed canopy, as their header says. */
 function hasCanopy(foliage) {
   const bytes = foliage instanceof ArrayBuffer ? new Uint8Array(foliage) : new Uint8Array(foliage.buffer, foliage.byteOffset, foliage.byteLength);
   if (bytes.length < 8 || String.fromCharCode(...bytes.subarray(0, 4)) !== 'FOL1') return false;
@@ -207,9 +199,7 @@ function hasCanopy(foliage) {
   try { return JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length))).gridSize > 0; } catch { return false; }
 }
 
-/**
- * Estimate tile byte size in GPU/host memory for eviction budgeting.
- */
+/** Estimates tile memory in bytes for eviction budgets. */
 export function estimateTileBytes(tile) {
   if (!tile || typeof tile !== 'object') {
     throw new TypeError('Expected tile input object');
@@ -238,11 +228,6 @@ export function estimateTileBytes(tile) {
   return Math.max(64, bytes);
 }
 
-/**
- * High-level tile streaming controller managing a spatial tile window, LOD
- * hysteresis, memory-budget eviction, in-flight cancellation, and GPU device
- * loss recovery with exponential backoff.
- */
 export function createTileStreamer(options = {}) {
   const {
     renderer: initialRenderer,
@@ -323,18 +308,13 @@ export function createTileStreamer(options = {}) {
   let recoveryPromise;
   let recoveryAbort;
 
-  // id -> { descriptor, detail, revision, bytes, distance, lastUsed }
   const resident = new Map();
-  // id -> { descriptor, detail, revision }
   const desired = new Map();
-  // id -> { controller, detail, revision, distance, epoch, promise }
   const inFlight = new Map();
-  // id -> max allowed level index (higher = coarser)
   const degraded = new Map();
-  // id -> error revision
   const failed = new Map();
-  // Failed ids that only lacked GPU bytes. They get another try once buffers are freed.
   const overBudget = new Set();
+  const memoryMisses = new Map();
   const idleWaiters = new Set();
 
   function levelIndex(name) {
@@ -352,6 +332,7 @@ export function createTileStreamer(options = {}) {
 
   function abortInFlight(reason = 'Cancelled') {
     for (const job of inFlight.values()) {
+      job.resume?.();
       if (!job.controller.signal.aborted) {
         cancellations++;
         job.controller.abort(new DOMException(reason, 'AbortError'));
@@ -366,19 +347,13 @@ export function createTileStreamer(options = {}) {
       try {
         current.dispose?.();
       } catch {
-        // Ignore teardown errors on a lost or closing device.
       }
     }
   }
 
   function removeResident(entry, reason) {
     const id = entry.descriptor.id;
-    let removed = true;
-    try {
-      removed = renderer?.removeTile?.(id) ?? true;
-    } catch {
-      removed = false;
-    }
+    try { renderer?.removeTile?.(id); } catch {}
     resident.delete(id);
     residentBytes = Math.max(0, residentBytes - entry.bytes);
     evictions++;
@@ -389,7 +364,6 @@ export function createTileStreamer(options = {}) {
       distance: entry.distance,
       reason,
     });
-    return removed;
   }
 
   function retryOverBudget() {
@@ -397,19 +371,39 @@ export function createTileStreamer(options = {}) {
     overBudget.clear();
   }
 
-  function victimCandidates(protectId, maxDistanceLimit) {
+  function admitTargets() {
+    let slots = 0, bytes = 0;
+    for (const id of memoryMisses.keys()) if (!desired.has(id)) memoryMisses.delete(id);
+    for (const target of [...desired.values()].sort((a, b) => nearestFirst(a.descriptor, b.descriptor))) {
+      if (maxResidentTiles && slots >= maxResidentTiles) break;
+      const { id } = target.descriptor;
+      const old = resident.get(id);
+      const miss = memoryMisses.get(id);
+      if (miss && (miss.revision !== target.revision || miss.detail !== target.detail || bytes + miss.bytes <= memoryBudgetBytes)) {
+        memoryMisses.delete(id);
+      }
+      if (!old && (failed.has(id) || memoryMisses.has(id))) continue;
+      target.rank = slots++;
+      bytes += old?.bytes ?? 0;
+    }
+  }
+
+  function rank(id) {
+    return desired.get(id)?.rank ?? Infinity;
+  }
+
+  function victimCandidates(protectId) {
     const candidates = [];
     for (const entry of resident.values()) {
       const id = entry.descriptor.id;
-      if (id === protectId) continue;
+      if (id === protectId || inFlight.get(id)?.reservedBytes !== undefined) continue;
       const inRange = desired.has(id);
-      if (inRange && evictionPolicy === 'distance-lru' && entry.distance <= maxDistanceLimit) {
-        continue;
-      }
+      if (inRange && rank(id) <= rank(protectId)) continue;
       candidates.push({ entry, inRange });
     }
     candidates.sort((a, b) => {
       if (a.inRange !== b.inRange) return a.inRange ? 1 : -1;
+      if (a.inRange) return b.entry.distance - a.entry.distance || compareIds(b.entry.descriptor.id, a.entry.descriptor.id);
       if (evictionPolicy === 'distance-lru') {
         if (b.entry.distance !== a.entry.distance) return b.entry.distance - a.entry.distance;
       } else {
@@ -423,24 +417,42 @@ export function createTileStreamer(options = {}) {
     return candidates.map(c => c.entry);
   }
 
-  function evictForBudget({
-    neededBytes = 0,
-    neededSlots = 0,
-    protectId = null,
-    maxDistanceLimit = Infinity,
-    reason = 'budget',
-  } = {}) {
-    const candidates = victimCandidates(protectId, maxDistanceLimit);
-    let idx = 0;
-    while (idx < candidates.length) {
-      const overBytes = memoryBudgetBytes > 0 && residentBytes + neededBytes > memoryBudgetBytes;
-      const overSlots = maxResidentTiles > 0 && resident.size + neededSlots > maxResidentTiles;
-      if (!overBytes && !overSlots) break;
-      removeResident(candidates[idx++], reason);
+  function resumeWaiting() {
+    for (const job of inFlight.values()) job.resume?.();
+  }
+
+  function reserve(job, bytes) {
+    const { id } = job.descriptor;
+    const old = resident.get(id);
+    let total = residentBytes - (old?.bytes ?? 0) + bytes;
+    let slots = resident.size + (old ? 0 : 1);
+    let uploading = false;
+    for (const other of inFlight.values()) {
+      const otherId = other.descriptor.id;
+      if (other.reservedBytes === undefined) {
+        if (memoryBudgetBytes && !other.controller.signal.aborted && rank(otherId) < rank(id)) return null;
+        continue;
+      }
+      uploading = true;
+      const current = resident.get(otherId);
+      total += Math.max(0, other.reservedBytes - (current?.bytes ?? 0));
+      if (!current) slots++;
     }
-    const overBytes = memoryBudgetBytes > 0 && residentBytes + neededBytes > memoryBudgetBytes;
-    const overSlots = maxResidentTiles > 0 && resident.size + neededSlots > maxResidentTiles;
-    return !overBytes && !overSlots;
+    const fits = () => (!memoryBudgetBytes || total <= memoryBudgetBytes) && (!maxResidentTiles || slots <= maxResidentTiles);
+    const victims = [];
+    if (!fits()) {
+      for (const entry of victimCandidates(id)) {
+        victims.push(entry);
+        total -= entry.bytes;
+        slots--;
+        if (fits()) break;
+      }
+      if (!fits()) return uploading ? null : false;
+    }
+    job.reservedBytes = bytes;
+    for (const entry of victims) removeResident(entry, 'budget');
+    resumeWaiting();
+    return true;
   }
 
   function evictOutOfRange() {
@@ -499,19 +511,16 @@ export function createTileStreamer(options = {}) {
       }
     }
 
+    evictOutOfRange();
+    admitTargets();
     for (const [id, job] of inFlight) {
       const target = desired.get(id);
       const obsolete = (!target && evictOutsideRange) ||
-        (target && (target.detail !== job.detail || target.revision !== job.revision));
+        (target && (target.rank === undefined || target.detail !== job.detail || target.revision !== job.revision));
       if (obsolete && !job.controller.signal.aborted) {
         cancellations++;
         job.controller.abort(new DOMException('Superseded tile request', 'AbortError'));
       }
-    }
-
-    evictOutOfRange();
-    if (memoryBudgetBytes > 0 || maxResidentTiles > 0) {
-      evictForBudget({ maxDistanceLimit: Infinity, reason: 'budget' });
     }
   }
 
@@ -519,34 +528,27 @@ export function createTileStreamer(options = {}) {
     if (disposed || state !== 'ready' || epoch !== recoveryEpoch) return false;
     const target = desired.get(id);
     if (!target) return !evictOutsideRange;
-    return target.detail === detail && target.revision === revision;
+    return target.rank !== undefined && target.detail === detail && target.revision === revision;
   }
 
   function nextPending() {
-    const queue = [];
+    let next;
     for (const [id, target] of desired) {
-      if (inFlight.has(id)) continue;
+      if (target.rank === undefined || memoryMisses.has(id) || inFlight.has(id)) continue;
       if (failed.has(id) && failed.get(id) === target.revision) continue;
       const res = resident.get(id);
       if (res && res.detail === target.detail && res.revision === target.revision) continue;
       const isDemotion = Boolean(res && levelIndex(target.detail) > levelIndex(res.detail));
-      queue.push({ id, target, isDemotion });
-    }
-    if (queue.length === 0) return null;
-    queue.sort((a, b) => {
-      if (a.isDemotion !== b.isDemotion) return a.isDemotion ? -1 : 1;
-      if (a.target.descriptor.distance !== b.target.descriptor.distance) {
-        return a.target.descriptor.distance - b.target.descriptor.distance;
+      if (!next || (isDemotion !== next.isDemotion ? isDemotion : target.rank < next.target.rank)) {
+        next = { id, target, isDemotion };
       }
-      return compareIds(a.id, b.id);
-    });
-    return queue;
+    }
+    return next;
   }
 
   function degradeTile(id, minNextIdx, reason) {
     const targetIdx = Math.min(minNextIdx, activeLevels.length - 1);
     const prevFloor = degraded.get(id) ?? 0;
-    if (targetIdx <= prevFloor && targetIdx >= activeLevels.length - 1) return false;
     if (prevFloor >= activeLevels.length - 1) return false;
     const nextIdx = Math.max(prevFloor, targetIdx);
     degraded.set(id, nextIdx);
@@ -584,7 +586,7 @@ export function createTileStreamer(options = {}) {
     const entry = resident.get(id);
     if (entry) removeResident(entry, 'cancelled');
     else {
-      try { renderer.removeTile?.(id); } catch { /* ignore */ }
+      try { renderer.removeTile?.(id); } catch {}
     }
   }
 
@@ -599,7 +601,7 @@ export function createTileStreamer(options = {}) {
         levels: activeLevels.map(l => l.name),
       }, signal);
       if (signal.aborted || !matchesTarget(id, detail, revision, epoch)) {
-        if (!signal.aborted && !controller.signal.aborted) cancellations++;
+        if (!signal.aborted) cancellations++;
         return;
       }
       const wrapped = isResultWrapper(built);
@@ -608,29 +610,27 @@ export function createTileStreamer(options = {}) {
         ? built.bytes
         : estimateTileBytes(tile);
 
-      const existing = resident.get(id);
-      const neededBytes = bytes - (existing?.bytes ?? 0);
-      const neededSlots = existing ? 0 : 1;
       if (memoryBudgetBytes > 0 || maxResidentTiles > 0) {
-        const ok = evictForBudget({
-          neededBytes,
-          neededSlots,
-          protectId: id,
-          maxDistanceLimit: descriptor.distance,
-          reason: 'budget',
-        });
+        let ok;
+        while ((ok = reserve(job, bytes)) === null) {
+          await new Promise(resolve => { job.resume = resolve; });
+          job.resume = undefined;
+          if (signal.aborted || !matchesTarget(id, detail, revision, epoch)) return;
+        }
         if (!ok) {
+          if (!desired.has(id)) return;
           const curIdx = levelIndex(detail);
           if (curIdx < activeLevels.length - 1 && degradeTile(id, curIdx + 1, new RangeError('Tile memory budget exceeded'))) {
             return;
           }
-          failed.set(id, revision);
+          memoryMisses.set(id, { detail, revision, bytes });
           onTileError?.(id, new RangeError('Tile memory budget exceeded'));
           return;
         }
       }
 
       if (signal.aborted || !matchesTarget(id, detail, revision, epoch)) return;
+      const existing = resident.get(id);
       const upload = existing ? renderer.replaceTile(tile, { signal }) : renderer.addTile(tile, { signal });
       await upload;
 
@@ -654,12 +654,11 @@ export function createTileStreamer(options = {}) {
       onTileLoaded?.({ id, detail, bytes, distance: descriptor.distance, replaced: Boolean(existing) });
     } catch (reason) {
       const error = namedError(reason);
-      if (isAbortError(error) || signal.aborted) return;
+      if (signal.aborted) return;
       if (epoch !== recoveryEpoch || disposed || state !== 'ready') return;
       const noBytes = error?.name === 'TileBudgetError';
       const old = resident.get(id);
       if (noBytes && old && levelIndex(detail) > levelIndex(old.detail)) {
-        // A replacement needs room for both buffers. Free the finer one, and the next pass adds the coarser one.
         removeResident(old, 'budget');
         retryOverBudget();
         return;
@@ -683,20 +682,20 @@ export function createTileStreamer(options = {}) {
 
   function schedule() {
     if (disposed || state !== 'ready') return;
+    resumeWaiting();
     while (inFlight.size < maxConcurrent) {
-      const queue = nextPending();
-      if (!queue) break;
-      const { id, target } = queue[0];
+      const next = nextPending();
+      if (!next) break;
+      const { id, target } = next;
       const job = {
         descriptor: target.descriptor,
         detail: target.detail,
         revision: target.revision,
         epoch: recoveryEpoch,
         controller: new AbortController(),
-        promise: undefined,
       };
       inFlight.set(id, job);
-      job.promise = runJob(job);
+      void runJob(job);
     }
     resolveIdle();
   }
@@ -708,7 +707,7 @@ export function createTileStreamer(options = {}) {
   async function loadScene(target, value) {
     if (value === undefined) return;
     if (foliage) await target.loadWithFoliage(value, foliage.manifest, foliage.open);
-    else target.load?.(value);
+    else await target.load?.(value);
   }
 
   async function open() {
@@ -740,13 +739,14 @@ export function createTileStreamer(options = {}) {
         resolveIdle();
         return streamer;
       } catch (error) {
-        if (!disposed && state === 'opening') state = 'failed';
+        if (!disposed && state === 'opening') {
+          state = 'failed';
+          releaseRenderer();
+        }
         resolveIdle();
         throw error;
-      } finally {
-        openPromise = undefined;
       }
-    })();
+    })().finally(() => { openPromise = undefined; });
     return openPromise;
   }
 
@@ -761,11 +761,14 @@ export function createTileStreamer(options = {}) {
 
     recoveryEpoch++;
     abortInFlight('GPU device lost');
+    inFlight.clear();
     resident.clear();
     residentBytes = 0;
     desired.clear();
     degraded.clear();
     failed.clear();
+    overBudget.clear();
+    memoryMisses.clear();
     releaseRenderer();
 
     if (frequent || recoveries >= maxRecoveries || !rendererFactory) {
@@ -822,9 +825,8 @@ export function createTileStreamer(options = {}) {
           return true;
         } catch (err) {
           lastError = err;
-          // Its canvas has to be free for the next attempt.
           if (nextRenderer && renderer !== nextRenderer && disposeRenderer) {
-            try { nextRenderer.dispose?.(); } catch { /* it is lost anyway */ }
+            try { nextRenderer.dispose?.(); } catch {}
           }
         }
       }
@@ -864,11 +866,13 @@ export function createTileStreamer(options = {}) {
       if (id === undefined) {
         degraded.clear();
         failed.clear();
+        memoryMisses.clear();
         abortInFlight('Invalidated');
         for (const entry of resident.values()) entry.revision = Symbol('invalidated');
       } else {
         degraded.delete(id);
         failed.delete(id);
+        memoryMisses.delete(id);
         const job = inFlight.get(id);
         if (job && !job.controller.signal.aborted) {
           cancellations++;
@@ -903,7 +907,7 @@ export function createTileStreamer(options = {}) {
           lastUsed: entry.lastUsed,
           revision: entry.revision,
         }))
-        .sort((a, b) => a.distance - b.distance || compareIds(a.id, b.id));
+        .sort(nearestFirst);
     },
     stats() {
       return {
@@ -930,6 +934,7 @@ export function createTileStreamer(options = {}) {
       resident.clear();
       degraded.clear();
       failed.clear();
+      memoryMisses.clear();
       residentBytes = 0;
       releaseRenderer();
       resolveIdle();

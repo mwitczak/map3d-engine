@@ -2,39 +2,32 @@ import { mix, part, random } from './shape.js';
 
 const TURN = Math.PI * 2;
 
-/** One value per season. */
 export const year = (spring, summer, autumn, winter) => ({ spring, summer, autumn, winter });
 const even = () => [1, 1, 1];
 
-/** Card style of a tree that takes on the `turned` colours in autumn and is bare in winter. */
+/** Leaves use `turned` colours in autumn and fall in winter. */
 export const deciduous = (turned, { turning = 0.75, shed = 0.4, spring = [1.75, 1.5, 0.75], twigs = [0.13, 0.105, 0.085] } = {}) => ({
   shape: 'spray', staggered: 1, accent: twigs, tint: year(spring, even(), even(), even()),
   turned, turning: year(0, 0, turning, 1), bare: year(0, 0, shed, 1), variation: 1,
 });
 
-/** Card style that keeps its needles and only looks colder in winter. */
+/** Retains needles with a winter tint. */
 export const evergreen = (winter = [0.82, 0.88, 1]) => ({ shape: 'branch', tint: year(even(), even(), even(), winter), variation: 1 });
 
-/** Card style of upright blades that dry to `straw` and stay so until the new ones grow. */
+/** Blades retain the straw colour until new growth. */
 export const reeds = (straw = [[0.46, 0.34, 0.16], [0.6, 0.48, 0.27]], plumes = [0.17, 0.1, 0.06]) => ({
   shape: 'blades', accent: plumes, turned: straw, turning: year(0.7, 0, 0.85, 1), variation: 1,
 });
 
-/** A round branch between two places. It gets thinner towards its end. */
 function limb(bark, a, b, thick) {
   const [x, y, z] = b.map((v, i) => v - a[i]), [mx, my, mz] = b.map((v, i) => (v + a[i]) / 2);
   const across = Math.hypot(x, y), yaw = Math.atan2(y, x), c = Math.cos(yaw), s = Math.sin(yaw);
   return part('stem', bark, [mx * c + my * s, my * c - mx * s, mz], [thick, thick, Math.hypot(across, z)], { yaw, tilt: Math.atan2(across, z), taper: 0.25, sides: 6 });
 }
 
-/**
- * A trunk that ends in a point at `top`. Its foot spreads out, so that it does not stand on the ground like a
- * post, and goes deep enough for a slope.
- */
 const trunk = (bark, thick, top) =>
   part('stem', bark, [0, 0, (top - 0.8) / 2], [thick, thick, top + 0.8], { taper: 0, sides: 12, flare: 0.4 });
 
-/** The place on the nearest of several `[from, to, first, last]` lines, which only count between two shares of their length. */
 function nearest(lines, at) {
   let best, least = Infinity;
   for (const [a, b, first, last] of lines) {
@@ -46,12 +39,7 @@ function nearest(lines, at) {
   return best;
 }
 
-/**
- * A deciduous tree. Its leaf sprays spread over a few overlapping globes, which
- * gives an uneven outline. `low` is the share of the height below the crown.
- * Branches lead from the trunk into the globes and every spray grows out of the wood,
- * so the tree still reads without leaves. With no `branches` the sprays stay free.
- */
+/** `low` is the fraction of height below the crown. Omitting `branches` leaves the sprays unattached. */
 export function broadleafTree(seed, { bark, leaves, height = 20, width, low, sprays, size, thick = 0.5, branches = 4 }) {
   const next = random(seed);
   const radius = width / 2, middle = height * (1 + low) / 2, tall = height * (1 - low) / 2;
@@ -71,17 +59,14 @@ export function broadleafTree(seed, { bark, leaves, height = 20, width, low, spr
   for (let i = 0; i < sprays; i++) {
     const [gx, gy, gz, r] = globes[i % globes.length];
     const up = 1 - 2 * ((i * 0.618 + 0.2 * next()) % 1) * 0.86, turn = i * 2.4 + next(), flat = Math.sqrt(1 - up * up);
-    // One spray in four fills the middle of its globe, the others close the crown around it.
     const out = i % 8 < 2 ? 0.45 * r : 0.9 * r;
     let x = gx + Math.cos(turn) * flat * out, y = gy + Math.sin(turn) * flat * out;
     let z = middle + gz + up * out - 0.08 * r;
     const yaw = Math.atan2(y, x) + (next() - 0.5) * 1.3, c = Math.cos(yaw), s = Math.sin(yaw);
     const spread = size * (0.8 + 0.5 * next()), lean = next() - 0.5;
-    // The twigs of a card start at its inner edge. They rise at the sides of the crown and lie flatter over and under it.
     const tilt = up > 0.75 ? 0.4 * lean + 0.3 : up < -0.45 ? 0.7 * lean - 0.55 : -0.95 - 0.8 * lean;
     if (branches > 0) {
       const level = Math.cos(tilt) * spread / 2, half = [c * level, s * level, -Math.sin(tilt) * spread / 2];
-      // Not every spray may sit on the very tip of its branch.
       const last = 0.7 + 0.3 * ((i * 0.382) % 1);
       const foot = nearest([[[0, 0, 0], [0, 0, 0.72 * height], 0.65, last], ...limbs.map(l => [...l, 0.3, last])], [x - half[0], y - half[1], z - half[2]]);
       [x, y, z] = foot.map((v, k) => v + half[k]);
@@ -92,11 +77,7 @@ export function broadleafTree(seed, { bark, leaves, height = 20, width, low, spr
   return { parts };
 }
 
-/**
- * The same plant with fewer and larger cards, for the distance. Every nth card
- * keeps the outline, because the generators go round a crown in turn. `trunk`
- * keeps a solid trunk instead of two crossed cards.
- */
+/** Retains every nth card and enlarges it. Set `trunk` to keep a solid trunk. */
 export function lighter(model, { every, grow, trunk = false }) {
   const [stem] = model.parts.filter(p => p.shape !== 'card'), cards = model.parts.filter(p => p.shape === 'card');
   const top = Math.max(...cards.map(p => p.center[2] + 0.3 * p.size[0]));
@@ -110,10 +91,7 @@ export function lighter(model, { every, grow, trunk = false }) {
   ] };
 }
 
-/**
- * Give trees their stand-ins for the distance. Each step names the distance in
- * metres from which it is used and how `lighter` thins the tree out for it.
- */
+/** Each step specifies a start distance in metres and the options for `lighter`. */
 export function withDistance(trees, steps) {
   return Object.fromEntries(Object.entries(trees).flatMap(([id, tree]) => {
     const name = i => i === 0 ? id : `${id}/${i}`;
@@ -122,7 +100,7 @@ export function withDistance(trees, steps) {
   }));
 }
 
-/** Whorls of drooping branches. A `round` crown suits a pine, which keeps its branches near the top. */
+/** A round crown concentrates branches near the top. */
 export function coniferTree(seed, { bark, needles, height = 20, width, low, whorls, each, thick = 0.45, round = false }) {
   const next = random(seed);
   const parts = [trunk(bark, thick, height * 0.96)];
@@ -142,7 +120,6 @@ export function coniferTree(seed, { bark, needles, height = 20, width, low, whor
   return { parts };
 }
 
-/** Undergrowth without a trunk, wide and close to the ground. */
 export function shrub(seed, leaves) {
   const next = random(seed), parts = [];
   for (let i = 0; i < 13; i++) {
@@ -152,7 +129,6 @@ export function shrub(seed, leaves) {
   return { parts };
 }
 
-/** Several distant trees in one model: upright cards that cross and one lying over the top. */
 export function grove(seed, { leaves, count, spread, height = 20, light = false }) {
   const next = random(seed), parts = [];
   for (let i = 0; i < count; i++) {
@@ -166,30 +142,24 @@ export function grove(seed, { leaves, count, spread, height = 20, light = false 
   return { parts };
 }
 
-/** Crossed upright cards for reeds, tall grass or crops. */
 export const clump = (material, wide, tall, count = 3) => ({ parts: Array.from({ length: count }, (_, i) =>
   part('card', material, [0, (i - (count - 1) / 2) * 0.25 * wide, tall / 2], [tall, wide, 1], { yaw: i * TURN / 6 + 0.3, tilt: TURN / 4 })) });
 
-/** How far from the camera low plants stand, in metres. */
 const REACH = 35;
 
-/** One blade or narrow leaf. It grows from `at`, leans `over` metres towards `yaw` and is widest at `taper` times its foot. */
 const blade = (material, at, yaw, over, wide, tall, taper = 0.8) => {
   const c = Math.cos(yaw), s = Math.sin(yaw);
   return part('blade', material, [at[0] * c + at[1] * s, at[1] * c - at[0] * s, at[2]], [Math.max(over, 0.001), wide, tall], { yaw, taper });
 };
 
 /**
- * A patch of grass, for the ground close to the camera. Give it the `material` of the ground with the finish `grass`,
- * so that it grows out of it in the same colour. Tufts of several blades stand over the whole patch, and between
- * them single ones. The blades sink into the ground towards `reach` metres from the camera, so patches need no other
- * model for the distance.
+ * Use the ground's grass material.
+ * Blades sink into the ground as the camera distance approaches `reach` metres.
  */
 export function turf(seed, material, { radius = 0.95, blades = 420, tall = [0.09, 0.27], wide = 0.017, reach = REACH } = {}) {
   const next = random(seed), parts = [], tufts = Math.max(1, Math.round(blades / 12));
   for (let i = 0; i < blades; i++) {
     const own = i % 12 < 9, k = own ? i % tufts : i;
-    // Tufts lie on a spiral, which fills a disc evenly without rows.
     const out = radius * Math.sqrt((k + 0.5) / (own ? tufts : blades)), turn = k * 2.4 + seed, yaw = next() * TURN;
     const near = own ? 0.09 * next() : 0, high = mix(tall[0], tall[1], next() * (own ? 1 : 0.6));
     parts.push(blade(material, [Math.cos(turn) * out + Math.cos(yaw) * near, Math.sin(turn) * out + Math.sin(yaw) * near, -0.03], yaw,
@@ -198,7 +168,7 @@ export function turf(seed, material, { radius = 0.95, blades = 420, tall = [0.09
   return { parts, reach };
 }
 
-/** A clump of uncut grass with ears that stand above it. `ears` is their material. */
+/** `ears` selects the material for the seed heads above the grass. */
 export function tallGrass(seed, material, { ears = material, tall = 0.75, wide = 0.45, stems = 9, blades = 34, reach = REACH } = {}) {
   const next = random(seed), parts = [];
   for (let i = 0; i < blades; i++) {
@@ -214,10 +184,7 @@ export function tallGrass(seed, material, { ears = material, tall = 0.75, wide =
   return { parts, reach };
 }
 
-/**
- * A patch of an uncut meadow: grass in tufts, dry stalks with ears, leafy herbs, flat flower heads and upright seed spikes. Give it the
- * `material` of the ground, and mix a few of these with other counts, so that dry, green and flowering places lie side by side.
- */
+/** Use the underlying ground material for the meadow patch. */
 export function meadow(seed, material, {
   straw = material, leaves = material, flowers = material, seeds = material,
   radius = 1.35, tall = 0.7, blades = 120, stalks = 24, herbs = 5, heads = 0, spikes = 0, reach = REACH,
@@ -232,7 +199,6 @@ export function meadow(seed, material, {
     const [x, y] = middles[i % tufts], yaw = next() * TURN, near = 0.12 * next(), high = tall * (0.3 + 0.42 * next());
     parts.push(blade(material, [x + Math.cos(yaw) * near, y + Math.sin(yaw) * near, -0.05], yaw, high * (0.12 + 0.55 * next()), 0.012 + 0.009 * next(), high + 0.05, 0));
   }
-  /** A stem from the ground and the place of its top. */
   const stem = (kind, [x, y], high, lean) => {
     const yaw = next() * TURN, over = high * lean * next();
     parts.push(blade(kind, [x, y, -0.05], yaw, over, 0.009, high + 0.05, 0));
@@ -260,7 +226,6 @@ export function meadow(seed, material, {
   return { parts, reach };
 }
 
-/** Broad leaves around a few stalks, like dock and nettles by the roadside. */
 export function weeds(seed, material, { tall = 0.5, wide = 0.5, stalks = 4, leaves = 9, reach = REACH } = {}) {
   const next = random(seed), parts = [];
   for (let i = 0; i < stalks; i++) {
@@ -268,7 +233,6 @@ export function weeds(seed, material, { tall = 0.5, wide = 0.5, stalks = 4, leav
     const [x, y] = [Math.cos(turn) * out, Math.sin(turn) * out], lean = 0.12 * high;
     parts.push(blade(material, [x, y, -0.05], turn, lean, 0.014, high + 0.05, 0.9));
     for (let k = 0; k < leaves; k++) {
-      // Leaves go round the stalk. The lowest are the longest and hang the most.
       const up = (k + 0.3) / leaves, long = 0.42 * wide * (1.1 - 0.75 * up) * (0.8 + 0.4 * next());
       parts.push(blade(material, [x + Math.cos(turn) * lean * up * up, y + Math.sin(turn) * lean * up * up, high * up], turn + k * 2.4 + 0.5 * next(), long, 0.2 * long, long * (0.25 + 0.5 * up), 2.1));
     }
@@ -276,12 +240,10 @@ export function weeds(seed, material, { tall = 0.5, wide = 0.5, stalks = 4, leav
   return { parts, reach };
 }
 
-/** Fronds that rise from one root and hang over, each with leaflets on both sides. */
 export function fern(seed, material, { tall = 0.55, wide = 1.1, fronds = 8, leaflets = 7, reach = REACH } = {}) {
   const next = random(seed), parts = [];
   for (let i = 0; i < fronds; i++) {
     const yaw = i * TURN / fronds + 0.5 * next(), c = Math.cos(yaw), s = Math.sin(yaw), far = 0.5 * wide * (0.75 + 0.35 * next()), high = tall * (0.75 + 0.35 * next());
-    // The stalk of a frond climbs and then bends down to its tip.
     const along = t => [c * far * t, s * far * t, high * (1.9 * t - 1.25 * t * t)];
     parts.push(blade(material, [0, 0, -0.05], yaw, far * 0.5, 0.012, high * 0.66 + 0.05, 0.9));
     for (let k = 0; k < leaflets; k++) for (const side of [-1, 1]) {
@@ -293,7 +255,6 @@ export function fern(seed, material, { tall = 0.55, wide = 1.1, fronds = 8, leaf
   return { parts, reach };
 }
 
-/** A low tangle of leaves, for brambles and ivy at the foot of trees and hedges. */
 export function bramble(seed, material, { tall = 0.45, wide = 1.5, leaves = 84, reach = REACH } = {}) {
   const next = random(seed), parts = [];
   for (let i = 0; i < leaves; i++) {
@@ -304,7 +265,7 @@ export function bramble(seed, material, { tall = 0.45, wide = 1.5, leaves = 84, 
   return { parts, reach };
 }
 
-/** Angles that lean a plant with the ground, for the `tilt` of an instance. `ground` gives the height of a place. */
+/** Returns instance tilt angles from sampled ground heights. */
 export function leaning(ground, x, y, yaw, step = 0.5) {
   const c = Math.cos(yaw) * step, s = Math.sin(yaw) * step;
   const ahead = (ground(x + c, y + s) - ground(x - c, y - s)) / (2 * step), left = (ground(x - s, y + c) - ground(x + s, y - c)) / (2 * step);

@@ -1,4 +1,3 @@
-/// Integer lattice hashes wrap at the octave's cell count, before interpolation.
 fn fieldHash(k: vec3i, period: i32) -> u32 {
     let c = vec3u((k+period)%vec3i(period));
     var h = wx.fieldSeed.x ^ (c.x*0x8da6b343u) ^ (c.y*0xd8163841u) ^ (c.z*0xcb1ab31fu);
@@ -73,7 +72,6 @@ fn fieldRanks(uv: vec2f, salt: i32) -> vec4f {
         result += amplitude*(octave-0.5);
         amplitude *= 0.55;
     }
-    // Approximate the CDF of the weighted lattice samples, sigma about 0.255.
     return 1.0 / (1.0+exp(-6.60*result));
 }
 

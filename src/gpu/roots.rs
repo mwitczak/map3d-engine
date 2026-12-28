@@ -1,30 +1,21 @@
-//! Where trunks, posts and shrubs stand, seen from straight above. The ground reads it to grow darker around them.
-
 use super::{timer::{Part, Timer}, Frustum, TileBuffer};
 use crate::{geometry::instances::Foot, Camera};
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
-/// Texels to a side, and the metres that they cover. The shader holds the second number too.
 const SIZE: u32 = 1024;
 const SPAN: f32 = 192.;
-/// The map moves in steps of whole texels, so that nothing on it shifts against the ground.
 const STEP: f32 = 6.;
-/// The map lies this far ahead of the camera, since nothing behind it shows.
 const AHEAD: f32 = 48.;
-/// Occlusion, then the height of the foot above that of the map.
 const FORMAT: TextureFormat = TextureFormat::Rg16Float;
 
 #[derive(Clone)]
 pub(super) struct Roots {
     view: TextureView,
-    /// What draws the map, from the first frame that asks for it.
     maker: Option<(RenderPipeline, Buffer, BindGroup)>,
-    /// The middle of the map as it was drawn last.
     drawn: Option<Vec3>,
 }
 
-/// The feet of a tile, which stay on the GPU as long as the tile does.
 pub(super) fn buffer(device: &Device, queue: &Queue, feet: &[Foot]) -> Buffer {
     let buffer = device.create_buffer(&BufferDescriptor {
         label: Some("feet"), size: size_of_val(feet) as u64, mapped_at_creation: false,
@@ -42,7 +33,6 @@ fn texture(device: &Device, size: u32) -> TextureView {
     }).create_view(&Default::default())
 }
 
-/// The middle of the map for a camera. The height keeps the numbers in the map small.
 pub(super) fn middle(c: &Camera) -> Vec3 {
     let eye = Vec3::from(c.eye);
     let ahead = (Vec3::from(c.target) - eye).normalize_or_zero() * AHEAD;
@@ -50,14 +40,12 @@ pub(super) fn middle(c: &Camera) -> Vec3 {
     Vec3::new(snap(eye.x + ahead.x, STEP), snap(eye.y + ahead.y, STEP), snap(eye.z, 32.))
 }
 
-/// A pillar around the map, as high as any land. Tiles outside it have nothing to add.
 pub(super) fn pillar(at: Vec3) -> Frustum {
     let half = 0.5 * SPAN;
     Frustum::new(Mat4::orthographic_rh(-half, half, -half, half, 0., 4e4) * Mat4::look_to_rh(at + 2e4 * Vec3::Z, Vec3::NEG_Z, Vec3::Y))
 }
 
 impl Roots {
-    /// One pixel, until a frame needs more.
     pub fn new(device: &Device) -> Self { Self { view: texture(device, 1), maker: None, drawn: None } }
 
     pub fn view(&self) -> &TextureView { &self.view }
@@ -70,10 +58,8 @@ impl Roots {
         }
     }
 
-    /// Draw the map again, because the scene changed.
     pub fn forget(&mut self) { self.drawn = None; }
 
-    /// Create the map once. True means that it is new, so that bind groups must follow.
     pub fn provide(&mut self, device: &Device) -> bool {
         if self.maker.is_some() { return false; }
         let shader = device.create_shader_module(ShaderModuleDescriptor {
@@ -111,7 +97,6 @@ impl Roots {
         true
     }
 
-    /// Draw the map if its middle moved on or the scene changed. True means that it was drawn.
     pub fn draw<'a>(&mut self, queue: &Queue, encoder: &mut CommandEncoder,
                     at: Vec3, tiles: impl Iterator<Item = &'a TileBuffer>, timer: Option<&Timer>) -> (bool, u32) {
         let Some((pipeline, place, group)) = self.maker.as_ref().filter(|_| self.drawn != Some(at)) else { return (false, 0) };
@@ -124,7 +109,6 @@ impl Roots {
             })], depth_stencil_attachment: None,
             timestamp_writes: timer.and_then(|t| t.pass(Part::RootMap, true, true)), occlusion_query_set: None,
         });
-        // Without feet the pass only clears the map.
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         let mut submissions = 0;
@@ -159,7 +143,6 @@ mod tests {
             let [x, y] = [i as f32 * 1.7 - 90., 60. - i as f32 * 0.9];
             let (s, c) = (i as f32 * 0.37).sin_cos();
             let at = middle(&camera([x, y, 5.], [x + 50. * c, y + 50. * s, 4.]));
-            // What the shader still shades: 120 metres from the eye, 40 degrees to each side.
             for turn in [-0.7f32, 0., 0.7] {
                 let (ts, tc) = (i as f32 * 0.37 + turn).sin_cos();
                 let far = Vec3::new(x + 120. * tc, y + 120. * ts, 0.);

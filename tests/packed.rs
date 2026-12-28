@@ -45,6 +45,95 @@ fn packed_and_json_tiles_have_the_same_content_and_geometry() {
     assert_eq!(packed, scene(plain()));
 }
 
+fn lamp_pack(trigger: &str, reach: f32) -> map3d_engine::Source {
+    let text = serde_json::json!({
+        "format":1, "id":"lamps", "version":"1", "models":{},
+        "materials":{"head":{"color":[1,1,1],"roughness":0.5,"metallic":0}},
+        "lighting":{"fixtures":{},"emitters":{"head":{"trigger":trigger,"radiance":[4,2,1],"reach":reach}}}
+    }).to_string();
+    map3d_engine::Source { sha256: map3d_engine::content_hash(&text), text, priority: 1 }
+}
+
+#[test]
+fn city_lamps_use_the_tile_header_and_a_resident_downlight_material() {
+    let bytes = envelope(r#"{"id":"base","meshes":[],"instances":[],
+        "lamps":[{"at":[17,25,6],"material":"head"}]}"#);
+    let tile = unpack_tile(&bytes).unwrap();
+    assert_eq!(tile.lamps[0].at, [17., 25., 6.]);
+    let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+    scene.tiles[0].lamps = tile.lamps;
+    assert!(bake(scene.clone()).is_err());
+    for bad in [lamp_pack("night", 18.), lamp_pack("downlight", 0.), lamp_pack("downlight", 65.)] {
+        scene.packs = vec![bad];
+        assert!(bake(scene.clone()).is_err());
+    }
+    scene.packs = vec![lamp_pack("downlight", 30.)];
+    let geometry = bake(scene.clone()).unwrap();
+    scene.tiles[0].lamps[0].at[2] = f32::NAN;
+    assert!(bake(scene.clone()).is_err());
+    scene.tiles[0].lamps.clear();
+    assert_eq!(bake(scene).unwrap(), geometry);
+}
+
+#[test]
+fn city_window_points_require_zero_reach_glazing_and_a_finite_facing() {
+    let bytes = envelope(r#"{"id":"base","meshes":[],"instances":[],
+        "lamps":[{"at":[17,25,6],"material":"head","facing":1.5}]}"#);
+    let tile = unpack_tile(&bytes).unwrap();
+    assert_eq!(tile.lamps[0].facing, Some(1.5));
+    let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+    scene.tiles[0].lamps = tile.lamps;
+    for bad in [lamp_pack("night", 0.), lamp_pack("downlight", 24.)] {
+        scene.packs = vec![bad];
+        assert!(bake(scene.clone()).is_err());
+    }
+    let mut pack: serde_json::Value = serde_json::from_str(&lamp_pack("night", 0.).text).unwrap();
+    pack["finishes"] = serde_json::json!({"head":"window"});
+    let text = pack.to_string();
+    scene.packs = vec![map3d_engine::Source { sha256: map3d_engine::content_hash(&text), text, priority: 1 }];
+    let geometry = bake(scene.clone()).unwrap();
+    scene.tiles[0].lamps[0].facing = Some(f32::NAN);
+    assert!(bake(scene.clone()).is_err());
+    scene.tiles[0].lamps[0].facing = None;
+    assert!(bake(scene.clone()).is_err());
+    scene.tiles[0].lamps.clear();
+    assert_eq!(bake(scene).unwrap(), geometry);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn city_lights_change_only_an_enabled_night_with_a_source() {
+    use map3d_engine::{save_image, Frame, FrameDynamics, ImageOptions, TileLamp};
+    use serde_json::json;
+    let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+    scene.packs.push(lamp_pack("downlight", 24.));
+    let mut frame: Frame = serde_json::from_str(include_str!("../fixtures/frame.json")).unwrap();
+    frame.camera.blur = 0.;
+    let draw = |night: u8, enabled: bool, lamps: bool| {
+        let mut scene = scene.clone();
+        if lamps {
+            scene.tiles[0].lamps.push(TileLamp { material: "head".into(), at: [-2., -2., 4.], facing: None });
+        }
+        let effects = if enabled { json!({"cityLights":{}}) } else { json!({}) };
+        let dynamics: FrameDynamics = serde_json::from_value(json!({
+            "version":1, "signals":{}, "effects":effects, "environment":{
+                "sunAzimuth":1.5, "sunElevation":0.6 - night as f32, "daylight":1-night, "night":night,
+                "wetness":0, "rain":0, "snow":0
+            }
+        })).unwrap();
+        let mut image = Vec::new();
+        let options = ImageOptions { width: 96, height: 96, indirect_light: false };
+        save_image(scene, &frame, Some(&dynamics), options, &mut image).unwrap();
+        image
+    };
+    assert!(draw(0, false, false) == draw(0, true, true));
+    let dark = draw(1, false, false);
+    assert!(dark == draw(1, false, true));
+    assert!(dark == draw(1, true, false));
+    assert!(dark != draw(1, true, true));
+}
+
 #[test]
 fn decoded_indices_still_pass_through_scene_validation() {
     let mut bytes = packed();
@@ -120,6 +209,33 @@ fn weights_of_a_blend_follow_the_indices() {
 }
 
 #[test]
+fn ageing_only_needs_a_header_field_and_is_neutral_when_absent() {
+    let header = r#"{"id":"a","instances":[],"meshes":[
+        {"id":"a/wall","material":"felt","vertices":3,"indices":3,"ageing":0.625}
+    ]}"#;
+    let mut bytes = envelope(header);
+    let corners = [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    bytes.extend(corners.as_flattened().iter().flat_map(|x| x.to_le_bytes()));
+    bytes.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
+    let tile = unpack_tile(&bytes).unwrap();
+    assert_eq!(tile.meshes[0].ageing, 0.625);
+    let mut json = serde_json::to_value(&tile).unwrap();
+    assert_eq!(json["meshes"][0]["ageing"], 0.625);
+    assert_eq!(plain().meshes[0].ageing, 0.);
+    assert!(serde_json::to_value(plain()).unwrap()["meshes"][0].get("ageing").is_none());
+    for bad in [serde_json::json!(null), serde_json::json!("1"), serde_json::json!(false)] {
+        json["meshes"][0]["ageing"] = bad;
+        assert!(serde_json::from_value::<Tile>(json.clone()).is_err());
+    }
+    let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+    scene.tiles = vec![tile];
+    for bad in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+        scene.tiles[0].meshes[0].ageing = bad;
+        assert_eq!(bake(scene.clone()).unwrap_err(), "invalid ageing in a/wall");
+    }
+}
+
+#[test]
 fn creases_follow_the_weights() {
     let mut bytes = envelope(r#"{"id":"a","meshes":[
         {"id":"a/wall","material":"felt","vertices":3,"indices":3,"creases":true},
@@ -143,7 +259,6 @@ fn light_comes_last_and_its_cells_are_checked() {
     for z in [1.5f32, f32::NAN, -2.] { bytes.extend(z.to_le_bytes()); }
     let (walls, sky): (Vec<u8>, Vec<u8>) = ((0..9).collect(), (100..136).collect());
     bytes.extend(walls.iter().chain(&sky));
-    // 45 bytes, up to a multiple of four.
     bytes.extend([0; 3]);
     let tile = unpack_tile(&bytes).unwrap();
     let light = serde_json::json!({ "at": [-3, 7], "columns": 3, "rows": 1, "ground": [1.5, null, -2.], "walls": walls, "sky": sky });
@@ -152,7 +267,6 @@ fn light_comes_last_and_its_cells_are_checked() {
     let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
     let plain = bake(scene.clone()).unwrap();
     scene.tiles.push(tile);
-    // Light is no geometry.
     assert_eq!(bake(scene.clone()).unwrap(), plain);
     for (field, bad) in [("columns", serde_json::json!(4)), ("rows", serde_json::json!(0)), ("ground", serde_json::json!([1e9, 0, 0])), ("sky", serde_json::json!([1]))] {
         let mut wrong = light.clone();

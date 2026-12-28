@@ -1,27 +1,21 @@
-//! How cards become leaves. A pack chooses the shape and the colours; the shader only draws them.
 use glam::Vec3;
 use crate::{CardShape, CardStyle, Point, Result, SeasonTints, SeasonWeights};
 
-/// The first material tag of a card style. Five bits leave room for eight styles.
 pub(crate) const FIRST: u8 = 24;
 pub(crate) const STYLES: usize = 8;
 
-/// One card style as the shader reads it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Style {
-    /// Shape, spread in time, whether there is an accent and spread in colour.
     form: [f32; 4],
     turning: [f32; 4],
     bare: [f32; 4],
     tint: [[f32; 4]; 4],
     turned: [[f32; 4]; 3],
-    /// Colour, then how even in height the blades are.
     accent: [f32; 4],
 }
 
 impl Style {
-    /// Upright blades stand on their own. Other cards belong to a crown.
     pub fn has_crown(&self) -> bool { self.form[0] != f32::from(CardShape::Blades as u8) }
 }
 

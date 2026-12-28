@@ -297,3 +297,77 @@ test('detach removes every listener and restores the element', () => {
   assert.equal(box.writes, 0);
   assert.throws(() => kit.attachOrbit(element, {}), /read and write/);
 });
+
+test('fixed pan speed uses the grip centre for Shift, right drag and two fingers', () => {
+  const { element, box, detach } = controlled({
+    panSpeed: 0.0012, turnSpeed: 0.005, wheelDelta: e => e.deltaY,
+    limits: { area: { minX: -4, maxX: 4, minY: -8, maxY: 8 } },
+  });
+  element.send('pointerdown');
+  element.send('pointermove', { shiftKey: true, clientX: 20, clientY: 10 });
+  near(box.orbit.target, [-1.2, -2.4, 0]);
+  element.send('pointermove', { buttons: 2, clientX: 40, clientY: 20 });
+  near(box.orbit.target, [-2.4, -4.8, 0]);
+  element.send('pointerdown', { pointerId: 2, clientX: 140, clientY: 20 });
+  element.send('pointermove', { pointerId: 2, clientX: 240, clientY: 20 });
+  near(box.orbit.target, [-2.4, -8, 0]);
+  near(box.orbit.distance, 50);
+  element.send('pointercancel', { pointerId: 2 });
+  element.send('pointermove', { clientX: 140, clientY: 20 });
+  near(box.orbit.yaw, -0.5);
+  element.send('wheel', { deltaY: 10, deltaMode: 1 });
+  near(box.orbit.distance, 50 * Math.exp(0.01));
+  detach();
+});
+
+test('look controls follow the lens, wrap north, clamp pitch and ignore a second finger for turning', () => {
+  const element = new Element();
+  let view = { heading: 0, pitch: 0, fovY: Math.PI / 2 }, taps = 0;
+  const detach = kit.attachLook(element, {
+    read: () => view, write: next => { view = next; }, onTap: () => taps++,
+    limits: { minPitch: -0.3, maxPitch: 0.4, minFovY: 0.2, maxFovY: Math.PI / 2 },
+  });
+  element.send('pointerdown');
+  element.send('pointerup');
+  assert.equal(taps, 1);
+  element.send('pointerdown');
+  element.send('pointermove', { clientX: 50, clientY: 120 });
+  near([view.heading, view.pitch], [2 * Math.PI - 0.2, 0.4]);
+  element.send('pointerdown', { pointerId: 2, clientX: 150, clientY: 120 });
+  element.send('pointermove', { pointerId: 2, clientX: 250, clientY: 120 });
+  near([view.heading, view.pitch, view.fovY], [2 * Math.PI - 0.2, 0.4, Math.PI / 4]);
+  element.send('pointerup', { pointerId: 2 });
+  element.send('pointerup');
+  assert.equal(taps, 1, 'neither drag nor pinch is a tap');
+  assert.ok(element.send('wheel', { deltaY: -1e5 }).defaultPrevented);
+  near(view.fovY, 0.2);
+  element.send('wheel', { deltaY: 1e5 });
+  near(view.fovY, Math.PI / 2);
+  detach();
+  assert.equal(element.active, 0);
+  assert.equal(element.style.touchAction, 'pan-y');
+});
+
+test('a changing sector can use angular drag and disable input while loading', () => {
+  const element = new Element();
+  let view = { heading: 1, pitch: 0, fovY: 0.5 }, enabled = false, centre = 1;
+  const detach = kit.attachLook(element, {
+    read: () => view, write: next => { view = next; }, enabled: () => enabled,
+    limits: () => ({ minHeading: centre - 0.1, maxHeading: centre + 0.1 }),
+    anglePerPixel: (fovY, height) => fovY / height,
+    wheelDelta: e => kit.clamp(e.deltaY, -140, 140),
+  });
+  element.send('pointerdown');
+  element.send('wheel', { deltaY: -10 });
+  assert.equal(element.captured.size, 0);
+  near(view.fovY, 0.5);
+  enabled = true;
+  element.send('pointerdown');
+  element.send('pointermove', { clientX: 200, clientY: -50 });
+  near([view.heading, view.pitch], [0.9, -0.05]);
+  centre = 0.7;
+  element.send('wheel', { deltaY: 1000 });
+  near([view.heading, view.fovY], [0.8, 0.5 * Math.exp(140 * 0.0014)]);
+  detach();
+  assert.equal(element.captured.size, 0);
+});

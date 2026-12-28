@@ -1,13 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Shade and light between buildings. These draw images and need a GPU: cargo test --test wall_light -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
 const SIZE: usize = 256;
-/// Every colour channel of an image as light, up to a factor.
 type Image = Vec<[f32; 3]>;
 
-/// A closed box on the ground, without its floor.
 fn block(id: &str, material: &str, [x0, y0, x1, y1]: [f32; 4], h: f32) -> Value {
     let v = [[x0, y0, 0.], [x1, y0, 0.], [x1, y1, 0.], [x0, y1, 0.], [x0, y0, h], [x1, y0, h], [x1, y1, h], [x0, y1, h]];
     let sides = [[4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
@@ -19,13 +17,11 @@ fn floor(half: f32) -> Value {
     json!({ "id": "floor", "material": "grey", "vertices": [[-half, -half, 0.], [half, -half, 0.], [half, half, 0.], [-half, half, 0.]], "indices": [0, 1, 2, 0, 2, 3] })
 }
 
-/// A tile with the light that the city package made for it. The buildings are those of tests/light.mjs.
 fn tile(name: &str, meshes: Value) -> Value {
     let lights: Value = serde_json::from_str(include_str!("../fixtures/light.json")).unwrap();
     json!({ "id": name, "meshes": meshes, "instances": [], "light": lights[name] })
 }
 
-/// A courtyard of 10 metres between walls of 12, on open ground.
 fn courtyard() -> Value {
     tile("yard", json!([floor(80.), block("w", "white", [-12.5, -12.5, -5., 12.5], 12.), block("e", "white", [5., -12.5, 12.5, 12.5], 12.),
         block("s", "white", [-5., -12.5, 5., -5.], 12.), block("n", "white", [-5., 5., 5., 12.5], 12.)]))
@@ -44,7 +40,6 @@ fn scene(tile: Value) -> Scene {
     })).unwrap()
 }
 
-/// Looks down on the ground from 200 metres, with north at the top.
 fn above(tile: Value, [x, y]: [f32; 2], effects: Value, more: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
@@ -58,13 +53,9 @@ fn above(tile: Value, [x, y]: [f32; 2], effects: Value, more: Value) -> Image {
     let dynamics: FrameDynamics = serde_json::from_value(dynamics).unwrap();
     let mut png = Vec::new();
     save_image(scene(tile), &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| std::array::from_fn(|i| (f32::from(p[i]) / 255.).powf(2.2))).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| std::array::from_fn(|i| (f32::from(p[i]) / 255.).powf(2.2))).collect()
 }
 
-/// The mean of a square of three metres on the ground, seen from above `middle`.
 fn at(image: &Image, middle: [f32; 2], place: [f32; 2]) -> [f32; 3] {
     let scale = SIZE as f32 / (400. * 0.1f32.tan());
     let [x, y] = [place[0] - middle[0], middle[1] - place[1]].map(|v| (SIZE as f32 / 2. + v * scale) as usize);
@@ -74,7 +65,6 @@ fn at(image: &Image, middle: [f32; 2], place: [f32; 2]) -> [f32; 3] {
     sum.map(|v| v / (4 * half * half) as f32)
 }
 
-/// Views beside the buildings show whether the light lies the right way round.
 const OFF: [f32; 2] = [5., -8.];
 
 const NIGHT: fn() -> Value = || json!({
@@ -87,14 +77,11 @@ const NIGHT: fn() -> Value = || json!({
 fn a_courtyard_gets_dark_and_open_ground_does_not() {
     let look = |shelter| above(courtyard(), OFF, json!({ "wallShelter": shelter }), json!({}));
     let (plain, sheltered) = (look(0.), look(1.));
-    // The north-eastern part of the yard lies in the sun, so this looks at the shade in the south-west.
     let ratio = |place| at(&sheltered, OFF, place)[1] / at(&plain, OFF, place)[1];
     let yard = ratio([-2.5, -2.5]);
     assert!((0.15..0.75).contains(&yard), "yard {yard}");
-    // Less sky than on an open field, more than between the walls.
     assert!(ratio([-9., 0.]) > 0.97, "roof {}", ratio([-9., 0.]));
     assert!(ratio([-19., -19.]) > 0.9, "field {}", ratio([-19., -19.]));
-    // The tile says nothing about places further away, so nothing changes there.
     assert_eq!(at(&sheltered, OFF, [-24., -24.]), at(&plain, OFF, [-24., -24.]));
     let half = look(0.5);
     let middle = at(&half, OFF, [-2.5, -2.5])[1] / at(&plain, OFF, [-2.5, -2.5])[1];
@@ -114,9 +101,7 @@ fn a_lane_far_from_the_camera_gets_dark_too() {
             "environment": { "sunAzimuth": 3.9, "sunElevation": 0.6, "daylight": 1, "night": 0, "wetness": 0, "rain": 0, "snow": 0, "atmosphere": { "fog": 0, "wind": 0, "sunScale": 0, "snowCover": 0 } } })).unwrap();
         let mut png = Vec::new();
         save_image(scene(lane()), &frame, Some(&dynamics), ImageOptions { width: 64, height: 64, indirect_light: false }, &mut png).unwrap();
-        let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-        let mut data = vec![0; reader.output_buffer_size()];
-        reader.next_frame(&mut data).unwrap();
+        let data = support::rgba8(&png);
         (f32::from(data[4 * (32 * 64 + 32) + 1]) / 255.).powf(2.2)
     };
     let (plain, sheltered) = (look(0.), look(1.));
@@ -127,7 +112,6 @@ fn a_lane_far_from_the_camera_gets_dark_too() {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_sunlit_wall_colours_the_ground_in_front_of_it() {
-    // The sun stands in the south-west, or wherever the shadow is not. Both sides of the wall tell which.
     let wall = || tile("wall", json!([floor(200.), block("wall", "red", [-110., -1.25, -90., 1.25], 12.)]));
     let look = |bounce| above(wall(), [-100., 0.], json!({ "wallBounce": bounce }), json!({}));
     let (plain, lit) = (look(0.), look(1.));
@@ -139,7 +123,6 @@ fn a_sunlit_wall_colours_the_ground_in_front_of_it() {
     assert!(red > 0.004 && red > 1.5 * blue, "{red} {blue}");
     assert!(gain(shady)[0] < 0.4 * red, "{:?}", gain(shady));
     assert!(gain([-100., 18.]).into_iter().chain(gain([-100., -18.])).all(|v| v < 0.6 * red), "{red}");
-    // Nothing gets much brighter than before, so highlights stay.
     assert!(at(&lit, [-100., 0.], sunny)[0] < 1.25 * at(&plain, [-100., 0.], sunny)[0]);
 }
 
@@ -151,7 +134,6 @@ fn nights_stay_dark_and_lamps_keep_their_light() {
     assert!(plain.iter().zip(&all).all(|(a, b)| (0..3).all(|i| b[i] <= a[i] + 0.006)), "something got brighter");
     let (before, after) = (at(&plain, [0., 0.], [0., 0.]), at(&all, [0., 0.], [0., 0.]));
     assert!(after[0] > 0.8 * before[0], "{before:?} {after:?}");
-    // The even light is blue, so the lamp looks warmer.
     assert!(after[0] / after[2] >= before[0] / before[2], "{before:?} {after:?}");
 }
 
@@ -161,7 +143,6 @@ fn zero_leaves_no_trace() {
     let look = |effects| above(courtyard(), [0., 0.], effects, json!({}));
     let plain = look(json!({}));
     assert!(plain == look(json!({ "wallShelter": 0, "wallBounce": 0 })));
-    // With light probes, which know the same walls, the yard must not get dark twice.
     let probes = look(json!({ "giProbes": true }));
     let both = look(json!({ "giProbes": true, "wallShelter": 1, "wallBounce": 1 }));
     let [a, b] = [&probes, &both].map(|i| at(i, [0., 0.], [-2.5, -2.5])[1]);

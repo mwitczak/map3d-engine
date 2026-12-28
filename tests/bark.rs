@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Bark on trunks. Those that draw images need a GPU: cargo test --test bark -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
@@ -31,7 +31,6 @@ fn placed(color: [f32; 3], finish: Option<&str>, look: Value, at: [f32; 3], more
     })).unwrap()
 }
 
-/// The trunk from a distance, looking north at a height above its foot. The sun stands in the south-west.
 fn draw(scene: Scene, away: f32, high: f32, shift: f32, detail: bool) -> Result<Image, String> {
     view(scene, [0., 0.], away, high, shift, detail)
 }
@@ -47,13 +46,9 @@ fn view(scene: Scene, [x, y]: [f32; 2], away: f32, high: f32, shift: f32, detail
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene, &frame, Some(&dynamics), ImageOptions { width: SIZE as u32, height: SIZE as u32, indirect_light: false }, &mut png)?;
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    Ok(data.chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect())
+    Ok(support::rgba8(&png).chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect())
 }
 
-/// Green in a column or a row through the middle of the trunk, a share of its width away from the axis.
 fn column(image: &Image, away: f32, share: f32) -> Vec<f32> {
     let wide = SIZE as f32 / (2. * away * 0.175f32.tan());
     let x = (SIZE as f32 * 0.5 + wide * share) as usize;
@@ -80,14 +75,12 @@ fn a_stem_has_no_edges_where_a_frustum_has_some() {
 fn bark_has_furrows_up_close_and_calms_down_in_the_distance() {
     for detail in [false, true] {
         let show = |finish, away, shift| draw(scene(DARK, finish, "stem", 0., json!({})), away, 5., shift, detail).unwrap();
-        // Neighbours across the trunk differ, since furrows run along it.
         let across = |image: &Image| {
             let row = |y: usize| (SIZE * 9 / 20..SIZE * 11 / 20).map(|x| (image[y * SIZE + x][1] - image[y * SIZE + x + 1][1]).abs()).sum::<f32>();
             (SIZE * 9 / 20..SIZE * 11 / 20).map(row).sum::<f32>() / (SIZE as f32 / 10.).powi(2)
         };
         let (plain, bark) = (across(&show(None, 5., 0.)), across(&show(Some("bark"), 5., 0.)));
         assert!(bark > 3. && bark > 5. * plain, "{detail}: {plain} {bark}");
-        // From 120 m the trunk is 6 pixels wide. A shift by half a pixel changes its light like that of plain wood.
         let middle = |finish, shift| mean(&column(&show(finish, 120., shift), 120., 0.)[SIZE * 9 / 20..SIZE * 11 / 20]);
         let [a, b] = [0., 0.09].map(|shift| middle(Some("bark"), shift) / middle(None, shift));
         assert!((a / b - 1.).abs() < 0.04, "{detail}: {a} {b}");
@@ -99,7 +92,6 @@ fn bark_has_furrows_up_close_and_calms_down_in_the_distance() {
 fn bark_does_not_flicker_at_middle_distance() {
     for detail in [false, true] {
         for away in [27., 34.] {
-            // The camera moves by half a pixel. Plain wood takes the round shading out of the comparison.
             let step = away * 0.175f32.tan() / SIZE as f32;
             let [a, b] = [0., step].map(|shift| {
                 let [bark, plain] = [Some("bark"), None].map(|finish|
@@ -109,7 +101,6 @@ fn bark_does_not_flicker_at_middle_distance() {
                     .map(|i| bark[i][1] / plain[i][1]).collect::<Vec<_>>()
             });
             let change = mean(&a.iter().zip(&b).map(|(a, b)| (a - b).powi(2)).collect::<Vec<_>>()).sqrt() / mean(&a);
-            // Furrows from a texture stay visible for longer, since it has smaller versions for the distance.
             assert!(change < if detail { 0.2 } else { 0.05 }, "{detail}, {away} m: {change}");
         }
     }
@@ -120,7 +111,6 @@ fn bark_does_not_flicker_at_middle_distance() {
 fn a_stem_without_a_finish_has_no_bands() {
     let row = |sides: u32| {
         let image = draw(placed(DARK, None, json!({ "shape": "stem", "sides": sides }), [0.; 3], json!({})), 6., 5., 0., false).unwrap();
-        // Where the wood faces the sun, small differences in its angle hardly change the light.
         image[SIZE * SIZE / 2 + SIZE * 3 / 10..SIZE * SIZE / 2 + SIZE * 2 / 5].iter().map(|p| p[1]).collect::<Vec<_>>()
     };
     let round = row(32);
@@ -135,7 +125,6 @@ fn a_stem_without_a_finish_has_no_bands() {
 fn other_finishes_look_the_same_on_a_stem_and_a_frustum() {
     for finish in ["timber", "concrete", "plaster", "brick", "asphalt"] {
         for detail in [false, true] {
-            // Far from the origin of the world, from where patterns are measured.
             let [stem, frustum] = ["stem", "frustum"].map(|shape| {
                 let scene = placed(DARK, Some(finish), json!({ "shape": shape }), [300., 200., 0.], json!({}));
                 view(scene, [300., 200.], 6., 5., 0., detail).unwrap()
@@ -170,7 +159,6 @@ fn the_foot_is_dark_at_every_height_of_the_ground() {
     let foot = |ground: f32| {
         let image = draw(scene(DARK, Some("bark"), "stem", ground, json!({})), 12., ground + 1.9, 0., true).unwrap();
         let line = column(&image, 12., -0.2);
-        // The picture shows 4.2 m, from just below the foot.
         (mean(&line[SIZE * 41 / 50..SIZE * 47 / 50]), mean(&line[SIZE / 10..SIZE * 6 / 10]))
     };
     let ((low, above), (raised, over)) = (foot(0.), foot(57.));

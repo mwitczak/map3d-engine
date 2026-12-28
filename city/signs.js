@@ -1,8 +1,6 @@
 import { earcut } from './earcut.js';
 
-// Front elevations are drawn on a 100 × 100 grid, from top left. The driver
-// looks along -X. Instance scales Y and Z give the actual width and height.
-// Keep a small physical separation between colours even on very small panels.
+// Sign faces use a 100 × 100 grid from the top left, viewed along −X. Y and Z scales set width and height.
 const back = -0.02;
 const layer = 0.0015;
 const id = key => 'sign-' + key;
@@ -24,8 +22,6 @@ function outline(kind, args, segments) {
   return pts;
 }
 
-// Join strokes by extending the ends a fraction of their width. All strokes
-// of one letter share a material and depth.
 function stroke(width, pts, polygon) {
   for (let i = 2; i < pts.length; i += 2) {
     const [x, y, u, v] = pts.slice(i-2, i+2);
@@ -37,7 +33,6 @@ function stroke(width, pts, polygon) {
   }
 }
 
-// A caption has cap height 10. Accents and descenders may extend outside it.
 function lettering(alphabet, text, [x, y, width, height, weight, tracking], polygon) {
   const chars = Array.from(text.normalize('NFC'), ch => alphabet[ch]);
   if (!chars.length || !chars.every(Boolean)) throw new RangeError('Unknown panel lettering');
@@ -50,7 +45,7 @@ function lettering(alphabet, text, [x, y, width, height, weight, tracking], poly
   }
 }
 
-/** Add a changing legend to a batch shared by panels with the same ink. */
+/** Appends variable text to a batch shared by panels with the same ink. */
 export function panelText(mesh, alphabet, panel, text, box) {
   const c = Math.cos(panel.yaw), s = Math.sin(panel.yaw);
   const [x, y, z] = panel.at;
@@ -77,7 +72,6 @@ function panel(art, commands, value) {
     const front = group(color);
     const p = [];
     for (let i = 0; i < pts.length; i += 2) p.push(point(pts[i], pts[i+1], depth));
-    // The usual outlines are convex. A fan keeps the circular rims regular.
     const corners = !base ? earcut(pts, [], 2) : [];
     if (base) for (let i = 2; i < p.length; i++) corners.push(0, i-1, i);
     for (let i = 0; i < corners.length; i += 3) {
@@ -129,8 +123,7 @@ function part(shape, color, center, size) {
   return { shape, material: id(color), center, size, yaw: 0, tilt: 0, repeat: 1, taper: 1 };
 }
 
-/** Compile once per pack. All placements of a sign, including different sizes,
- * can use the same GPU model. Only captions with site-specific text are meshes. */
+/** Sign models can be reused at different sizes. Site-specific captions need separate meshes. */
 export function signModels(art) {
   if (!Number.isInteger(art.segments) || art.segments < 8 || art.segments > 64)
     throw new RangeError('Invalid panel resolution');

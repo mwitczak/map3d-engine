@@ -12,14 +12,14 @@ export function bounds(points) {
   return box;
 }
 
-/** Distance from a point to a line of several points. */
+/** Shortest ground distance to the polyline, or Infinity for an empty line. */
 export function toLine(x, y, line) {
   let nearest = line.length === 1 ? toSegment(x, y, line[0], line[0]) : Infinity;
   for (let i = 1; i < line.length; i++) nearest = Math.min(nearest, toSegment(x, y, line[i - 1], line[i]));
   return nearest;
 }
 
-/** Whether a point lies in an area of rings: the outline first, then its holes. */
+/** Supply the outline before the holes. Uses the even-odd rule. */
 export function insideArea(rings, x, y) {
   return rings.reduce((odd, ring) => odd !== inside(ring, x, y), false);
 }
@@ -29,7 +29,6 @@ export function orientedBox(ring) {
   let longest = -1, yaw = 0;
   ring.forEach((a, i) => {
     const b = ring[(i + 1) % ring.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    // Equal edges differ by rounding, and the first one must win.
     if (length > longest * (1 + 1e-9)) { longest = length; yaw = Math.atan2(b[1] - a[1], b[0] - a[0]); }
   });
   const c = Math.cos(yaw), s = Math.sin(yaw);
@@ -44,12 +43,9 @@ export function boxRing({ at, size: [w, d], yaw }) {
   return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => place(i * w / 2, j * d / 2, 0).slice(0, 2));
 }
 
-/** A box over more cells than this is kept in one list instead. */
 const WIDE = 1024;
-/** Two cells may share a key: a query compares the boxes anyway. */
 const key = (i, j) => i * 0x4000000 + j;
 
-/** Finds items by their upright boxes, through a grid of square cells. */
 export class SpatialIndex {
   #cells = new Map();
   #entries = [];
@@ -81,7 +77,7 @@ export class SpatialIndex {
     }
   }
 
-  /** Items whose boxes touch the given one, in the order in which they were added. */
+  /** Touching boxes count as matches. Results follow insertion order. */
   query(box) {
     const found = [], id = ++this.#query;
     const look = list => {
@@ -108,7 +104,6 @@ export class SpatialIndex {
   near(x, y, reach = 0) { return this.query([x - reach, y - reach, x + reach, y + reach]); }
 }
 
-/** Places that are taken, such as roads, water, buildings and trunks. */
 export class Obstacles {
   #edges;
   #areas;
@@ -132,7 +127,7 @@ export class Obstacles {
     return this;
   }
 
-  /** An area of rings: the outline first, then its holes. */
+  /** Supply the outline before the holes. */
   area(rings) {
     if (!rings[0]?.length) return this;
     const copy = rings.map(ring => ring.map(([x, y]) => [x, y]));
@@ -141,7 +136,7 @@ export class Obstacles {
     return this;
   }
 
-  /** Distance to the nearest obstacle: 0 in one, and `Infinity` if none is within `reach` metres. */
+  /** Distance in metres. Returns 0 inside an obstacle or Infinity if none is within `reach`. */
   distance(x, y, reach = Infinity) {
     if (this.#areas.near(x, y).some(rings => insideArea(rings, x, y))) return 0;
     let nearest = Infinity;

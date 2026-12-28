@@ -59,8 +59,6 @@ impl Bank {
         }).sum::<i32>();
         let [r, g, b] = target;
         let name = format!("mapped.{material}.{r:02x}{g:02x}{b:02x}");
-        // A vehicle, sign or vegetation pack must not become a facade
-        // palette just because one of its colours happens to be closer.
         let (key, nearest) = p.materials.iter().filter(|(k, m)| {
             let other = &p.surfaces[*k];
             **k == material || other.primary && !other.emissive && other.finish == surface.finish

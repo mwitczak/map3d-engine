@@ -19,7 +19,6 @@ export function verifyReference(file, image, controls, key, view, current) {
   assert.equal(previous.frameSha256, current.frameSha256, 'Different scene time, traffic, weather or camera');
 }
 
-// Decode the actual PNG bytes without resampling. Leave the captures intact.
 export async function difference(page, a, b, rect = [0, 0, 1920, 1080]) {
   return page.evaluate(async ([a, b, rect]) => {
     async function pixels(value) {

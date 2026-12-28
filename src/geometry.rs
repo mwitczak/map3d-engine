@@ -18,13 +18,12 @@ pub(crate) struct Vertex {
     color: Point,
     surface: [f32; 2],
     effect: [u8; 4],
-    /// The corner and grid of a window panel, then its seed. Ordinary vertices hold `NO_GRID`.
     grid: [u8; 2],
     padding: [u8; 2],
 }
 
-/// Grid corners are below 32, which the shader tells apart from the alpha of other tile vertices.
 const NO_GRID: [u8; 2] = [255, 0];
+const BELOW_SILL: f32 = 0.6;
 
 impl Vertex {
     pub fn canonical(&self) -> [f32; 11] {
@@ -36,7 +35,6 @@ impl Vertex {
     }
 }
 
-/// The uploaded form of a vertex. The CPU keeps full precision for `bake`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuVertex {
@@ -58,12 +56,9 @@ impl From<&Vertex> for GpuVertex {
         let [code, seed] = v.grid;
         let mut surface = v.surface.map(|s| (s * 65535.).round() as u16);
         if v.grid != NO_GRID {
-            // A panel keeps its roughness and how high it is above the ground, then its metallic in three bits
-            // above the variant of its finish, and its seed.
             surface[0] = u16::from_be_bytes([(v.surface[0] * 255.).round() as u8, 255]);
             surface[1] = u16::from_be_bytes([((v.surface[1] * 7.).round() as u8) << 5, seed]);
         } else {
-            // The low byte is for the variant.
             surface[1] = u16::from_be_bytes([(v.surface[1] * 255.).round() as u8, 0]);
         }
         Self {
@@ -80,39 +75,39 @@ impl From<Vertex> for GpuVertex {
     fn from(v: Vertex) -> Self { Self::from(&v) }
 }
 
+impl GpuVertex {
+    pub(crate) fn window_panel(&self) -> bool { self.color[3] < 32 }
+
+    pub(crate) fn lit_room(&self) -> bool {
+        self.color[3] == ROOM && self.effect[3] & 1 != 0 && self.effect[..3] != [0; 3]
+    }
+}
+
 pub(crate) trait TileVertex: From<Vertex> {
-    /// Whether these vertices are drawn. Only shared models can draw cut-out cards.
     const DRAWN: bool = false;
 
     fn position(&self) -> Point;
 
-    /// Take the corner of a card that is cut into leaves. Baked vertices keep their material instead.
     fn cut(&mut self, _corner: [f32; 2]) {}
 
     fn flat(corners: [Vertex; 3]) -> [Self; 3] { corners.map(Self::from) }
 
     fn wire(v: Vertex) -> Self { v.into() }
 
-    /// Draw this vertex as bark. On a stem `place` holds the share of the way around it,
-    /// its girth and the way along it, and zero elsewhere. Baked vertices need neither.
     fn bark(&mut self, _place: [u8; 3]) {}
 
-    /// Draw this vertex with a variant of its finish, whose rows turn by the bits above the lowest five.
     fn variant(&mut self, _mark: u8) {}
 
-    /// Stand this vertex on a blade. Baked vertices are plain triangles.
     fn blade(&mut self, _place: BladePlace) {}
 
-    /// Let another material show through. Baked vertices keep the first one.
     fn blend(&mut self, _weight: f32, _under: &Under) {}
 
-    /// Keep the distances to what hides the sky. Baked vertices have no light.
     fn crease(&mut self, _away: [f32; 4]) {}
 
-    /// Mark a window in a wall. Baked vertices have no glass.
+    fn roof(_vertices: &mut [Self]) {}
+
     fn room(&mut self) {}
 
-    /// What the shaders of a mesh have to know for this vertex.
     fn need(&self) -> Need { Need::Neither }
 }
 
@@ -128,7 +123,6 @@ impl TileVertex for GpuVertex {
     fn cut(&mut self, corner: [f32; 2]) { self.surface = corner.map(|c| (c * 65535.) as u16); }
 
     fn flat(corners: [Vertex; 3]) -> [Self; 3] {
-        // The corners of cards and window panels differ in more than place.
         if corners[0].effect[3] & CUTOUT == CUTOUT || corners[0].grid != NO_GRID { return corners.map(Self::from); }
         let shared = Self::from(&corners[0]);
         corners.map(|v| Self { position: v.position, effect: v.effect, ..shared })
@@ -154,7 +148,6 @@ impl TileVertex for GpuVertex {
     }
 
     fn blade(&mut self, place: BladePlace) {
-        // Blades never glow, so this bit is free to tell a variant from a tag.
         let variant = self.surface[1] as u8 & 31;
         if variant > 0 { self.effect[3] = self.effect[3] & 6 | variant << 3 | 1; }
         self.surface = [place.up, place.side].map(|v| (v * 65535.).round() as u16);
@@ -163,7 +156,6 @@ impl TileVertex for GpuVertex {
 
     fn blend(&mut self, weight: f32, under: &Under) {
         let mark = self.surface[1] as u8;
-        // Neither side can glow, so this bit is free to tell a variant from a tag.
         if mark & 31 > 0 { self.effect[3] = self.effect[3] & 6 | (mark & 31) << 3 | 1; }
         self.color[3] = BLEND | mark >> 5 | under.turn << 3;
         self.surface = [
@@ -175,7 +167,6 @@ impl TileVertex for GpuVertex {
 
     fn crease(&mut self, away: [f32; 4]) {
         let [a, b, c, d] = away.map(crease_code);
-        // A window panel has room only for the ground.
         if self.color[3] < 32 {
             self.surface[0] = self.surface[0] & 0xff00 | u16::from(a);
             return;
@@ -185,14 +176,37 @@ impl TileVertex for GpuVertex {
         self.effect[..3].copy_from_slice(&[a, b, c]);
     }
 
-    /// Glass that lies flat or slopes has lost its window tag by now. It has no wall and so no room.
+    fn roof(vertices: &mut [Self]) {
+        let bounds = Bounds::new(vertices);
+        let rise = (bounds.max.z - bounds.min.z).max(0.1);
+        let key = |p: Point| p.map(|x| (x + 0.).to_bits());
+        let mut valleys = std::collections::BTreeSet::new();
+        if vertices.len() <= BLOCK as usize {
+            let mut edges = BTreeMap::<_, Vec3>::new();
+            for face in vertices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(face[i].position));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                if normal.z <= 0.1 { continue; }
+                for (p, q, opposite) in [(a, b, c), (b, c, a), (c, a, b)] {
+                    let (u, v) = (key(p.to_array()), key(q.to_array()));
+                    if let Some(other) = edges.remove(&(v, u)) {
+                        if normal.dot(other - p) > 0.02 { valleys.extend([u, v]); }
+                    } else { edges.insert((u, v), opposite); }
+                }
+            }
+        }
+        for v in vertices {
+            let height = (v.position[2] - bounds.min.z) / rise;
+            v.color[3] = ROOF + 2 * (59. * height).round() as u8 + u8::from(valleys.contains(&key(v.position)));
+        }
+    }
+
     fn room(&mut self) {
         if (16..24).contains(&(self.effect[3] >> 3)) { self.color[3] = ROOM; }
     }
 
     fn need(&self) -> Need {
         match (self.color[3], self.effect[3] >> 3) {
-            // The tag bits of a blend may hold a variant, so its mark comes first.
             (BLEND..BLEND_END | BARK, _) => Need::Land,
             (0..32 | ROOM | CREASED, _) | (_, 16..24) => Need::Walls,
             (_, WATER | ROCK | SEA) => Need::Land,
@@ -201,43 +215,32 @@ impl TileVertex for GpuVertex {
     }
 }
 
-/// Distances from here on mean that nothing hides the sky on that side.
 pub(crate) const NO_CREASE: f32 = 40.;
-/// Distances may start this far behind a crease, such as below the ground.
 const BEHIND: f32 = 2.;
 
-/// One byte for a distance, finest close to the crease. The shader reads it back.
 fn crease_code(away: f32) -> u8 {
     if away >= NO_CREASE { return 255; }
     (((away + BEHIND).max(0.) / (NO_CREASE + BEHIND)).sqrt() * 254.).round() as u8
 }
 
-/// Where a vertex sits on its blade.
 #[derive(Clone, Copy)]
 pub(crate) struct BladePlace {
-    /// The share of the height, and 0 or 1 for the two edges.
     up: f32,
     side: f32,
-    /// How far the model reaches in metres, a random number of the blade and half its width here in millimetres.
     reach: u8,
     own: u8,
     half: u8,
 }
 
-/// The tags of the finishes `water`, `rock` and `sea`.
 const WATER: u8 = 12;
 const ROCK: u8 = 14;
 const SEA: u8 = 15;
 
-/// Surfaces whose shader code slows down all others. Pipelines leave it out until a scene has any.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct Rare {
-    /// Bark on models, and on meshes.
     pub bark: bool,
     pub logs: bool,
-    /// Rock on either side of a blend.
     pub rock: bool,
-    /// A blend of two materials that do not both get wet or keep snow. It waits for the first frame with such weather.
     pub weather: bool,
 }
 
@@ -247,28 +250,20 @@ impl Rare {
     pub fn dry(self) -> Self { Self { weather: false, ..self } }
 }
 
-/// The second material of a blend as the shader reads it.
 pub(crate) struct Under {
     color: [u8; 3],
     roughness: u8,
-    /// The weather bits, then the tag or 31 more than the variant.
     finish: u8,
-    /// The turn of its rows.
     turn: u8,
 }
 
-/// The alpha of bark, which the shader tells apart from that of other tile vertices.
 const BARK: u8 = 254;
-/// The same for a blend, up to the end. The lowest three bits turn the rows of the first material and the next three
-/// those of the second one.
 const BLEND: u8 = 64;
 const BLEND_END: u8 = 128;
-/// The same for a surface that keeps its distances to the ground, an overhang and other walls.
+const ROOF: u8 = 128;
 const CREASED: u8 = 250;
-/// The same for a window in a wall, which has a room behind it. Those of models may move and have none.
 const ROOM: u8 = 249;
 
-/// Material tags from 24 have both bits. Windows have only the higher one.
 const CUTOUT: u8 = 192;
 
 pub(crate) const BLOCK: u32 = 3 * 512;
@@ -297,6 +292,18 @@ fn positive(v: Point) -> bool {
 }
 
 fn unit(v: f32) -> bool { (0.0..=1.0).contains(&v) }
+
+fn aged_variant(flags: &mut u8, variant: u8, ageing: f32) -> u8 {
+    let strength = (ageing * 7.).round() as u8;
+    if strength == 0 { return variant; }
+    let code = match (*flags >> 3, variant) {
+        (1, 0) => 24, (2, 0) => 25, (3, 0) => 26, (11, 0) => 27,
+        (11, 13) => 28, (1, 14) => 29, (2, 15) => 30,
+        _ => return variant,
+    };
+    *flags = *flags & 7 | strength << 3;
+    code
+}
 
 fn valid_facets(p: &Part) -> bool {
     let Some(faces) = &p.triangles else { return !matches!(p.shape, Shape::Facets); };
@@ -373,8 +380,6 @@ fn triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Material, 
     Ok(())
 }
 
-// Cards and window panels adjust the corners before quantisation. Keep the
-// three temporary vertices on the stack, including during sliced uploads.
 fn flat_triangle(points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<Option<[Vertex; 3]>> {
     let [a, b, c] = points;
     let n = (b-a).cross(c-a);
@@ -394,13 +399,11 @@ fn flat_triangle(points: [Vec3; 3], mat: &Material, tint: Vec3, effect: [u8; 4])
             for v in &mut vertices { v.effect[3] &= 7; }
         }
     } else if effect[3] & CUTOUT == CUTOUT {
-        // Only a card has the corners that place a leaf pattern.
         for v in &mut vertices { v.effect[3] &= 7; }
     }
     Ok(Some(vertices))
 }
 
-/// Place the leaf pattern on one half of a card and light it as part of a round crown.
 fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward: Vec3,
                        mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
     const CORNERS: [[f32; 2]; 4] = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
@@ -420,7 +423,6 @@ fn card<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], half: usize, outward
     Ok(())
 }
 
-/// One triangle of a part, given in the unit cube of the part.
 struct Face<'a> {
     part: &'a Part,
     transform: Mat4,
@@ -429,7 +431,6 @@ struct Face<'a> {
     outward: Vec3,
     bark: bool,
     variant: u8,
-    /// How far a model of blades reaches.
     reach: f32,
 }
 
@@ -449,7 +450,6 @@ impl Face<'_> {
         Ok(())
     }
 
-    /// A blade is lit like the ground that it grows from. The renderer finds its flat side from the way across it.
     fn blade<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
         let mut flat = Vec::<Vertex>::with_capacity(3);
         triangle(&mut flat, self.points(), mat, tint, effect)?;
@@ -470,7 +470,6 @@ impl Face<'_> {
         Ok(())
     }
 
-    /// Stems are lit as if they were perfectly round, unless their finish needs flat sides.
     fn stem<V: TileVertex>(&self, out: &mut Vec<V>, mat: &Material, tint: Vec3, effect: [u8; 4]) -> Result<()> {
         let mut flat = Vec::<Vertex>::with_capacity(3);
         triangle(&mut flat, self.points(), mat, tint, effect)?;
@@ -486,11 +485,9 @@ impl Face<'_> {
         let p = self.part;
         let sides = stem_sides(p);
         let normals = self.transform.inverse().transpose();
-        // Decimetres of its length and steps of 2 cm around its foot.
         let byte = |v: f32| v.round().clamp(1., 255.) as u8;
         let girth = byte(0.5 * (p.size[0] + p.size[1]) * PI * 50.);
         let rows = stem_rows(p);
-        // Where two rows meet the light turns smoothly from one into the other.
         let lean = |j: usize| rows[j].1 - rows[j + 1].1;
         for (mut v, (side, j)) in flat.into_iter().zip(stem_corners(self.index, rows.len() - 1)) {
             let share = side as f32 / sides as f32;
@@ -509,14 +506,10 @@ impl Face<'_> {
     }
 }
 
-/// Whether the shader lays the pattern of a finish out along the normal of its face, from the origin of the world.
-/// A normal that turns within a face would squeeze such a pattern together.
 fn follows_faces(tag: u8) -> bool { matches!(tag, 1..=7 | 9..=11) }
 
 fn stem_sides(p: &Part) -> usize { p.sides.unwrap_or(8) as usize }
 
-/// Heights along a stem, 0 to 1, with its radius in the unit cube. A flare has its full width at the foot, or on
-/// the ground if an upright stem starts below it, and ends one and a half widths higher.
 fn stem_rows(p: &Part) -> Vec<(f32, f32)> {
     let radius = |h: f32| 0.5 * (1. + (p.taper - 1.) * h);
     let flare = p.flare.unwrap_or(0.);
@@ -524,12 +517,10 @@ fn stem_rows(p: &Part) -> Vec<(f32, f32)> {
     let buried = if p.tilt == 0. { (0.5 - p.center[2] / p.size[2]).clamp(0., 0.5) } else { 0. };
     let high = (1.5 * p.size[0].max(p.size[1]) / p.size[2]).min(0.5 * (1. - buried));
     let bend = buried + high;
-    // The roots go on spreading below the ground.
     let spread = (0.5 * (1. + flare) - radius(bend)) / high;
     vec![(0., 0.5 * (1. + flare) + buried * spread), (bend, radius(bend)), (1., radius(1.))]
 }
 
-/// The side and the row of the three corners of a face, in the order of `unit_triangles`.
 fn stem_corners(face: usize, rows: usize) -> [(usize, usize); 3] {
     let (i, j) = (face / 2 / rows, face / 2 % rows);
     if face % 2 == 0 { [(i, j), (i + 1, j), (i + 1, j + 1)] } else { [(i, j), (i + 1, j + 1), (i, j + 1)] }
@@ -594,10 +585,8 @@ fn wire_triangle<V: TileVertex>(out: &mut Vec<V>, points: [Vec3; 3], mat: &Mater
     Ok(())
 }
 
-/// Add one face of a window panel. Its indices name corners of one group of
-/// six vertices, which describes the whole panel.
-fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], wall: &Material,
-                            flags: u8, grid: u8, seed_key: (u32, Option<u32>)) -> Result<()> {
+fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], (grid, wall, flags): (u8, &Material, u8),
+                            seed_key: (u32, Option<u32>), sills: Option<&[[f32; 4]]>) -> Result<()> {
     const ERROR: &str = "invalid window grid";
     let first = face[0] as usize / 6 * 6;
     let corners = [0, 1, 2].map(|i| (face[i] as usize).wrapping_sub(first));
@@ -608,8 +597,9 @@ fn pane_face<V: TileVertex>(out: &mut Vec<V>, vertices: &[Point], face: &[u32], 
     let Some(mut flat) = flat_triangle(points, wall, Vec3::ONE, [0, 0, 0, flags])? else { return Ok(()) };
     if out.len() >= MAX_VERTICES { return Err(GEOMETRY_LIMIT.into()); }
     let seed = crate::grids::pane_seed(seed_key.0, seed_key.1, (first / 6) as u32, six[0]);
+    let apron = sills.is_some_and(|c| c[first..first + 2].iter().all(|d| (0.8..NO_CREASE).contains(&d[0])));
+    let flags = flags | (u8::from(apron) << 6);
     for (v, &k) in flat.iter_mut().zip(&corners) {
-        // Bit 0 is the right edge, bit 1 the upper one.
         v.grid = [[0, 1, 3, 2][k] | (grid << 2), seed];
         v.effect = [panel.counts, panel.share[0], panel.share[1], flags];
     }
@@ -628,9 +618,7 @@ pub(crate) struct Library {
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
     distant: BTreeMap<String, (String, f32)>,
-    /// How far models of blades reach.
     reach: BTreeMap<String, f32>,
-    /// The most vertices all tiles may hold, with every instance expanded.
     pub vertex_limit: usize,
     effects: crate::packs::Effects,
 }
@@ -667,6 +655,7 @@ impl Feature {
 pub(crate) struct TileBuild<V> {
     order: Vec<Feature>,
     offset: usize,
+    wire_start: usize,
     stretches: Stretches,
     output: TileGeometry<V>,
 }
@@ -685,7 +674,8 @@ impl<V: TileVertex> TileBuild<V> {
             return Err("invalid feature ID".into());
         }
         if let Some(light) = &tile.light { light.check()?; }
-        // Growing by doubling would copy large tiles and enlarge WASM memory for good.
+        let lights = lib.tile_lights(&tile.lamps)?;
+        // WebAssembly memory cannot shrink after a large allocation.
         let mut corners = tile.meshes.iter().map(|m| m.indices.len()).fold(0, usize::saturating_add);
         for item in &tile.instances {
             if let Some(cache) = models {
@@ -702,9 +692,9 @@ impl<V: TileVertex> TileBuild<V> {
             facade_batches: false,
             wire_bounds: Bounds::EMPTY,
             features: Vec::with_capacity(order.len()),
-            lights: Vec::new(),
+            lights,
         };
-        Ok(Self { order, offset: 0, stretches: Stretches::default(), output })
+        Ok(Self { order, offset: 0, wire_start: 0, stretches: Stretches::default(), output })
     }
 
     pub fn whole(lib: &Library, tile: &Tile) -> Result<TileGeometry<V>> {
@@ -730,8 +720,6 @@ impl<V: TileVertex> TileBuild<V> {
         Ok(self.output)
     }
 
-    /// The quota counts input corners including discarded faces. An instance
-    /// stays whole so one light or repeated part cannot be emitted twice.
     pub fn advance(&mut self, lib: &Library, tile: &Tile, quota: usize) -> Result<bool> {
         self.expand(lib, tile, quota, None)
     }
@@ -743,12 +731,13 @@ impl<V: TileVertex> TileBuild<V> {
             let start = features.last().map_or(0, |(_, range)| range.end);
             let before = vertices.len();
             let before_wires = wires.len();
+            let mut sills = None;
             match feature {
                 Feature::Mesh(i) => {
                     let m = &tile.meshes[i];
-                    // A material with exactly this ID wins over a window grid.
+                    if self.offset == 0 { self.wire_start = before_wires; }
                     let mat = lib.materials.get(&m.material);
-                    let panels = if mat.is_none() { lib.panel_wall(&m.material) } else { None };
+                    let mut panels = if mat.is_none() { lib.panel_wall(&m.material) } else { None };
                     let batch = panels.and_then(|_| crate::grids::batch_key(&m.id));
                     *facade_batches |= batch.is_some();
                     if mat.is_none() && panels.is_none() { return Err("unknown material".into()); }
@@ -757,14 +746,25 @@ impl<V: TileVertex> TileBuild<V> {
                     }
                     let is_wire = V::DRAWN && mat.is_some() && lib.is_wire(&m.material);
                     let bark = lib.is_bark(&m.material);
-                    let variant = lib.variant(if panels.is_some() { m.material.split_once('/').map_or("", |(_, wall)| wall) } else { &m.material });
+                    let mut variant = lib.variant(if panels.is_some() { m.material.split_once('/').map_or("", |(_, wall)| wall) } else { &m.material });
                     let under = m.blend.as_ref().map(|b| lib.under(m, b)).transpose()?;
-                    let (effect, _) = lib.effect(&m.material, None, 0.);
+                    let (mut effect, _) = lib.effect(&m.material, None, 0.);
                     let room = panels.is_none() && matches!(effect[3] >> 3, 16..24);
                     let creases = match &m.creases {
                         Some(c) => lib.creases(m, c)?,
                         None => None,
                     };
+                    if !unit(m.ageing) { return Err(format!("invalid ageing in {}", m.id)); }
+                    if V::DRAWN && m.ageing > 0. && under.is_none() {
+                        if let Some((_, _, flags)) = &mut panels {
+                            variant = aged_variant(flags, variant, m.ageing);
+                            if batch.is_some() && m.id.contains("/panes/~grid1-") && matches!(variant, 24 | 25 | 27..=30) {
+                                sills = creases;
+                            }
+                        } else if creases.is_some() || effect[3] >> 3 == Finish::Tiles.tag() {
+                            variant = aged_variant(&mut effect[3], variant, m.ageing);
+                        }
+                    }
                     let count = (m.indices.len() - self.offset).min(quota - quota % 3);
                     for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
                         let first = vertices.len();
@@ -779,8 +779,8 @@ impl<V: TileVertex> TileBuild<V> {
                             } else {
                                 triangle(vertices, [point(0), point(1), point(2)], mat, Vec3::ONE, effect)?;
                             }
-                        } else if let Some((grid, wall, flags)) = panels {
-                            pane_face(vertices, &m.vertices, face, wall, flags, grid, (lib.seed, batch))?;
+                        } else if let Some(panel) = panels {
+                            pane_face(vertices, &m.vertices, face, panel, (lib.seed, batch), sills)?;
                         }
                         if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
                         if variant > 0 { for v in &mut vertices[first..] { v.variant(variant); } }
@@ -792,7 +792,6 @@ impl<V: TileVertex> TileBuild<V> {
                         }
                         if let Some((weights, under)) = &under {
                             let weights = [0, 1, 2].map(|j| weights[face[j] as usize]);
-                            // Where nothing shows through, the plain surface is the same and faster.
                             if weights == [0.; 3] { continue; }
                             for (v, weight) in vertices[first..].iter_mut().zip(weights) { v.blend(weight, under); }
                         }
@@ -804,8 +803,11 @@ impl<V: TileVertex> TileBuild<V> {
                         if !is_wire && vertices.len() + instances.corners == start as usize {
                             return Err("degenerate mesh".into());
                         }
-                        if is_wire && wires.len() == before_wires {
+                        if is_wire && wires.len() == self.wire_start {
                             return Err("degenerate mesh".into());
+                        }
+                        if variant == 26 && creases.is_none() && panels.is_none() {
+                            V::roof(&mut vertices[start as usize - instances.corners..]);
                         }
                     }
                 }
@@ -834,7 +836,11 @@ impl<V: TileVertex> TileBuild<V> {
             if end + wires.len() > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
             if before < vertices.len() {
                 let offset = instances.corners;
-                extend_blocks(blocks, before + offset, end, |a, b| Bounds::new(&vertices[a-offset..b-offset]));
+                extend_blocks(blocks, before + offset, end, |a, b| {
+                    let mut bounds = Bounds::new(&vertices[a-offset..b-offset]);
+                    if sills.is_some() { bounds.min.z -= BELOW_SILL; }
+                    bounds
+                });
             }
             if self.offset != 0 { return Ok(false); }
             features.push((feature.id(tile).to_owned(), start..end as u32));
@@ -843,8 +849,6 @@ impl<V: TileVertex> TileBuild<V> {
     }
 }
 
-/// The corner of half a window that the other half has as well: the lower end of the longest side.
-/// A flat value of the shader comes from the first corner, so both halves have to start there.
 fn shared_corner(points: [Vec3; 3]) -> usize {
     let long = |i: usize| points[i].distance_squared(points[(i + 1) % 3]);
     let i = (0..3).max_by(|&a, &b| long(a).total_cmp(&long(b))).unwrap_or(0);
@@ -879,7 +883,6 @@ impl Library {
         let distant: BTreeMap<_, _> = scene.models.iter()
             .filter_map(|(id, m)| m.distant.as_ref().map(|d| (id.clone(), (d.model.clone(), d.from)))).collect();
         for (id, (model, from)) in &distant {
-            // Growing distances also keep a chain of models from closing.
             if !scene.models.contains_key(model) || !from.is_finite() || *from <= 0. || model == id
                 || distant.get(model).is_some_and(|(_, next)| next <= from) {
                 return Err(format!("invalid distant model in {id}"));
@@ -891,7 +894,6 @@ impl Library {
         for (id, model) in &scene.models {
             let blades = model.parts.iter().filter(|p| matches!(p.shape, Shape::Blade)).count();
             if blades == 0 && model.reach.is_none() { continue; }
-            // Blades have shaders of their own, which draw nothing else.
             let Some(far) = model.reach.filter(|r| (1.0..=255.0).contains(r) && blades == model.parts.len()
                 && model.distant.is_none() && model.parts.iter().all(|p| plain(&p.material))) else {
                 return Err(format!("invalid blades in {id}"));
@@ -919,7 +921,6 @@ impl Library {
         Ok((lib, scene.tiles))
     }
 
-    /// Whether a model has a lighter one for the distance, or is one.
     fn has_stand_in(&self, model: &str) -> bool {
         self.distant.contains_key(model) || self.distant.values().any(|(other, _)| other == model)
     }
@@ -936,7 +937,6 @@ impl Library {
 
     fn variant(&self, material: &str) -> u8 { self.effects.variants.get(material).copied().unwrap_or_default() }
 
-    /// The second material of a blend. Both have to be plain ground without light, glass, water or metal.
     fn under<'a>(&self, mesh: &Mesh, blend: &'a crate::MeshBlend) -> Result<(&'a [f32], Under)> {
         let plain = |id: &str| {
             let material = self.materials.get(id)?;
@@ -958,7 +958,6 @@ impl Library {
         }))
     }
 
-    /// The creases of a mesh, unless its material leaves no room for them.
     fn creases<'a>(&self, mesh: &Mesh, creases: &'a [[f32; 4]]) -> Result<Option<&'a [[f32; 4]]>> {
         if mesh.blend.is_some() || creases.len() != mesh.vertices.len() || creases.as_flattened().iter().any(|v| v.is_nan()) {
             return Err(format!("invalid creases in {}", mesh.id));
@@ -969,10 +968,8 @@ impl Library {
         Ok(solid.then_some(creases))
     }
 
-    /// Whether a model has bark.
     pub fn has_bark(&self) -> bool { self.models.values().flatten().any(|p| self.is_bark(&p.spec.material)) }
 
-    /// The rare surfaces among the meshes of a tile.
     pub fn rare(&self, tile: &Tile) -> Rare {
         let finish = |id: &str| self.effects.surfaces.get(id).copied().unwrap_or_default();
         let mut rare = Rare::default();
@@ -988,7 +985,6 @@ impl Library {
 
     pub fn card_styles(&self) -> &[crate::cards::Style] { &self.effects.cards }
 
-    /// The colour and the card style of a material for leaves.
     pub fn leaves(&self, material: &str) -> Option<(Point, usize)> {
         let style = (self.effects.surfaces.get(material)? >> 3).checked_sub(crate::cards::FIRST)?;
         Some((self.materials.get(material)?.color, style.into()))
@@ -998,15 +994,37 @@ impl Library {
         self.effects.grids.iter().map(|(_, style)| *style).collect()
     }
 
-    /// Split `<grid>/<wall material>` into the place of the grid, the wall and
-    /// the flags of the wall. A panel keeps the finish and weather of its wall,
-    /// but not the finishes of windows or cards.
     fn panel_wall(&self, material: &str) -> Option<(u8, &Material, u8)> {
         let (name, wall) = material.split_once('/')?;
         let grid = self.effects.grids.iter().position(|(n, _)| n == name)?;
         let flags = self.effects.surfaces.get(wall).copied().unwrap_or_default();
         let flags = if flags >> 3 >= 16 { flags & 6 } else { flags & !1 };
         Some((grid as u8, self.materials.get(wall)?, flags))
+    }
+
+    fn tile_lights(&self, lamps: &[TileLamp]) -> Result<Vec<Light>> {
+        if lamps.len() > 65_536 { return Err("too many tile lamps".into()); }
+        let mut lights = Vec::with_capacity(lamps.len());
+        for lamp in lamps {
+            let emitter = self.effects.emitters.get(&lamp.material).ok_or("unknown tile lamp emitter")?;
+            let at = Vec3::from(lamp.at);
+            if !at.is_finite() { return Err("invalid tile lamp position".into()); }
+            let light = if let Some(angle) = lamp.facing {
+                let tag = self.effects.surfaces.get(&lamp.material).map_or(0, |s| s >> 3);
+                if !angle.is_finite() || emitter.trigger != Trigger::Night || emitter.reach != 0.
+                    || (tag != Finish::Window as u8 && tag != Finish::ArchedWindow as u8) {
+                    return Err("facing requires a finite angle and a night window with zero reach".into());
+                }
+                Light::tile_window(emitter, at, angle)
+            } else {
+                if emitter.trigger != Trigger::Downlight || emitter.reach <= 0. || emitter.reach > 64. {
+                    return Err("tile lamps require a downlight with reach in (0, 64]".into());
+                }
+                Light::tile_lamp(emitter, at)
+            };
+            if emitter.radiance != [0.; 3] { lights.push(light); }
+        }
+        Ok(lights)
     }
 
     fn effect(&self, material: &str, signals: Option<&Signals>, seconds: f32)
@@ -1026,7 +1044,6 @@ impl Library {
                 Shape::Card => 6,
                 Shape::Facets => 3 * part.spec.triangles.as_ref().unwrap().len(),
                 Shape::Blade => if part.spec.taper == 0. { 3 } else { 9 },
-                // Without lids, which grow into other wood or lie in the ground.
                 Shape::Stem => 6 * stem_sides(&part.spec) * (stem_rows(&part.spec).len() - 1),
             };
             count * part.spec.repeat as usize
@@ -1124,7 +1141,6 @@ fn unit_triangles(p: &Part) -> Vec<[Vec3; 3]> {
         return vec![[a, b, c], [a, c, d]];
     }
     if matches!(p.shape, Shape::Blade) {
-        // From the foot to the tip, which leans over along X. Without a width in the middle one triangle is enough.
         if p.taper == 0. { return vec![[Vec3::new(0., -0.5, 0.), Vec3::new(0., 0.5, 0.), Vec3::new(1., 0., 1.)]]; }
         let half = 0.5 * p.taper;
         let [a, b, c, d, tip] = [(0., -0.5, 0.), (0., 0.5, 0.), (0.25, half, 0.5), (0.25, -half, 0.5), (1., 0., 1.)].map(|(x, y, z)| Vec3::new(x, y, z));
@@ -1221,6 +1237,29 @@ mod tests {
         let mut partial = TileBuild::<GpuVertex>::new(&library, tile).unwrap();
         assert!(!partial.advance(&library, tile, 3).unwrap());
         assert_eq!(partial.finish().err().unwrap(), "incomplete tile geometry");
+    }
+
+    #[test]
+    fn a_wire_mesh_needs_one_drawable_triangle_across_all_upload_slices() {
+        let scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
+        let (mut library, mut tiles) = Library::build(scene).unwrap();
+        let tile = &mut tiles[0];
+        tile.instances.clear();
+        library.effects.wires.insert(tile.meshes[0].material.clone());
+        tile.meshes[0].indices.extend([0, 0, 0]);
+        let expected = TileBuild::<GpuVertex>::whole(&library, tile).unwrap();
+        let mut build = TileBuild::<GpuVertex>::new(&library, tile).unwrap();
+        assert!(!build.advance(&library, tile, 6).unwrap());
+        assert!(build.advance(&library, tile, 3).unwrap());
+        let result = build.finish().unwrap();
+        assert_eq!(result.wires.len(), 6);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&result.wires), bytemuck::cast_slice::<_, u8>(&expected.wires));
+        assert_eq!((result.wire_bounds.min, result.wire_bounds.max), (expected.wire_bounds.min, expected.wire_bounds.max));
+
+        tile.meshes.push(Mesh { id: "second".into(), indices: vec![0; 6], ..tile.meshes[0].clone() });
+        let mut build = TileBuild::<GpuVertex>::new(&library, tile).unwrap();
+        assert!(!build.advance(&library, tile, 12).unwrap());
+        assert_eq!(build.advance(&library, tile, 3).unwrap_err(), "degenerate mesh");
     }
 
     #[test]
@@ -1340,7 +1379,6 @@ mod tests {
             let state = || InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
             let mut baked = Vec::<Vertex>::new();
             library.append(&mut baked, state(), None, 0., None).unwrap();
-            // The renderer has shaders for blades only in shared models.
             assert!(library.append(&mut Vec::<GpuVertex>::new(), state(), None, 0., None).is_err());
             let (_, drawn) = instances::Models::build(&library);
             assert_eq!((baked.len(), drawn.len()), (2 * corners, 2 * corners));
@@ -1374,7 +1412,6 @@ mod tests {
         assert_eq!((plain.len(), library.corners("tower")), (12 * 2 * 6, 12 * 2 * 6));
         for v in &plain {
             let (p, n) = (Vec3::from(v.position), Vec3::from(v.normal));
-            // Out of the axis, a little up, and the same for every face at a place.
             assert!((n.length() - 1.).abs() < 1e-5 && n.truncate().normalize().dot(p.truncate().normalize()) > 0.9999 && n.z > 0., "{p} {n}");
             assert!(plain.iter().all(|w| w.position != v.position || Vec3::from(w.normal).distance(n) < 1e-5));
         }
@@ -1388,7 +1425,6 @@ mod tests {
         library.append(&mut baked, state(), None, 0., None).unwrap();
         library.append(&mut drawn, state(), None, 0., None).unwrap();
         assert!(baked.iter().zip(&plain).all(|(a, b)| a.canonical() == b.canonical()));
-        // The way around ends at a full turn instead of jumping back, and the length is in decimetres.
         assert!(drawn.iter().all(|v| v.color[3] == BARK && v.effect[1] == 157));
         for i in [0, 2] { assert_eq!(drawn.iter().map(|v| v.effect[i]).min(), Some(0)); }
         assert_eq!([0, 2].map(|i| drawn.iter().map(|v| v.effect[i]).max()), [Some(255), Some(40)]);
@@ -1396,7 +1432,6 @@ mod tests {
         let (_, shared) = instances::Models::build(&library);
         assert!(shared.iter().any(|v| v.color[3] & 128 != 0) && library.has_bark());
 
-        // Boards need flat sides to lie on, but only where they are drawn.
         library.effects.barks.clear();
         assert!(!library.has_bark());
         baked.clear();
@@ -1406,7 +1441,6 @@ mod tests {
         library.append(&mut drawn, state(), None, 0., None).unwrap();
         assert!(drawn.chunks(3).all(|f| f[0].normal == f[1].normal && f[0].normal == f[2].normal));
 
-        // A stem from below the ground has its flare on the ground.
         let radius = |tilt| {
             let rows = stem_rows(&Part { center: [0., 0., 1.], tilt, ..stem.clone() });
             let ((low, wide), (high, thin)) = (rows[0], rows[1]);
@@ -1550,7 +1584,6 @@ mod tests {
             let at = library.effects.grids.iter().position(|(n, _)| n == name).unwrap();
             bytemuck::cast_slice(&library.grid_styles()[at..=at]).to_vec()
         };
-        // Places in the glass: 0 is red, 7 follows the night, 9 is arched and 10 is the share.
         let one = library(vec![pack("low", 0.2, grids.clone(), 0)]);
         let plain = style(&one, "plain");
         assert_eq!((plain[0], plain[7], plain[9]), (51. / 255., 0., 0.));
@@ -1565,7 +1598,6 @@ mod tests {
             if swap { packs.reverse(); }
             assert_eq!(style(&library(packs), "plain")[9], 1.);
         }
-        // A wall that is itself a window keeps its weather, but no window finish.
         assert_eq!(one.effects.surfaces["shade"] >> 3, Finish::Window as u8);
         assert_eq!(one.panel_wall("plain/shade").unwrap().2, 2);
     }
@@ -1582,7 +1614,7 @@ mod tests {
             "windowGrids": {"w": {"glazing": "glass", "occupied": {"glazing": "warm", "fraction": 0.25}}}}).to_string();
         scene.packs = vec![Source { sha256: content_hash(&text), text, priority: 0 }];
         let panel = |id: &str| Mesh {
-            id: id.into(), material: "w/plaster".into(), indices: vec![0, 1, 2, 0, 2, 3], blend: None, creases: None,
+            id: id.into(), material: "w/plaster".into(), indices: vec![0, 1, 2, 0, 2, 3], ageing: 0., blend: None, creases: None,
             vertices: vec![[1., -0.045, 1.], [11., -0.045, 1.], [11., -0.045, 5.5], [1., -0.045, 5.5],
                            [3., -0.045, 2.5], [5., -0.045, 4.]],
         };
@@ -1606,7 +1638,6 @@ mod tests {
             assert_eq!(v.effect, [2 | (1 << 4), 128, 128, (Finish::Plaster as u8) << 3 | 2]);
             assert_eq!(v.surface, [0x80ff, u16::from_be_bytes([4 << 5, seed])]);
         }
-        // The encoded occupancy byte survives rebasing, owner changes and a rename.
         let placed = |name, offset| {
             let mut tile = tiles[0].clone();
             let mut m = panel(name);
@@ -1617,10 +1648,61 @@ mod tests {
         assert_eq!(placed("one/~grid1-48f03a65/window-grid", 0.), placed("two/~grid1-48f03a65/window-grid", -512.));
         assert_eq!(placed("old/window-grid", 0.), seed);
         assert_eq!(placed("old/window-grid", -512.), crate::grids::seed(42, [-511., -0.045, 1.]));
-        // Ordinary tile vertices keep an opaque colour.
+        let mut tile = tiles[0].clone();
+        tile.meshes[0].ageing = 1.;
+        let aged = TileBuild::<GpuVertex>::whole(&library, &tile).unwrap().vertices;
+        for (v, base) in aged[..6].iter().zip(&drawn) {
+            assert_eq!(v.effect[..3], base.effect[..3]);
+            assert_eq!(v.effect[3], 7 << 3 | 2);
+            assert_eq!(v.surface, [base.surface[0], base.surface[1] | (24 << 8)]);
+            assert_eq!(v.color, base.color);
+        }
+        tile.meshes[0].id = "a/panes/~grid1-48f03a65/window-grid".into();
+        for (height, apron) in [(0.15, false), (1., true), (99., false)] {
+            tile.meshes[0].creases = Some(vec![[height, 99., 99., 99.]; 6]);
+            let city = TileBuild::<GpuVertex>::whole(&library, &tile).unwrap();
+            assert!(city.vertices[..6].iter().all(|v| (v.effect[3] & 64 != 0) == apron));
+            if apron { assert!(city.blocks[0].min.z <= 1. - BELOW_SILL); }
+        }
         let (ordinary, tiles) = Library::build(serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap()).unwrap();
         let geometry = ordinary.tile(&tiles[0]).unwrap();
         assert!(geometry.vertices.iter().all(|v| GpuVertex::from(v).color[3] == 255));
+    }
+
+    #[test]
+    fn ageing_distinguishes_a_roof_valley_from_a_ridge() {
+        let fold = |middle, side| {
+            let a = [0., -1., middle];
+            let b = [0., 1., middle];
+            let mut vertices = [a, b, [-2., 0., side], b, a, [2., 0., side]].map(|position| GpuVertex {
+                position, normal: [0; 2], color: [255; 4], surface: [0; 2], effect: [0; 4],
+            });
+            GpuVertex::roof(&mut vertices);
+            vertices.map(|v| v.color[3])
+        };
+        assert_eq!(fold(0., 1.), [129, 129, 246, 129, 129, 246]);
+        assert_eq!(fold(1., 0.), [246, 246, 128, 246, 246, 128]);
+        assert_eq!(fold(0., 0.), [128; 6]);
+    }
+
+    #[test]
+    fn ageing_keeps_finish_and_weather_in_the_compact_vertex() {
+        let finishes = [Finish::Plaster, Finish::Brick, Finish::Tiles, Finish::Concrete,
+            Finish::WeatheredConcrete, Finish::WeatheredPlaster, Finish::WeatheredBrick];
+        let tags = finishes.map(|f| if f.variant() == 0 { f.tag() } else { 31 + f.variant() });
+        assert!(include_str!("world.wgsl").contains(&format!("const AGE_TAGS = array<u32, 7>({});",
+            tags.map(|t| t.to_string()).join(", "))));
+        for (i, finish) in finishes.into_iter().enumerate() {
+            let original = finish.tag() << 3 | 6;
+            let mut flags = original;
+            assert_eq!(aged_variant(&mut flags, finish.variant(), 0.), finish.variant());
+            assert_eq!(flags, original);
+            assert_eq!(aged_variant(&mut flags, finish.variant(), 0.5), 24 + i as u8);
+            assert_eq!(flags, 4 << 3 | 6);
+        }
+        let mut flags = Finish::RoofingFelt.tag() << 3;
+        assert_eq!(aged_variant(&mut flags, Finish::RoofingFelt.variant(), 1.), Finish::RoofingFelt.variant());
+        assert_eq!(flags, Finish::Concrete.tag() << 3);
     }
 
     #[test]
@@ -1635,7 +1717,7 @@ mod tests {
             let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
             let material = scene.tiles[0].meshes[0].material.clone();
             scene.tiles[0].instances.clear();
-            scene.tiles[0].meshes = vec![Mesh { id: "wall".into(), material, blend: None, creases, indices: vec![0, 1, 2, 0, 2, 3],
+            scene.tiles[0].meshes = vec![Mesh { id: "wall".into(), material, ageing: 0., blend: None, creases, indices: vec![0, 1, 2, 0, 2, 3],
                 vertices: vec![[0., 0., -1.], [8., 0., -1.], [8., 0., 6.], [0., 0., 6.]] }];
             let (library, tiles) = Library::build(scene).unwrap();
             let mut build = TileBuild::<GpuVertex>::new(&library, &tiles[0])?;
@@ -1663,8 +1745,7 @@ mod tests {
         let mut scene: Scene = serde_json::from_str(include_str!("../fixtures/hello.json")).unwrap();
         scene.packs = vec![Source { sha256: content_hash(&text), text, priority: 0 }];
         scene.tiles[0].instances.clear();
-        let mesh = |id: &str, vertices: [Point; 4]| Mesh { id: id.into(), material: "glass".into(), blend: None, creases: None, indices: vec![0, 1, 2, 0, 2, 3], vertices: vertices.to_vec() };
-        // Glass in a roof has no wall around it, whether it lies flat or slopes.
+        let mesh = |id: &str, vertices: [Point; 4]| Mesh { id: id.into(), material: "glass".into(), ageing: 0., blend: None, creases: None, indices: vec![0, 1, 2, 0, 2, 3], vertices: vertices.to_vec() };
         scene.tiles[0].meshes = vec![
             mesh("flat", [[0., 0., 4.], [1., 0., 4.], [1., 1., 4.], [0., 1., 4.]]),
             mesh("sloped", [[0., 0., 5.], [1., 0., 5.], [1., 1., 6.], [0., 1., 6.]]),
@@ -1717,7 +1798,6 @@ mod tests {
         scene.packs.push(source(pack.to_string(), 0));
         let (library, _) = Library::build(scene.clone()).unwrap();
         assert_eq!(library.effect("clay", None, 1.).0[3], 2 | ((Finish::Tiles as u8) << 3));
-        // Soil has the tag of grain. Its number on what is drawn tells them apart, and `bake` does not see it.
         let mut fields = scene.clone();
         pack["finishes"]["clay"] = serde_json::json!("soil");
         fields.packs[0] = source(pack.to_string(), 0);
@@ -1725,7 +1805,7 @@ mod tests {
         assert_eq!(earth.effect("clay", None, 1.).0[3], 2 | ((Finish::Grain as u8) << 3));
         let mut mesh = tiles[0].meshes[0].clone();
         mesh.material = "clay".into();
-        let tile = Tile { id: "field".into(), meshes: vec![mesh], instances: vec![], light: None };
+        let tile = Tile { id: "field".into(), meshes: vec![mesh], instances: vec![], lamps: vec![], light: None };
         let [plain, marked] = [&library, &earth].map(|l| TileBuild::<GpuVertex>::whole(l, &tile).unwrap().vertices);
         assert!(plain.iter().all(|v| v.surface[1] == 0) && marked.iter().all(|v| v.surface[1] == u16::from(Finish::Soil.variant())));
         assert!(plain.iter().zip(&marked).all(|(a, b)| (a.position, a.normal) == (b.position, b.normal)));
@@ -1909,7 +1989,7 @@ mod tests {
             material: "cable".into(),
             vertices: vec![[0., -0.025, 5.5], [12., -0.025, 5.5], [12., 0.025, 5.5], [0., 0.025, 5.5]],
             indices: vec![0, 1, 2, 0, 2, 3],
-            blend: None, creases: None,
+            ageing: 0., blend: None, creases: None,
         });
         let baked = library_and_count(&scene);
         assert_eq!(baked, 0);

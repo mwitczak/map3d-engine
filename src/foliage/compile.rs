@@ -1,6 +1,3 @@
-//! Decides which plants stand where. Every decision depends on a name and a place in the world alone, so tiles agree
-//! about their borders in whatever order they are made. Only sums, products, quotients and roots are used, because
-//! other functions differ in their last digits between machines.
 use super::{canopy::{nodes, CANOPY_SIDE, OVERHANG}, plants::owns, Foliage, FoliageTile, Habitat, Plant32, PlantFlags};
 use crate::{decision, Result};
 use serde::{Deserialize, Serialize};
@@ -9,30 +6,25 @@ use std::collections::{BTreeMap, HashMap};
 type At = [f64; 2];
 type Ring = Vec<At>;
 
-/// Plants this far outside a tile still have a say in it, in metres: twice the largest spacing and what a place can stray.
 const HALO: f64 = 32.;
+const MAX_CANDIDATES: u64 = 1_000_000;
 
-/// Woods with this many layers of crowns on average close over the ground, all but a third of it.
-/// Length of a piece of an aligned row as a share of the way to the next one.
 const OVERLAP: f64 = 1.3;
 const CLOSED: f64 = 0.9;
-/// Metres behind the edge of a wood from which plants belong to its canopy, on top of the depth of the edge itself.
 const BEHIND: f64 = 5.;
-/// Nobody within reach of a neighbour looks farther than this for an edge.
 const BEHIND_MOST: f64 = HALO - OVERHANG - 1.;
 
-/// What is known about a piece of land. The names of roles belong to the rules of a manifest.
+/// Site roles refer to the manifest's rules.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Site {
-    /// The tile to plant.
     pub id: String,
     pub revision: String,
     pub terrain_revision: String,
     pub origin_id: String,
-    /// West, south, east and north of the tile.
+    /// West, south, east and north. The tile includes its west and south boundaries.
     pub bounds: [f32; 4],
-    /// Heights of the ground. It lies at zero without them.
+    /// Ground height defaults to zero.
     #[serde(default)]
     pub ground: Option<Ground>,
     #[serde(default)]
@@ -41,23 +33,23 @@ pub struct Site {
     pub rows: Vec<Line>,
     #[serde(default)]
     pub plants: Vec<Single>,
-    /// Glades and clearings, where nothing is scattered. Rows and single plants may stand in them.
+    /// Clearings exclude scattered plants but allow rows and single plants.
     #[serde(default)]
     pub openings: Vec<Ring>,
-    /// Roads, paths and ditches. No trunk stands on them.
+    /// Routes exclude trunks.
     #[serde(default)]
     pub routes: Vec<Route>,
-    /// Houses and water. No trunk stands in them.
+    /// Solids such as houses and water exclude trunks.
     #[serde(default)]
     pub solids: Vec<Ring>,
 }
 
-/// A grid of heights, from west to east and then northwards.
+/// Heights run west to east in rows from the south.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ground { pub at: At, pub step: f64, pub columns: usize, pub rows: usize, pub values: Vec<f32> }
 
-/// An area of rings: an outline and its holes, by the even-odd rule.
+/// The even-odd rule determines which rings are holes.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stand { pub key: String, pub role: String, pub rings: Vec<Ring> }
@@ -66,13 +58,13 @@ pub struct Stand { pub key: String, pub role: String, pub rings: Vec<Ring> }
 #[serde(deny_unknown_fields)]
 pub struct Line { pub key: String, pub role: String, pub line: Vec<At> }
 
-/// `clearance` is what stays free on each side of the width.
+/// Clearance applies on each side of the route width.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route { pub line: Vec<At>, pub width: f64, #[serde(default = "metre")] pub clearance: f64 }
 fn metre() -> f64 { 1. }
 
-/// A plant that somebody has seen. What is left out follows the rules.
+/// Unspecified measurements follow the planting rules.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Single {
@@ -80,7 +72,7 @@ pub struct Single {
     pub at: At,
     #[serde(default)]
     pub role: Option<String>,
-    /// The key of a form or one of its other names.
+    /// Form key or alias.
     #[serde(default)]
     pub kind: Option<String>,
     #[serde(default)]
@@ -93,11 +85,16 @@ pub struct Single {
     pub landmark: bool,
 }
 
-/// The plants of a tile and the single plants that had to give way to a road, a house or water.
+/// Reports single plants displaced by routes or solids.
 pub struct Compiled { pub tile: FoliageTile, pub dropped: Vec<String> }
 
 fn length(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
 fn mix([a, b]: [f32; 2], t: f64) -> f64 { f64::from(a) + (f64::from(b) - f64::from(a)) * t }
+
+fn lattice_index(x: f64, step: f64) -> Result<i64> {
+    let i = (x / step).floor();
+    if i.abs() < i64::MAX as f64 { Ok(i as i64) } else { Err("invalid coordinates in a site".into()) }
+}
 
 fn to_segment([x, y]: At, a: At, b: At) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -108,7 +105,6 @@ fn to_segment([x, y]: At, a: At, b: At) -> f64 {
 
 fn edges(ring: &[At]) -> impl Iterator<Item = (At, At)> + '_ { (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])) }
 
-/// A turn from 0 to 1 for a direction, by a polynomial that is exact to a thousandth of a degree.
 fn turn(x: f64, y: f64) -> f64 {
     let (a, b) = (x.abs(), y.abs());
     if a + b == 0. { return 0.; }
@@ -120,7 +116,6 @@ fn turn(x: f64, y: f64) -> f64 {
     if y < 0. { 1. - arc } else { arc }.rem_euclid(1.)
 }
 
-/// Something with corners and the box around them, to skip it quickly.
 struct Shape<'a> { rings: Vec<&'a [At]>, low: At, high: At, closed: bool }
 
 impl<'a> Shape<'a> {
@@ -141,7 +136,6 @@ impl<'a> Shape<'a> {
             .filter(|(a, b)| (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])).count() % 2 == 1
     }
 
-    /// Distance to the outline or the line, no matter how far beyond `most`.
     fn away(&self, p: At, most: f64) -> f64 {
         if !self.near(p, most) { return most; }
         self.rings.iter().flat_map(|r| edges(r).take(if self.closed { r.len() } else { r.len() - 1 }))
@@ -149,14 +143,11 @@ impl<'a> Shape<'a> {
     }
 }
 
-/// A place that somebody may take.
 struct Candidate { id: String, at: At, rank: u32, spacing: f64, plant: Plant32 }
 
-/// Candidates by the square in which they stand.
 struct Near<'a> { cells: HashMap<(i64, i64), Vec<&'a Candidate>> }
 
 impl<'a> Near<'a> {
-    /// As large as the largest spacing.
     const CELL: f64 = 12.;
 
     fn new(items: impl IntoIterator<Item = &'a Candidate>) -> Self {
@@ -169,12 +160,11 @@ impl<'a> Near<'a> {
 
     fn around(&self, p: At) -> impl Iterator<Item = &'a Candidate> + '_ {
         let (i, j) = Self::cell(p);
-        (-1..=1).flat_map(move |v| (-1..=1).map(move |u| (i + u, j + v))).filter_map(|key| self.cells.get(&key)).flatten().copied()
+        let neighbours = |i: i64| i.saturating_sub(1)..=i.saturating_add(1);
+        neighbours(j).flat_map(move |v| neighbours(i).map(move |u| (u, v))).filter_map(|key| self.cells.get(&key)).flatten().copied()
     }
 }
 
-/// Of those that stand too close, the one with the highest rank stays. Nobody asks whether a neighbour with a higher
-/// rank had to go as well, which keeps the answer local.
 fn crowded(own: &Candidate, near: &Near, share: f64) -> bool {
     near.around(own.at).any(|other| other.id != own.id && (other.rank, &other.id) > (own.rank, &own.id)
         && length(other.at[0] - own.at[0], other.at[1] - own.at[1]) < share * own.spacing.max(other.spacing))
@@ -190,7 +180,6 @@ struct Compiler<'a> {
     routes: Vec<(Shape<'a>, f64)>,
 }
 
-/// What decides about a single plant besides its place.
 struct Kind<'a> { habitat: &'a Habitat, form: usize, tall: f64, wide: f64, flags: u16 }
 
 impl<'a> Compiler<'a> {
@@ -209,23 +198,20 @@ impl<'a> Compiler<'a> {
         Ok(row(j) + (row(j + 1) - row(j)) * v)
     }
 
-    /// The height of the ground, or that at its border for what lies beyond it.
     fn level(&self, x: f64, y: f64) -> f64 {
         let Some(g) = self.ground else { return 0. };
         let within = |v: f64, i: usize, count: usize| v.clamp(g.at[i], g.at[i] + (count - 1) as f64 * g.step);
         self.height([within(x, 0, g.columns), within(y, 1, g.rows)]).unwrap_or_default()
     }
 
-    /// Whether roads, houses and water leave room for a trunk.
     fn free(&self, p: At) -> bool {
         !self.routes.iter().any(|(line, half)| line.away(p, *half) < *half) && !self.solids.iter().any(|s| s.holds(p))
     }
 
-    /// The patch around a place: which one of the uneven cells of a grid is nearest.
-    fn patch(&self, h: &Habitat, p: At) -> String {
+    fn patch(&self, h: &Habitat, p: At) -> Result<String> {
         let size = 0.5 * (f64::from(h.patch[0]) + f64::from(h.patch[1]));
         let stray = 0.5 * (1. - f64::from(h.patch[0]) / f64::from(h.patch[1])) + 0.25;
-        let (i, j) = ((p[0] / size).floor() as i64, (p[1] / size).floor() as i64);
+        let (i, j) = (lattice_index(p[0], size)?, lattice_index(p[1], size)?);
         let mut best = (f64::INFINITY, String::new());
         for v in j - 1..=j + 1 {
             for u in i - 1..=i + 1 {
@@ -235,7 +221,7 @@ impl<'a> Compiler<'a> {
                 if away < best.0 { best = (away, key); }
             }
         }
-        best.1
+        Ok(best.1)
     }
 
     fn pick(&self, h: &Habitat, key: &str) -> usize {
@@ -245,7 +231,6 @@ impl<'a> Compiler<'a> {
         self.foliage.forms.iter().position(|f| share.is_some_and(|s| s.key == f.key)).unwrap_or_default()
     }
 
-    /// The age of a patch as a share of the full height.
     fn age(&self, h: &Habitat, key: &str) -> f64 {
         const SPANS: [[f32; 2]; 4] = [[0.18, 0.5], [0.5, 0.82], [0.82, 1.05], [0.88, 1.1]];
         let mut rest = self.draw(key, "age") * h.ages.iter().map(|w| f64::from(*w)).sum::<f64>();
@@ -253,21 +238,18 @@ impl<'a> Compiler<'a> {
         mix(SPANS[i], self.draw(key, "years"))
     }
 
-    fn kind(&self, h: &'a Habitat, id: &str, p: At, form: Option<usize>, flags: u16) -> Kind<'a> {
-        let patch = self.patch(h, p);
+    fn kind(&self, h: &'a Habitat, id: &str, p: At, form: Option<usize>, flags: u16) -> Result<Kind<'a>> {
+        let patch = self.patch(h, p)?;
         let own = self.draw(id, "mixing") < f64::from(h.mixing);
         let form = form.unwrap_or_else(|| self.pick(h, if own { id } else { &patch }));
         let f = &self.foliage.forms[form];
         let growth = &self.foliage.rules.growth[&f.key];
-        // Most grown plants of a kind come close to the middle of its range.
         let middle = 0.5 * (self.draw(&patch, "tall") + self.draw(id, "tall"));
         let tall = mix(growth.height, middle) * self.age(h, &patch) * (0.92 + 0.16 * self.draw(id, "residual"));
-        // The width follows the height to the power of 0.75.
         let part = (tall / mix(growth.height, 0.5)).sqrt();
         let wide = mix(growth.diameter, self.draw(id, "wide")) * part * part.sqrt();
-        // In the open a crown spreads, and between others it does not.
         let wide = wide * if flags & PlantFlags::ISOLATED != 0 { 1.12 } else if flags & PlantFlags::FRINGE != 0 { 1. } else { 0.9 };
-        Kind { habitat: h, form, tall, wide, flags: if f.shrub { flags & !PlantFlags::CANOPY | PlantFlags::SHRUB } else { flags } }
+        Ok(Kind { habitat: h, form, tall, wide, flags: if f.shrub { flags & !PlantFlags::CANOPY | PlantFlags::SHRUB } else { flags } })
     }
 
     fn candidate(&self, id: String, at: At, kind: &Kind, yaw: Option<f64>) -> Candidate {
@@ -292,14 +274,13 @@ impl<'a> Compiler<'a> {
         let form = key.map(|k| self.foliage.forms.iter().position(|f| f.key == *k && rules.growth.contains_key(k)).ok_or_else(|| bad("unknown kind"))).transpose()?;
         let role = match (&s.role, form) {
             (Some(role), _) => self.habitat(role)?,
-            // Without a role any habitat of this form will do.
             (None, Some(i)) => rules.habitats.iter().find(|h| h.forms.iter().any(|f| f.key == self.foliage.forms[i].key)).ok_or_else(|| bad("no habitat"))?,
             (None, None) => return Err(bad("expected a role or a kind")),
         };
-        let id = format!("plant/{}", s.key);
-        let mut kind = self.kind(role, &id, s.at, form, PlantFlags::ISOLATED | if s.landmark { PlantFlags::LANDMARK } else { 0 });
         let sizes = s.height.into_iter().chain(s.diameter.into_iter().flatten());
         if !sizes.into_iter().all(|v| v > 0. && v <= 200.) || !s.at.iter().chain(&s.yaw).all(|v| v.is_finite()) { return Err(bad("invalid size or place")); }
+        let id = format!("plant/{}", s.key);
+        let mut kind = self.kind(role, &id, s.at, form, PlantFlags::ISOLATED | if s.landmark { PlantFlags::LANDMARK } else { 0 })?;
         if let Some(tall) = s.height { kind.tall = f64::from(tall); }
         let mut c = self.candidate(id, s.at, &kind, s.yaw.map(|y| (y / std::f64::consts::TAU).rem_euclid(1.)));
         if let Some(wide) = s.diameter { [c.plant.major_cm, c.plant.minor_cm] = wide.map(|v| (v * 100.).round().max(1.) as u16); }
@@ -313,8 +294,9 @@ impl<'a> Compiler<'a> {
         let parts: Vec<_> = row.line.windows(2).map(|p| (p[0], p[1], length(p[1][0] - p[0][0], p[1][1] - p[0][1]))).filter(|p| p.2 > 0.).collect();
         let total: f64 = parts.iter().map(|p| p.2).sum();
         let step = f64::from(r.spacing);
-        let count = (total / step + 1e-9).floor() as u64 + 1;
-        if count > 1_000_000 { return Err(format!("row {} is too long", row.key)); }
+        let intervals = (total / step + 1e-9).floor() as u64;
+        if intervals >= MAX_CANDIDATES { return Err(format!("row {} is too long", row.key)); }
+        let count = intervals + 1;
         let first = 0.5 * (total - (count - 1) as f64 * step);
         let (mut part, mut start) = (0, 0.);
         for k in 0..count {
@@ -330,18 +312,15 @@ impl<'a> Compiler<'a> {
             let (s, t) = (stray("along"), stray("across"));
             let at = [middle[0] + dx * s - dy * t, middle[1] + dy * s + dx * t];
             if !self.free(at) { continue; }
-            let kind = self.kind(h, &id, at, None, 0);
-            // A plant that turns with its row may still show either side.
+            let kind = self.kind(h, &id, at, None, 0)?;
             let yaw = r.aligned.then(|| turn(dx, dy) + if self.draw(&id, "side") < 0.5 { 0.5 } else { 0. });
             let mut piece = self.candidate(id, at, &kind, yaw);
-            // Pieces of a hedge reach into each other, whatever its thickness.
             if r.aligned { [piece.plant.major_cm, piece.plant.minor_cm] = [step * OVERLAP, kind.wide].map(|v| (v * 100.).round().clamp(1., 65_535.) as u16); }
             out.push(piece);
         }
         Ok(())
     }
 
-    /// Whether grown crowns close over the ground in a habitat.
     fn closed(&self, h: &Habitat) -> bool {
         let (mut area, mut all) = (0., 0.);
         for share in &h.forms {
@@ -356,36 +335,40 @@ impl<'a> Compiler<'a> {
         let h = self.habitat(&stand.role)?;
         let fringe = h.fringe.as_ref().map(|f| Ok::<_, String>((self.habitat(&f.role)?, f))).transpose()?;
         let area = Shape::new(stand.rings.iter().map(Vec::as_slice).collect(), true)?;
+        let start = |i: usize| low[i].max(area.low[i]);
+        let end = |i: usize| high[i].min(area.high[i]);
+        if (0..2).any(|i| start(i) >= end(i)) { return Ok(()); }
         let closed = self.closed(h);
         let most = f64::from(h.stems_per_ha[1]).max(fringe.map_or(0., |(h, _)| f64::from(h.stems_per_ha[1])));
         let cell = (10_000. / most).sqrt();
-        let span = |i: usize| ((low[i].max(area.low[i]) / cell).floor() as i64 - 1, (high[i].min(area.high[i]) / cell).floor() as i64 + 1);
-        let ((i0, i1), (j0, j1)) = (span(0), span(1));
+        let span = |i: usize| -> Result<_> { Ok((lattice_index(start(i), cell)? - 1, lattice_index(end(i), cell)? + 1)) };
+        let ((i0, i1), (j0, j1)) = (span(0)?, span(1)?);
+        let columns = i0.abs_diff(i1).saturating_add(1);
+        let rows = j0.abs_diff(j1).saturating_add(1);
+        if columns.saturating_mul(rows) > MAX_CANDIDATES { return Err("invalid bounds of a site".into()); }
         for j in j0..=j1 {
             for i in i0..=i1 {
                 let id = format!("stand/{}/{i},{j}", stand.key);
                 let place = |i: i64, domain| (i as f64 + 0.5 + 0.86 * (self.draw(&id, domain) - 0.5)) * cell;
                 let at = [place(i, "x"), place(j, "y")];
                 if !inside(at) || !area.holds(at) || self.openings.iter().any(|o| o.holds(at)) || !self.free(at) { continue; }
-                let depth = fringe.map_or(0., |(_, f)| {
-                    // The edge is uneven over tens of metres and has some stragglers.
-                    let patch = self.patch(h, [2.3 * at[0], 2.3 * at[1]]);
+                let depth = if let Some((_, f)) = fringe {
+                    let patch = self.patch(h, [2.3 * at[0], 2.3 * at[1]])?;
                     mix(f.depth, 0.7 * self.draw(&patch, "depth") + 0.3 * self.draw(&id, "depth"))
-                });
+                } else { 0. };
                 let near = |most: f64| self.openings.iter().chain([&area]).any(|s| s.away(at, most) < most);
                 let (role, flags) = match fringe {
                     Some((edge, _)) if near(depth) => (edge, PlantFlags::FRINGE),
                     _ => {
-                        // Along roads and around houses trees stay trees as well.
                         let behind = (depth + BEHIND).min(BEHIND_MOST);
                         let inner = closed && !near(behind) && !self.solids.iter().any(|s| s.away(at, behind) < behind)
                             && !self.routes.iter().any(|(line, half)| line.away(at, half + 2. * BEHIND) < half + 2. * BEHIND);
                         (h, if inner { PlantFlags::CANOPY } else { 0 })
                     }
                 };
-                let dense = mix(role.stems_per_ha, self.draw(&self.patch(role, at), "dense")) / most;
+                let dense = mix(role.stems_per_ha, self.draw(&self.patch(role, at)?, "dense")) / most;
                 if self.draw(&id, "density") >= dense { continue; }
-                let kind = self.kind(role, &id, at, None, flags);
+                let kind = self.kind(role, &id, at, None, flags)?;
                 out.push(self.candidate(id, at, &kind, None));
             }
         }
@@ -399,13 +382,16 @@ fn unique<'a>(what: &str, keys: impl Iterator<Item = &'a String>) -> Result<()> 
     Ok(())
 }
 
-/// Plant one tile. Single plants come first, then rows, then what is scattered over stands, and each gives way to those
-/// before it. The same site with other bounds gives the plants beyond the border.
+/// Single plants take precedence over rows, then scattered plants.
+/// Changing tile bounds preserves placement across borders.
 pub fn compile_foliage(site: &Site, foliage: &Foliage, seed: u32) -> Result<Compiled> {
     unique("stand", site.stands.iter().map(|s| &s.key))?;
     unique("row", site.rows.iter().map(|s| &s.key))?;
     unique("plant", site.plants.iter().map(|s| &s.key))?;
-    if !site.bounds.iter().all(|v| v.is_finite()) { return Err("invalid bounds of a site".into()); }
+    let [west, south, east, north] = site.bounds.map(f64::from);
+    if !site.bounds.iter().all(|v| v.is_finite()) || west >= east || south >= north { return Err("invalid bounds of a site".into()); }
+    super::check_forms(&foliage.forms)?;
+    foliage.rules.check(&foliage.forms)?;
     if let Some(g) = &site.ground {
         if g.columns < 2 || g.rows < 2 || g.columns.checked_mul(g.rows) != Some(g.values.len()) || !(g.step > 0. && g.step.is_finite())
             || !g.at.iter().all(|v| v.is_finite()) || !g.values.iter().all(|v| v.is_finite()) { return Err("invalid ground of a site".into()); }
@@ -420,7 +406,6 @@ pub fn compile_foliage(site: &Site, foliage: &Foliage, seed: u32) -> Result<Comp
             Ok((Shape::new(vec![r.line.as_slice()], false)?, half))
         }).collect::<Result<_>>()?,
     };
-    let [west, south, east, north] = site.bounds.map(f64::from);
     let (low, high) = ([west - HALO, south - HALO], [east + HALO, north + HALO]);
     let inside = |p: At| (0..2).all(|i| p[i] >= low[i] && p[i] < high[i]);
     let owned = |c: &Candidate| owns(site.bounds, c.plant.at[0], c.plant.at[1]);
@@ -437,7 +422,6 @@ pub fn compile_foliage(site: &Site, foliage: &Foliage, seed: u32) -> Result<Comp
         Shape::new(vec![row.line.as_slice()], false)?;
         compiler.row(row, inside, &mut rows)?;
     }
-    // A row keeps its own distances, but not those to another row or to a single plant.
     let first = Near::new(&singles);
     rows.retain(|c| !crowded(c, &first, 0.5));
     let of = |c: &Candidate| c.id.rfind('/').map_or(0, |i| i);

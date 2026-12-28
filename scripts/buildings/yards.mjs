@@ -1,5 +1,3 @@
-// Offline comparison only. See buildings-pl/survey/README.md for the two
-// independent inputs. No addresses, source IDs or geometry enter the report.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -18,8 +16,7 @@ const { osm3s, elements: ways, remark } = JSON.parse(text);
 assert(osm3s.timestamp_osm_base && !remark && Array.isArray(ways), 'Incomplete OSM response');
 const project = ({ lon, lat }) => wgs84ToEpsg2180(lon, lat);
 
-// This reader is deliberately limited to the combined WFS 2.0 GML 3.2
-// response, one closed polygon per feature and lat,lon coordinate pairs.
+// This WFS 2.0 response uses GML 3.2 with one closed polygon per feature and latitude before longitude.
 function register(gml) {
   const count = Number(/numberMatched="(\d+)"/.exec(gml)?.[1]);
   assert(gml.includes('srsName="urn:ogc:def:crs:EPSG::4326"'));
@@ -29,8 +26,6 @@ function register(gml) {
   let total = 0, degenerate = 0, multipart = 0;
   for (const [, layer, f] of gml.matchAll(/<ms:(dzialki|budynki)\b[^>]*>([\s\S]*?)<\/ms:\1>/g)) {
     ++total;
-    // This survey compares single footprints. A second exterior must
-    // never become a courtyard of the first one.
     const polygons = f.match(/<gml:Polygon\b/g)?.length;
     assert(polygons);
     if (polygons !== 1) { ++multipart; continue; }
@@ -41,8 +36,7 @@ function register(gml) {
       return Array.from({ length: pairs.length / 2 - 1 }, (_, i) => wgs84ToEpsg2180(pairs[2 * i + 1], pairs[2 * i]));
     });
     assert(outer);
-    // Reject zero-area geometry before forming either labels or predictions.
-    // The WFS response rounds coordinates to six places before projection.
+    // The WFS response rounds coordinates to six decimal places, which can collapse narrow rings.
     if ([outer, ...holes].some(ring => {
       const points = ring.map(p => p.map(n => Math.round(n * 100)));
       const [u, v] = points[0];

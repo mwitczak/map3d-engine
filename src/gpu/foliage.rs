@@ -1,5 +1,3 @@
-//! Whole plants: which ones each view shows, at which level of detail, and the pipelines that draw them.
-
 use super::{canopy::{self, Canopies, Cover, Patch}, streams::{Inputs, Reads, Streams}, world_group, HDR};
 use crate::foliage::{unpack_foliage, Atlas, Foliage, Plant32, PlantFlags, Relief, SPRAYS};
 use crate::geometry::{instances::{Foot, Models}, Bounds, Library};
@@ -9,23 +7,17 @@ use glam::Vec3;
 use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc};
 use wgpu::*;
 
-use super::source::PLANTS as SHADER;
+use super::source::plants as shader_source;
 
-/// Records in the first buffer, and the most that fit into any.
 const FIRST: u32 = 4096;
 const MOST: u32 = 131_072;
-/// Plants are culled together in squares of this many metres.
 const CLUSTER: f32 = 32.;
-/// Levels with models: three near ones and the one for afar. Pictures come after them.
 const MODELS: usize = 4;
 
-/// The records of all resident tiles in one buffer, so that every tile can share its draw calls with the others.
 pub(super) struct Arena {
     buffer: Buffer,
     free: Vec<Range<u32>>,
     room: u32,
-    used: u32,
-    /// Counts the buffers so far. Bind groups must follow a new one.
     version: u32,
 }
 
@@ -38,7 +30,7 @@ fn records(device: &Device, room: u32) -> Buffer {
 
 impl Arena {
     fn new(device: &Device) -> Self {
-        Self { buffer: records(device, FIRST), free: std::iter::once(0..FIRST).collect(), room: FIRST, used: 0, version: 0 }
+        Self { buffer: records(device, FIRST), free: std::iter::once(0..FIRST).collect(), room: FIRST, version: 0 }
     }
 
     fn take(&mut self, device: &Device, queue: &Queue, count: u32) -> Result<Range<u32>> {
@@ -61,11 +53,9 @@ impl Arena {
         let start = self.free[i].start;
         self.free[i].start += count;
         if self.free[i].is_empty() { self.free.remove(i); }
-        self.used += count;
         Ok(start..start + count)
     }
 
-    /// Give a range back and join it with its neighbours.
     fn put(&mut self, range: Range<u32>) {
         let i = self.free.partition_point(|r| r.start < range.start);
         self.free.insert(i, range);
@@ -74,7 +64,6 @@ impl Arena {
     }
 }
 
-/// What culling has to know about a plant.
 #[derive(Clone, Copy)]
 struct Stem { at: Vec3, high: f32, radius: f32, form: u16, flags: u16 }
 
@@ -85,20 +74,16 @@ impl Stem {
     }
 }
 
-/// The plants that shape the canopy of a tile, from the tile and its neighbours. The low half of a seed chooses the pixels in which
-/// a plant gives way. Under a canopy all plants and the canopy choose the same, so it is cleared before either of them reads it.
 fn crowns(plants: &mut [Plant32], overhang: &mut [Plant32]) -> Vec<Plant32> {
     plants.iter_mut().chain(overhang).filter(|p| p.flags & PlantFlags::CANOPY != 0).map(|p| { p.seed &= 0xffff_0000; *p }).collect()
 }
 
-/// The plants of one tile, which leave the shared buffer with it.
 pub(super) struct Grove {
     stems: Vec<Stem>,
     clusters: Vec<(Bounds, Range<u32>)>,
     place: Range<u32>,
     pub feet: Option<(Buffer, u32)>,
     pub bounds: Bounds,
-    /// The canopy of the tile and its south-western corner.
     cover: Option<(Cover, [f32; 2])>,
     canopies: Rc<RefCell<Canopies>>,
     arena: Rc<RefCell<Arena>>,
@@ -109,14 +94,12 @@ pub(super) struct Grove {
 impl Drop for Grove {
     fn drop(&mut self) {
         let mut arena = self.arena.borrow_mut();
-        arena.used -= self.place.len() as u32;
         if !self.place.is_empty() { arena.put(self.place.clone()); }
         if let Some((cover, _)) = &self.cover { self.canopies.borrow_mut().remove(cover); }
         self.live_bytes.set(self.live_bytes.get() - self.bytes);
     }
 }
 
-/// Where a view comes from. Each has a camera of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Side { Scene, Water, Ground, Far, Near, Spot }
 const SIDES: usize = 6;
@@ -125,20 +108,14 @@ impl Side {
     pub fn casts(self) -> bool { matches!(self, Self::Far | Self::Near | Self::Spot) }
 }
 
-/// The parts of a form, each with its own shaders.
 #[derive(Clone, Copy, PartialEq)]
 enum Part { Wood, Spray, Picture, Canopy, DeepPicture }
 const PARTS: [Part; 5] = [Part::Wood, Part::Spray, Part::Picture, Part::Canopy, Part::DeepPicture];
-/// Shadows and mirrors do without the exact depth.
 const COARSE: &[Part] = &[Part::Wood, Part::Spray, Part::Picture, Part::Canopy];
-/// Up to the first distance pictures write the depth of each leaf, beyond the second one that of their quad. The GPU cannot
-/// skip hidden pixels of the former, and a wood has thousands of them.
 const DEEP: [f32; 2] = [140., 160.];
 
-/// Buckets of pictures.
 const PICTURES: usize = 3;
 
-/// The pyramid that a picture hangs on, then the plain card of its shadow.
 const CORNERS: [u16; 42] = [
     0, 1, 8, 1, 2, 8, 2, 3, 8, 3, 4, 8, 4, 5, 8, 5, 6, 8, 6, 7, 8, 7, 0, 8,
     0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7,
@@ -146,7 +123,6 @@ const CORNERS: [u16; 42] = [
 
 type Set = Vec<RenderPipeline>;
 
-/// Save handles, including the original capacities of the two draw lists.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) struct LivePlants {
     main: Set,
@@ -168,21 +144,16 @@ impl LivePlants {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FormStyle { size: [f32; 4], crown: [f32; 4], leaf: [f32; 4], foot: [f32; 4], trunk: [f32; 4], twig: [f32; 4] }
 
-/// What a form needs on the CPU: wood and leaves of each level with a model, and whether it has pictures.
 struct Shape { levels: [[Range<u32>; 2]; MODELS], pictures: bool }
 
-/// A plant in a view: its number and the share of its pixels, 65,535 steps for each end.
 type Shown = [u32; 2];
 
 #[derive(Default)]
 struct Bucket { shown: Vec<Shown>, first: u32 }
 
-/// What a view shows. The first buckets hold the models, one for each form and level, then come all pictures: those behind the
-/// place where canopies begin, those before it and those with the depth of each leaf.
 #[derive(Default)]
 struct Lists {
     buckets: Vec<Bucket>,
-    /// Patches of canopies at each pitch and where they are in the upload. The second three have no single plants left.
     patches: [(Vec<Patch>, u32); 6],
 }
 
@@ -190,18 +161,12 @@ impl Lists {
     fn is_empty(&self) -> bool { self.buckets.iter().all(|b| b.shown.is_empty()) && self.patches.iter().all(|p| p.0.is_empty()) }
 }
 
-/// Counters of the last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FoliageStats {
-    /// Plants of all resident tiles.
     pub plants: u32,
-    /// Plants that the main view shows at each level, the pictures last. Those between two levels count twice.
     pub levels: [u32; 5],
-    /// Patches of closed canopies in the main view.
     pub patches: u32,
-    /// Draw calls of the main view and of all others.
     pub draws: [u32; 2],
-    /// Bytes of the records, of the textures and of the lists.
     pub bytes: [u64; 3],
 }
 
@@ -219,11 +184,9 @@ pub(super) struct Plants {
     main: Set,
     mirrored: [Option<Set>; 2],
     casters: Set,
-    /// Shadows of patches without any single plants need no pixels of their own.
     solid: RenderPipeline,
     solid_group: Option<BindGroup>,
     groups: [Option<Vec<BindGroup>>; SIDES],
-    /// The buffers of the arena and of the canopies that the groups point at.
     version: [u32; 2],
     lists: [Lists; SIDES],
     shown: Buffer,
@@ -232,15 +195,12 @@ pub(super) struct Plants {
     lattice: Buffer,
     upload: Vec<Shown>,
     canopy_upload: Vec<Patch>,
-    /// Pictures of the main view with their distance and bucket.
     order: Vec<(u32, u32, Shown)>,
     pub stats: FoliageStats,
 }
 
-/// The bytes of the assets `A` to `D`.
 pub(crate) type Assets<'a> = [&'a [u8]; 4];
 
-/// Halve the pictures. Colours, normals and depths count as much as what covers them, so that empty places do not show.
 fn halve(pixels: &[u8], [width, height]: [usize; 2], channels: usize, weight: impl Fn(usize) -> f32, plain: &[usize]) -> Vec<u8> {
     let mut out = Vec::with_capacity(pixels.len() / 4);
     for y in 0..height / 2 {
@@ -259,7 +219,6 @@ fn halve(pixels: &[u8], [width, height]: [usize; 2], channels: usize, weight: im
     out
 }
 
-/// All levels of the four assets. The first one is as it arrived.
 fn levels(assets: Assets, atlas: &Atlas) -> [Vec<Vec<u8>>; 4] {
     let mut all = assets.map(|bytes| vec![bytes.to_vec()]);
     let count = [4, 4, 4, atlas.assets[3].width.ilog2() + 1];
@@ -274,7 +233,6 @@ fn levels(assets: Assets, atlas: &Atlas) -> [Vec<Vec<u8>>; 4] {
                 let last = |k: usize| &all[k][level as usize - 1][..];
                 let part = &last(i)[l * layer * channels..][..layer * channels];
                 next[i].extend(match i {
-                    // The cover of the leaves is in the first asset, that of the wood in the third one.
                     0 | 1 => halve(part, size, channels, |p| f32::from(last(0)[(l * layer + p) * 4 + 3]) / 255., if i == 0 { &[3] } else { &[] }),
                     2 => halve(part, size, channels, |p| f32::from(part[p * 2]) / 255., &[0]),
                     _ => halve(part, size, channels, |p| f32::from(part[p * 4]) / 255., &[0, 1]),
@@ -303,7 +261,6 @@ fn texture(device: &Device, queue: &Queue, asset: &crate::foliage::Asset, levels
     texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
 }
 
-/// Shadows of whole patches.
 fn solid(device: &Device, shader: &ShaderModule) -> RenderPipeline {
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("canopy shadow"), layout: None,
@@ -340,7 +297,6 @@ fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, in
         (Part::DeepPicture, _, true, false) => "shadeDeepSplitPicture", (Part::DeepPicture, _, true, true) => "shadeDeepSplitSoftPicture",
     };
     let flat = matches!(part, Part::Picture | Part::DeepPicture);
-    // Keep opaque alpha on the samples selected by alpha-to-coverage.
     let target = |format| Some(ColorTargetState { format, blend: None,
         write_mask: if soft && format == HDR { ColorWrites::COLOR } else { ColorWrites::ALL } });
     let targets = [target(HDR), target(crate::indirect::SURFACE)];
@@ -366,7 +322,6 @@ fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, in
         }),
         primitive: PrimitiveState {
             topology: PrimitiveTopology::TriangleList,
-            // A mirrored view turns every triangle over, as for other models.
             cull_mode: (hollow && part == Part::Wood).then_some(Face::Front), ..Default::default()
         },
         depth_stencil: Some(DepthStencilState {
@@ -383,11 +338,9 @@ pub(super) fn smoothstep(from: f32, to: f32, v: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-/// How one eye sees plants: from where, how large, and below which size in pixels pictures are enough.
 #[derive(Clone, Copy)]
 struct Sight { eye: Vec3, focal: f32, enough: [f32; 2] }
 
-/// The levels of a plant with the share of its pixels that each one gets. The second one is empty unless two of them meet.
 fn detail(stem: &Stem, sight: &Sight, pictures: bool) -> [(usize, f32, f32); 2] {
     let way = stem.at + 0.5 * stem.high * Vec3::Z - sight.eye;
     let away = way.length().max(0.01);
@@ -396,20 +349,16 @@ fn detail(stem: &Stem, sight: &Sight, pictures: bool) -> [(usize, f32, f32); 2] 
         else if away < 96. { (1, smoothstep(80., 96., away)) }
         else if pictures {
             let small = 1. - smoothstep(sight.enough[1], sight.enough[0], pixels);
-            // Among others of its kind a tree needs less detail.
             let small = if stem.flags & PlantFlags::CANOPY != 0 { 1. } else { small };
-            // There are no pictures from below.
             let below = (way.z / away).clamp(-1., 1.).asin().to_degrees();
             (2, smoothstep(235., 265., away).max(smoothstep(96., 116., away) * small) * (1. - smoothstep(6., 14., below)))
         } else { (2, smoothstep(110., 150., away)) };
     let next = if level < 2 { level + 1 } else if pictures { MODELS } else { MODELS - 1 };
-    // Single shrubs that are only a dot would flicker, so they leave one pixel after another.
     let kept = if stem.flags & PlantFlags::SHRUB != 0 && stem.flags & PlantFlags::LANDMARK == 0 { smoothstep(0.75, 2., pixels) } else { 1. };
     [(level, blend.min(kept), kept), (next, 0., blend.min(kept))]
 }
 
 impl Plants {
-    /// Check that a scene has everything that the manifest names, then create what draws it.
     pub fn new(device: &Device, queue: &Queue, foliage: Foliage, assets: Assets, library: &Library, models: &Models,
                samples: u32, indirect: bool) -> Result<Self> {
         for (role, bytes) in ["A", "B", "C", "D"].into_iter().zip(assets) { foliage.manifest.atlas.verify(role, bytes)?; }
@@ -445,7 +394,7 @@ impl Plants {
         let sampler = device.create_sampler(&SamplerDescriptor {
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, mipmap_filter: FilterMode::Linear, ..Default::default()
         });
-        let shader = device.create_shader_module(ShaderModuleDescriptor { label: Some("foliage"), source: ShaderSource::Wgsl(SHADER.into()) });
+        let shader = device.create_shader_module(ShaderModuleDescriptor { label: Some("foliage"), source: ShaderSource::Wgsl(shader_source().into()) });
         let count = shapes.len() * MODELS + PICTURES;
         let corners = device.create_buffer(&BufferDescriptor {
             label: Some("plant pictures"), size: size_of_val(&CORNERS) as u64, mapped_at_creation: false, usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
@@ -494,10 +443,8 @@ impl Plants {
         self.unbind();
     }
 
-    /// Forget the bind groups, because something that they point at is new.
     pub fn unbind(&mut self) { (self.groups, self.solid_group) = Default::default(); }
 
-    /// Upload the plants of a tile. They take effect with the tile that owns them.
     pub fn grow(&self, device: &Device, queue: &Queue, models: &Models, id: &str, bytes: &[u8], live_bytes: &Rc<Cell<u64>>,
                 admit: impl FnOnce(u64) -> Result<()>) -> Result<Grove> {
         let mut tile = unpack_foliage(bytes, self.shapes.len())?;
@@ -523,7 +470,6 @@ impl Plants {
             let scale = [f32::from(p.major_cm) * 0.01 / form.size[0], f32::from(p.minor_cm) * 0.01 / form.size[1], f32::from(p.height_cm) * 0.01 / form.size[2]];
             models.stand(&self.names[usize::from(p.form)], p.at, f32::from(p.yaw_turn) * (std::f32::consts::TAU / 65536.), scale, &mut feet);
         }
-        // Without a free layer the tile keeps its single plants.
         let covers = !tile.canopy.is_empty() && self.canopies.borrow().has_room();
         let bytes = (size_of_val(&plants[..]) + size_of_val(&feet[..])) as u64 + if covers { canopy::BYTES } else { 0 };
         admit(bytes)?;
@@ -545,7 +491,6 @@ impl Plants {
         })
     }
 
-    /// Choose what each view shows and upload it. All views share the levels that the eye asks for, so shadows fit their plants.
     pub fn plan<'a>(&mut self, device: &Device, queue: &Queue, groves: impl Iterator<Item = &'a Grove>,
                     sides: &[(Side, &Frustum, &Casters)], eye: Vec3, focal: f32) {
         for lists in &mut self.lists {
@@ -558,7 +503,6 @@ impl Plants {
         let seen = |b: &Bounds, among: u32| sides.iter().enumerate()
             .filter(|(i, (_, clip, casters))| among & (1 << i) != 0 && clip.meets(b) && casters.include(b)).fold(0u32, |mask, (i, _)| mask | 1 << i);
         let group = |casts| sides.iter().enumerate().filter(|(_, s)| s.0.casts() == casts).fold(0u32, |mask, (i, _)| mask | 1 << i);
-        // One height for all of them, or neighbours would disagree about the distance of what they share.
         let groves: Vec<_> = groves.collect();
         let covers: Vec<_> = groves.iter().filter_map(|g| g.cover.as_ref()).collect();
         let base = covers.iter().map(|c| c.0.base).sum::<f32>() / covers.len().max(1) as f32;
@@ -581,7 +525,6 @@ impl Plants {
                 if mask != 0 { clusters.push((0., mask, grove, around, range)); }
             }
         }
-        // Those in front come first, so that they hide what is behind them before the GPU works on it. For shadows that is towards the light.
         for casts in [false, true] {
             let group = group(casts);
             let Some((_, first, _)) = sides.iter().find(|s| s.0.casts() == casts) else { continue };
@@ -599,7 +542,6 @@ impl Plants {
                     if mask == 0 { continue; }
                     let form = usize::from(stem.form);
                     let away = stem.at.distance(eye);
-                    // Nothing stands among the branches inside a wood.
                     let whole = if stem.flags & PlantFlags::CANOPY != 0 { 0. } else { 1. - smoothstep(DEEP[0], DEEP[1], away) };
                     for (level, from, to) in detail(stem, &sight, self.shapes[form].pictures) {
                         let steps = |v: f32| (v * 65535.).round() as u32;
@@ -607,7 +549,6 @@ impl Plants {
                         if steps(from) >= steps(to) { continue; }
                         for (_, (side, ..)) in sides.iter().enumerate().filter(|(s, _)| mask & (1 << s) != 0) {
                             let main = *side == Side::Scene;
-                            // Shadows and mirrors are coarse, so the second level is enough for them.
                             let level = if main { level } else if side.casts() && level == 2 && self.shapes[form].pictures { MODELS } else { level.max(1) };
                             if main { self.stats.levels[level] += 1; }
                             let mut show = |bucket: usize, from: f32, to: f32| {
@@ -626,7 +567,6 @@ impl Plants {
                 }
             }
         }
-        // Pictures overlap the most, so each of them has a place of its own from front to back.
         self.order.sort_unstable();
         for (_, bucket, shown) in &self.order { self.lists[Side::Scene as usize].buckets[*bucket as usize].shown.push(*shown); }
         self.upload.clear();
@@ -655,7 +595,6 @@ impl Plants {
         self.stats.bytes = [self.arena.borrow().buffer.size(), self.texture_bytes + self.canopies.borrow().bytes(), self.shown.size() + self.visible.size()];
     }
 
-    /// Build the pipelines and bind groups that a view still lacks.
     pub fn bind(&mut self, device: &Device, side: Side, inputs: Inputs) {
         if self.lists[side as usize].is_empty() { return; }
         let arena = self.arena.borrow();
@@ -671,7 +610,7 @@ impl Plants {
             self.mirrored[usize::from(hollow)].get_or_insert_with(|| COARSE.iter().map(|p| pipeline(device, shader, *p, 1, false, false, hollow)).collect());
         }
         if self.groups[side as usize].is_some() { return; }
-        if side.casts() && self.solid_group.is_none() && side == Side::Far {
+        if self.solid_group.is_none() && side == Side::Far {
             self.solid_group = Some(device.create_bind_group(&BindGroupDescriptor {
                 label: Some("canopy shadows"), layout: &self.solid.get_bind_group_layout(0), entries: &[
                     BindGroupEntry { binding: 0, resource: inputs.camera.as_entire_binding() },
@@ -699,7 +638,6 @@ impl Plants {
                 Part::Spray => own.push(entry(29, d)),
                 Part::Picture | Part::DeepPicture => {
                     own.extend([entry(61, a), entry(63, c)]);
-                    // Shadows only need the cover.
                     if !side.casts() { own.push(entry(62, b)); }
                 }
             }
@@ -749,7 +687,6 @@ impl Plants {
                 pass.draw(vertices, range(bucket));
             }
         }
-        // Those with the depth of each leaf are closer, and what stands behind a canopy need not be drawn.
         let picture = |pass: &mut RenderPass, part: Part, bucket: &Bucket| {
             if bucket.shown.is_empty() { return; }
             pass.set_pipeline(&set[part as usize]);
@@ -793,8 +730,9 @@ mod tests {
     #[test]
     fn the_shader_is_valid_and_its_table_has_the_size_of_the_upload() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let module = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-        if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module) { panic!("{}", e.emit_to_string(SHADER)); }
+        let shader = shader_source();
+        let module = naga::front::wgsl::parse_str(&shader).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&shader)));
+        if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module) { panic!("{}", e.emit_to_string(&shader)); }
         let span = |wanted: &str| module.types.iter().find_map(|(_, ty)| match &ty.inner {
             naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some(wanted) => Some(*span as usize),
             _ => None,
@@ -832,7 +770,6 @@ mod tests {
                 let mut shares = [0.; 5];
                 for (level, from, to) in levels { shares[level] += (to - from).max(0.); }
                 assert!((shares.iter().sum::<f32>() - 1.).abs() < 1e-5, "{away}");
-                // The parts of two levels meet at one number.
                 assert_eq!(levels[0].1, levels[1].2);
                 if let Some(before) = before {
                     for (a, b) in before.iter().zip(shares) { assert!((a - b).abs() < 0.05, "{away}: a level appears at once"); }

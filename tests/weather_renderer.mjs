@@ -1,7 +1,7 @@
-// Browser module. Import it from a localhost page with the repository layout,
-// or run scripts/weather-chromium.mjs. Only ?--bench starts the 1080p trials.
 import { createRenderer, limitFrame, tierCanvasSize, tierRendererOptions } from '../sdk/index.js';
-import { scene, frame, terrain } from '../examples/weather/site.js';
+import { scene, frame, terrain } from './scenes/weather.js';
+import { validTimings } from './scenes/timers.js';
+import { check, pixelReader } from './scenes/browser.js';
 
 const params = new URL(import.meta.url).searchParams;
 const benchmark = params.has('--bench');
@@ -10,9 +10,6 @@ const modes = ['clear', 'cumulus', 'overcast'];
 const passes = ['atmosphereLut', 'cloudShadow', 'skyEnvironment', 'weatherDepth', 'fogGrid',
   'clouds', 'cloudHistory', 'weatherResolve', 'weatherOverlay'];
 const next = () => new Promise(requestAnimationFrame);
-function check(ok, message) {
-  if (!ok) throw new Error(message);
-}
 
 function adapterInfo(info) {
   const { vendor, architecture, description, device, isFallbackAdapter } = info ?? {};
@@ -44,7 +41,6 @@ function memory(renderer, volume) {
   return m;
 }
 
-// Mean absolute difference in encoded RGB for a horizontal crop.
 function difference(a, b, top = 0, bottom = 1) {
   const start = Math.floor(top * canvas.height) * 4 * canvas.width;
   const end = Math.floor(bottom * canvas.height) * 4 * canvas.width;
@@ -57,16 +53,13 @@ function difference(a, b, top = 0, bottom = 1) {
 function smoke(renderer, tier) {
   const volume = tier === 'ultra';
   const state = (mode, k = 0, site) => limitFrame(tier, frame(mode, volume ? 'volume' : 'fast', k, site));
-  const read = document.createElement('canvas');
-  read.width = canvas.width;
-  read.height = canvas.height;
-  const pixels = read.getContext('2d', { willReadFrequently: true });
+  const { width, height } = canvas, pixels = pixelReader(canvas);
   const image = f => {
     check(renderer.draw(f), 'Weather did not present');
-    pixels.drawImage(canvas, 0, 0);
-    return pixels.getImageData(0, 0, read.width, read.height).data;
+    return pixels();
   };
   const clear = image(state('clear'));
+  if (volume) check(renderer.drawRanges().contacts > 0, 'Missing initial ground contacts');
   check(difference(clear, image(state('clear'))) === 0, 'Clear A/A changed');
   const clouds = image(state('cumulus'));
   const bytes = memory(renderer, volume);
@@ -74,7 +67,6 @@ function smoke(renderer, tier) {
   check(frozen < 0.1, 'A paused sample changed by ' + frozen);
   const skyDelta = difference(clear, clouds, 0, 0.41);
   check(skyDelta > 0.5, 'Broken cloud missing in the sky');
-  // Continue over both checkerboard phases. Short advection must not flash.
   const motion = [];
   let previous = clouds;
   for (let k = 1; k <= 4; k++) {
@@ -83,6 +75,11 @@ function smoke(renderer, tier) {
     previous = current;
   }
   check(Math.max(...motion) < 10, 'Unstable temporal reconstruction ' + motion);
+  if (volume) {
+    check(renderer.removeTile('missing') === false, 'An unknown tile should be absent');
+    check(difference(previous, image(state('cumulus', motion.length))) < 0.1, 'An absent tile reset the cloud history');
+    check(renderer.drawRanges().contacts === 0, 'An absent tile invalidated the contact map');
+  }
   const later = image(state('cumulus', 600));
   const drift = difference(clouds, later, 0, 0.41);
   check(drift > 0.1, 'Ten seconds of integrated wind left the sky unchanged');
@@ -90,7 +87,6 @@ function smoke(renderer, tier) {
   rewind.dynamics.environment.medium.reset = true;
   const replay = difference(clouds, image(rewind));
   check(replay < 0.1, 'Cloud history survived a seek ' + replay);
-  // Same clock, camera and seed. Change only horizontal displacement.
   const shifted = structuredClone(rewind);
   for (const l of shifted.dynamics.environment.medium.layers) l.offsetEN = [0, 0];
   const shade = difference(clouds, image(shifted), 0.58);
@@ -101,7 +97,6 @@ function smoke(renderer, tier) {
   const noMist = image(dry);
   const extinction = difference(fog, noMist, 0.51, 0.73);
   check(extinction > 0.5, 'Mist did not attenuate the distant roofs');
-  // Make the terrain component large enough to expose missing field bindings.
   const bank = state('overcast');
   bank.dynamics.environment.medium.mist = [
     { baseZ: 2, scaleM: 7, sigmaPerM: 0.02, terrain: true },
@@ -115,8 +110,6 @@ function smoke(renderer, tier) {
   check(terrainDelta > 0.01, 'Bare earth did not affect the low mist');
   check(difference(missing, noMist) < 0.1, 'No-data cells did not suppress terrain mist');
   renderer.setWeatherTerrain(ground);
-  // From 800 m the 185–515 m ceiling is visible below the aircraft. It must
-  // have no effect on upward sky rays. Both shots have the same direct light.
   const above = structuredClone(dry);
   above.camera.eye = [0,0,800];
   above.camera.target = [0,90,800];
@@ -128,9 +121,7 @@ function smoke(renderer, tier) {
   check(up < 0.1 && down > 0.5, 'Cloud slab altitude failed, above ' + up + ', below ' + down);
   check(difference(clear, image(state('clear'))) < 0.1, 'Previous weather survived a clear frame');
   if (volume) {
-    // At 4× some narrow leaf triangles cover a sample but miss the pixel
-    // centre. A negative extrapolated crown transmission used to poison
-    // their direct light. Even shaded surfaces have air in front of them.
+    // At 4× MSAA a triangle can cover a sample while missing the pixel centre, causing extrapolation.
     const overhead = state('clear', 12);
     overhead.camera.eye = [0,0,1580];
     overhead.camera.target = [0,90,1440];
@@ -147,8 +138,8 @@ function smoke(renderer, tier) {
     canvas.width = 144;
     canvas.height = 2160;
     check(renderer.draw(state('clear')) && canvas.width === 72 && canvas.height === 1080, 'Tall resize');
-    canvas.width = read.width;
-    canvas.height = read.height;
+    canvas.width = width;
+    canvas.height = height;
     check(difference(clear, image(state('clear'))) < 0.1, 'Resize did not restore the original view');
   }
   const legacy = image(sample(tier, 'clear', false, 0));
@@ -176,7 +167,6 @@ function summary(rows) {
   const parts = Object.fromEntries(passes.map(p => [p, stats(timed.map(r => r.gpu[p]))]));
   const spans = timed.map(r => r.gpuSpanMs);
   const gpu = stats(spans);
-  // Report the observed spacing without assuming the device timer resolution.
   const distinct = [...new Set(spans.map(ms => Math.round(ms * 1e6)))].sort((a,b) => a-b);
   const missing = rows.length - timed.length;
   return { gpu, missing, missingShare: missing / rows.length,
@@ -189,8 +179,6 @@ function summary(rows) {
     smallestGapNs: distinct.length > 1 ? Math.min(...distinct.slice(1).map((ns,i) => ns - distinct[i])) : null };
 }
 
-// Time each variant in one block. The sunless V1 control also skips the
-// directional shadow passes so the overcast A/B measures matching geometry.
 function sample(tier, mode, enabled, k) {
   const f = limitFrame(tier, frame(mode, tier === 'ultra' ? 'volume' : 'fast', k));
   const dx = 5 * Math.sin(Math.max(0, k - 75) * 0.06);
@@ -221,7 +209,6 @@ async function trial(renderer, device, tier, mode, variant) {
     await next();
     draw(k);
   }
-  // One queue drain per block, plus event loop turns for the final mappings.
   await device.queue.onSubmittedWorkDone();
   let rows;
   for (let i = 0; i < 7; i++) {
@@ -232,9 +219,7 @@ async function trial(renderer, device, tier, mode, variant) {
   check(rows.length === 316 && rows.every((r,i) => r.frame === previous + 1 + i),
     'Bad frame log stride or wraparound');
   for (const r of rows) if (r.gpu)
-    check(Object.keys(r.gpu).length === 21 && passes.every(p => p in r.gpu) &&
-      Object.values(r.gpu).every(v => Number.isFinite(v) && v >= 0),
-      'SDK and WASM timer layouts disagree');
+    check(validTimings(r.gpu) && passes.every(p => p in r.gpu), 'SDK and WASM timer layouts disagree');
   const warmup = rows.splice(0,16);
   const still = summary(rows.slice(0,60)), moving = summary(rows.slice(60));
   result.missingQueries += still.missing + moving.missing;

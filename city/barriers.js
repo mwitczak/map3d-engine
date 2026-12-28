@@ -1,5 +1,5 @@
 import { ROAD_LIFT } from './raised.js';
-import { quad, surface } from './shape.js';
+import { GeometryLimitError, MAX_INDICES, quad, surface } from './shape.js';
 
 function ensureMesh(meshes, name, key, material) {
   let mesh = meshes.get(key);
@@ -40,6 +40,9 @@ function addSlopedPrism(mesh, grid, ax, ay, z0a, z1a, bx, by, z0b, z1b, width, c
   if (capEnd) quad(mesh, pt(bx, by, -1, z0b), pt(bx, by, 1, z0b), pt(bx, by, 1, z1b), pt(bx, by, -1, z1b));
 }
 
+const segmentLength = (pts, i) => Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+const MIN_RAIL = 0.15;
+
 function subdivideLine(raw, maxStep = 5) {
   const clean = [];
   for (const p of raw) {
@@ -52,8 +55,8 @@ function subdivideLine(raw, maxStep = 5) {
   const out = [clean[0]];
   for (let i = 1; i < clean.length; i++) {
     const a = clean[i - 1], b = clean[i];
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const n = Math.max(1, Math.ceil(len / maxStep));
+    const n = Math.max(1, Math.ceil(segmentLength(clean, i) / maxStep));
+    if (out.length + n - 1 > MAX_INDICES / 24) throw new GeometryLimitError('Furniture: more indices than the limit');
     for (let k = 1; k <= n; k++) {
       const t = k / n;
       out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
@@ -62,15 +65,19 @@ function subdivideLine(raw, maxStep = 5) {
   return { pts: out, closed };
 }
 
-function addPostRails(mesh, postMesh, grid, ax, ay, za, bx, by, zb, step, postSize, height, railFracs, railWidth, railThick) {
+function addPostRails(mesh, postMesh, grid, pts, closed, segment, step, postSize, height, railFracs, railWidth, railThick) {
+  const [ax, ay] = pts[segment - 1], [bx, by] = pts[segment];
   const dx = bx - ax, dy = by - ay;
-  const len = Math.hypot(dx, dy);
-  if (len < 0.15) return;
+  const len = segmentLength(pts, segment);
+  if (len < MIN_RAIL) return;
+  const za = grid.height(ax, -ay), zb = grid.height(bx, -by);
   const ux = dx / len, uy = dy / len;
   const count = Math.max(1, Math.round(len / step));
-  for (let i = 0; i <= count; i++) {
+  const previous = segment > 1 ? segment - 1 : closed ? pts.length - 1 : 0;
+  const first = previous && segmentLength(pts, previous) >= MIN_RAIL ? 1 : 0;
+  for (let i = first; i <= count; i++) {
     const t = i / count;
-    const px = ax + dx * t, py = ay + dy * t;
+    const px = i === count ? bx : ax + dx * t, py = i === count ? by : ay + dy * t;
     const pz = za + (zb - za) * t;
     if (!inTile(grid, px, py)) continue;
     addBox(postMesh, grid, px, py, pz - 0.15, postSize, postSize, height + 0.15, ux, uy);
@@ -82,7 +89,6 @@ function addPostRails(mesh, postMesh, grid, ax, ay, za, bx, by, zb, step, postSi
   }
 }
 
-/** Draped 3D barriers (fences, hedges, masonry walls, guard rails) cut by segment ownership to this tile. */
 export function addBarriers(meshes, barriers = [], grid, style, name) {
   for (const item of barriers) {
     const { pts, closed } = subdivideLine(item.line, 5);
@@ -93,11 +99,8 @@ export function addBarriers(meshes, barriers = [], grid, style, name) {
       const railMesh = ensureMesh(meshes, name, 'fence', style.fence);
       const postMesh = ensureMesh(meshes, name, 'fence-post', style.fencePost ?? style.fence);
       const h = item.height ?? 1.25;
-      for (let i = 1; i < pts.length; i++) {
-        const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
-        const za = grid.height(ax, -ay), zb = grid.height(bx, -by);
-        addPostRails(railMesh, postMesh, grid, ax, ay, za, bx, by, zb, 2.4, 0.11, h, [0.45, 0.86], 0.08, 0.09);
-      }
+      for (let i = 1; i < pts.length; i++)
+        addPostRails(railMesh, postMesh, grid, pts, closed, i, 2.4, 0.11, h, [0.45, 0.86], 0.08, 0.09);
       continue;
     }
     if (kind === 'guard_rail') {
@@ -105,11 +108,8 @@ export function addBarriers(meshes, barriers = [], grid, style, name) {
       const railMesh = ensureMesh(meshes, name, 'guardrail', style.guardRail);
       const postMesh = ensureMesh(meshes, name, 'guardrail-post', style.guardRailPost ?? style.guardRail);
       const h = item.height ?? 0.78;
-      for (let i = 1; i < pts.length; i++) {
-        const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
-        const za = grid.height(ax, -ay), zb = grid.height(bx, -by);
-        addPostRails(railMesh, postMesh, grid, ax, ay, za, bx, by, zb, 2.6, 0.14, h, [0.68], 0.15, 0.26);
-      }
+      for (let i = 1; i < pts.length; i++)
+        addPostRails(railMesh, postMesh, grid, pts, closed, i, 2.6, 0.14, h, [0.68], 0.15, 0.26);
       continue;
     }
     if (kind === 'hedge') {
@@ -166,10 +166,8 @@ export function ringBox(ring) {
   return { cx: uc * c - vc * s, cy: uc * s + vc * c, ux: c, uy: s, w: u1 - u0, d: v1 - v0 };
 }
 
-/** Raised stone planter rims and soil beds for mapped planters in this tile. */
 export function addPlanters(meshes, planters = [], grid, style, name) {
-  const placed = [];
-  if (!style.planterRim && !style.planterSoil) return placed;
+  if (!style.planterRim && !style.planterSoil) return;
   const rimMesh = style.planterRim ? ensureMesh(meshes, name, 'planter-rim', style.planterRim) : null;
   const soilMesh = style.planterSoil ? ensureMesh(meshes, name, 'planter-soil', style.planterSoil) : null;
   for (let i = 0; i < planters.length; i++) {
@@ -198,12 +196,9 @@ export function addPlanters(meshes, planters = [], grid, style, name) {
       const soilZ = maxZ + h - 0.08;
       addBox(soilMesh, grid, box.cx, box.cy, foot, Math.max(0.1, w - 2 * rim), Math.max(0.1, d - 2 * rim), soilZ - foot, box.ux, box.uy);
     }
-    placed.push({ item: p, index: i, cx: box.cx, cy: box.cy, zTop: maxZ + h - 0.08, span: Math.min(w, d) - 2 * rim });
   }
-  return placed;
 }
 
-/** Raised paving platforms with tactile edges at public transit stops in this tile. */
 export function addPlatforms(meshes, stops = [], grid, style, name, yawFor) {
   if (!style.platform) return;
   const platMesh = ensureMesh(meshes, name, 'platform', style.platform);

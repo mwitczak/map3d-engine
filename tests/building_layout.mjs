@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import * as engine from '../sdk/index.js';
+import { sdk as engine } from './support/wasm.mjs';
 import { mapBuildingEvidence as map } from '../osm/index.js';
 import { Buildings, GeometryLimitError } from '../city/index.js';
 import { fitBays } from '../city/panels.js';
@@ -10,7 +9,6 @@ import { catalogueCity, specimen, rectangle } from '../examples/buildings/catalo
 import * as pl from '../buildings-pl/index.js';
 import harbour from '../fixtures/harbour.json' with { type: 'json' };
 
-await engine.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const program = await engine.readBuildingProgram(pl.manifest(), [pl.source()]);
 const site = engine.buildingSite(catalogueCity(map, 300), { release: 'layout', frame: 'fixed' });
 const compiled = await engine.compileBuildings(site, program, 20261220);
@@ -43,6 +41,30 @@ function* panels(meshes) {
     }
   }
 }
+
+test('per-plan ageing reaches only the masonry and roof batches without changing their geometry', () => {
+  const originCm = site.buildings[0].outline.outer[0];
+  const ageing = p => p.key === compiled.plans[0].key ? 0.75 : 0;
+  const [aged, plain] = engine.buildingEntries(site, compiled, { originCm, ageing });
+  assert.equal(aged.ageing, 0.75);
+  assert(!('ageing' in plain));
+  assert.deepEqual(engine.buildingEntries(site, compiled, { originCm, ageing: () => 0 })[0], plan(0));
+  const release = engine.buildingRelease(site, compiled, { originCm, ageing });
+  assert.equal(release.items[0].entry.ageing, 0.75);
+  for (const detail of ['near', 'middle', 'far']) {
+    const meshes = build(aged, { detail });
+    assert.equal(find(meshes, 'roof').ageing, 0.75);
+    assert.equal(find(meshes, 'walls').ageing, 0.75);
+    assert(grids(meshes).every(m => m.ageing === 0.75));
+    for (const m of meshes) if (!/\/(walls|roof|eaves|window-grid)$/.test(m.id)) assert(!('ageing' in m));
+    assert.deepEqual(meshes.map(({ ageing, ...m }) => m), build(plan(0), { detail }));
+  }
+  assert.throws(() => engine.buildingEntries(site, compiled, { ageing: 1 }), /ageing function/);
+  for (const bad of [null, '1', NaN, -0.01, 1.1]) {
+    assert.throws(() => engine.buildingEntries(site, compiled, { ageing: () => bad }), /Invalid ageing/);
+    assert.throws(() => build({ ...aged, ageing: bad }), /ageing/);
+  }
+});
 
 test('all families have bounded panels, exact accounting and stable material batches', () => {
   for (const b of engine.buildingEntries(site, compiled)) {
@@ -88,6 +110,35 @@ test('only a complete geometry selection replaces reusable detail, and a shell r
   assert.deepEqual(after, other);
 });
 
+test('a reusable selection always charges its corners, even after an unlimited request', () => {
+  for (const initial of [Infinity, Number.MAX_VALUE]) {
+    const city = new Buildings({ buildings: [plan(0)] });
+    const request = limit => city.geometry('cache', { limit, reuse: true });
+    const first = request(initial);
+    const count = first.meshes.reduce((sum, mesh) => sum + mesh.indices.length, 0);
+    assert(count > 0);
+    assert.equal(first.corners, count);
+    assert.throws(() => request(0), GeometryLimitError);
+    assert.throws(() => request(count - 1), GeometryLimitError);
+    assert.equal(request(count).corners, count);
+  }
+});
+
+test('facades false retains the same planned panels as far detail', () => {
+  const b = plan(4);
+  const far = build(b, { detail: 'far' });
+  assert(grids(far).length > 0);
+  assert.deepEqual(build(b, { facades: false }), far);
+});
+
+test('a read-only map can select a planned building and its detail', () => {
+  const b = plan(0), city = new Buildings({ buildings: [b, plan(4)] });
+  const entries = new Map([[String(b.key), { detail: 'far' }]]);
+  const members = { get: key => entries.get(key), [Symbol.iterator]: () => entries.entries() };
+  assert.deepEqual(city.geometry('tile', { members }), city.geometry('tile', { only: b.key, detail: 'far' }));
+  assert.throws(() => city.geometry('tile', { members: [] }), /Expected one building selection/);
+});
+
 test('commercial glazing stays at ground level, and mapped mansards keep upper arched grids', () => {
   const b = plan(0);
   const meshes = build(b);
@@ -99,8 +150,6 @@ test('commercial glazing stays at ground level, and mapped mansards keep upper a
   assert(shop.length && arch.length);
   assert(shop.every(p => p.rows === 1 && p.c[2] < above && p.a[1] < 0));
   assert(arch.every(p => p.a[2] > above));
-  // Two regular pairs span all upper floors. Only the centre column
-  // splits vertically to alternate a glazed door and a window.
   assert.deepEqual(arch.map(p => [p.cols, p.rows]), [[2, 3], [1, 1], [2, 3], [1, 1], [1, 1]]);
   assert.equal(find(meshes, 'roof').material, b.layout.roofMaterial);
   assert(find(meshes, 'canopies') && find(meshes, 'mullions'));

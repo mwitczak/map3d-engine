@@ -1,7 +1,6 @@
 import { tangent } from './geodesy.js';
 
-// Successive grids in the same east/north frame. Each inner boundary is
-// aligned to both grids. The camera can move without replacing any vertices.
+// Nested east/north grids share aligned boundaries.
 export const rings = [
   [1, 80], [5, 540], [10, 1470], [30, 4500],
   [60, 10560], [120, 21120], [240, 41040],
@@ -9,10 +8,6 @@ export const rings = [
 
 const norm = (x, y) => Math.max(Math.abs(x), Math.abs(y));
 
-// West to east, then south to north. Store each surface point exactly once,
-// including boundary vertices shared by unlike levels.
-// A finer rectangular survey may replace part of a single ring. Its
-// bounds lie on coarse nodes with at least two coarse cells to either seam.
 const inside=(r,x,y)=>x>=r.west && x<=r.east && y>=r.south && y<=r.north;
 
 export function samples(visit,detail,layout=rings) {
@@ -74,9 +69,6 @@ export function terrain(origin, heights, cover, detail, layout=rings) {
     face(se,ne,nw);
   }
 
-  // Fan from the opposite corner when a coarse edge meets several fine
-  // edges. Both sides use the same indices, including all intermediate
-  // samples. No skirts and no straightening the finer contour.
   function cell(i, a, b, face) {
     const { inner, step: d, id } = levels[i];
     const u = a+d, v = b+d;
@@ -126,7 +118,6 @@ export function terrain(origin, heights, cover, detail, layout=rings) {
     }
   }
 
-  // Visit only cells overlapped by a small footprint, e.g. a trail strip.
   function cellsIn(x0,y0,x1,y1,visit) {
     for (let i=0;i<levels.length;i++) {
       const { step:d, inner, radius }=levels[i];
@@ -138,8 +129,6 @@ export function terrain(origin, heights, cover, detail, layout=rings) {
     }
   }
 
-  // Barycentric interpolation in the *drawn* triangle, also in a seam fan.
-  // Used for tree roots, buildings, walks, weather and summit checks.
   function height(east,north) {
     const r = norm(east,north);
     const i = levels.findIndex(l => r <= l.radius);

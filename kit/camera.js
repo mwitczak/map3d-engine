@@ -1,4 +1,4 @@
-import { clamp, mix } from './shape.js';
+import { clamp, mix, wrap } from './shape.js';
 
 const TURN = 2 * Math.PI;
 const UP = [0, 0, 1];
@@ -11,22 +11,20 @@ function unit(v, what) {
   return [v[0] / length, v[1] / length, v[2] / length];
 }
 
-// Lens
-
 /** Size of a full 35 mm film frame in millimetres. */
 export const FILM = Object.freeze({ width: 36, height: 24 });
-/** Angle of view across `size` millimetres of film. The default size gives the vertical angle. */
+/** Field of view in radians for focal length and film size in millimetres. Defaults to vertical. */
 export const focalToFov = (focal, size = FILM.height) => 2 * Math.atan(size / (2 * focal));
-/** Focal length in millimetres that sees an angle across `size` millimetres of film. */
+/** Focal length in millimetres for an angle in radians and film size in millimetres. */
 export const fovToFocal = (fov, size = FILM.height) => size / (2 * Math.tan(fov / 2));
-/** Horizontal angle of view for a vertical one and the width of the image divided by its height. */
+/** Angles are in radians. Aspect is width divided by height. */
 export const horizontalFov = (fovY, aspect) => 2 * Math.atan(Math.tan(fovY / 2) * aspect);
 export const verticalFov = (fovX, aspect) => 2 * Math.atan(Math.tan(fovX / 2) / aspect);
-/** Angle of view after enlarging the image `zoom` times from the same place. */
+/** Field of view in radians for a zoom factor at a fixed position. */
 export const zoomFov = (fov, zoom) => 2 * Math.atan(Math.tan(fov / 2) / zoom);
-/** Distance at which `height` metres fill the image. Use it to keep a subject's size when the lens changes. */
+/** Distance in metres at which the subject fills the image vertically. */
 export const framingDistance = (fovY, height) => height / (2 * Math.tan(fovY / 2));
-/** One zoom control for distance, pitch and lens together, from `close` at 0 to `wide` at 1. */
+/** Interpolates distance, pitch and field of view from `close` at 0 to `wide` at 1. */
 export function zoomRange(close, wide, t) {
   const u = clamp(t);
   return {
@@ -36,9 +34,7 @@ export function zoomRange(close, wide, t) {
   };
 }
 
-// Projection
-
-/** Unit vectors of a camera, matching the image that the engine draws. */
+/** Returns orthonormal forward, right and up vectors. */
 export function cameraAxes({ eye, target, up = UP }) {
   const forward = unit(sum(target, eye, -1), 'target');
   const right = unit(cross(forward, unit(up, 'up')), 'up');
@@ -57,7 +53,7 @@ export function screenRay(camera, viewport, [x, y]) {
   return { origin: [...camera.eye], direction: unit(direction, 'ray') };
 }
 
-/** Where a ray meets a plane, or undefined if it runs along the plane or away from it. */
+/** Returns undefined for a parallel ray or an intersection behind the origin. */
 export function rayPlane({ origin, direction }, point = [0, 0, 0], normal = UP) {
   const slope = dot(direction, normal);
   if (Math.abs(slope) < 1e-9) return undefined;
@@ -83,17 +79,15 @@ export function worldToScreen(camera, viewport, point) {
   return { x, y, depth, visible };
 }
 
-// Motion
-
-/** The same angle in [-π, π). */
+/** Equivalent angle in [−π, π). */
 export function wrapAngle(angle) {
   const turned = (angle + Math.PI) % TURN;
   return (turned < 0 ? turned + TURN : turned) - Math.PI;
 }
 export const mixPoint = (a, b, t) => a.map((v, i) => mix(v, b[i], t));
-/** Blend of two angles along the shorter way round. */
+/** Interpolates angles along the shorter arc. */
 export const mixAngle = (a, b, t) => a + wrapAngle(b - a) * t;
-/** Slow start and end, with no jump in speed or acceleration. */
+/** Both endpoints have zero speed and acceleration. */
 export function ease(t) {
   const u = clamp(t);
   return u * u * u * (u * (u * 6 - 15) + 10);
@@ -101,10 +95,7 @@ export function ease(t) {
 /** Move a value toward a goal by the share `1 - exp(-rate * dt)`. Two short steps equal one long step. */
 export const damp = (value, goal, rate, dt) => mix(goal, value, Math.exp(-rate * Math.max(0, dt)));
 export const dampAngle = (value, goal, rate, dt) => value + wrapAngle(goal - value) * (1 - Math.exp(-rate * Math.max(0, dt)));
-/**
- * Critically damped spring that starts and stops smoothly. `time` is roughly
- * the delay in seconds. The solution is exact, so the frame rate does not change it.
- */
+/** Critically damped spring with an approximate delay of `time` seconds. */
 export function smoothDamp({ value, velocity = 0 }, goal, time, dt) {
   const passed = Math.max(0, dt);
   const rate = 2 / Math.max(1e-4, time);
@@ -117,9 +108,6 @@ export function smoothDamp({ value, velocity = 0 }, goal, time, dt) {
   };
 }
 
-// Poses
-
-/** Up vector without roll. Keeps `fallback` for a view straight up or down. */
 function levelUp(eye, target, fallback = [0, 1, 0]) {
   const [x, y, z] = sum(target, eye, -1);
   const flat = Math.hypot(x, y);
@@ -128,7 +116,7 @@ function levelUp(eye, target, fallback = [0, 1, 0]) {
   return [-x / flat * z / length, -y / flat * z / length, flat / length];
 }
 
-/** Complete engine camera from a pose and lens. It focuses on the target unless `focus` is given. */
+/** Focus defaults to the camera target. */
 export function cameraFrom({ eye, target, up = UP }, { fovY = 0.75, near = 0.5, far = 9000, focus, blur = 0 } = {}) {
   return {
     eye: [...eye], target: [...target], up: [...up], fovY, near, far,
@@ -136,18 +124,16 @@ export function cameraFrom({ eye, target, up = UP }, { fovY = 0.75, near = 0.5, 
   };
 }
 
-/** Pose of an orbit. `yaw` is the direction from the target to the eye, `pitch` its angle above the ground. */
+/** Yaw points from the target to the eye. Pitch is the angle above the ground. */
 export function orbitPose({ target, yaw, pitch, distance }) {
   const c = Math.cos(yaw), s = Math.sin(yaw), flat = Math.cos(pitch), high = Math.sin(pitch);
   return {
     eye: sum(target, [c * flat, s * flat, high], distance),
     target: [...target],
-    // Perpendicular to the view, so that looking straight down keeps the yaw.
     up: [-c * high, -s * high, flat],
   };
 }
 
-/** Orbit that gives an existing pose. */
 export function orbitFrom({ eye, target }) {
   const [x, y, z] = sum(eye, target, -1);
   return { target: [...target], yaw: Math.atan2(y, x), pitch: Math.atan2(z, Math.hypot(x, y)), distance: Math.hypot(x, y, z) };
@@ -181,17 +167,13 @@ export function chasePose({ at, heading }, { back = 8, height = 3, side = 0, ahe
   return { eye, target, up: levelUp(eye, target, [c, s, 0]) };
 }
 
-/** Remaining gap to a goal that moved evenly by `moved` during `dt`, for exponential damping. */
 function gap(before, moved, rate, dt) {
   if (dt <= 0 || rate <= 0) return before + moved;
   const steady = moved / dt / rate;
   return steady + (before - steady) * Math.exp(-rate * dt);
 }
 
-/**
- * Advance a damped chase. Pass the returned state to the next call, and
- * undefined to start or after a jump. `follow` and `turn` are rates per second.
- */
+/** Pass the previous result as state or omit it after a jump. Follow and turn rates are per second. */
 export function chaseStep(state, { at, heading }, dt, options = {}) {
   const { follow = 10, turn = 5 } = options;
   const next = { goal: { at: [...at], heading }, at: [...at], heading: wrapAngle(heading) };
@@ -203,10 +185,7 @@ export function chaseStep(state, { at, heading }, dt, options = {}) {
   return { ...next, pose: chasePose(next, options) };
 }
 
-/**
- * Raise the eye to at least `clearance` metres above the ground. `radius` also
- * checks eight places around the eye. Places without a finite height are ignored.
- */
+/** Maintains clearance in metres at the eye and eight points at `radius`. Ignores nonfinite heights. */
 export function clearTerrain(pose, height, { clearance = 1.5, radius = 0 } = {}) {
   const [x, y, z] = pose.eye;
   let floor = -Infinity;
@@ -221,21 +200,13 @@ export function clearTerrain(pose, height, { clearance = 1.5, radius = 0 } = {})
   return { ...pose, eye, up: levelUp(eye, pose.target, pose.up) };
 }
 
-// Input
-
-/**
- * Drive an orbit with a pointer, wheel or two fingers. The caller owns the
- * orbit: `read` returns it and `write` receives the changed one. Returns a
- * function that removes every listener.
- */
-export function attachOrbit(element, {
-  read, write, limits, turnSpeed = 0.006, pitchSpeed = 0.004, zoomSpeed = 0.001, pan = true, fovY = 0.75,
-}) {
+function gestures(element, {
+  read, write, enabled = () => true, wheelDelta, zoomSpeed, onTap,
+}, motion, pan = false) {
   if (typeof read !== 'function' || typeof write !== 'function') throw new TypeError('Expected read and write functions');
   const pointers = new Map();
-  const change = orbit => write(limitOrbit(orbit, limits));
+  let tap;
   const height = () => element.clientHeight || 800;
-  /** Middle of the pointers and their distance from it. */
   const grip = () => {
     let x = 0, y = 0, spread = 0;
     for (const p of pointers.values()) { x += p.x / pointers.size; y += p.y / pointers.size; }
@@ -244,48 +215,90 @@ export function attachOrbit(element, {
   };
   const listeners = {
     pointerdown(event) {
+      if (!enabled()) return;
+      tap = onTap && !pointers.size ? [event.clientX, event.clientY] : undefined;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       element.setPointerCapture?.(event.pointerId);
     },
     pointermove(event) {
       const point = pointers.get(event.pointerId);
-      if (!point) return;
+      if (!point || !enabled()) return;
+      if (tap && Math.hypot(event.clientX - tap[0], event.clientY - tap[1]) > 5) tap = undefined;
       const before = grip();
       point.x = event.clientX;
       point.y = event.clientY;
       const after = grip();
       const dx = after.x - before.x, dy = after.y - before.y;
-      let orbit = read();
-      if (pan && (pointers.size > 1 || event.shiftKey || (event.buttons & 2))) {
-        const metres = 2 * orbit.distance * Math.tan(fovY / 2) / height();
-        orbit = panOrbit(orbit, -dx * metres, dy * metres / Math.max(0.2, Math.sin(orbit.pitch)));
-      } else if (pointers.size === 1) {
-        orbit = { ...orbit, yaw: orbit.yaw - dx * turnSpeed, pitch: orbit.pitch + dy * pitchSpeed };
-      }
-      if (before.spread > 0 && after.spread > 0) orbit = { ...orbit, distance: orbit.distance * before.spread / after.spread };
-      change(orbit);
+      const multiple = pointers.size > 1;
+      const zoom = before.spread > 0 && after.spread > 0 ? before.spread / after.spread : 1;
+      const move = pan && (multiple || event.shiftKey || (event.buttons & 2));
+      write(motion(read(), { dx, dy, zoom, multiple, move, height: height() }));
     },
-    pointerup(event) { pointers.delete(event.pointerId); },
-    pointercancel(event) { pointers.delete(event.pointerId); },
-    lostpointercapture(event) { pointers.delete(event.pointerId); },
+    pointerup(event) {
+      if (pointers.delete(event.pointerId) && tap && enabled()) onTap(event);
+      tap = undefined;
+    },
+    pointercancel(event) { pointers.delete(event.pointerId); tap = undefined; },
+    lostpointercapture(event) { pointers.delete(event.pointerId); tap = undefined; },
     wheel(event) {
       event.preventDefault();
+      if (!enabled()) return;
       // Some browsers report lines or pages instead of pixels.
-      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height() : 1);
-      const orbit = read();
-      change({ ...orbit, distance: orbit.distance * Math.exp(pixels * zoomSpeed) });
+      const pixels = wheelDelta ? wheelDelta(event) :
+        event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height() : 1);
+      write(motion(read(), { dx: 0, dy: 0, zoom: Math.exp(pixels * zoomSpeed), height: height() }));
     },
     contextmenu(event) { if (pan) event.preventDefault(); },
   };
   const { style } = element;
   const touch = style?.touchAction;
-  // Otherwise the browser scrolls the page and cancels the pointer.
+  // The browser can cancel the pointer when it starts scrolling.
   if (style) style.touchAction = 'none';
   for (const [type, listener] of Object.entries(listeners)) element.addEventListener(type, listener, { passive: false });
+  let attached = true;
   return function detach() {
+    if (!attached) return;
+    attached = false;
     for (const [type, listener] of Object.entries(listeners)) element.removeEventListener(type, listener);
     for (const id of pointers.keys()) if (element.hasPointerCapture?.(id)) element.releasePointerCapture(id);
     pointers.clear();
     if (style && style.touchAction === 'none') style.touchAction = touch;
   };
+}
+
+/** Pointer, wheel and touch input update the caller's orbit. */
+export function attachOrbit(element, {
+  limits, turnSpeed = 0.006, pitchSpeed = 0.004, zoomSpeed = 0.001, pan = true, panSpeed, fovY = 0.75, ...input
+}) {
+  return gestures(element, { ...input, zoomSpeed }, (orbit, { dx, dy, zoom, multiple, move, height }) => {
+    if (move) {
+      const metres = orbit.distance * (panSpeed ?? 2 * Math.tan(fovY / 2) / height);
+      const slope = panSpeed == null ? Math.max(0.2, Math.sin(orbit.pitch)) : 1;
+      orbit = panOrbit(orbit, -dx * metres, dy * metres / slope);
+    } else if (!multiple) {
+      orbit = { ...orbit, yaw: orbit.yaw - dx * turnSpeed, pitch: orbit.pitch + dy * pitchSpeed };
+    }
+    return limitOrbit({ ...orbit, distance: orbit.distance * zoom }, limits);
+  }, pan);
+}
+
+/**
+ * Radians from a fixed eye, clockwise for heading and upward for pitch.
+ * Pinching changes only the vertical field of view.
+ */
+export function attachLook(element, {
+  limits = {}, zoomSpeed = 0.0014, anglePerPixel = (fovY, height) => 2 * Math.tan(fovY / 2) / height, ...input
+}) {
+  return gestures(element, { ...input, zoomSpeed }, ({ heading, pitch, fovY }, { dx, dy, zoom, multiple, height }) => {
+    const { minHeading, maxHeading, minPitch = -Math.PI / 2, maxPitch = Math.PI / 2,
+      minFovY = 0.01, maxFovY = Math.PI - 0.01 } = typeof limits === 'function' ? limits() : limits;
+    const scale = multiple ? 0 : anglePerPixel(fovY, height);
+    const turn = heading - dx * scale;
+    return {
+      heading: minHeading === undefined && maxHeading === undefined ? wrap(turn) :
+        clamp(turn, minHeading ?? -Infinity, maxHeading ?? Infinity),
+      pitch: clamp(pitch + dy * scale, minPitch, maxPitch),
+      fovY: clamp(fovY * zoom, minFovY, maxFovY),
+    };
+  });
 }

@@ -1,4 +1,4 @@
-import { wgs84ToEpsg2180 } from './projection.js';
+import { lonLatToEpsg2180 } from './projection.js';
 
 const NAMES = new Set(['ncols', 'nrows', 'xllcorner', 'xllcenter', 'yllcorner', 'yllcenter', 'cellsize', 'nodata_value']);
 
@@ -9,7 +9,6 @@ function fail(message) {
 export function parseAsciiGrid(input) {
   const text = typeof input === 'string' ? input : new TextDecoder().decode(input);
   let at = 0;
-  /** The next word, or nothing at the end. All characters up to the space count as blank, and so does a byte order mark. */
   function next() {
     let code;
     while (at < text.length && ((code = text.charCodeAt(at)) <= 32 || code === 0xfeff)) at++;
@@ -38,7 +37,6 @@ export function parseAsciiGrid(input) {
   if (!Number.isFinite(west)) fail('xllcorner or xllcenter is missing');
   if (!Number.isFinite(south)) fail('yllcorner or yllcenter is missing');
 
-  // Each value takes at least one character and one blank, so a wrong header cannot ask for more memory than the text.
   if (columns * rows > text.length) fail(`expected ${columns * rows} values`);
   const values = new Float32Array(columns * rows);
   for (let i = 0; i < values.length; i++) {
@@ -53,7 +51,6 @@ export function parseAsciiGrid(input) {
   return { columns, rows, cell, west, south, values };
 }
 
-/** Column and row of the cell that holds a place, or nothing outside the grid. The outer edges belong to the grid. */
 function cellAt({ columns, rows, cell, west, south }, x, y) {
   const u = (x - west) / cell, v = rows - (y - south) / cell;
   if (!(u >= 0 && u <= columns && v >= 0 && v <= rows)) return;
@@ -70,7 +67,6 @@ export function sampleBilinear(grid, x, y) {
   if (!hit) return NaN;
   const { columns, rows, values } = grid;
   if (Number.isNaN(values[hit.row * columns + hit.column])) return NaN;
-  // Values belong to the centres of the cells. Beyond the outermost centres the height stays level.
   const u = Math.min(columns - 1, Math.max(0, hit.u - 0.5)), v = Math.min(rows - 1, Math.max(0, hit.v - 0.5));
   const i = Math.floor(u), j = Math.floor(v), fx = u - i, fy = v - j;
   let sum = 0, weight = 0;
@@ -86,7 +82,15 @@ export function sampleBilinear(grid, x, y) {
   return sum / weight;
 }
 
-export function createHeights(grids, { projection, crs = projection ? 'epsg2180' : 'local', method = 'bilinear', level = 0 } = {}) {
+function defaultCrs(projection) {
+  if (!projection) return 'local';
+  const { lat, lon } = projection.origin ?? {};
+  if (!(lat >= 48.9 && lat <= 56 && lon >= 14 && lon <= 24.2))
+    throw new RangeError("Heights: a projection without crs assumes Poland's EPSG:2180. The origin is outside its expected area. Set crs to 'wgs84' for degrees, 'local' for scene metres or 'epsg2180' for Polish grid metres.");
+  return 'epsg2180';
+}
+
+export function createHeights(grids, { projection, crs = defaultCrs(projection), method = 'bilinear', level = 0 } = {}) {
   if (!['local', 'epsg2180', 'wgs84'].includes(crs)) throw new TypeError('Heights: crs must be one of local, epsg2180, wgs84');
   if (method !== 'bilinear' && method !== 'nearest') throw new TypeError('Heights: method must be one of bilinear, nearest');
   if (crs !== 'local' && !projection) throw new TypeError(`Heights: ${crs} needs a projection`);
@@ -97,7 +101,7 @@ export function createHeights(grids, { projection, crs = projection ? 'epsg2180'
     if (crs === 'local') return [x, y];
     if (crs === 'epsg2180' && gridOrigin) return [x + gridOrigin[0], y + gridOrigin[1]];
     const { lat, lon } = projection.toLatLon([x, y]);
-    return crs === 'wgs84' ? [lon, lat] : wgs84ToEpsg2180(lon, lat);
+    return crs === 'wgs84' ? [lon, lat] : lonLatToEpsg2180(lon, lat);
   }
   return (x, y) => {
     const [u, v] = place(x, y);

@@ -1,23 +1,18 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Those that draw images need a GPU: cargo test --test surface_detail -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, RenderEffects, Scene};
 use serde_json::{json, Value};
 
 const SIZE: u32 = 240;
-/// Finishes that use the textures, and some that do not.
 const DETAILED: [&str; 27] = ["plaster", "brick", "tiles", "standingSeam", "paving", "grain", "soil", "grass", "asphalt", "concrete",
     "meadow", "lawn", "crops", "wetland", "stubble", "forestFloor", "gravel", "dirt", "wornAsphalt", "cobblestone", "pavingBlocks",
     "weatheredConcrete", "weatheredPlaster", "weatheredBrick", "corrugated", "roofingFelt", "planks"];
 const OTHERS: [Option<&str>; 4] = [None, Some("timber"), Some("rock"), Some("foliage")];
-/// Looking down from 7 m, along a street, and down from far above.
 const CLOSE: ([f32; 3], [f32; 3]) = ([1., -2., 7.], [0., 0., 0.]);
 const STREET: ([f32; 3], [f32; 3]) = ([0., -45., 4.], [0., 0., 0.]);
-/// High enough that the old patterns have faded out completely, which takes 2.3 m per pixel for long sheets.
 const HIGH: ([f32; 3], [f32; 3]) = ([0., -4., 1300.], [0., 0., 0.]);
-/// Ground of about 15 m, with room for several puddles.
 const YARD: ([f32; 3], [f32; 3]) = ([0., -20., 12.], [0., 0., 0.]);
 
-/// One large floor with the finish, tilted on request.
 fn scene(finish: Option<&str>, rise: f32) -> Scene {
     let finishes = finish.map_or(json!({}), |f| json!({ "floor": f }));
     let pack = json!({
@@ -43,7 +38,6 @@ fn frame((eye, target): ([f32; 3], [f32; 3]), shift: f32) -> Frame {
     })).unwrap()
 }
 
-/// Weather is wetness, puddles and ice.
 fn dynamics(detail: Option<bool>, [wetness, puddles, ice]: [f32; 3], more: Value) -> FrameDynamics {
     let mut effects = json!({ "relief": 0.5, "srgbInput": true });
     let fields = effects.as_object_mut().unwrap();
@@ -60,15 +54,11 @@ fn dynamics(detail: Option<bool>, [wetness, puddles, ice]: [f32; 3], more: Value
 fn draw(scene: Scene, frame: &Frame, dynamics: &FrameDynamics, indirect_light: bool) -> Vec<[f32; 3]> {
     let mut png = Vec::new();
     save_image(scene, frame, Some(dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
 }
 
 const DRY: [f32; 3] = [0.; 3];
 
-/// Pictures without and with the detail.
 fn pair(finish: Option<&str>, view: ([f32; 3], [f32; 3]), weather: [f32; 3], rise: f32, more: Value) -> [Vec<[f32; 3]>; 2] {
     [false, true].map(|on| draw(scene(finish, rise), &frame(view, 0.), &dynamics(Some(on), weather, more.clone()), false))
 }
@@ -77,12 +67,10 @@ fn mean(image: &[[f32; 3]]) -> [f32; 3] {
     std::array::from_fn(|i| image.iter().map(|p| p[i]).sum::<f32>() / image.len() as f32)
 }
 
-/// Mean change of brightness between two pictures.
 fn change(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
     a.iter().zip(b).map(|(a, b)| (a[1] - b[1]).abs()).sum::<f32>() / a.len() as f32
 }
 
-/// Mean step between neighbours in the rows of a picture.
 fn grain(image: &[[f32; 3]], rows: std::ops::Range<usize>) -> f32 {
     let size = SIZE as usize;
     let steps = rows.clone().flat_map(|y| (1..size).map(move |x| (image[y * size + x][1] - image[y * size + x - 1][1]).abs()));
@@ -97,6 +85,58 @@ fn the_switch_is_off_by_default_and_takes_only_a_boolean() {
     assert_eq!([true, false].map(|on| read(json!({ "surfaceDetail": on })).unwrap()), [true, false]);
     for bad in [json!(1), json!(0.5), json!("true"), json!({}), Value::Null] { assert!(read(json!({ "surfaceDetail": bad })).is_err(), "{bad}"); }
     assert_eq!(serde_json::to_value(RenderEffects::default()).unwrap()["surfaceDetail"], json!(false));
+}
+
+fn north_wall() -> Scene {
+    let mut wall = scene(Some("weatheredBrick"), 0.);
+    let mesh = &mut wall.tiles[0].meshes[0];
+    mesh.vertices = vec![[6., 0., 0.], [-6., 0., 0.], [-6., 0., 4.], [6., 0., 4.]];
+    mesh.creases = Some(mesh.vertices.iter().map(|p| [p[2], 4. - p[2], 99., 99.]).collect());
+    wall
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn ageing_needs_surface_detail_and_fades_away_on_old_masonry_and_tiles() {
+    let north = ([0., 7., 2.], [0., 0., 2.]);
+    let distant = ([0., 800., 2.], [0., 0., 2.]);
+    for (surface, near, far) in [(north_wall(), north, distant), (scene(Some("tiles"), -0.38), CLOSE, HIGH)] {
+        let compare = |view, detail, rain| {
+            let mut weather = dynamics(Some(detail), [rain, 0., 0.], json!({}));
+            weather.environment.as_mut().unwrap().rain = rain;
+            [0., 1.].map(|age| {
+                let mut aged = surface.clone();
+                aged.tiles[0].meshes[0].ageing = age;
+                draw(aged, &frame(view, 0.), &weather, false)
+            })
+        };
+        for pair in [compare(near, false, 0.), compare(far, true, 0.)] { assert!(pair[0] == pair[1]); }
+        for rain in [0., 0.6] {
+            let [clean, aged] = compare(near, true, rain);
+            assert!(change(&clean, &aged) > 0.);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn ageing_reaches_the_water_mirror() {
+    let mut wall = north_wall();
+    let source = &mut wall.packs[0];
+    let mut pack: Value = serde_json::from_str(&source.text).unwrap();
+    pack["materials"]["lake"] = json!({"color": [0.05, 0.08, 0.1], "roughness": 0.15, "metallic": 0});
+    pack["finishes"]["lake"] = json!("water");
+    source.text = pack.to_string();
+    source.sha256 = content_hash(&source.text);
+    let mut lake = scene(None, 0.).tiles.remove(0).meshes.remove(0);
+    lake.id = "lake".into();
+    lake.material = "lake".into();
+    wall.tiles[0].meshes.push(lake);
+    let view = frame(([0., 8., 1.35], [0., 0., -2.35]), 0.);
+    let weather = dynamics(Some(true), DRY, json!({"effects": {"reflections": 1, "mirror": 0, "relief": 0}}));
+    let clean = draw(wall.clone(), &view, &weather, false);
+    wall.tiles[0].meshes[0].ageing = 1.;
+    assert!(change(&clean, &draw(wall, &view, &weather, false)) > 0.);
 }
 
 #[test]
@@ -118,7 +158,6 @@ fn frames_without_the_switch_and_surfaces_without_detail_keep_their_pixels() {
 #[test]
 #[ignore = "needs a GPU"]
 fn every_detailed_finish_changes_up_close_and_keeps_its_tone_from_afar() {
-    // A few at a time.
     for some in DETAILED.chunks(6) { std::thread::scope(|s| for finish in some { s.spawn(move || {
         let [off, on] = pair(Some(finish), CLOSE, DRY, 0., json!({}));
         assert!(change(&off, &on) > 1., "{finish}: {}", change(&off, &on));
@@ -130,22 +169,18 @@ fn every_detailed_finish_changes_up_close_and_keeps_its_tone_from_afar() {
 #[test]
 #[ignore = "needs a GPU"]
 fn streets_show_more_grain_at_a_low_angle_and_hold_it_steady() {
-    // A quarter of a pixel at the target.
     let shift = 0.25 * 2. * 45. * (0.25f32).tan() / SIZE as f32;
     for finish in ["asphalt", "paving", "soil", "grass"] {
         let show = |on, shift| draw(scene(Some(finish), 0.), &frame(STREET, shift), &dynamics(Some(on), DRY, json!({})), false);
         let [off, on] = [false, true].map(|on| (show(on, 0.), show(on, shift)));
-        // The middle rows, where a pixel is about 2 cm wide and 20 cm long.
         let rows = SIZE as usize * 9 / 20..SIZE as usize * 11 / 20;
         let (before, after) = (grain(&off.0, rows.clone()), grain(&on.0, rows));
         assert!(after > before, "{finish}: grain {before} {after}");
         let (before, after) = (change(&off.0, &off.1) / grain(&off.0, 0..SIZE as usize), change(&on.0, &on.1) / grain(&on.0, 0..SIZE as usize));
-        // Paving comes out even, within what rounding to 8 bits adds.
         assert!(after < 1.01 * before, "{finish}: flicker {before} {after}");
     }
 }
 
-/// Mean brightness of squares of `side` pixels.
 fn squares(image: &[[f32; 3]], side: usize) -> Vec<f32> {
     let (size, count) = (SIZE as usize, SIZE as usize / side);
     (0..count * count).map(|i| {
@@ -162,7 +197,6 @@ fn spread(values: &[f32]) -> f32 {
 #[test]
 #[ignore = "needs a GPU"]
 fn large_patches_break_up_the_ground_and_do_not_depend_on_the_detail() {
-    // About 85 cm per pixel, so a square of 20 pixels is 17 m wide.
     let above = ([0., -4., 400.], [0., 0., 0.]);
     for finish in ["grain", "soil", "grass", "asphalt", "brick"] {
         let show = |variation: f32| pair(Some(finish), above, DRY, 0., json!({ "effects": { "groundVariation": variation } })).map(|i| squares(&i, 20));
@@ -184,7 +218,6 @@ fn patches_and_seams_hold_still_while_the_camera_moves() {
                 &dynamics(Some(on), DRY, json!({ "effects": { "groundVariation": variation } })), false);
             let [plain, varied] = [0., 1.].map(|v| (show(v, 0.), show(v, shift)));
             assert!(change(&plain.0, &varied.0) > 1., "{finish}");
-            // A quarter of a pixel moves smooth patches by next to nothing.
             let (before, after) = (change(&plain.0, &plain.1), change(&varied.0, &varied.1));
             assert!(after < 1.35 * before + 0.1, "{finish} {on}: {before} {after}");
         }
@@ -196,7 +229,6 @@ fn patches_and_seams_hold_still_while_the_camera_moves() {
 fn soil_has_larger_lumps_than_grain() {
     let lumps = |finish| {
         let image = pair(Some(finish), CLOSE, DRY, 0., json!({}))[1].clone();
-        // Half a metre across.
         spread(&squares(&image, 24)) + spread(&squares(&image, 6))
     };
     assert!(lumps("soil") > 1.5 * lumps("grain"), "{} {}", lumps("soil"), lumps("grain"));
@@ -214,7 +246,6 @@ fn water_follows_the_surface_and_stands_only_on_level_ground() {
         let [wet, puddles] = [[0.9, 0., 0.], [0.9, 0.7, 0.]]
             .map(|weather| pair(Some(finish), YARD, weather, 0.4, sky.clone())[1].clone());
         assert!(change(&wet, &puddles) < 0.01, "{finish}: {}", change(&wet, &puddles));
-        // Ice, probes, a mirror in the ground and the light passes all accept the detail.
         let all = json!({ "effects": { "reflections": 1, "sky": 1, "wetMirror": 0, "giProbes": true, "weatherShelter": 40, "nearShadowRange": 20 } });
         for indirect in [false, true] {
             let show = |on| draw(scene(Some(finish), 0.), &frame(CLOSE, 0.), &dynamics(Some(on), [0.9, 0.5, 0.4], all.clone()), indirect);
@@ -235,7 +266,6 @@ fn decals_lie_on_a_detailed_floor() {
     assert!(change(&plain, &on) > 0.1);
 }
 
-/// How much a picture agrees with itself so many pixels to the side, from -1 to 1. Large patches do not count.
 fn echo(image: &[[f32; 3]], shift: usize) -> f32 {
     let size = SIZE as usize;
     let at = |x: usize, y: usize| image[y * size + x][1];
@@ -252,7 +282,6 @@ fn echo(image: &[[f32; 3]], shift: usize) -> f32 {
 #[test]
 #[ignore = "needs a GPU"]
 fn ground_never_repeats_and_units_keep_their_rows() {
-    // A height at which one tile of the texture takes 60 pixels.
     let show = |finish: &str, tile: f32| {
         let high = tile * SIZE as f32 / 60. / (2. * 0.25f32.tan());
         draw(scene(Some(finish), 0.), &frame(([0., -0.001 * high, high], [0., 0., 0.]), 0.), &dynamics(Some(true), DRY, json!({})), false)
@@ -260,19 +289,16 @@ fn ground_never_repeats_and_units_keep_their_rows() {
     for (finish, tile) in [("grain", 3.), ("soil", 3.6), ("grass", 3.), ("asphalt", 2.5), ("plaster", 2.5)] {
         let image = show(finish, tile);
         for shift in [60, 120] { assert!(echo(&image, shift).abs() < 0.15, "{finish} {shift}: {}", echo(&image, shift)); }
-        // The parts of the texture meet without lines: no row or column of pixels is rougher than the others.
         let size = SIZE as usize;
         let steps: Vec<f32> = (0..size * (size - 1)).map(|i| (image[i][1] - image[i + size][1]).abs()).collect();
         let rows: Vec<f32> = steps.chunks_exact(size).map(|r| r.iter().sum::<f32>() / size as f32).collect();
         let usual = rows.iter().sum::<f32>() / rows.len() as f32;
         assert!(rows.iter().all(|r| *r < 1.6 * usual + 0.5), "{finish}");
     }
-    // The large stains come back after five of their own tiles at the latest, which would show from the air.
     for (finish, tile) in [("soil", 3.6), ("grass", 3.), ("asphalt", 2.5)] {
         let image = show(finish, 5. * tile / 0.137);
         assert!(echo(&image, 60).abs() < 0.35, "{finish} from the air: {}", echo(&image, 60));
     }
-    // Slabs of half a metre, 20 pixels each.
     let slabs = show("paving", 1.5);
     assert!(echo(&slabs, 60) > 0.3 && echo(&slabs, 60) > echo(&slabs, 50) + 0.1, "{} {}", echo(&slabs, 60), echo(&slabs, 50));
 }

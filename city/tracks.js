@@ -6,19 +6,15 @@ import clip from './polygons.js';
 import { addPiers, raise, ROAD_LIFT, stationsOf } from './raised.js';
 import { GeometryLimitError, MAX_INDICES, surface } from './shape.js';
 
-/** Metres of the top of the bed above the ground. */
 export const BED_LIFT = ROAD_LIFT * 0.75;
-/** Piers under a track are narrower than those under a street. */
 const PIER_WING = 1;
 const MAX_MASTS = 125_000;
 
 const roles = ['bed', 'heads', 'wires'];
 const finish = { bed: 'ballast', heads: 'steel', wires: 'wire' };
 
-/** The straight pieces of a line in its order. Each points east or south. From here on Y points south. */
 function piecesOf(line, where) {
   const list = [];
-  // Places that round to one name are one place.
   const places = line.filter((p, i) => !i || nodeName(p) !== nodeName(line[i - 1]));
   for (let i = 1; i < places.length; i++) {
     const p = [places[i - 1][0], -places[i - 1][1]], q = [places[i][0], -places[i][1]];
@@ -34,19 +30,16 @@ function piecesOf(line, where) {
 
 const byPlace = (s, t) => s.a[0] - t.a[0] || s.a[1] - t.a[1] || s.b[0] - t.b[0] || s.b[1] - t.b[1];
 
-/** One end of a piece: its place and the direction away from it. */
 const armOf = (s, last) => {
   const end = last !== s.turned;
   return { s, d: end ? s.length : 0, sign: end ? -1 : 1, place: end ? s.b : s.a, x: end ? -s.ux : s.ux, y: end ? -s.uy : s.uy };
 };
 
-/** The two corners of a strip at an end of a piece. The offset changes sides with the direction. */
 const section = ({ s, d, sign }, offset, w) => [at(s, d, sign * offset - w), at(s, d, sign * offset + w)];
 
 const cut = (polygons, masks) => (polygons.length && masks.length ? sweep(clip.difference, polygons, masks) : polygons);
 const meet = (polygons, masks) => (polygons.length && masks.length ? sweep(clip.intersection, polygons, masks) : []);
 
-/** Rails, their bed and the wires above them. */
 export class Tracks {
   #tracks;
   #style;
@@ -81,7 +74,6 @@ export class Tracks {
     const bands = this.#bands(grid, roles, off, bridgesAbove);
     if (on) for (const role of roles) bands[role] = meet(bands[role], polygonsOf(on));
     const meshes = this.#draw(name, grid, bands, detail);
-    // Rails set in a street have no bed that stands out of it.
     if (!on) grid.walls(meshes.bed, bands.bed, 0, BED_LIFT, undefined, !!raised);
     return roles.map(role => meshes[role]).filter(m => m.indices.length);
   }
@@ -98,7 +90,6 @@ export class Tracks {
     checkPiers(piers, 'Tracks');
     const low = new Ground(ground, { left: limit, where: 'Tracks' });
     const grid = raise(low, { height, folds }, 'Tracks');
-    // Where a pier stands depends on the ones before it, so neighbouring tiles must see the same bridge.
     const bands = this.#bands(grid, roles, off, bridgesAbove, Infinity);
     const meshes = this.#draw(name, grid, bands, detail);
     const slab = surface(name + '/slab', style.slab);
@@ -128,7 +119,6 @@ export class Tracks {
     const result = [];
     if (!wires.length) return result;
     const { left, top, right, bottom } = grid;
-    // A mast of the neighbour can stand for a wire on this side of the border.
     const halo = 2 * style.mastOffset;
     const near = (x, y) => x >= left - halo && x <= right + halo && y >= top - halo && y <= bottom + halo;
     const crosses = s => s.b[0] >= left - halo && s.a[0] <= right + halo && Math.max(s.a[1], s.b[1]) >= top - halo && Math.min(s.a[1], s.b[1]) <= bottom + halo;
@@ -145,8 +135,8 @@ export class Tracks {
     for (const { wire, pieces, where } of this.#tracks) {
       if (!wire) continue;
       for (const s of pieces.filter(s => crosses(s)).sort(byPlace)) {
-        const { first, last, t } = stations(s.a, s.b, style.mastSpacing);
-        places -= last - first;
+        const { first, last, count, t } = stations(s.a, s.b, style.mastSpacing);
+        places -= count;
         if (!(places >= 0)) throw new GeometryLimitError(`${where}: too many places for masts`);
         for (let k = first; k < last; k++) {
           const d = t(k) * s.length;
@@ -185,7 +175,6 @@ export class Tracks {
     return areasOf(this.#bands(new Ground(ground), ['bed'], off).bed);
   }
 
-  /** The polygons of the bed, the rails and the wires, without what other things hide. */
   #bands(grid, wanted, off, bridgesAbove, reach = 2 * this.#style.mastOffset) {
     const style = this.#style;
     const reaches = s =>
@@ -206,7 +195,6 @@ export class Tracks {
       const ring = hull([...a, ...b]);
       return ring.length >= 3 ? [ring] : [];
     };
-    // Closes the gap on the outer side of a bend, for each of the strips.
     const close = (a, b) => {
       const masks = a.masks === b.masks ? a.masks : [...a.masks, ...b.masks];
       const half = (arm, side) => section(arm, (side * arm.gauge) / 2, steel);
@@ -239,7 +227,6 @@ export class Tracks {
         }
       });
     }
-    // Where a track ends, it goes on in all others that lead away from it, as at a switch.
     for (const arms of nodes.values())
       arms.forEach((a, i) => {
         for (const b of arms.slice(i + 1))

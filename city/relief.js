@@ -1,6 +1,6 @@
 import { earcut } from './earcut.js';
-import { OPENING_OFFSET, buried, coveringWalls } from './frontage.js';
-import { hash, quad, spend, surface } from './shape.js';
+import { buried, coveringWalls } from './frontage.js';
+import { quad, spend, surface } from './shape.js';
 
 function orientedBox(mesh, cx, cy, z0, w, d, h, ux, uy, budget) {
   spend(budget, 36);
@@ -51,8 +51,6 @@ export function boxInsideBuilding(cx, cy, halfW, halfD, ux, uy, outer, holes = [
   return true;
 }
 
-/** Segment vs. closed rectangle in the support frame. Captures short concavities and
- * entire courtyards even where the centre and all four support corners are solid. */
 export function touchesSupport(a, b, rect) {
   const { x, y, ux, uy, w, d } = rect;
   const ax = a[0] - x, ay = a[1] - y, dx = b[0] - a[0], dy = b[1] - a[1];
@@ -68,7 +66,6 @@ export function touchesSupport(a, b, rect) {
     slab(ay * ux - ax * uy, dy * ux - dx * uy, d / 2);
 }
 
-/** Is the *whole* rectangle inside the solid, or wholly outside it? */
 export function supported(rect, rings, inside = true) {
   const solid = pointInRing(rect.x, rect.y, rings[0]) && !rings.slice(1).some(r => pointInRing(rect.x, rect.y, r));
   if (solid !== inside) return false;
@@ -80,7 +77,6 @@ function facadeMat(style, key, fallback) {
   return fallback;
 }
 
-/** True when at least 4 of 5 samples along the wall sit buried inside neighbouring buildings. */
 export function isBlindWall(a, b, base, top, context) {
   if (!context?.buildings?.length || top - base < 0.8) return false;
   const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
@@ -99,7 +95,6 @@ export function isBlindWall(a, b, base, top, context) {
   return covered >= 4;
 }
 
-/** 3D projecting crown cornice, inter-floor string courses, and optional flat-roof parapet. */
 export function addCorniceAndBelts(meshes, at, length, height, floors, storey, opts, roofFlat, budget) {
   const cfg = opts === true ? {} : opts;
   const depth = cfg.depth ?? 0.28;
@@ -121,7 +116,6 @@ export function addCorniceAndBelts(meshes, at, length, height, floors, storey, o
   }
 }
 
-/** Detailed balcony (`solid` parapet, open `railing`, or enclosed `bay` projection). */
 export function addDetailedBalcony(meshes, at, u, half, span, floor, storey, depth, mode, budget) {
   const l = u - span, r = u + span;
   const slabH = 0.16;
@@ -161,7 +155,6 @@ export function addDetailedBalcony(meshes, at, u, half, span, floor, storey, dep
   }
 }
 
-/** Entrance canopy and low stone doorstep on the building's street entrance bay. */
 export function addEntrance(meshes, at, u, bayWidth, doorTop, storey, opts, budget) {
   const cfg = opts === true ? {} : opts;
   const w = Math.min(cfg.width ?? 2.2, bayWidth * 0.9);
@@ -182,7 +175,6 @@ export function addEntrance(meshes, at, u, bayWidth, doorTop, storey, opts, budg
   }
 }
 
-/** Ground-floor shopfront fascia, fabric awnings, and optional warm night strip. */
 export function addShopfront(meshes, at, length, bays, storey, opts, seedHash, budget) {
   const cfg = opts === true ? {} : opts;
   if (length < 4 || storey < 2.5) return;
@@ -218,7 +210,6 @@ export function addShopfront(meshes, at, length, bays, storey, opts, seedHash, b
   }
 }
 
-/** Downward-facing `-Z` floor plate for elevated `minHeight` and colonnade overhangs. */
 export function addSoffit(mesh, rings, z, budget) {
   const points = [], holes = [];
   for (const ring of rings) {
@@ -235,7 +226,6 @@ export function addSoffit(mesh, rings, z, budget) {
   }
 }
 
-/** Perimeter structural columns + recessed core under an elevated ground floor. */
 export function addColonnade(meshes, id, rings, base, bottom, openHeight, opts, wallMat, trimMat, budget, near) {
   const cfg = opts === true ? {} : opts;
   const zTop = base + openHeight;
@@ -280,7 +270,6 @@ export function addColonnade(meshes, id, rings, base, bottom, openHeight, opts, 
   if (core.indices.length) meshes.push(core);
 }
 
-/** Pitched roof eaves overhanging exterior walls outside neighbour overlaps. */
 export function addEaves(meshes, id, shell, profile, overhang, roofMat, trimMat, context, budget) {
   if (!profile.planes.length || !(overhang > 0)) return;
   const n = shell.length;
@@ -335,7 +324,6 @@ export function addEaves(meshes, id, shell, profile, overhang, roofMat, trimMat,
   if (fascia.indices.length) meshes.push(fascia);
 }
 
-/** Chimneys, pitched-roof dormers, and flat-roof penthouses, HVAC units, and skylights. */
 export function addRoofDetails(meshes, id, profile, shell, holes, building, style, wallMat, roofMat, detail, budget) {
   const cfg = building.roofDetails === true ? {} : building.roofDetails;
   const f = profile.frame;
@@ -390,7 +378,6 @@ export function addRoofDetails(meshes, id, profile, shell, holes, building, styl
     return;
   }
 
-  // Flat roofs: elevator penthouses (near & middle), HVAC boxes & skylights (near).
   const capMat = facadeMat(style, 'hvac', style.trim);
   if (cfg.penthouses !== false && span >= 7 && width >= 5.5) {
     const pCount = Math.min(3, Math.max(1, Math.floor(span / 18)));
@@ -456,7 +443,6 @@ export function addRoofDetails(meshes, id, profile, shell, holes, building, styl
   }
 }
 
-/** Open-sided station/transit platform with elevated canopy slab, safety stripe, columns and rafters. */
 export function addStationCanopy(meshes, id, rings, shell, profile, base, bottom, opts, style, detail, budget) {
   const cfg = opts === true ? {} : opts;
   const f = profile.frame;

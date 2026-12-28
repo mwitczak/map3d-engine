@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Run only on a released Intel host. Diagnostics disable caching and carry
-# assembly dumps, so keep them out of the application timing process.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 baseline=${1:?pass the baseline git revision}
@@ -8,7 +6,9 @@ out=${2:?pass a scratch directory for the four compiler logs}
 mkdir -p "$out"
 df -h ~
 if (( $(df --output=avail -BG ~ | tail -1 | tr -dc '0-9') < 20 )); then exit 1; fi
-for file in world detail gi_probes optics/common optics/sheets air/analytic; do
+prefix=()
+if git cat-file -e "$baseline:src/view.wgsl" 2>/dev/null; then prefix=(local_light view); fi
+for file in "${prefix[@]}" world detail gi_probes optics/common optics/sheets air/analytic; do
   git show "$baseline:src/$file.wgsl"
 done > "$out/world-before.wgsl"
 cargo test --locked --lib --no-run

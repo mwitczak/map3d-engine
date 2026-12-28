@@ -1,6 +1,3 @@
-// Emit short-lived plumes above breaking crests. Each cell has its own
-// clock and jittered origin. The crest at release is reconstructed from
-// the peak band, so replay and camera cuts need no particle simulation.
 @group(1) @binding(5) var sprayDepth: texture_depth_2d;
 
 struct Spray {
@@ -22,6 +19,7 @@ struct Spray {
     let clock = ocean.surface.w / (0.65+0.74*jitter(seed)) + jitter(seed+1u);
     let id = scrambled(seed+u32(floor(clock)));
     let at = (vec2f(cell) + vec2f(jitter(id),jitter(id+1u))) * step;
+    if (boundedWater && outsideSurvey(at)) { return hidden; }
     let bed = depthExposure(at);
     let field = select(1u,0u,bed.y>=0.5);
     let sea = ocean.waves[field];
@@ -38,12 +36,11 @@ struct Spray {
     let p = fieldPosition(at,bed.x,sea) + vec2f(phaseSpeed*age,0);
     let uv = p/sea.span.x + 0.5 / vec2f(textureDimensions(travelMap));
     let peak = textureSampleLevel(travelMap,oceanRepeat,uv,band,0.0);
-    let curl = textureSampleLevel(waveMap,oceanRepeat,uv,band,0.0).w;
+    let curl = textureSampleLevel(waveMap,oceanRepeat,uv,slopeBase(field),0.0).w;
     let strength = smoothstep(0.38-0.18*gale,0.70-0.16*gale,peak.z/hs + 0.68*curl);
     if (strength < 0.004) { return hidden; }
 
     let shoal = smoothstep(0.06,0.95,bed.x/hs);
-    // Air drag bends the top of the plume downwind as it rises.
     let advance = age * (0.57*phaseSpeed + t*0.28*speed);
     let drift = (jitter(id+3u)-0.5) * 2.1 * age;
     let xy = at + wind * (advance + peak.x*shoal) + across(wind) * (drift + peak.y*shoal);

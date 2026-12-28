@@ -2,18 +2,15 @@ import { mapBuilding, mapBuildingEvidence } from './buildings.js';
 import { partCoverage, sortComponents } from './components.js';
 import { areaKind, mapBarrier, mapTree, mapWaterway } from './land.js';
 import { boxOf, cleanRing, doubleArea, inside, innerPlace, joinRings, placeName, polygonsOf, shrink } from './rings.js';
-import { isRoundabout, mapCalming, mapCrossing, mapPath, mapStreet, mapTrack } from './roads.js';
+import { checkDrivingSide, isRoundabout, mapCalming, mapCrossing, mapPath, mapStreet, mapTrack } from './roads.js';
 import { round, structureOf } from './values.js';
 
-/** Places of a line that lie closer together are one place, unless another line meets it there. */
 const STEP = 0.25;
-/** Parts replace the outline of a building when they cover at least this share of it. */
 const COVERED = 0.6;
 
 const numbered = (key, i) => (i ? `${key}_${i}` : key);
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 
-/** Elements by type and number, with geometry in metres. */
 class Source {
   #projection;
   #items = { node: new Map(), way: new Map(), relation: new Map() };
@@ -35,7 +32,6 @@ class Source {
     return this.#projection.toMeters(point).map(v => round(v));
   }
 
-  /** The places of a way, with nothing where the extract has a gap. */
   line(way) {
     let line = this.#lines.get(way);
     if (!line) {
@@ -50,7 +46,6 @@ class Source {
     return line.length > 1 && line.every(Boolean) ? [line] : [];
   }
 
-  /** The areas of a closed way, a relation or an element that already has `polygons`. */
   polygons(element) {
     const { polygons, members = [], type } = element;
     if (polygons) {
@@ -70,7 +65,6 @@ class Source {
   }
 }
 
-/** The unbroken lines of a way. A new one starts after a gap and before a piece that is already there. */
 function runs(line, keep) {
   const result = [], seen = new Set();
   let run = [];
@@ -94,8 +88,7 @@ function runs(line, keep) {
   return result;
 }
 
-/** Bridges or tunnels: ways of one layer that share a place belong together. */
-function structures(ways, outside) {
+function structures(ways, outside, traffic) {
   const groups = [];
   for (const way of ways) {
     const names = new Set(way.value.line.map(placeName));
@@ -111,13 +104,12 @@ function structures(ways, outside) {
     for (const name of names) group.names.add(name);
   }
   return groups.map(({ layer, names, ways: own }) => {
-    const city = { streets: [], paths: [], crossings: [], calming: [], tracks: [] };
+    const city = { ...traffic, streets: [], paths: [], crossings: [], calming: [], tracks: [] };
     for (const { list, value } of own) city[list].push(value);
     return { names, result: { key: own[0].value.key, layer, city, joints: [...names].filter(name => outside(name, own)) } };
   });
 }
 
-/** Central islands inside closed roundabouts, which can consist of several ways. */
 function islands(ways) {
   const lines = ways.map(w => w.value.line);
   return joinRings(lines).flatMap(ring => {
@@ -128,7 +120,6 @@ function islands(ways) {
   });
 }
 
-/** Mouths where a street leaves a tunnel, with the way out as a unit vector. */
 function portals(tunnels, open) {
   return tunnels.filter(w => w.list === 'streets').flatMap(({ value: { key, line, width } }) =>
     [[line[0], line[1]], [line.at(-1), line.at(-2)]].flatMap(([at, next], i) => {
@@ -139,7 +130,6 @@ function portals(tunnels, open) {
   );
 }
 
-/** Evenly spaced places along a line, with one at each end. */
 function along(line, spacing) {
   const lengths = line.slice(1).map((p, i) => Math.hypot(p[0] - line[i][0], p[1] - line[i][1]));
   const total = lengths.reduce((a, b) => a + b, 0), count = Math.max(1, Math.round(total / spacing));
@@ -154,7 +144,6 @@ function along(line, spacing) {
   return places;
 }
 
-/** What a part takes from its building where it does not say otherwise. */
 function partTags(tags, whole) {
   const result = { ...tags };
   for (const name of ['building', 'building:material', 'building:facade:material', 'building:colour', 'roof:material', 'roof:colour'])
@@ -169,7 +158,6 @@ function buildingsOf(source, visible, ground, evidence) {
   const threshold = evidence?.partCoverage ?? COVERED;
   if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1)
     throw new RangeError('OSM: partCoverage must be a fraction in (0, 1]');
-  // A way can repeat the building of the relation around it.
   const repeated = new Set();
   for (const type of ['relation', 'way']) {
     for (const element of source.tagged(type)) {
@@ -200,7 +188,8 @@ function buildingsOf(source, visible, ground, evidence) {
     parts.sort((a, b) => compare(a.identity, b.identity));
   }
   for (const part of parts) {
-    const [x, y] = innerPlace(part.outer);
+    let [x, y] = innerPlace(part.outer);
+    if (evidence && part.holes.some(h => inside(h, x, y))) [x, y] = innerPlace(part.outer, part.holes);
     let home;
     for (const whole of wholes) {
       const [west, south, east, north] = whole.box;
@@ -245,14 +234,15 @@ function buildingsOf(source, visible, ground, evidence) {
 }
 
 export function osmToCity(data, options = {}) {
-  const { projection, bounds, ground, sidewalk, covers = {}, treeSpacing = 8 } = options;
+  const { projection, bounds, ground, sidewalk, drivingSide = 'right', covers = {}, treeSpacing = 8 } = options;
+  checkDrivingSide(drivingSide);
+  const traffic = drivingSide === 'left' ? { drivingSide } : {};
   if (typeof projection?.toMeters !== 'function') throw new TypeError('OSM: projection is missing');
   if (!(treeSpacing > 0)) throw new RangeError('OSM: treeSpacing must be a positive number');
   const source = new Source(data, projection);
   const visible = ([west, south, east, north]) =>
     !bounds || (west <= bounds[1][0] && east >= bounds[0][0] && south <= bounds[1][1] && north >= bounds[0][1]);
 
-  // How many lines meet at each place.
   const uses = new Map();
   for (const way of source.tagged('way')) {
     if (!way.tags.highway && !way.tags.railway) continue;
@@ -262,6 +252,7 @@ export function osmToCity(data, options = {}) {
 
   const ways = [], crossingLines = [];
   const city = {
+    ...traffic,
     buildings: buildingsOf(source, visible, ground, options.evidence),
     streets: [], paths: [], crossings: [], roundabouts: [], calming: [], tunnels: [], tracks: [], areas: [], waterways: [], barriers: [],
   };
@@ -270,7 +261,7 @@ export function osmToCity(data, options = {}) {
   function addLines(way) {
     const { tags } = way, structure = structureOf(tags), onGround = structure.kind === 'ground';
     const found = [];
-    const street = mapStreet(tags, { sidewalk }), path = mapPath(tags), track = mapTrack(tags);
+    const street = mapStreet(tags, { sidewalk, drivingSide }), path = mapPath(tags), track = mapTrack(tags);
     if (street) found.push(['streets', street]);
     if (path) found.push(['paths', path]);
     if (track) found.push(['tracks', track]);
@@ -293,7 +284,6 @@ export function osmToCity(data, options = {}) {
     const { tags, type, id } = element;
     if (tags.building || structureOf(tags).kind !== 'ground') return;
     const own = areaKind(tags), kind = own && Object.hasOwn(covers, own) ? covers[own] : own;
-    // Lines of closed ways are there already.
     const barrier = (type === 'relation' || !(element.geometry || element.nodes)) && mapBarrier(tags);
     if (!kind && !barrier) return;
     source.polygons(element).filter(p => visible(boxOf(p.outer))).forEach(({ outer, holes }, i) => {
@@ -315,14 +305,13 @@ export function osmToCity(data, options = {}) {
   const byName = new Map();
   for (const way of ways) for (const name of new Set(places(way))) byName.set(name, [...(byName.get(name) ?? []), way]);
   const outside = (name, own) => byName.get(name).some(w => !own.includes(w) && w.list !== 'tracks');
-  const bridges = structures(ways.filter(w => w.kind === 'bridge'), outside);
-  const tunnels = structures(ways.filter(w => w.kind === 'tunnel'), outside);
+  const bridges = structures(ways.filter(w => w.kind === 'bridge'), outside, traffic);
+  const tunnels = structures(ways.filter(w => w.kind === 'tunnel'), outside, traffic);
   const level = ways.filter(w => w.kind === 'ground');
   for (const { list, value } of level) city[list].push(value);
   city.roundabouts = islands(level.filter(w => w.list === 'streets' && isRoundabout(w.tags)));
   city.tunnels = portals(ways.filter(w => w.kind === 'tunnel'), new Set(above.filter(w => w.list === 'streets').flatMap(places)));
 
-  /** The city or the structure whose street passes one of these places. */
   const onStreet = new Set(level.filter(w => w.list === 'streets').flatMap(places));
   function home(line) {
     const names = line.map(placeName);

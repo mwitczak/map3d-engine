@@ -1,5 +1,3 @@
-//! Offline tile diagnostics use the renderer's expansion, model sharing, and
-//! specialization paths. Only visibility and pass-specific pipelines are absent.
 use super::{Feature, GpuVertex, Library, Models, Result, Scene, Tile, TileBuild, TileGeometry};
 use super::instances::Draw;
 use serde::{Deserialize, Serialize};
@@ -11,7 +9,7 @@ pub struct DrawRanges {
     pub ground: u32,
     pub model: u32,
     pub foliage: u32,
-    /// Subset of the ranges above that used a cutaway pipeline.
+    /// Ranges drawn with a cutaway pipeline, included in the totals above.
     pub cutaway: u32,
 }
 
@@ -57,8 +55,7 @@ pub struct TileCost {
     pub ranges: DrawRanges,
 }
 
-/// Cost of a piece of a larger tile if held in a separate buffer. Draw
-/// ranges belong to the combined, sorted tile and cannot be summed by piece.
+/// Cost in a separate buffer. Draw ranges apply to the sorted tile and cannot be summed by part.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartCost {
@@ -91,8 +88,8 @@ impl GeometryMeter {
         Ok(build.finish()?.cost())
     }
 
-    /// Partition input arrays by consecutive [mesh count, instance count]
-    /// pairs. Expansion itself still follows global feature order.
+    /// Consecutive pairs of mesh and instance counts partition the input.
+    /// Expansion follows global feature order.
     pub fn measure_parts(&self, tile: &Tile, parts: &[[usize; 2]]) -> Result<(TileCost, Vec<PartCost>)> {
         let owners = |total, kind: usize| -> Result<Vec<usize>> {
             let mut ids = Vec::with_capacity(total);
@@ -112,8 +109,6 @@ impl GeometryMeter {
             g.instances.poses.len(), g.instances.feet.len()];
         let mut previous = counts(&build.output);
         for i in 0..build.order.len() {
-            // Exactly one mesh or indivisible instance. A minimum quota of
-            // three also lets the normal validation reject empty meshes.
             let (part, quota) = match build.order[i] {
                 Feature::Mesh(m) => (meshes[m], tile.meshes[m].indices.len().max(3)),
                 Feature::Instance(p) => (instances[p], 3),
@@ -132,8 +127,6 @@ impl GeometryMeter {
 }
 
 impl super::TileGeometry<GpuVertex> {
-    /// Also used to verify a worker measurement before its candidate can
-    /// enter the allocator. No second decode or expansion on the drawing thread.
     pub(crate) fn cost(&self) -> TileCost {
         let g = self;
         let instances = &g.instances;

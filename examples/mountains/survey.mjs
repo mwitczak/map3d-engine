@@ -1,11 +1,7 @@
-// Rebuild the intermediate 30 m bare-earth survey from public NMT sheets.
-// Its centimetre rounding precedes interpolation onto the terrain rings.
+// The 30 m bare-earth survey uses public NMT elevation sheets.
 import { rad } from './geodesy.js';
 import { samples, pointCount } from './terrain.js';
 
-// EPSG:2180 on GRS80. The intermediate grid rounds twice, so even a
-// sub-millimetre projection error can change which centimetre is chosen.
-// Use the sixth-order Krüger series for this step.
 const f=1/298.257222101, e=Math.sqrt(f*(2-f)), n=f/(2-f);
 const scale=0.9993*6378137/(1+n)*(1+n**2/4+n**4/64+n**6/256);
 const alpha=[
@@ -39,8 +35,6 @@ function first(sheets,x,y) {
   return NaN;
 }
 
-// Centre all cells on the national 5 m lattice. Where that survey has
-// holes, average the 1 m mosaic over the footprint, across sheet edges.
 export function mosaic(sheets) {
   const coarse=sheets.filter(s=>s.lattice.d===5);
   const fine=sheets.filter(s=>s.lattice.d===1);
@@ -61,8 +55,6 @@ export function mosaic(sheets) {
   };
 }
 
-// A single geographic lattice shared by all 600 m cells. Each cell has
-// two extra samples on each side and bounds rounded to seven decimals.
 const northScale=111320, eastScale=northScale*Math.cos(52*rad);
 const degrees=(k,scale)=>Math.round(k*30/scale*1e7)/1e7;
 function bounds(i,j) {

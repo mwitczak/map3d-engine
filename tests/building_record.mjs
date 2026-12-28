@@ -1,13 +1,7 @@
-// Browser-side, public API only. Keep the four-frame still comparison out of
-// the sustained sample. Let rendering continue while a worker fills new tiles.
 const next = () => new Promise(requestAnimationFrame);
 const now = () => performance.now();
 const sum = (list, fn) => list.reduce((s, item) => s + fn(item), 0);
 
-// Six timestamp buffers serve the entire renderer. A saturated browser can
-// submit faster than maps return. An optional queue bound keeps the same
-// number of draws, includes the wait in the frame interval and leaves room
-// for late maps. Schedule the next animation frame concurrently with the wait.
 export function pacing(queue, bound, tick = next) {
   if (!Number.isInteger(bound) || bound < 0 || bound > 5)
     throw new RangeError('Expected 0..5 frames in flight');
@@ -95,8 +89,7 @@ export async function record({ frame, update, draw, renderer, device, world },
     heapBytes: performance.memory?.usedJSHeapSize };
 }
 
-// The cross-origin isolated trial measures the agent cluster, including the
-// worker. This browser estimate excludes driver allocations and the GPU.
+// The browser's agent-cluster memory estimate includes the worker and excludes GPU allocations.
 export async function memory() {
   if (!performance.measureUserAgentSpecificMemory) return null;
   try {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { barycentric, cross, triangles } from './support/triangles.mjs';
 import { Buildings, GeometryLimitError } from '../city/index.js';
 import { earcut } from '../city/earcut.js';
 import { Near } from '../city/near.js';
@@ -28,26 +29,13 @@ const bottom = meshes => Math.min(...heights(meshes));
 const close = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-9, message ?? `${a} is not ${b}`);
 const byId = meshes => [...meshes].sort((a, b) => a.id.localeCompare(b.id));
 
-/** The flat area of every triangle of a mesh, seen from above. */
-function areas(mesh) {
-  const out = [];
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    out.push(Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2);
-  }
-  return out;
-}
+const areas = mesh => Array.from(triangles(mesh), face => Math.abs(cross(...face)) / 2);
 const area = mesh => areas(mesh).reduce((a, b) => a + b, 0);
 
-/** Height of the roof above a place, from the triangle that holds it. */
 function roofAt(mesh, x, y) {
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-    if (Math.abs(det) < 1e-9) continue;
-    const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / det;
-    const v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
-    if (u >= -1e-9 && v >= -1e-9 && u + v <= 1 + 1e-9) return a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+  for (const face of triangles(mesh)) {
+    const hit = barycentric(face, x, y);
+    if (hit && hit.u >= -1e-9 && hit.v >= -1e-9 && hit.u + hit.v <= 1 + 1e-9) return hit.z;
   }
 }
 
@@ -187,12 +175,10 @@ test('houses with one ridge meet at one height and share a finish', () => {
   assert.equal(a.material, b.material);
   close(roofAt(a, 7, 5), roofAt(b, 7, 5));
   close(roofAt(a, 7, 5), 8);
-  // Alone, the narrow house has its own ridge along its longest edge.
   const alone = part(one(home('a', box(0, 0, 7, 10), { roof: { shape: 'pitched' } }), { facades: false }), 't/a/0/roof');
   close(roofAt(alone, 3.5, 5), 7.75);
 });
 
-/** Lower edge of every window of a mesh list, with the middle of the window. */
 const windows = meshes => meshes.filter(m => m.id.endsWith('windows')).flatMap(m => {
   const out = [];
   for (let i = 0; i < m.vertices.length; i += 4) {
@@ -212,7 +198,6 @@ test('a neighbour hides the windows that it covers', () => {
     assert.equal(seen.length, 6);
     assert.ok(seen.every(w => w.high > 6));
   }
-  // Parts of one building do not hide each other.
   assert.equal(side(draw({ buildings: [tall, { ...low, key: 'a', part: 1 }] })).filter(w => w.x < 12.1).length, 12);
 });
 
@@ -226,9 +211,7 @@ test('the entrance faces the street', () => {
   assert.ok(door([[-10, -5], [30, -5]]).y < 0);
   assert.ok(door([[-10, 14], [30, 14]]).y > 9);
   assert.ok(door([[18, -10], [18, 30]]).x > 12);
-  // Without a street it is on the longest edge.
   assert.ok(door().y < 0);
-  // Too far to face.
   assert.ok(door([[-10, 60], [30, 60]]).y < 0);
 });
 
@@ -355,7 +338,6 @@ test('a small quarter keeps its result', () => {
   ]);
 });
 
-/** Normal and middle of every triangle. */
 const faces = mesh => Array.from({ length: mesh.indices.length / 3 }, (_, i) => {
   const [a, b, c] = mesh.indices.slice(3 * i, 3 * i + 3).map(j => mesh.vertices[j]);
   const [u, v] = [b, c].map(p => p.map((n, k) => n - a[k]));
@@ -374,7 +356,6 @@ test('walls and windows face away from the building and roofs face up', () => {
     assert.ok(upright.length > 100);
     for (const { normal: [nx, ny, nz], middle: [x, y] } of upright) {
       close(nz, 0);
-      // The courtyard is the inner third, so its walls face the centre.
       const inner = x > 7 && x < 23 && y > 6 && y < 18;
       assert.ok((nx * (x - 15) + ny * (y - 12)) * (inner ? -1 : 1) > 0, `${shape} wall at ${x}, ${y}`);
     }
@@ -408,7 +389,6 @@ test('a ridge without extent keeps its direction and a gable', () => {
   close(roofAt(made, 0, 4), 6);
 });
 
-/** Widths of the windows of a building. */
 const widths = more => ends(one(home('a', box(0, 0, 12, 9), more)), 'windows')
   .flatMap(m => m.vertices.flatMap((v, i, all) => (i % 4 ? [] : [Math.hypot(all[i + 1][0] - v[0], all[i + 1][1] - v[1])])));
 
@@ -441,10 +421,8 @@ test('an entrance avoids walls that a neighbour covers and streets that it canno
   const south = [[-10, -12], [30, -12]];
   assert.ok(door(south).y < 0);
   assert.ok(door(south, [home('b', box(0, -9, 12, 9))]).y > 9);
-  // A deep neighbour below the ground floor covers nothing.
   assert.ok(door(south, [home('b', box(0, -9, 12, 9), { base: -20 })]).y < 0);
   assert.ok(door(south, [home('b', box(0, -9, 12, 9), { base: 20 })]).y < 0);
-  // 20 m away is near enough, but not at the end of a street or far to the side.
   assert.ok(door([[-10, 29], [30, 29]]).y > 9);
   assert.ok(door([[6, 30], [6, 60]]).y < 0);
   assert.ok(door([[6, 15], [6, 60]]).y > 9);
@@ -464,7 +442,6 @@ test('balconies hang on every other bay above the ground floor', () => {
     .reduce((n, m) => n + m.vertices.length / 16, 0);
   assert.equal(count(3, { kind: 'apartments' }), 4);
   assert.equal(count(3), 0);
-  // A large block has them on every wall of three or more bays.
   assert.equal(count(7, { roof: { shape: 'flat', assumed: true } }), 4 * 2 * 6);
   const [mesh] = ends(one(home('a', box(0, 0, 12, 9), { levels: 3, kind: 'apartments' })), 'balconies');
   close(Math.min(...mesh.vertices.map(v => v[1])), -0.9);
@@ -504,6 +481,13 @@ test('the search finds what a plain look through the list finds', () => {
     for (const reach of [1, 27])
       assert.deepEqual(near.around(b, reach), items.filter(({ box: o }) =>
         o[0] <= b[2] + reach && o[2] >= b[0] - reach && o[1] <= b[3] + reach && o[3] >= b[1] - reach));
+});
+
+test('a grid coordinate too large to increment uses the plain neighbourhood search', () => {
+  const remote = { box: [1e30, 0, 1e30, 1] };
+  const near = new Near([remote, { box: [0, 0, 1, 1] }]);
+  assert.deepEqual(near.around(remote.box, 1), [remote]);
+  assert.equal(near.at([1e30, 0], () => true), remote);
 });
 
 test('a mixed district keeps its shape', () => {
@@ -551,14 +535,12 @@ const grids = { ...style, windowGrid: 'windows', archedWindowGrid: 'arches' };
 const guessed = { roof: { shape: 'flat', assumed: true } };
 const isPanelMesh = m => m.id.endsWith('/window-grid');
 
-/** Unit vector along the lower edge of a wall quad, and the one out of its wall. */
 function directions(a, b) {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
   const along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
   return { along, out: [along[1], -along[0]] };
 }
 
-/** The six vertices of every panel of a mesh, read as the engine reads them. */
 function panels(mesh) {
   assert.equal(mesh.vertices.length % 6, 0, mesh.id);
   return Array.from({ length: mesh.vertices.length / 6 }, (_, n) => {
@@ -572,7 +554,6 @@ function panels(mesh) {
     const size = [flat(pane), pane[2] - origin[2]], next = [flat(step), step[2] - origin[2]];
     const count = (length, k) => Math.round((length - size[k]) / next[k]) + 1;
     const columns = count(width, 0), rows = count(height, 1);
-    // The panel is tight around its outer windows.
     close((columns - 1) * next[0] + size[0], width);
     close((rows - 1) * next[1] + size[1], height);
     const at = (u, h) => [origin[0] + u * along[0], origin[1] + u * along[1], origin[2] + h];
@@ -586,11 +567,9 @@ function panels(mesh) {
   });
 }
 
-/** Every single window quad of the meshes, with its material. */
 const quads = meshes => meshes.filter(m => m.id.endsWith('/windows')).flatMap(m =>
   Array.from({ length: m.vertices.length / 4 }, (_, i) => ({ material: m.material, corners: m.vertices.slice(4 * i, 4 * i + 4) })));
 const written = corners => corners.map(p => p.map(n => (Math.round(n * 1e6) / 1e6 || 0).toFixed(6)).join()).join(' ');
-/** A door reaches below the sill. Its window starts at the sill. */
 const isDoor = ({ corners }) => corners[2][2] - corners[0][2] > style.windowHeight + 1e-6;
 const atSill = ({ corners }) => corners.map((p, i) => (i < 2 ? [p[0], p[1], corners[2][2] - style.windowHeight] : p));
 const moved = ({ corners }, by) => {
@@ -618,7 +597,6 @@ test('panels hold the windows of the single quads and doors stay in front of the
     assert.deepEqual(held.sort(), single.map(q => written(atSill(q))).sort(), name);
     const doors = single.filter(isDoor).map(q => q.material + ' ' + written(moved(q, 0.04)));
     assert.ok(doors.length, name);
-    // Only doors are left as single quads, with the glass and light they had.
     assert.deepEqual(quads(meshes).map(q => q.material + ' ' + written(q.corners)).sort(), doors.sort(), name);
   }
 });
@@ -637,7 +615,6 @@ test('a panel is a wall of equal windows', () => {
   check(home('a', box(0, 0, 4, 3), low(3)), front([[1, 1], [3, 1], [3, 2.5], [1, 2.5], [3, 2.5], [3, 2.5]]));
 });
 
-/** Columns and rows of the panels on the first wall, which faces -Y. */
 const front = (building, use = grids, more = {}) =>
   draw({ buildings: [building], ...more }, {}, use).filter(isPanelMesh).flatMap(panels)
     .filter(p => p.windows[0].every(v => Math.abs(v[1] + 0.045) < 1e-9))
@@ -648,11 +625,8 @@ test('panels end at hidden windows and after sixteen windows', () => {
   assert.deepEqual(front(wall(12, 3)), ['4x3']);
   assert.deepEqual(front(wall(60, 2)), ['16x2', '4x2']);
   assert.deepEqual(front(wall(6, 20), { ...grids, maxWindowRows: 20 }), ['2x16', '2x4']);
-  // A neighbour covers the two bays on the right of the lower two storeys.
   assert.deepEqual(front(wall(12, 3), grids, { neighbours: [home('b', box(6, -3, 6, 3))] }), ['2x2', '4x1']);
-  // One in the middle leaves a panel on both sides.
   assert.deepEqual(front(wall(12, 2), grids, { neighbours: [home('b', box(3, -3, 3, 3))] }), ['1x2', '2x2']);
-  // Windows wider than their bay stay one in a panel.
   assert.deepEqual(front(wall(12, 2), { ...grids, windowWidth: 3.4 }), ['1x2', '1x2', '1x2', '1x2']);
 });
 
@@ -661,13 +635,11 @@ test('arched storeys have panels of their own grid or single arches', () => {
   const both = draw({ buildings: [town] }, {}, grids);
   assert.equal(part(both, 't/a/0/window-grid').material.split('/')[0], 'windows');
   assert.equal(part(both, 't/a/0/arched/window-grid').material.split('/')[0], 'arches');
-  // The two middle storeys are one panel, the first and the last are arched.
   assert.deepEqual(front(town), ['4x2', '4x1', '4x1']);
   const { archedWindowGrid, ...plain } = grids;
   const mixed = draw({ buildings: [town] }, {}, plain);
   assert.equal(part(mixed, 't/a/0/arched/window-grid'), undefined);
   assert.deepEqual(front(town, plain), ['4x2']);
-  // The arched windows are those of a style without grids, in front of the trim like the doors.
   const arches = (meshes, out) => quads(meshes.filter(m => m.id.includes('/arched/')))
     .map(q => q.material + ' ' + written(moved(q, out))).sort();
   assert.deepEqual(arches(mixed, 0), arches(draw({ buildings: [town] }), 0.04));
@@ -709,11 +681,9 @@ test('middle detail is walls, roofs, windows and chimneys', () => {
     assert.ok(roles(middle).includes('chimneys') && roles(middle).includes('caps'));
     assert.ok(roles(middle).some(r => r.startsWith('arched/')));
   }
-  // Without grids the windows are those of near, with doors as windows, in the same light.
   const lights = meshes => quads(meshes).map(q => q.material + ' ' + written(atSill(q))).sort();
   assert.deepEqual(lights(draw(city, { detail: 'middle' })), lights(draw(city)));
   assert.ok(!quads(draw(city, { detail: 'middle' })).some(isDoor));
-  // With grids there is no single quad left.
   const middle = draw(city, { detail: 'middle' }, grids);
   assert.equal(quads(middle).length, 0);
   assert.equal(middle.filter(isPanelMesh).flatMap(panels).flatMap(p => p.windows).length, quads(draw(city)).length);
@@ -795,20 +765,17 @@ test('walls know the ground, eaves, cornices and inner corners around them', () 
     const [ground, overhang, left, right] = walls.creases[i];
     close(ground, z - 2);
     close(overhang, 8 - 0.3 - z);
-    // Only the walls that meet at [6, 5] face each other.
     if (left < 90 || right < 90) assert.ok((y === 5 && x >= 6) || (x === 6 && y >= 5), [x, y].join());
     if (x === 6 && y === 5) assert.equal(Math.min(left, right), 0);
   }
   assert.ok(walls.creases.some(c => c[2] === 0) && walls.creases.some(c => c[3] === 0));
 
-  // Eaves shade the long walls. Gables rise past them.
   const gabled = one(home('a', box(0, 0, 16, 8), { roof: { shape: 'gabled', height: 3 }, wallHeight: 6, eaves: 0.5 }));
   assert.ok(crease(gabled, 't/a/0/walls', [0, 0, -1])[1] < 10, 'the long wall has eaves');
   const ends = part(gabled, 't/a/0/walls');
   const ridge = Math.max(...ends.vertices.map(v => v[2]));
   assert.ok(ends.creases[ends.vertices.findIndex(v => v[2] === ridge)][1] > 90);
 
-  // On a slope the ground lies between the floor and the foot.
   const slope = one(home('a', box(0, 0, 8, 8), { base: 5, foot: 1, wallHeight: 6 }));
   const low = part(slope, 't/a/0/walls');
   close(low.creases[low.vertices.findIndex(v => v[2] === 1)][0], 1 - 3.5);
@@ -824,7 +791,6 @@ test('long walls keep a crease at both ends of a triangle', () => {
     if (z > 45) assert.equal(ground, 39.9);
     for (const side of [left, right]) assert.ok(side === 99 || side < 40, `${[x, y]}: ${side}`);
   }
-  // Two walls meet at [30, 30], and each knows it at both ends.
   assert.equal(creases.filter(c => c[2] < 40).length, 4);
   assert.equal(creases.filter(c => c[3] < 40).length, 4);
   const raised = part(one(home('a', box(0, 0, 8, 8), { base: 5, minHeight: 3, wallHeight: 9 })), 't/a/0/walls');

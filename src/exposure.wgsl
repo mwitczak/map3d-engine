@@ -1,25 +1,20 @@
 struct Meter {
-    /// Lowest and highest measured brightness in stops, then the share of dark and bright pixels to skip up to.
     range: vec4f,
-    /// Wanted brightness in stops, the limits of the correction and how much of the way to go in this frame.
     aim: vec4f,
 }
 @group(0) @binding(0) var<uniform> meter: Meter;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> bins: array<atomic<u32>, 256>;
-/// The correction in stops: a first follower in X, the one in use in Y.
 @group(0) @binding(3) var<storage, read_write> correction: vec4f;
 
 const BINS = 256;
 const STRIDE = 4u;
-/// A sudden change pulls at most this hard, in stops. A flash of light is over before it adds up.
 const PULL = 1.5;
 
 @compute @workgroup_size(8, 8) fn measure(@builtin(global_invocation_id) id: vec3u) {
     let at = STRIDE * id.xy + vec2u(STRIDE / 2u);
     if (any(at >= textureDimensions(hdr))) { return; }
     let light = dot(textureLoad(hdr, at, 0).rgb, vec3f(0.2126, 0.7152, 0.0722));
-    // Written so that a value that is not a number is left out.
     if (!(light >= 0.0 && light < 65504.0)) { return; }
     let stops = log2(max(light, 1e-9));
     let place = (stops - meter.range.x) / (meter.range.y - meter.range.x);
@@ -34,7 +29,6 @@ const PULL = 1.5;
         total += counts[i];
     }
     if (total == 0.0) { return; }
-    // The mean of the pixels between two percentiles. Small lamps and their reflections lie above both.
     let low = total * meter.range.z;
     let high = total * meter.range.w;
     var passed = 0.0;

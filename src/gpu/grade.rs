@@ -1,20 +1,15 @@
 use crate::Result;
 use wgpu::*;
 
-/// Widest colour table, in entries along one side.
 const LARGEST: u32 = 64;
 
-/// A colour table. Red runs fastest, then green, then blue, with four channels per entry.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) enum Table<'a> {
     Bytes(&'a [u8]),
-    /// Values from 0 to 1.
     Floats(&'a [f32]),
 }
 
-/// Nearest half precision number for a value from 0 to 1.
 fn half(value: f32) -> u16 {
-    // Scaling by 2^-112 moves the exponent into the range of the shorter format, also below its normal numbers.
     let bits = (value * f32::from_bits(0x0780_0000)).to_bits();
     ((bits + 0x0fff + ((bits >> 13) & 1)) >> 13) as u16
 }
@@ -31,10 +26,8 @@ fn texels(size: u32, table: &Table) -> Result<(TextureFormat, Vec<u8>)> {
     }
 }
 
-/// The table as a texture. The other passes that share its pipeline get one empty entry.
 pub(super) struct Lut {
     pub view: TextureView,
-    /// Entries along one side, or zero without a table.
     pub size: u32,
 }
 

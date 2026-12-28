@@ -6,7 +6,6 @@ export function bounds(ring) {
   return { left: Math.min(...x), right: Math.max(...x), top: Math.min(...y), bottom: Math.max(...y) };
 }
 
-/** Whether a place lies inside polygons with holes. */
 export function contains(polygons, x, y) {
   return polygons.some(polygon => {
     let inside = false;
@@ -30,8 +29,7 @@ export function band(s, from, to, lo, hi) {
   return [at(s, from, lo), at(s, to, lo), at(s, to, hi), at(s, from, hi)];
 }
 
-/** What is painted on one piece of a street. A piece points east or south, so it can run against its street. */
-function paintOf(street, flip, style) {
+function paintOf(street, flip, style, leftHand) {
   const paint = { lanes: 0, divider: 0, oneway: 0 };
   const { lanes, bikes, turns } = street;
   const { left = 0, right = 0 } = bikes ?? {};
@@ -39,7 +37,7 @@ function paintOf(street, flip, style) {
   if (!lanes) return paint;
   const { forward = 0, backward = 0 } = lanes;
   paint.lanes = forward + backward;
-  paint.divider = forward && backward ? (flip ? forward : backward) : 0;
+  paint.divider = forward && backward ? (flip !== leftHand ? forward : backward) : 0;
   if (forward && !backward) paint.oneway = flip ? -1 : 1;
   else if (backward && !forward) paint.oneway = flip ? 1 : -1;
   const shown = [
@@ -57,12 +55,11 @@ function endFlags(value, first, last, flip) {
   return start || end ? [start, end] : undefined;
 }
 
-/** Two lines meet where they give a node the same name, or else where their places agree to a centimetre. */
 export const nodeName = ([x, y]) => (Math.round(x * 100) / 100 + 0) + ',' + (Math.round(y * 100) / 100 + 0);
 
-/** The straight pieces of all streets and paths, in the order of their names. From here on Y points south. */
-function pieces({ streets = [], paths = [] }, style, margin) {
+function pieces({ streets = [], paths = [], drivingSide = 'right' }, style, margin) {
   const unique = new Map();
+  const leftHand = drivingSide === 'left';
   function add(prefix, where, { line, nodes, paint, material }, half, left, right, more) {
     let distance = 0;
     for (let i = 1; i < line.length; i++) {
@@ -72,7 +69,6 @@ function pieces({ streets = [], paths = [] }, style, margin) {
       const flip = (Math.abs(dx) + 1e-9 * length >= Math.abs(dy) ? dx : dy) < 0;
       const [a, b] = flip ? [q, p] : [p, q];
       const names = [nodes?.[i - 1] ?? nodeName(p), nodes?.[i] ?? nodeName(q)];
-      // Places that round to one name are one place.
       if (length < 0.001 || (names[0] === names[1] && length < 0.02)) continue;
       if (length === Infinity) throw new RangeError(`${where}: line is too long`);
       const [start, end] = flip ? [names[1], names[0]] : names;
@@ -104,7 +100,8 @@ function pieces({ streets = [], paths = [] }, style, margin) {
         left: flip ? right : left,
         right: flip ? left : right,
         paved,
-        ...(paved ? paintOf(street, flip, style) : { lanes: 0, divider: 0, oneway: 0 }),
+        trafficSide: leftHand ? -1 : 1,
+        ...(paved ? paintOf(street, flip, style, leftHand) : { lanes: 0, divider: 0, oneway: 0 }),
         ...(paint && (paved || path) ? {
           paint, sign, progress: distance,
           ...(paint.station !== undefined ? { station: paint.station + distance + (flip ? length : 0) } : {}),
@@ -168,19 +165,13 @@ function offsets(s, role) {
 const outward = ({ s, end }) => (end ? [-s.ux, -s.uy] : [s.ux, s.uy]);
 const axis = ({ s, end }, t) => at(s, end ? s.length - t : t, 0);
 
-/** Point on one side of an arm, seen when leaving the junction. */
 function edge({ s, end }, t, side, role) {
   const right = end ? side < 0 : side > 0;
   return at(s, end ? s.length - t : t, offsets(s, role)[right ? 1 : 0]);
 }
 
-/**
- * A road that splits into narrower branches keeps the gore between them open.
- * Only the outer edge of the two outermost branches tapers from the full width.
- */
 function forks(arms, half) {
   if (arms.length < 3) return;
-  // Of several widest arms it is the one that the branches lead away from. None if that could be two of them.
   const splits = arms.filter(({ s }) => s.half === half).map(main => split(main, arms, half)).filter(Boolean);
   return splits.length === 1 ? splits[0] : undefined;
 }
@@ -205,9 +196,11 @@ function split(main, arms, half) {
   };
 }
 
-/** The ground that each piece and each junction covers, before they are cut to one another. `ends` are the edges
- * across all dead ends, and `caps` those of streets that go on in a surface which is drawn separately, because their
- * node is in `joints`. */
+export function joint(s, node) {
+  const prefix = s.half ? 'node' : s.path === 'path' ? 'footway' : (s.path ?? 'path');
+  return prefix + '/' + node;
+}
+
 export function streetPlan(city, style, margin, joints = []) {
   const strips = pieces(city, style, margin);
   const nodes = new Map();
@@ -215,8 +208,7 @@ export function streetPlan(city, style, margin, joints = []) {
   const caps = [], tips = [];
   const shared = new Set(joints);
   function connect(s, end) {
-    const prefix = s.half ? 'node' : s.path === 'path' ? 'footway' : (s.path ?? 'path');
-    const key = prefix + '/' + (end ? s.end : s.start);
+    const key = joint(s, end ? s.end : s.start);
     let list = nodes.get(key);
     if (!list) nodes.set(key, (list = []));
     list.push({ s, end });
@@ -248,7 +240,6 @@ export function streetPlan(city, style, margin, joints = []) {
       if (b.length > 1) ring.splice(2, 0, s.b);
       if (s.half && (role === 'kerb' || role === 'sidewalk')) {
         const [lo, hi] = offsets(s, role === 'kerb' ? 'road' : 'kerb');
-        // With the corners of the carriageway, so that rounding moves both edges alike and no sliver stays between them.
         const across = role === 'kerb' ? [lo, hi] : [lo, -s.half, s.half, hi];
         if (a.length === 1) ring.push(...across.map(w => at(s, from, w)).reverse());
         if (b.length === 1) ring.splice(2, 0, ...across.map(w => at(s, to, w)));
@@ -268,8 +259,6 @@ export function streetPlan(city, style, margin, joints = []) {
         }
       }
       const ring = hull(points);
-      // Rotated variants of the same paver may have different ids. Only fill the
-      // uncovered wedge of a path joint, using the material of a real arm.
       const material = arms.find(({ s }) => s.material && s.material !== style.cycleway)?.s.material ??
         arms[0].s.material;
       if (ring.length >= 3) areas.push({ id, role, ring, arms, material });

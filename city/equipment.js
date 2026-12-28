@@ -6,8 +6,6 @@ const roofOps = new Set(['stack', 'dormer', 'roofBox', 'roofLight']);
 const center = (a, b) => (a + b) / 2;
 const abs = Math.abs;
 
-// Use the actual triangulated surface, including valleys and breaks. A triangle
-// contributes to a support exactly when its clipped intersection has positive area.
 function supportPlanes(mesh) {
   const planes = [];
   for (let i = 0; i < mesh.indices.length; i += 3) {
@@ -53,7 +51,6 @@ function oneSlope(rect, main, planes) {
   return abs(coverage - w * d) < EPS * Math.max(1, w * d);
 }
 
-// Separating axes for rectangles which can be on different roof planes.
 function overlaps(a, b) {
   const dot = (x, y, u, v) => abs(x * u + y * v);
   const reach = (r, x, y) => (r.w * dot(x, y, r.ux, r.uy) + r.d * dot(x, y, r.uy, -r.ux)) / 2;
@@ -80,7 +77,6 @@ function seat(drawing, planes, placed, op, point) {
   if (placed.some(old => overlaps(old, rect))) return;
   const edge = drawing.layout.parapet > 0 ? 0.23 : 0;
   if (!supported({ ...rect, w: rect.w + edge * 2, d: rect.d + edge * 2 }, drawing.volume.rings)) return;
-  // On a single flat plane the full ring test already excludes holes.
   if (frame.rise && !oneSlope(rect, plane, planes)) return;
   const at = (u, v, z) => [x + ux * u + uy * v, y + uy * u - ux * v, z];
   const base = (u, v, up = 0) => {
@@ -95,7 +91,6 @@ function* candidates(drawing, op, index) {
   if (op.at) { yield op.at; return; }
   const { profile: { frame }, shell } = drawing.volume;
   const { ux, uy, rise } = frame;
-  // Work in this member's bounds even when its roof crosses several owners.
   const along = ([x, y]) => x * ux + y * uy, across = ([x, y]) => y * ux - x * uy;
   const us = shell.map(along), vs = shell.map(across);
   const u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
@@ -129,7 +124,6 @@ function* candidates(drawing, op, index) {
     yield inRoof(u, v);
     for (const direction of [1, -1]) yield inRoof(u, v + direction * 0.245 / rows);
   }
-  // Alternate support points avoid atria and the hips of short roofs.
   for (let n = 0; n < 5; n++) {
     const pick = k => 0.12 + (hash([op.seed, index, n, k].join('/')) % 7600) / 10000;
     yield inRoof(pick(0), pick(1));
@@ -184,8 +178,6 @@ function light(d, op, seat) {
   const quadAt = (role, mat, a, b, l, r, h) => d.quad(role, mat,
     base(a, r, h), base(b, r, h), base(b, l, h), base(a, l, h));
   if (split) {
-    // Both ends of the curb follow the roof plane. Multi-pane groups share a
-    // single backing just below the glass, visible only between the panes.
     const rim = op.secondaryMaterial ?? d.trim;
     const top = gap ? height - Math.min(0.018, height * 0.25) : height;
     sides(d, 'roof-frames', rim, base, base, w, v, top);
@@ -197,7 +189,6 @@ function light(d, op, seat) {
   }
 }
 
-// Short mitres keep a single edge profile on the exterior and on courtyard rings.
 function parapets(d) {
   const { rings, profile, building } = d.volume;
   const height = d.layout.parapet;
@@ -229,8 +220,6 @@ function parapets(d) {
 
 export function roofEquipment(d, roof) {
   parapets(d);
-  // A mapped dormer has precedence over a coplanar mapped array. Determine all
-  // support positions before choosing detail to avoid moving a surviving chimney.
   const ops = d.layout.attachments.filter(o => roofOps.has(o.op)).sort((a, b) =>
     Number(!!b.at) - Number(!!a.at) || b.priority - a.priority || Number(a.op === 'roofLight') - Number(b.op === 'roofLight'));
   if (!ops.some(op => d.operations.includes(op))) return;
@@ -259,21 +248,16 @@ export function roofEquipment(d, roof) {
 const MODEL_CORNERS = 48;
 const BOX_CORNERS = 30;
 
-/** Queue identical service boxes at the end of the tile. The prototype occupies
- * local z=[1,2], avoiding model feet. Only replace a long, separate plain range
- * (the renderer specializes at 1536 corners) with one contiguous model draw. */
 export function finishServices(name, services, meshes, poseLimit, budget) {
   if (!services.length) return [];
   const prefix = name + '/~services/';
   const last = meshes.reduce((a, m) => a.id > m.id ? a : m);
   const model = services[0].op.model;
   const boxes = services.reduce((n, s) => n + s.op.modelParts.length, 0);
-  // Both panels and creased walls end a Building stretch. Plain meshes
-  // after either of them can switch to Ground at the specialization limit.
   const walls = last.id.endsWith('/window-grid') || last.id.endsWith('/walls') && last.creases;
   const share = services.length <= poseLimit && boxes * BOX_CORNERS >= 1536 &&
     services.every(s => s.op.model === model) && last.id < prefix && walls &&
-    budget.left >= boxes * MODEL_CORNERS;
+    budget.used + boxes * MODEL_CORNERS <= budget.limit;
   const instances = [], batches = new Map();
   for (const { id, op, part, index } of services) {
     const { at, base, height, rect } = part;

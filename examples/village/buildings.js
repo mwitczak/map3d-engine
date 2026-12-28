@@ -2,7 +2,6 @@ import { house } from '@map3d/kit';
 
 const parts = { trim: 'trim', plinth: 'plinth' };
 
-/** A village church with a square tower and a pointed spire. */
 export function church(out, place) {
   house(out, (x, y, z) => place(x + 5, y, z), { w: 20, d: 10.5, tall: 8, pitch: 1.25, wall: 'white', roof: 'tiles', ...parts });
   house(out, (x, y, z) => place(x + 17, y, z), { w: 6.5, d: 7, tall: 6, pitch: 1.2, wall: 'white', roof: 'tiles', ...parts });

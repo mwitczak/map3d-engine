@@ -1,11 +1,6 @@
-// Follows world.wgsl, which holds the view, the shadow maps, the light grid and the shapes of the clouds.
-
 struct Volume {
-    /// Strength of the sun and of lamps, haze per metre on top of the fog, and the reach in metres.
     light: vec4f,
-    /// Forward scattering, then whether there is lit air and whether there are clouds.
     form: vec4f,
-    /// Storm, lightning and the place of the lightning.
     storm: vec4f,
 }
 @group(0) @binding(13) var sceneDepth: texture_depth_2d;
@@ -19,13 +14,11 @@ const PI = 3.141593;
 
 fn lastPixel() -> vec2i { return vec2i(textureDimensions(sceneDepth)) - vec2i(1); }
 
-/// Depth of a pixel along the view direction in metres.
 fn depthAt(p: vec2i) -> f32 {
     let d = textureLoad(sceneDepth, min(p, lastPixel()), 0);
     return view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
 }
 
-/// Fraction of the slab before the opaque hit, averaged over covered samples.
 fn visibleSlab(p: vec2i, path: vec2f) -> f32 {
     if (path.y <= path.x) { return 0.0; }
     let q = min(p, lastPixel());
@@ -39,20 +32,17 @@ fn visibleSlab(p: vec2i, path: vec2f) -> f32 {
     return count / f32(depthSamples);
 }
 
-/// Offsets from 0 to 1 that are spread evenly over each square of 4 by 4 pixels.
 fn dither(p: vec2i) -> f32 {
     let x = vec2u(p) & vec2u(3);
     let y = x.x ^ x.y;
     return (f32(((y & 1u) << 3u) | ((x.y & 1u) << 2u) | (y & 2u) | (x.y >> 1u)) + 0.5) / 16.0;
 }
 
-/// Henyey-Greenstein phase function. `cosine` is one where light travels on towards the camera.
 fn scattering(cosine: f32, forward: f32) -> f32 {
     let square = forward * forward;
     return (1.0 - square) / (4.0 * PI * pow(max(1.0 + square - 2.0 * forward * cosine, 0.0001), 1.5));
 }
 
-/// The share of light that a metre of air scatters.
 fn haze(height: f32) -> f32 {
     let layer = view.weather.layer;
     var share = 1.0;
@@ -60,7 +50,6 @@ fn haze(height: f32) -> f32 {
     return view.weather.fog.w * share + volume.light.z;
 }
 
-/// The part of the sun that reaches a place in the air. The neighbouring pixels smooth it.
 fn sunInAir(p: vec3f) -> f32 {
     if (view.nearSun.x > 0.0) {
         let near = view.nearVP * vec4f(p, 1);
@@ -72,27 +61,23 @@ fn sunInAir(p: vec3f) -> f32 {
     return mix(textureSampleCompareLevel(shadowMap, comparison, mapPlace(far.xy), far.z), 1.0, smoothstep(0.9, 1.0, edge));
 }
 
-/// Light of the lamps around a place that the air there scatters along a ray.
 fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
-    let side = i32(view.lightGrid.w);
-    let cell = vec2i(floor((p.xy - view.lightGrid.xy) * view.lightGrid.z));
-    if (any(cell < vec2i(0)) || any(cell >= vec2i(side))) { return vec3f(0); }
-    let header = u32(cell.y * side + cell.x) * 2u;
-    let start = lightCells[header];
-    let count = lightCells[header + 1u];
+    let ranges = lightRanges(p.xy);
+    let count = ranges.y + ranges.w;
     var sum = vec3f(0);
     for (var i = 0u; i < count; i++) {
-        let lamp = lightData[lightCells[start + i]];
+        let lamp = lightAt(ranges, i);
         let offset = lamp.position.xyz - p;
         let distance2 = dot(offset, offset);
         if (distance2 >= lamp.position.w * lamp.position.w) { continue; }
         let d = max(sqrt(distance2), 0.001);
         let l = offset / d;
         let fade = 1.0 - d / lamp.position.w;
-        // The air is brightest right at the lamp, which gives it a halo.
         var power = fade * fade * (1.0 + 8.0 / (1.0 + 0.5 * distance2));
-        // The same beams as on surfaces.
-        if (lamp.forward.w > 0.5) { power *= smoothstep(0.22, 0.81, l.z); }
+        if (lamp.forward.w > 0.5) {
+            if (view.city.x > 0.0) { power = downlightPower(fade, l.z) * (1.0 + 8.0 / (1.0 + 0.5 * distance2)); }
+            else { power *= smoothstep(0.22, 0.81, l.z); }
+        }
         else if (dot(lamp.forward.xyz, lamp.forward.xyz) > 0.5) { power *= smoothstep(0.76, 0.95, dot(-l, lamp.forward.xyz)); }
         if (power <= 0.0) { continue; }
         if (lamp.radiance.w > 0.5) { power *= spotlight(p, vec3f(0), offset); }
@@ -101,8 +86,6 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
     return sum * (PI * view.direct.w);
 }
 
-/// Light that the air in front of the scene scatters towards the camera, at half resolution.
-/// Alpha holds the depth of the scene up to the reach.
 @fragment fn lightAir(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
     let pixel = min(p * 2, lastPixel());
@@ -112,8 +95,7 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
     let reach = min(length(ahead) * depth, volume.light.w);
     let sun = volume.light.x * view.direct.xyz * scattering(dot(ray, view.sun.xyz), volume.form.x);
     let sunny = any(sun > vec3f(0));
-    let lamps = volume.light.y > 0.0 && view.ambient.w > 0.0 && view.lightGrid.z > 0.0;
-    // Shadows of clouds are wide, so both ends of the ray tell enough.
+    let lamps = volume.light.y > 0.0 && view.ambient.w > 0.0;
     var shade = vec2f(1);
     if (sunny) { shade = vec2f(legacyShade(view.eye.xyz), legacyShade(view.eye.xyz + ray * reach)); }
     let turn = dither(p);
@@ -135,9 +117,6 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
     return vec4f(sum, min(depth, volume.light.w));
 }
 
-/// Puts both half resolution pictures over the scene. Alpha is the share of the scene that stays.
-/// Each pixel averages one whole square of `dither` that glides over the picture, and air only
-/// from places at about its own depth.
 @fragment fn composeAir(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
     var sky = 0.0;
@@ -165,7 +144,6 @@ fn lampsInAir(p: vec3f, ray: vec3f) -> vec3f {
             air += vec4f(there.rgb, 1) * (weight * (exp(-gap * gap) + 0.0001));
         }
         if (sky > 0.0) {
-            // Negative alpha marks occluded cells.
             let there = textureLoad(litClouds, q, 0);
             if (there.a >= 0.0) { cloud += weight * there; clouds += weight; }
         }

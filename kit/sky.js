@@ -14,10 +14,7 @@ const cosDeg = deg => Math.cos(deg * RAD);
 /** Tilt of the sun over the equator in radians on a day of the year, 1 to 365. */
 export const declination = day => -0.4091 * Math.cos(TURN * (day + 10) / 365);
 
-/**
- * Where the sun stands at an hour of local solar time. Angles are in radians and
- * fit `sunAzimuth` and `sunElevation` of the environment.
- */
+/** Local solar time in hours. Latitude, tilt and both returned angles are in radians. */
 export function sunAt({ latitude, tilt, hour }) {
   const angle = (hour - 12) / 24 * TURN;
   const up = Math.sin(latitude) * Math.sin(tilt) + Math.cos(latitude) * Math.cos(tilt) * Math.cos(angle);
@@ -46,7 +43,7 @@ function localSky(dec, ascension, days, latitude, longitude = 0) {
   return { azimuth: wrap(angle), elevation: Math.asin(clamp(up, -1, 1)) };
 }
 
-/** Low-order solar ephemeris returning `azimuth` and `elevation` in radians for UTC time and radian coordinates. */
+/** Takes UTC time and coordinates in radians. Returns azimuth and elevation in radians. */
 export function sunPosition({ latitude, longitude = 0, time }) {
   const days = ephemerisDays(time);
   const lon = solarLongitude(days);
@@ -60,8 +57,7 @@ function airMass(altDeg) {
 }
 
 /**
- * Lunar sky angles and brightness. Accepts either a sun direction `{ azimuth, elevation }`
- * for the full opposite-sun shorthand or `{ latitude, longitude, time, sunElevation }` in radians.
+ * A sun direction places a full moon opposite the sun. Geographic inputs use UTC time and angles in radians.
  */
 export function moonAt(input) {
   if (input && 'azimuth' in input && input.time === undefined) {

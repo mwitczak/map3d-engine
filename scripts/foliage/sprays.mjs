@@ -1,7 +1,5 @@
-// Masks of sprays: a twig that enters at the bottom in the middle, with its leaves or needles.
 import { clamp, cos, hash, mix, random, sin } from './math.mjs';
 
-/** Strokes and leaves in a square from 0 to 1, with Y upwards. */
 function shapes({ kind, seed, shoots, spread = 0.13, leaf, leaves, droop = 0, full = 1, twig: thick = [0.012, 0.007, 0.004], stray = 0, ends = 0 }) {
   const next = random(seed), twigs = [], blades = [];
   const twig = (a, turn, length, thick, bend, steps) => {
@@ -28,9 +26,9 @@ function shapes({ kind, seed, shoots, spread = 0.13, leaf, leaves, droop = 0, fu
       const [size, wide] = [leaf[0] * (0.7 + 0.5 * next()), leaf[1] * (0.8 + 0.4 * next())];
       const lean = kind === 'needle' ? mix(0.17, 0.05, t) * (0.5 + next()) : 0.06 + 0.2 * next();
       const own = turn + side * lean + (kind === 'needle' ? 0 : droop * (next() - 0.2));
-      // Leaves stand off their twig on stalks.
       const stalk = kind === 'needle' ? 0 : size * (0.15 + 0.7 * next());
-      blades.push({ at: [p[0] + sin(own) * stalk, p[1] + cos(own) * stalk], turn: own, size, wide, tilt: [next() - 0.5, next() - 0.5], shade: next() });
+      blades.push({ at: [p[0] + sin(own) * stalk, p[1] + cos(own) * stalk], turn: own, size, wide, tilt: [next() - 0.5, next() - 0.5] });
+      next();
     }
   };
   for (let i = 0; i < shoots; i++) {
@@ -38,7 +36,6 @@ function shapes({ kind, seed, shoots, spread = 0.13, leaf, leaves, droop = 0, fu
     const turn = side * spread * (0.7 - 0.5 * stray + (0.6 + stray) * next()) * mix(1.25, 0.6, t), length = mix(0.5, 0.2, t) * (0.65 - 0.3 * stray + (0.5 + 0.5 * stray) * next());
     const line = twig(at(stem, t), turn, length, thick[1], side * (droop - 0.12 * stray) * next(), 4);
     brush(line, turn, Math.round(leaves * length * full));
-    // A second order of twigs, which shows once the leaves are gone.
     for (let k = 0; k < 3; k++) {
       const s = k % 2 ? 1 : -1, own = turn + s * spread * (0.6 + 0.5 * next());
       const small = twig(at(line, 0.3 + 0.2 * k), own, length * 0.4 * (0.6 + 0.6 * next()), thick[2], s * droop, 2);
@@ -49,7 +46,7 @@ function shapes({ kind, seed, shoots, spread = 0.13, leaf, leaves, droop = 0, fu
   return { twigs, blades };
 }
 
-/** One mask as leaf cover, twig cover and the way in which its leaves face, X and Y. */
+/** Mask channels give leaf cover, twig cover and leaf direction X and Y. */
 export function spray(recipe, side) {
   const { twigs, blades } = shapes(recipe), fine = 4, n = side * fine;
   const wood = new Uint8Array(n * n), leaf = new Int32Array(n * n).fill(-1);
@@ -58,7 +55,6 @@ export function spray(recipe, side) {
     const [x0, x1] = reach(box[0], box[2]), [y0, y1] = reach(box[1], box[3]);
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) draw((x + 0.5) / n, (y + 0.5) / n, (n - 1 - y) * n + x);
   };
-  // Nothing may touch the edge, or it would end in a straight cut.
   const within = (x, y) => (Math.abs(x - 0.5) < 0.03 || (2 * x - 1) ** 2 + (2 * y - 1) ** 4 < 0.94) && y > 0;
   for (const [a, b, ra, rb] of twigs) {
     const d = [b[0] - a[0], b[1] - a[1]], square = d[0] * d[0] + d[1] * d[1], r = Math.max(ra, rb);
@@ -73,7 +69,6 @@ export function spray(recipe, side) {
     visit([at[0] - size, at[1] - size, at[0] + size, at[1] + size], (x, y, i) => {
       const [u, v] = [x - at[0], y - at[1]], along = (u * s + v * c) / size, across = Math.abs(u * c - v * s) / wide;
       if (along < 0 || along > 1 || !within(x, y)) return;
-      // Widest at two fifths of its length and pointed at its end.
       const half = along < 0.4 ? 1 - (1 - along / 0.4) ** 2 * 0.8 : 1 - ((along - 0.4) / 0.6) ** 2;
       if (across < half && (leaf[i] < 0 || hash(k, leaf[i], 9) < 0.5)) leaf[i] = k;
     });

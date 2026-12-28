@@ -1,4 +1,4 @@
-import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, type City, type Ground, type Solid } from '@map3d/city';
+import { Buildings, GeometryLimitError, Streets, Tracks, flatGround, streetDecals, streetWear, type City, type Ground, type Solid } from '@map3d/city';
 import {
   Tiles, attach, attachOrbit, boat, broadleafTree, cameraFrom, car, chaseStep, clearTerrain, convoy, deciduous, finish, fleet, flock, lightbar,
   model, orbitPose, part, polyline, screenToGround, strobeLights, strobeSignals, sunAt, sway, sweepLights, tramSections, wagon, withDistance,
@@ -7,7 +7,7 @@ import {
 import { bake, createFrameTimer, createLut, createRenderer, createTileStreamer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
 import { CAPABILITIES, compileFoliage, readFoliage, unpackFoliage, type FoliageSite, type VegetatedTile } from '@map3d/engine';
 import {
-  limitFrame, scaleLens, tierCanvasSize, tierRendererOptions,
+  applyLook, limitFrame, scaleLens, tierCanvasSize, tierRendererOptions,
   type CaptureOptions, type CaptureProgress, type CaptureResult, type CaptureSamples,
   type FrameDynamicsV2, type Medium, type PhysicalEnvironment, type WeatherMemory, type WeatherTerrain,
 } from '@map3d/engine';
@@ -38,6 +38,10 @@ export async function photograph(canvas: HTMLCanvasElement, scene: Scene, signal
     const frame = stageFrame({ environment, effects: { sky: 1, depthOfField: { radius: 8 } },
       time: 15, aspect: width / height, eye: [0, -50, 20], target: [0, 0, 1] });
     const view = scaleLens(limitFrame('ultra', frame), ratio);
+    const outdoor: Frame = applyLook('outdoor-v1', frame, {
+      tier: 'medium', facts: { ...renderer.facts, waterPlane: 0 }, disable: ['bloom'],
+    });
+    await validateFrame(outdoor);
     if (view.dynamics?.version !== 2) throw new Error('Expected physical weather');
     const dynamics: FrameDynamicsV2 = view.dynamics;
     await validateFrame({ ...view, dynamics });
@@ -90,12 +94,12 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   planted.plant('maple', [0, 0, 0], sunAt({ latitude: 0.9, tilt: 0, hour: 9 }).azimuth, [1, 1, 1]);
   scene.tiles.push(...planted.list('woods'));
   const { streets, regions, architecture } = await readPack(scene.packs[0]);
-  const city: City = {
-    buildings: [{ key: 'mill', outer: [[0,0],[12,0],[12,9],[0,9]], levels: 3, roof: { shape: 'gabled' } }],
+  const city = {
+    buildings: [{ key: 'mill', outer: [[0,0],[12,0],[12,9],[0,9]], levels: 3, ageing: 0.6, roof: { shape: 'gabled' } }],
     streets: [{ key: 'main', line: [[-20,-8],[30,-8]], width: 7, walks: { left: 2 }, lanes: { forward: 1, backward: 1 }, turns: { forward: ['straight-left'] } }],
     paths: [{ key: 'park', line: [[0,-30],[0,20]], width: 2, kind: 'cycleway' }],
     crossings: [{ at: [10,-8] }],
-  };
+  } satisfies City;
   const ground: Ground = flatGround([-50,-50], [50,50]);
   const bridge: Solid = { outer: [[20,-20],[28,-20],[28,20],[20,20]], base: 4, top: 6 };
   if (architecture) {
@@ -104,7 +108,10 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
   }
   if (streets) {
     const style = { ...streets, markings: roads('compact').patterns };
-    scene.tiles[0].meshes.push(...new Streets(city, style).meshes('quarter', { ground, margin: 60, detail: 'middle' }));
+    const surfaces = new Streets(city, style).meshes('quarter', { ground, margin: 60, detail: 'middle' });
+    const worn = streetWear(surfaces, { tier: 'medium', seed: scene.seed, asphalt: style.road, paving: [style.sidewalk] });
+    scene.tiles[0].meshes.push(...worn.meshes);
+    frame.dynamics = { version: 1, signals: {}, decals: streetDecals(worn.decals, frame) };
   }
   const { bridges, rail } = await readPack(scene.packs[0]);
   if (rail && streets) {

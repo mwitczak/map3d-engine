@@ -1,5 +1,3 @@
-// Frozen camera, weather and traffic fixtures for the public scenes.
-// Each requested image gets exactly four settled frames before readback.
 const view = (eye, target, hour, season = 'summer', weather = 'clear', time = 3, fovY) => ({
   time, camera: { eye, target, fovY }, choice: { hour, weather, season },
 });
@@ -15,7 +13,7 @@ const high = view([395, -380, 1500], [395, 0, 0], 10.1, 'summer', 'clear', 3, 1.
 const drive = view([240, -2.7, 5], [276, 2.8, 1.8], 10.1, 'summer', 'clear', 75 / 9.8);
 const roof = view([-130, -100, 62], [0, 0, 9], 15, 'summer', 'clear', 4);
 export const frames = {
-  poznan: { core, roof, wet, cut },
+  city: { core, roof, wet, cut },
   valley: {
     yard, market, estate, suburb, night, high, drive,
     pedestrian: view([-1.5, 2.5, 2.2], [-5, 9, 1.9], 15.5),
@@ -30,7 +28,7 @@ export const frames = {
   },
 };
 export const recordings = {
-  poznan: {
+  city: {
     core: { view: core },
     urban: { view: view([-22, -104, 20], [16, 12, 14], 12.6, 'summer', 'clear', 12),
       end: { eye: [3, -27, 20], target: [38, 57, 14] }, frames: 360 },
@@ -47,4 +45,4 @@ export const recordings = {
   },
 };
 export const options = (site, tier, mode) => ({ width: 1920, site, tier, mode, worker: true,
-  focus: site === 'poznan' ? core.camera.eye : yard.camera.eye, preset: site === 'poznan' ? 'urban' : 'lowlands' });
+  focus: site === 'city' ? core.camera.eye : yard.camera.eye, preset: site === 'city' ? 'urban' : 'lowlands' });

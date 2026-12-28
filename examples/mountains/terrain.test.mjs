@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync as read } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
+import '../../scripts/buildings/examples.mjs';
 import { sites } from './sites.js';
 import { terrain, rings, samples, pointCount } from './terrain.js';
 import { tangent, rad, national } from './geodesy.js';
@@ -58,7 +59,7 @@ test('ASCII rows run southward and NoData is never interpolated into terrain', (
   assert.equal(at(102.5,202.5),0);
   assert.equal(at(105,205),2.5);
   assert.ok(Number.isNaN(at(110,210)) && Number.isNaN(at(102,202)));
-  // Central meridian and official false easting of the Polish national grid.
+  // EPSG:2180 uses a 19° E central meridian and 500,000 m false easting.
   assert.equal(national(50,19)[0],500000);
 });
 
@@ -69,8 +70,6 @@ test('four measured neighbours can span a rotated boundary between sheets', ()=>
   assert.ok(Number.isNaN(west(100.5,200.5)) && Number.isNaN(east(100.5,200.5)));
   assert.equal(acrossSheets([west,east],100.5,200.5),2.5);
   assert.ok(Number.isNaN(acrossSheets([west],100.5,200.5)));
-  // The 5 m mosaic prefers the coarse survey, then averages fine returns
-  // across a sheet boundary, leaving an uncovered footprint empty.
   const source=(d,sample)=>({lattice:{d},sample});
   const height=mosaic([
     source(5,(x,y)=>x===0 && y===0 ? 50 : NaN),
@@ -92,7 +91,6 @@ test('only the surface side of an overlap is tapered', ()=>{
   assert.deepEqual(z.slice(4),[100,100]);
 });
 
-// Exercise both kinds of seam even in a checkout with no local data.
 const small=[{step:1,radius:4},{step:2,radius:12},{step:6,radius:48}];
 function synthetic(detail) {
   const count=pointCount(detail,small), heights=Buffer.alloc(2*count);
@@ -111,6 +109,21 @@ function synthetic(detail) {
   return mesh;
 }
 
+test('hay keeps four metres from a road across a cell boundary', async ()=>{
+  const { settlement }=await import('./settlement.js');
+  const { random }=await import('@map3d/kit');
+  const id=2, next=random(id), x=19.9-23-14*next(), y=5-15-3*next();
+  const meadow={type:'meadow',id,points:[[x,y],[x+40,y],[x+40,y+20],[x,y+20]]};
+  const road={type:'road',points:[[26.4,0],[26.4,10]]};
+  const land={key:'gladyszow',site:sites.gladyszow,mesh:synthetic(),above:()=>0,features:[meadow]};
+  assert.equal(settlement(land,'summer').bales,1);
+  const { bales, cleared }=settlement({...land,features:[meadow,road]},'summer');
+  assert.equal(bales,0);
+  assert.ok(cleared(19.9,5,4));
+  assert.ok(!cleared(19.9,5,3));
+  assert.ok(!cleared(19.4,5,4));
+});
+
 for (const key of ['karpacz','carynska']) test(key+' layout has two opposite traversals of every internal edge', () => {
   const patch={west:24,east:36,south:-12,north:12,step:3,parent:6};
   checkMesh(synthetic(sites[key].detail && patch),small);
@@ -123,8 +136,6 @@ function checkMesh(mesh,layout) {
   const edges = new Map(), visits = new Uint8Array(z.length);
   let faces = 0, area = 0, boundary = 0, transition = 0;
   function edge(i,j) {
-    // At most one occurrence per direction. A coarser triangle skipping a
-    // vertex would leave several unmatched edges in the interior.
     const key = Math.min(i,j)*z.length+Math.max(i,j);
     const previous = edges.get(key) || 0, bit = i<j ? 1 : 2;
     if (previous & bit) assert.fail('Overlapping triangles');
@@ -176,8 +187,6 @@ test('orthographic coordinates round-trip at corners and at the observer', ()=>{
   }
 });
 
-// Independent sightline: put the actual summit and observer on their own
-// geodetic normals in ECEF, then rotate the delta into the observer's axes.
 function expected([lat,lon], height, [, ,latitude,longitude,h]) {
   const xyz = (p,l,z) => {
     const n = 6378137/Math.sqrt(1-0.00669437999014*Math.sin(p*rad)**2);
@@ -202,7 +211,6 @@ for (const key of Object.keys(sites)) test(key+' checks three mapped summits aga
     const [az,el] = expected(site.origin,eye[2],site.peaks[i]);
     const [x,y] = peak.point, d = peak.distance;
     const [u,v] = project(peak.point,eye,site,16/9);
-    // Check for an intervening ridge before the final two 60 m cells.
     let highest = -90;
     for (let r=0.5;r<d-120;r+=r<550 ? 1 : 3)
       highest = Math.max(highest,Math.atan2(ground.height(x*r/d,y*r/d)-eye[2],r)/rad);

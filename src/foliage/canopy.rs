@@ -1,24 +1,15 @@
-//! The closed canopy of a wood as one surface for afar. Its crowns stand where the plants do, so that the surface can take
-//! over from their pictures. Nodes hold its height every 4 m, and a relief shows the crowns to the metre.
 use super::{Form, Plant32};
 
-/// Metres across a tile that can have a canopy. Its relief has as many texels.
+/// Width in metres of a canopy tile, with one relief texel per metre.
 pub const CANOPY_SIDE: usize = 256;
-/// Metres between nodes, and nodes in a row: those of the tile, both borders and one more around them.
 pub const CANOPY_STEP: usize = 4;
 pub const CANOPY_NODES: usize = CANOPY_SIDE / CANOPY_STEP + 3;
-/// How far the relief goes on beyond the last crowns.
 pub(super) const APRON: f64 = 6.;
-/// Nodes farther than this from any crown lie on the ground, so that the surface falls down to it behind the edge of a wood.
 const SKIRT: f64 = 1.5;
-/// A place with crowns on all sides within this distance lies inside a wood, even in a gap.
 const INSIDE: f64 = 14.;
-/// The largest crown that counts, as a radius in metres.
 const WIDEST: f64 = 9.;
-/// Crowns this far outside a tile still shape it.
 pub(super) const OVERHANG: f64 = INSIDE + CANOPY_STEP as f64;
 
-/// The upper side of a crown: round for most, and a cone for slender ones.
 struct Dome { at: [f64; 2], high: f64, radius: f64, drop: f64, cone: f64 }
 
 impl Dome {
@@ -32,7 +23,6 @@ impl Dome {
         Self { at: [f64::from(p.at[0]), f64::from(p.at[1])], high: f64::from(p.at[2]) + tall, radius, drop, cone }
     }
 
-    /// Height and how far down the crown a place is: 0 at the top, 1 at its rim and up to 2 where the apron ends.
     fn over(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let (dx, dy) = (x - self.at[0], y - self.at[1]);
         let away = (dx * dx + dy * dy).sqrt();
@@ -45,7 +35,6 @@ impl Dome {
         (beyond < 1.).then(|| (self.high - self.drop * (1. + beyond), 1. + beyond))
     }
 
-    /// The way out of the crown at a place, across its own height.
     fn facing(&self, x: f64, y: f64) -> [f64; 2] {
         let (u, v) = ((x - self.at[0]) / self.radius, (y - self.at[1]) / self.radius);
         let r = (u * u + v * v).sqrt().max(1e-6);
@@ -56,12 +45,9 @@ impl Dome {
     }
 }
 
-/// Height of the ground in steps of 5 cm, that of the canopy above it in steps of 25 cm, then how much of the place crowns
-/// cover. Without height nothing is there.
 pub(super) fn nodes(west: f64, south: f64, crowns: &[Plant32], forms: &[Form], ground: impl Fn(f64, f64) -> f64) -> Option<Vec<u8>> {
     let domes: Vec<_> = crowns.iter().map(|p| Dome::new(p, forms)).collect();
     let step = CANOPY_STEP as f64;
-    // Crowns by the square of 16 m in which they stand.
     let square = 16.;
     let across = (CANOPY_SIDE as f64 / square) as i64 + 4;
     let mut near = vec![Vec::new(); (across * across) as usize];
@@ -82,14 +68,12 @@ pub(super) fn nodes(west: f64, south: f64, crowns: &[Plant32], forms: &[Form], g
             let top = |a: f64, b: f64| around.iter().filter_map(|d| domes[**d].over(x + a, y + b))
                 .fold(None, |best: Option<(f64, f64)>, o| Some(best.filter(|b| b.0 >= o.0).unwrap_or(o)));
             let (mut sum, mut covered) = (0., 0u32);
-            // The middle of the node counts as much as what is around it, so that crowns stay lumps.
             for (weight, a, b) in [(4., 0., 0.), (1., -1.4, -1.4), (1., 1.4, -1.4), (1., -1.4, 1.4), (1., 1.4, 1.4)] {
                 let Some((high, down)) = top(a, b) else { continue };
                 sum += (high - low).max(0.) * weight;
                 covered += u32::from(down <= 1.) * 51;
             }
             if top(0., 0.).is_none_or(|(_, down)| down > 1. + SKIRT / APRON) {
-                // The rim of the nearest crown to the south-west, south-east, north-west and north-east.
                 let mut sides = [(INSIDE, 0.); 4];
                 for d in around.iter().map(|d| &domes[**d]) {
                     let (dx, dy) = (d.at[0] - x, d.at[1] - y);
@@ -108,13 +92,10 @@ pub(super) fn nodes(west: f64, south: f64, crowns: &[Plant32], forms: &[Form], g
         }
     }
     if !any { return None; }
-    // A gap between crowns is too narrow for the nodes, and only its shade shows. Between the trees around it no node is a pit
-    // or a peak.
     let raw: Vec<_> = out.iter().skip(2).step_by(4).map(|h| i32::from(*h)).collect();
     let wide = CANOPY_NODES as i32;
     for j in 0..wide {
         for i in 0..wide {
-            // Neighbours know the same nodes along the border that they share, so nothing beyond them may count there.
             let reach = 2.min(i - 1).min(j - 1).min(wide - 2 - i).min(wide - 2 - j).max(0);
             let reach = if reach == 0 { i32::from(i > 0 && j > 0 && i < wide - 1 && j < wide - 1) } else { reach };
             let around = || (j - reach..=j + reach).flat_map(move |v| (i - reach..=i + reach).map(move |u| (v * wide + u) as usize)).map(|k| raw[k]);
@@ -130,7 +111,6 @@ pub(super) fn nodes(west: f64, south: f64, crowns: &[Plant32], forms: &[Form], g
     Some(out)
 }
 
-/// The two random numbers by which plants differ in colour and in time, as the shader finds them.
 fn character(seed: u32) -> [u8; 2] {
     [seed, seed ^ 0x1f12_3bb5].map(|v| {
         let mut h = (v ^ (v >> 16)).wrapping_mul(0x7feb_352d);
@@ -139,8 +119,6 @@ fn character(seed: u32) -> [u8; 2] {
     })
 }
 
-/// What the renderer samples of a canopy, at all levels of detail: facing in X and Y, how open a place is (0 for none) and the
-/// first number of its plant, then the form and the second number.
 pub(crate) struct Relief { pub shape: Vec<Vec<u8>>, pub kind: Vec<Vec<u8>> }
 pub(crate) const RELIEF_LEVELS: u32 = 6;
 
@@ -180,7 +158,6 @@ impl Relief {
                     let at = [0, 1, wide, wide + 1].map(|o| 2 * j * wide + 2 * i + o);
                     let mean = |c: usize| at.iter().map(|a| u32::from(last[4 * a + c])).sum::<u32>();
                     shape.extend([mean(0), mean(1), mean(2), mean(3)].map(|v| ((v + 2) / 4) as u8));
-                    // The one that reaches highest stands for all four.
                     let first = at.into_iter().max_by_key(|a| last[4 * a + 2]).unwrap_or(at[0]);
                     kind.extend_from_slice(&forms[2 * first..][..2]);
                 }

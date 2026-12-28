@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { source } from '../buildings-pl/index.js';
+import { manifest } from '../roads-pl/index.js';
 import * as city from '../city/index.js';
 import * as kit from '../kit/index.js';
 import * as osm from '../osm/index.js';
 import { readDistrict } from '../examples/osm-live/district.js';
+import { terrainPose, visibleHit } from '../examples/osm-live/ground.js';
+import { windowLighting } from '../examples/osm-live/lighting.js';
+import { checkBudget, limits } from '../examples/osm-live/stream.js';
 import { coordinates, readView, viewHash } from '../examples/osm-live/location.js';
 import { age, download, fresh, geocoder, OVERPASS, retryDelay, TileQueue, TTL } from '../examples/osm-live/requests.js';
 import { deckProfile, surfaces } from '../examples/osm-live/surfaces.js';
@@ -12,6 +17,33 @@ import { anchor, height, MARGIN, mergeElements, owns, padded, projectionAt, quer
 const origin = { lat: 52.4128, lon: 16.9037 };
 const projection = osm.createProjection(origin);
 const west = tileAt([0, 0]), east = tileAt([SIZE, 0]);
+
+test('live window lighting preserves daytime glass and targets the old median warm room', () => {
+  const regional = JSON.parse(source().text);
+  const lamp = { trigger: 'downlight', reach: 28, radiance: [6.4, 1.95, 0.32] };
+  const glass = { trigger: 'night', reach: 0, radiance: [3.2, 1.75, 0.65] };
+  const local = {
+    materials: { litGlass: {}, lamp: {}, signal: {} }, finishes: { litGlass: 'window' },
+    lighting: { emitters: { litGlass: glass, lamp, signal: { ...glass } } },
+  };
+  const windows = windowLighting(local, regional);
+  const { emitters } = windows.lighting;
+  assert.deepEqual(Object.keys(emitters).sort(), ['bp.archWarm', 'bp.warm', 'litGlass']);
+  for (const [id, emitter] of Object.entries(emitters)) {
+    const original = id === 'litGlass' ? local : regional;
+    assert.deepEqual(windows.materials[id], original.materials[id]);
+    assert.equal(windows.finishes[id], original.finishes[id]);
+    assert.equal(emitter.trigger, 'night');
+    assert.equal(emitter.reach, 0);
+    assert.ok(emitter.radiance.every(v => v > 0 && v <= 8));
+  }
+  const [r, g, b] = emitters['bp.warm'].radiance;
+  const power = (0.2126 * r + 0.7152 * g + 0.0722 * b) * (0.018 + 0.54 * 0.5 ** 3);
+  assert.ok(Math.abs(power - 0.48 * 1.12 * (0.5 + 2.1 * 0.5 ** 2)) < 0.03);
+  assert.deepEqual(emitters['bp.archWarm'].radiance, [r, g, b]);
+  assert.deepEqual(regional.lighting.emitters['bp.warm'].radiance, [0.48, 0.32, 0.16]);
+  assert.deepEqual(glass.radiance, [3.2, 1.75, 0.65]);
+});
 
 test('one owner on edges and corners, including negative grid coordinates', () => {
   assert.deepEqual(west.bounds, [[-200, -200], [200, 200]]);
@@ -34,6 +66,9 @@ test('one bounded Overpass query asks for complete geometry across the date line
   const projection = projectionAt({ lat: -17, lon: 179.999 }, osm.createProjection);
   const query = queryFor(west, projection);
   assert.match(query, /out geom;/);
+  assert.match(query, /traffic_sign.*forward\|backward.*\(area\.region\)/);
+  assert.match(query, /stop\|give_way\|bus_stop.*\(area\.region\)/);
+  assert.doesNotMatch(osm.queryFor(west, projection), /traffic_sign\(|give_way|bus_stop/);
   assert.match(query, /is_in\(-17\.0000000,179\.9990000\)/);
   const [s, w, n, e] = query.match(/\(([-\d.,]+)\);/)[1].split(',').map(Number);
   assert.ok(w > 179 && e < -179 && s < -17 && n > -17);
@@ -90,8 +125,6 @@ test('retain original segments and give a re-entering track two different keys',
   assert.deepEqual(runsIn([{ key: 'w2', line: line.slice(1, 3) }], west.bounds), []);
 });
 
-// Two overlapping responses from a tiny town. The house has two mapped
-// parts. The shared outline, tree and centre of the bridge lie on the edge.
 const way = (id, tags, line) => ({ type: 'way', id, tags, geometry: line.map(projection.toLatLon) });
 const box = (x, y, u, v) => [[x, y], [u, y], [u, v], [x, v], [x, y]];
 const town = [
@@ -109,6 +142,50 @@ const town = [
   { type: 'node', id: 2, tags: { highway: 'street_lamp', location: 'underground' }, ...projection.toLatLon([200, 9]) },
 ];
 const answer = (tile, elements) => ({ ...tile, saved: 100, blob: new Blob([JSON.stringify({ elements })]) });
+test('street heads have one owner across a seam and a mapped post suppresses the whole way', async () => {
+  const land = way(10, { landuse: 'residential' }, box(-180, -180, 580, 180));
+  const road = way(11, { highway: 'residential' }, [[80, 0], [320, 0]]);
+  const read = async extra => (await readDistrict({ osm, kit }, { origin,
+    tiles: [answer(west, [road, land]), answer(east, [road, land, ...extra])] })).districts;
+  const districts = await read([]);
+  assert.deepEqual(districts.map(d => d.urbanShare), [1, 1]);
+  const lamps = districts.flatMap(d => d.lamps);
+  assert.equal(lamps.length, 5);
+  assert.ok(lamps.every(({ at, material }) => at[2] === 6 && material === 'lampSodium'));
+  for (const [i, d] of districts.entries())
+    assert.ok(d.lamps.every(l => owns([west, east][i].bounds, l.at)));
+  const mapped = await read([{ type: 'node', id: 12, tags: { highway: 'street_lamp' }, ...projection.toLatLon([215, 5]) }]);
+  assert.equal(mapped.flatMap(d => d.lamps).length, 0);
+  assert.equal(mapped[1].city.lamps.length, 1);
+});
+
+test('inferred street lighting requires built-up ground and respects exclusions', async () => {
+  const road = (id, highway, lit, y) => way(id, { highway, lit }, [[-120, y], [120, y]]);
+  const ways = [road(1, 'service', 'yes', 0), road(2, 'secondary', 'no', 35),
+    road(3, 'track', 'yes', 70), road(4, 'footway', 'yes', 105), road(5, 'residential', 'yes', -70)];
+  const read = async extra => (await readDistrict({ osm, kit }, { origin,
+    tiles: [answer(west, [...ways, ...extra])] })).districts[0];
+  const rural = await read([]);
+  assert.equal(rural.lamps.length, 0);
+  assert.equal(rural.urbanShare, 0);
+  const town = await read([way(6, { landuse: 'residential' }, box(-180, -180, 180, 180)),
+    way(7, { natural: 'wood' }, box(-150, -100, 150, -40))]);
+  assert.equal(town.lamps.length, 5);
+  assert.ok(town.lamps.every(l => Math.abs(l.at[1]) < 0.01));
+});
+
+test('London selects left-hand traffic in the district and its bridges', async () => {
+  const origin = { lat: 51.5, lon: -0.1 };
+  const projection = osm.createProjection(origin);
+  const elements = [false, true].map((bridge, i) => ({
+    type: 'way', id: i + 1, geometry: [[i * 50, 0], [i * 50 + 50, 0]].map(projection.toLatLon),
+    tags: { highway: 'secondary', oneway: 'yes', cycleway: 'lane', ...(bridge && { bridge: 'yes' }) },
+  }));
+  const { districts: [district] } = await readDistrict({ osm, kit }, { origin, tiles: [answer(west, elements)] });
+  assert.equal(district.city.drivingSide, 'left');
+  assert.equal(district.bridges[0].city.drivingSide, 'left');
+  assert.deepEqual(district.city.streets[0].bikes, { left: 1.5 });
+});
 const district = () => readDistrict({ osm, kit }, { origin, tiles: [
   answer(west, [...town, { type: 'area', id: 1 }]), answer(east, town.slice().reverse()),
 ] });
@@ -136,10 +213,14 @@ test('a village centre only changes the residential area containing it', async (
     way(13, { landuse: 'residential' }, box(100, 110, 150, 152)),
     way(14, { place: 'square' }, box(-10, -5, 15, 5)),
     way(15, { highway: 'pedestrian', surface: 'sett' }, [[-40, 4], [70, 5]]),
+    way(16, { highway: 'track', surface: 'dirt' }, [[-40, 15], [70, 16]]),
+    way(17, { highway: 'track', surface: 'gravel' }, [[-40, 25], [70, 26]]),
   ])];
   const { districts: [district] } = await readDistrict({ osm, kit }, { origin, tiles });
   assert.deepEqual(district.city.areas.map(a => a.kind), ['homeLawn', 'urban', 'pavement']);
   assert.equal(district.paving.w15, 'setts');
+  assert.equal(district.paving.w16, 'dirt');
+  assert.equal(district.paving.w17, 'gravel');
 });
 
 const style = {
@@ -151,6 +232,70 @@ const style = {
   bridges: { slab: 'slab', parapet: 'parapet', thickness: 0.8, parapetHeight: 1 },
   furniture: { fence: 'fence', hedge: 'hedge', wall: 'wall' }, tree: 20,
 };
+
+test('only a Polish tile uses PL lane paint, combined crossings, mapped limits and named plates', async () => {
+  const elements = [
+    way(1, { highway: 'secondary', lanes: '2', width: '8', lit: 'no', name: 'Polna', maxspeed: '30' },
+      [[-170, 0], [100, 0], [170, 0]]),
+    way(2, { highway: 'residential', width: '6', lit: 'no', name: 'Łąkowa' }, [[100, 0], [100, 100]]),
+    { type: 'node', id: 3, tags: { highway: 'crossing', foot: 'designated', bicycle: 'designated' }, ...projection.toLatLon([0, 0]) },
+    { type: 'node', id: 4, tags: { 'traffic_sign:forward': 'PL:B-33[30]' }, ...projection.toLatLon([-80, 0]) },
+  ];
+  const { patterns, rules, signs } = manifest('compact');
+  const streets = { ...style.streets, lane: 'pl-lane', crossing: 'pl-crossing', cycleway: 'pl-cycleway', markings: patterns };
+  const context = { kit, city, style: { ...style, roads: { streets, rules, signs } }, scene: { seed: 7 } };
+  const read = async inside => {
+    const { districts: [data] } = await readDistrict({ osm, kit }, { origin,
+      tiles: [answer(west, inside ? [...elements, { type: 'area', id: 1 }] : elements)] });
+    assert.equal(!!data.roadSurvey, inside);
+    return surfaces(context, data, west, data.ground);
+  };
+  const poland = await read(true);
+  for (const material of ['pl-lane', 'pl-crossing', 'pl-cycleway', 'sign-white'])
+    assert(poland.meshes.some(m => m.material === material), material);
+  assert.equal(poland.instances.filter(p => p.model === 'sign-D-6b').length, 2);
+  assert(poland.instances.some(p => p.model === 'sign-B-33-30'));
+  assert(poland.instances.some(p => p.model === 'sign-street'));
+  const other = await read(false);
+  assert(other.meshes.some(m => m.material === 'paint'));
+  assert(other.meshes.some(m => m.material === 'zebra'));
+  assert(!other.meshes.some(m => /^(pl-|sign-)/.test(m.material)));
+  assert(!other.instances.some(p => p.model.startsWith('sign-')));
+});
+
+test('both tiles agree on station and ownership after dropping different segments in the margin', async () => {
+  const elements = [
+    { type: 'area', id: 1 },
+    way(10, { highway: 'secondary', lit: 'no', width: '8' }, [[-170, 0], [0, 0], [380, 0]]),
+    { type: 'node', id: 3, tags: { highway: 'crossing' }, ...projection.toLatLon([200, 0]) },
+  ];
+  const { districts } = await readDistrict({ osm, kit }, { origin, tiles: [answer(west, elements), answer(east, elements)] });
+  assert.equal(districts[1].roadSurvey.ways['w10:2'].station, 170);
+  const { patterns, rules, signs } = manifest('compact');
+  const streets = { ...style.streets, cycleway: 'bike', markings: patterns };
+  const context = { kit, city, style: { ...style, roads: { streets, rules, signs } }, scene: { seed: 7 } };
+  const panels = districts.map((data, i) => surfaces(context, data, [west, east][i], data.ground)
+    .instances.filter(p => p.model === 'sign-D-6'));
+  assert.deepEqual(panels.map(items => items.length), [1, 1]);
+  assert(panels[0][0].at[0] < 200 && panels[1][0].at[0] > 200);
+});
+
+test('the live district resolves the road material before adding wear', () => {
+  const ground = city.flatGround([-200, -200], [200, 200]);
+  const local = { ...style, streets: { ...style.streets, road: 'asphalt' }, land: { terrain: 'park' },
+    wear: { tier: 'medium', asphalt: 'asphalt' } };
+  const street = { key: 'w1', width: 3.8, line: [[-175, 0], [175, 0]] };
+  const roads = { buildings: [], streets: [street], paths: [], tracks: [], lamps: [] };
+  const draw = paving => surfaces({ kit, city, style: local, scene: { seed: 7 } },
+    { city: roads, trees: [], bridges: [], paving }, west, ground);
+  const paved = draw({});
+  assert(paved.meshes.some(m => m.material === 'asphalt' && m.blend?.material === 'park'));
+  assert(paved.decals.length > 0 && paved.decals.length <= 128);
+  const unpaved = draw({ w1: 'dirt' });
+  assert(unpaved.meshes.some(m => m.material === 'dirt'));
+  assert(!unpaved.meshes.some(m => m.blend));
+  assert.deepEqual(unpaved.decals, []);
+});
 
 test('both city mesh sets meet with identical edge samples, including the raised deck', async () => {
   const { districts } = await district();
@@ -342,4 +487,109 @@ test('no referrer, no stale HTTP response and a rate limit on submitted names', 
   t.mock.timers.tick(1);
   assert.equal((await search('Warsaw', signal)).name, 'Warsaw');
   assert.equal(calls.length, 3);
+});
+
+function slope(sample) {
+  const columns = 101, rows = 61, west = -300, south = -300, cell = 10;
+  const values = Float32Array.from({ length: columns * rows }, (_, i) =>
+    sample(west + i % columns * cell, south + Math.floor(i / columns) * cell));
+  return { columns, rows, west, south, cell, level: 500, values };
+}
+
+test('measured borders include water, road, rail, path and a deck on the same triangles', async () => {
+  const field = slope((x, y) => 0.06 * x + 0.02 * y + 0.0001 * x * y);
+  const { districts, height } = await readDistrict({ osm, kit }, { origin, field,
+    tiles: [answer(west, town), answer(east, town)] });
+  const borders = [west, east].map((tile, i) => {
+    const data = districts[i], { ground } = data;
+    assert.equal(ground.columns, 40);
+    assert.equal(ground.rows, 40);
+    const { meshes, instances } = surfaces({ kit, city, style, scene: { seed: 7 }, height }, data, tile, ground);
+    const tree = instances.find(t => t.id.startsWith('tree/'));
+    if (i) assert.equal(tree.at[2], height(...tree.at) - 0.08);
+    const edge = new Set();
+    for (const { material, vertices, indices } of meshes) for (const j of indices) {
+      const [x, y, z] = vertices[j];
+      if (x === 200 && ['road', 'path', 'rail', 'water', 'bed', 'slab'].includes(material))
+        edge.add([material, Math.fround(y), Math.fround(z)].join('/'));
+      if (material === 'water') assert.equal(z, height(200, 50));
+    }
+    for (const name of ['road', 'path', 'rail', 'water', 'bed', 'slab'])
+      assert.ok([...edge].some(key => key.startsWith(name + '/')), name);
+    return edge;
+  });
+  assert.deepEqual(borders[0], borders[1]);
+  const tunnel = districts[0].tunnels[0];
+  const below = deckProfile(tunnel, true);
+  assert.equal(below.height(80, 20, 7), 7);
+  assert.equal(below.height(310, 20, 9), 9);
+  assert.ok(below.height(200, 20, 11) <= 11 - 5.5);
+  const deck = deckProfile(districts[0].bridges[0]);
+  assert.equal(deck.height(160, -100, 4), 4);
+  assert.equal(deck.height(240, -100, 10), 10);
+  assert.ok(deck.height(200, -100, 7) > 9);
+});
+
+test('different ponds use their own low shores and a river cannot climb over a ridge', async () => {
+  const field = slope((x, y) => 40 - x / 20 + 0.01 * y + 5 * Math.sin(x / 40));
+  const elements = [
+    way(101, { natural: 'water', water: 'pond', ele: '900' }, box(-140, 50, -60, 120)),
+    way(102, { natural: 'water', water: 'lake' }, box(270, 75, 365, 155)),
+    way(103, { natural: 'water', water: 'river' }, box(-150, -100, 500, -40)),
+    way(104, { waterway: 'river' }, [[-150, -70], [180, -70]]),
+    way(105, { waterway: 'river' }, [[180, -70], [500, -70]]),
+  ];
+  const { height } = await readDistrict({ osm, kit }, { origin, field,
+    tiles: [answer(west, elements), answer(east, elements)] });
+  assert.equal(height(-140, 50), height(-60, 120));
+  assert.equal(height(270, 75), height(365, 155));
+  assert.ok(height(-100, 90) > height(310, 90));
+  assert.ok(height(-100, 90) <= osm.terrainHeight(field)(-140, 50));
+  for (const y of [-99, -70, -43]) {
+    let last = height(-150, y);
+    for (let x = -149; x <= 500; x++) {
+      const z = height(x, y);
+      assert.ok(z <= last + 1e-6);
+      last = z;
+    }
+    assert.ok(last < height(-150, y));
+  }
+});
+
+test('a foundation reaches a mid-wall valley while raised parts stay lifted', async () => {
+  const field = slope(x => Math.abs(x) / 4);
+  const elements = [
+    way(110, { building: 'yes' }, box(-50, 0, 50, 30)),
+    way(111, { 'building:part': 'yes', min_height: '5', height: '10' }, box(-50, 80, 50, 120)),
+  ];
+  const { districts: [{ city: { buildings } }] } = await readDistrict({ osm, kit }, {
+    origin, field, tiles: [answer(west, elements)],
+  });
+  const house = buildings.find(b => b.key === 'w110'), raised = buildings.find(b => b.key === 'w111');
+  assert.equal(house.base, 12.5);
+  assert.equal(house.foot, -1);
+  assert.equal(house.evidence.footCm, -100);
+  assert.equal(raised.base, 17.5);
+  assert.equal(raised.foot, raised.base);
+});
+
+test('terrain clearance keeps the orbit parameters intact and a ridge blocks a pick', () => {
+  const field = slope(x => x / 2);
+  const height = osm.terrainHeight(field, { triangles: true });
+  const orbit = { target: [20, 40, 0], yaw: 0, pitch: 0.13, distance: 80 };
+  const pose = terrainPose(kit, orbit, height);
+  assert.equal(pose.target[2], 13);
+  assert.ok(pose.eye[2] >= height(...pose.eye) + 2);
+  assert.deepEqual(orbit.target, [20, 40, 0]);
+  const ray = { origin: [-30, 0, 6] }, hit = { point: [30, 0, 4] };
+  const ridge = slope(x => Math.max(0, 10 - Math.abs(x)));
+  assert.equal(visibleHit(hit, ray, osm.terrainHeight(ridge), ridge), undefined);
+  assert.equal(visibleHit(hit, ray, () => 0, null), hit);
+});
+
+test('budget applies to the whole replacement window before upload', () => {
+  const tile = { logicalCorners: limits.vertexLimit / 4 - 1, gpuBytes: limits.tileBudgetBytes / 8 };
+  checkBudget([tile, tile, tile, tile]);
+  assert.throws(() => checkBudget([tile, tile, tile, { ...tile, gpuBytes: tile.gpuBytes + 1 }]), /dense/);
+  assert.throws(() => checkBudget([tile, tile, tile, { ...tile, logicalCorners: tile.logicalCorners + 4 }]), /dense/);
 });

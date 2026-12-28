@@ -1,4 +1,3 @@
-//! Offline compilation of a release from JSON, using the same evaluator as the public Web SDK.
 use map3d_engine::{buildings::compile_with_colors, read_building_program, BuildingManifest, BuildingSite, Source};
 use serde::Deserialize;
 use std::io;

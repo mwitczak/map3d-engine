@@ -1,4 +1,3 @@
-// Compiled in a clean external project, without workspace-relative imports.
 import { Buildings, type City } from '@map3d/city';
 import { createProjection, mapBuildingEvidence, osmToCity, buildingRegister, type OsmElement } from '@map3d/osm';
 import { look, manifest, source, type BuildingPreset, type BuildingProfile } from '@map3d/buildings-pl';
@@ -45,7 +44,8 @@ export async function district(canvas: HTMLCanvasElement, elements: OsmElement[]
   const stream = await createBuildingStream(renderer, {
     scene, Buildings, namespace: 'port', build: async (job: BuildingTask) => builder.build(job),
   });
-  const release = buildingRelease(site, compiled, { ground: () => 0 });
+  const release = buildingRelease(site, compiled, { ground: () => 0,
+    ageing: plan => (plan.provenance.year?.value ?? Infinity) < 1960 ? look(preset).weatheringStrength : 0 });
   const result = await stream.update(release, { focus: camera.eye });
   const cover = buildingOverview(camera, 16 / 9);
   const ray = screenRay(camera, { width: canvas.width, height: canvas.height }, [0, 0]);

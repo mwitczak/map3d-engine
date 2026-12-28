@@ -1,5 +1,5 @@
 import { stageFrame, step } from '@map3d/kit';
-import { observer } from './sightlines.js';
+import { cameraAt, observer } from './sightlines.js';
 import { rad } from './geodesy.js';
 
 export const weather = {
@@ -8,8 +8,6 @@ export const weather = {
 };
 export const seasonOf = mode => mode==='autumn' || mode==='winter' ? mode : 'summer';
 
-// In display space, deepen bright blues and lift near-neutral highlights.
-// Leave the darker colours of the receding ridges alone.
 export function cloudContrast([r,g,b]) {
   const y=0.2126*r+0.7152*g+0.0722*b;
   const chroma=Math.max(r,g,b)-Math.min(r,g,b);
@@ -26,8 +24,6 @@ function atmosphere(key,mode,time) {
   const duskWind=low ? [2,-0.3] : high ? [1.65,-2.16] : [3,1.5];
   const windEN = ({ front:[11,4], morning:[0.8,-0.5], winter:[7,1.54], dusk:duskWind })[mode] || [3,-5];
 
-  // Integrate cloud drift in metres. The shadow maps and the sky
-  // receive the same layer, independent of the motion of the viewer.
   function layer(baseZ,topZ,cover,tau,x,y,erosion=0.61,g=0.61) {
     return { kind:'cumulus', baseZ,topZ,cover,tau,erosion,g,
       offsetEN:[x+time*windEN[0]*2.3,y+time*windEN[1]*2.3] };
@@ -42,8 +38,6 @@ function atmosphere(key,mode,time) {
     mistOffsetEN:windEN.map(w=>w*time), direct:0.91, diffuse:0.9, air:fair,
     mist:[{baseZ:valley, scaleM:low||high?420:320, sigmaPerM:0.000032, haze:0.12}] };
 
-  // A broad inversion across the valley, plus a bank following local
-  // terrain. Angles, air and exposure describe scenarios, not forecasts.
   const dawn = low ? [
     {baseZ:480,scaleM:115,sigmaPerM:0.00025,haze:0.006,g:0.41},
     {baseZ:12,scaleM:57,sigmaPerM:0.00089,terrain:true,g:0.31},
@@ -71,8 +65,6 @@ function atmosphere(key,mode,time) {
     } : {
       sun:[71,7], exposure:0.92, warmth:-0.65, saturation:0.59, layers:[], direct:0.92, diffuse:1.7, mist:dawn,
     },
-    // Keep detail in the ragged lower bank even on long, grazing rays.
-    // A separate stratus deck screens direct sun through the breaks.
     front:{ sun:[124,32], exposure:0.17, wetness:0.27, direct:1.04, diffuse:0.57, warmth:-0.43,
       layers:[layer(base-460,base-61,0.66,6.2,3810,-5090,0.92,0.44),
         {kind:'closed',baseZ:base+1210,topZ:base+1660,cover:1,tau:1.39}],
@@ -107,14 +99,12 @@ function atmosphere(key,mode,time) {
 }
 
 export function frame(land,mode,view,time,aspect=16/9,reset=false) {
-  const { azimuth,pitch,vertical,x=0,y=0 } = view;
-  const eye=observer(land.site,land.mesh,x,y), a=azimuth*rad, p=pitch*rad;
-  const reach=land.key==='gladyszow' ? 510 : 20;
-  const target=[eye[0]+reach*Math.sin(a)*Math.cos(p),eye[1]+reach*Math.cos(a)*Math.cos(p),eye[2]+reach*Math.sin(p)];
+  const eye=observer(land.site,land.mesh,view.x,view.y);
+  const camera=cameraAt(eye,view,land.key==='gladyszow' ? 510 : 20);
   const { exposure,warmth,saturation,environment }=atmosphere(land.key,mode,time);
   environment.medium.reset=reset;
   return stageFrame({
-    aspect,time,eye,target,fovY:vertical*rad,blur:0,near:land.key==='gladyszow'?6:0.85,far:64000,
+    aspect,time,...camera,blur:0,near:land.key==='gladyszow'?6:0.85,far:64000,
     environment, effects:{
       sky:1,srgbInput:true,tilt:0,exposure,warmth,saturation,agx:true,wireAa:true,
       lut:mode==='cumulus' && land.key==='carynska' ? 1 : 0,

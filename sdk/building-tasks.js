@@ -6,13 +6,8 @@ const ranks = ['near', 'middle', 'far', 'overview'];
 const pair = cell => Array.isArray(cell) && cell.length === 2 && cell.every(Number.isSafeInteger);
 const byId = (a, b) => compare(a.id, b.id);
 const lightProxies = new WeakMap(), divisions = new WeakMap();
-// The city uses a 56 m light horizon and an 8 m sampling margin. The
-// occupied-cell comparison in the stream tests guards this shared halo.
 const LIGHT_HALO = 64;
 
-// Keep a single 600 m owner, request and commit for a dense district, but
-// allow up to four buffers within that owner. Cut on the accounting lines
-// closest to its centre. No bin gains an additional fragment or loses budget.
 function denseOwners(release) {
   if (!divisions.has(release)) {
     const sizes = new Map(), cuts = new Map();
@@ -44,8 +39,6 @@ function dependencies(release, grid, cells) {
 }
 
 function lightProxy(b) {
-  // A geometry worker needs neighbouring solids, their tops and their winning
-  // wall colour. Never send another owner's openings or attachment recipes.
   if (lightProxies.has(b)) return lightProxies.get(b);
   const proxy = { ...b, layout: { ...b.layout, attachments: [], faces: b.layout.faces.map(f =>
     ({ ...f, bands: [], coveredIntervals: [], obstructions: [] })) } };
@@ -77,8 +70,6 @@ function partition(bin, config, focus, history) {
   bin.detail = ranks[rank === 3 ? 3 : Math.min(rank, planned)];
   const capacity = config.budget.bins[bin.detail];
   const limit = Math.min(config.binLimit, capacity.corners);
-  // Remainders go to the last owner in stable geographic order. Fragment
-  // allowances always sum to the common limit, even across a four-way split.
   const pieces = bin.pieces;
   const total = pieces.reduce((n, p) => n + p.weight, 0);
   let weight = 0, spent = 0, poses = 0;
@@ -94,9 +85,6 @@ function partition(bin, config, focus, history) {
   }
 }
 
-// Ownership, cross-edge neighbours, grade, fragments and light coverage are
-// independent of the focus while regular cells and visible parents agree.
-// Retain a single schedule per stream. Always intersect the current frustum.
 function schedule(release, view, config) {
   const { grid, namespace, budget } = config;
   const { originCm } = release.revision;
@@ -110,8 +98,6 @@ function schedule(release, view, config) {
   const last = cacheable && config.schedule;
   const same = last && last.release === release && last.key === key;
   if (same && !overview) return last;
-  // An explicit owner list is exact. A generated ring also retains large
-  // buildings reaching into it, with their original owners and charges.
   if (!view.owners) dependencies(release, grid, cells);
   if (cells.length > 1024) throw new RangeError('Dependencies exceed 1024 owner cells');
   const local = new Set(cells.map(coordinate));
@@ -200,8 +186,6 @@ function schedule(release, view, config) {
         if (!own.has(item.entry)) neighbours.push(lightProxy(item.entry));
         if (lightBounds && grid === 600) light = light ? union(light, item.pick.box) : item.pick.box;
       }
-      // Cells beyond the light halo have no ground. Leave that empty border
-      // implicit. The city still samples its full neighbourhood at each edge.
       if (light) {
         const [x0, y0, x1, y1] = expand(light, LIGHT_HALO);
         lightBounds = [Math.max(x0, bounds[0]), Math.max(y0, bounds[1]), Math.min(x1, bounds[2]), Math.min(y1, bounds[3])];
@@ -217,8 +201,6 @@ function schedule(release, view, config) {
   return result;
 }
 
-/** Focus affects detail and visibility only. Whole parent ownership is always
- * computed in the evidence frame before subtraction of the session origin. */
 export function tasks(release, view, config, history, generation) {
   const { namespace } = config;
   const { bins, selected, cover } = schedule(release, view, config);
@@ -226,16 +208,10 @@ export function tasks(release, view, config, history, generation) {
   const jobs = [];
   for (const { id, owner, overview, entries, neighbours, lightBounds, records, pieces } of selected) {
     const list = pieces.map(p => p.request);
-    // A footprint can be closer than its accounting cell. This changes the
-    // promotion diagnostic without necessarily changing any geometry.
-    // Regular membership is fixed by release and buffer ID. Only a
-    // frustum-dependent overview needs to include the selected keys.
     const detailPlanRevision = JSON.stringify([2, id, config.tier, lightBounds, list.map(b =>
       [b.id, b.capacity, b.limit, b.poseLimit, b.detail, overview ? b.members.map(m => m.key) : b.members.map(m => m.rank).join('')])]);
     const revision = { ...release.revision, detailPlanRevision };
     const job = freeze({ id, owner, namespace, generation, revision, entries, neighbours, bins: list, overview, lightBounds });
-    // Pin the requested levels before another focus can update this schedule.
-    // The survey records themselves can serve every request on the same cells.
     jobs.push({ job, records, requestedLevels: records.map(r => r.group.detail) });
   }
   return { jobs, cover };

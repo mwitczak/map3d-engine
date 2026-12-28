@@ -3,28 +3,18 @@ use crate::{lighting::Light, Camera, GiProbes as Settings};
 use glam::{IVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
 use wgpu::*;
 
-/// Voxels of the volume along each axis. A probe stands on every second corner.
 const VOXELS: IVec3 = IVec3::new(64, 64, 32);
 const PROBES: IVec3 = IVec3::new(32, 32, 16);
-/// Voxels that the volume moves at a time.
 const STEP: IVec3 = IVec3::new(8, 8, 4);
-/// Voxels from the least corner of the volume to its middle. More of it lies above than below.
 const MIDDLE: IVec3 = IVec3::new(32, 32, 10);
-/// The effect ends this many voxels from the middle.
 const REACH: f32 = 24.;
-/// The share of the radius with the full effect. The shader fades it out over the rest.
 const FULL: f32 = 0.75;
-/// Pixels per voxel when the scene is drawn into the volume.
 const DETAIL: u32 = 4;
-/// Frames between two looks at a scene that keeps changing.
 const PATIENCE: u32 = 8;
-/// Frames after the last change until the light has settled.
 const SETTLED: u32 = 160;
-/// Rounds of light between the surfaces when there is no history.
 const ROUNDS: u32 = 3;
 const COUNTERS: u64 = 10;
 
-/// The part of the world that takes part, aligned to its voxels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Volume {
     voxel: f32,
@@ -32,7 +22,6 @@ struct Volume {
 }
 
 impl Volume {
-    /// Keep the volume while the target is near its middle, so that small moves back and forth change nothing.
     fn follow(last: Option<Self>, target: Vec3, radius: f32) -> Self {
         let voxel = radius / REACH;
         let at = target / voxel;
@@ -45,8 +34,6 @@ impl Volume {
         Self { voxel, low: middle.as_ivec3() - MIDDLE }
     }
 
-    /// The middle of the effect: the camera target, or a place on the way to a distant one, so that the
-    /// surroundings of the camera always take part. A high camera still lights the ground.
     fn middle(camera: &Camera, radius: f32) -> Vec3 {
         let (eye, target) = (Vec3::from(camera.eye), Vec3::from(camera.target));
         (eye.xy() + (target - eye).xy().clamp_length_max(FULL * radius)).extend(target.z)
@@ -56,7 +43,6 @@ impl Volume {
         self.voxel == other.voxel && (self.low - other.low).abs().cmplt(VOXELS).all()
     }
 
-    /// Whether a lamp can light a voxel. The margin covers the step off a surface.
     fn meets(&self, light: &Light) -> bool {
         let [x, y, z, reach] = light.position;
         let (at, low) = (Vec3::new(x, y, z) / self.voxel, self.low.as_vec3());
@@ -64,7 +50,6 @@ impl Volume {
         at.distance(closest) * self.voxel <= reach
     }
 
-    /// The volume seen along an axis, and the pixels that it fills.
     fn view(&self, axis: usize) -> (Mat4, [u32; 2]) {
         let size = VOXELS.as_vec3() * self.voxel;
         let low = self.low.as_vec3() * self.voxel;
@@ -80,40 +65,35 @@ impl Volume {
     }
 }
 
-/// What the light depends on besides the scene and its lamps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sky {
     sun: Vec3,
     direct: [f32; 4],
     ambient: Vec3,
     night_boost: f32,
+    city_quality: f32,
 }
 
 impl Sky {
-    /// The shadow filter and the number of lamps share the vectors of the view. Probes use neither.
     fn new(view: &View, night_boost: f32) -> Self {
-        Self { sun: Vec4::from(view.sun).truncate(), direct: view.direct, ambient: Vec4::from(view.ambient).truncate(), night_boost }
+        Self { sun: Vec4::from(view.sun).truncate(), direct: view.direct, ambient: Vec4::from(view.ambient).truncate(),
+            night_boost, city_quality: view.city[0] }
     }
 }
 
-/// What a frame has to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Step {
     volume: Volume,
     before: Option<Volume>,
-    /// Look at the scene again.
     voxelize: bool,
-    /// Let light travel.
     trace: bool,
 }
 
-/// Decides when the scene and its light are worth another look.
 #[derive(Default)]
 struct Tracker {
     volume: Option<Volume>,
     sky: Option<Sky>,
     surfaces: [i32; 7],
-    /// The lamps that reach the volume.
     lights: Vec<Light>,
     stale: bool,
     since: u32,
@@ -153,14 +133,11 @@ struct Grid {
     phase: [u32; 4],
 }
 
-/// The resources of the scene that the probes read.
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
     pub shadows: [&'a TextureView; 4],
-    /// Stands for the reflections, which nothing here shows.
     pub blank: &'a TextureView,
-    /// Bound but never read, since probes gather the plain colour of surfaces.
     pub detail: &'a super::Detail,
     pub optics: &'a super::optics::Optics,
     pub grids: &'a Buffer,
@@ -168,9 +145,7 @@ pub(super) struct Inputs<'a> {
     pub light_cells: &'a Buffer,
 }
 
-/// Everything that exists only once a frame has asked for probes.
 struct Tracer {
-    /// Drawing of the static scene along each axis, without groups for the current resources.
     scene: Pipelines,
     views: [Buffer; 3],
     canvas: TextureView,
@@ -213,7 +188,7 @@ impl Tracer {
                 vertex: VertexState { module: &shader, entry_point: Some(vertex), compilation_options: Default::default(), buffers },
                 fragment: Some(FragmentState {
                     module: &shader, entry_point: Some("voxelize"), compilation_options: Default::default(),
-                    // A pass needs a target. Nothing is ever written to it.
+                    // WebGPU requires a render attachment even when colour writes are disabled.
                     targets: &[Some(ColorTargetState { format: TextureFormat::R8Unorm, blend: None, write_mask: ColorWrites::empty() })],
                 }),
                 primitive: PrimitiveState::default(), depth_stencil: None,
@@ -245,7 +220,6 @@ impl Tracer {
         }
     }
 
-    /// The light buffers grow with the number of lights, and the spot shadow gets its map with the first lamp that casts one.
     fn bind_light(&mut self, device: &Device, probes: &Probes, inputs: Inputs) {
         let spot = inputs.shadows[2];
         if self.light_group.as_ref().is_some_and(|(a, b, c, _)| (a, b, c) == (inputs.lights, inputs.light_cells, spot)) { return; }
@@ -272,11 +246,8 @@ fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inpu
 
 fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }
 
-/// What every lit surface reads. It is small and always there, so that switching
-/// the probes on or off never changes a pipeline or a bind group.
 pub(super) struct Probes {
     grid: Buffer,
-    /// Four volumes in one texture, each with a slice more at both ends.
     volumes: TextureView,
     sampler: Sampler,
 }
@@ -304,7 +275,6 @@ impl Probes {
     }
 }
 
-/// Light that the static scene sends around, kept in probes on a grid in the world.
 pub(super) struct GiProbes {
     pub probes: Probes,
     tracer: Option<Tracer>,
@@ -319,30 +289,25 @@ impl GiProbes {
         Self { probes: Probes::new(device), tracer: None, tracker: None, frames: 0, step: None, weather: None }
     }
 
-    /// Retain the completed solve during an exposure or a replay of the same sample.
     pub fn hold(&mut self) {
         if let Some(s) = &mut self.step { s.voxelize = false; s.trace = false; }
     }
 
-    /// The tiles have changed.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn touch(&mut self) {
         if let Some(tracker) = &mut self.tracker { tracker.stale = true; }
     }
 
-    /// Optical quality changes replace the light tables bound by both trace kernels.
     pub fn forget_optics(&mut self) {
         self.tracer = None;
         self.restart();
     }
 
-    /// Another scene has been loaded, so that nothing of the old light is left.
     pub fn restart(&mut self) {
         if let Some(tracker) = &mut self.tracker { *tracker = Tracker::default(); }
         self.weather = None;
     }
 
-    /// Set up the frame. Without settings this only switches the lookup off, once.
     #[allow(clippy::too_many_arguments)]
     pub fn plan(&mut self, queue: &Queue, settings: Option<&Settings>, camera: &Camera, view: &View,
                 lights: &[Light], medium: Option<&crate::Medium>, irradiance_changed: bool) {
@@ -371,8 +336,6 @@ impl GiProbes {
                     self.restart();
                     self.frames = 0;
                 } else if irradiance_changed {
-                    // Only an actual lighting refresh wakes the probes. The
-                    // simulation clock alone must allow a clear sky to settle.
                     if let Some(tracker) = &mut self.tracker { tracker.sky = None; }
                 }
             }
@@ -392,10 +355,8 @@ impl GiProbes {
         self.step = Some(step);
     }
 
-    /// Whether surfaces take the light of the probes in this frame.
     pub fn active(&self) -> bool { self.step.is_some() }
 
-    /// Update the probes. True means that the GPU had something to do.
     pub fn draw(&mut self, device: &Device, queue: &Queue, encoder: &mut CommandEncoder, view: &View, inputs: Inputs,
                 timer: Option<&Timer>, mut scene: impl FnMut(&mut RenderPass, &Pipelines, Mat4)) -> bool {
         let Some(step) = self.step.filter(|s| s.voxelize || s.trace) else { return false };
@@ -448,7 +409,7 @@ impl GiProbes {
 mod tests {
     use super::*;
 
-    const SKY: Sky = Sky { sun: Vec3::Z, direct: [1.; 4], ambient: Vec3::ONE, night_boost: 1. };
+    const SKY: Sky = Sky { sun: Vec3::Z, direct: [1.; 4], ambient: Vec3::ONE, night_boost: 1., city_quality: 0. };
 
     fn step(tracker: &mut Tracker, target: Vec3) -> Step { tracker.advance(target, 48., SKY, [0; 7], &[]) }
 
@@ -461,12 +422,10 @@ mod tests {
             let target = Vec3::new(i as f32 * 0.13, -0.07 * i as f32, 0.02 * i as f32);
             let next = Volume::follow(Some(volume), target, 48.);
             assert_eq!((next.low - volume.low) % STEP, IVec3::ZERO);
-            // A probe keeps its place and its texel in every volume, so its position must be a whole cell.
             assert_eq!(next.low % 2, IVec3::ZERO);
             moves += i32::from(next != volume);
             volume = next;
             let (below, above) = (target / 2. - volume.low.as_vec3(), (volume.low + VOXELS).as_vec3() - target / 2.);
-            // The lookup steps 1.25 voxels off a surface, and the outer probes stand one voxel inside.
             let margin = 1.25 + 1.;
             assert!(below.truncate().min(above.truncate()).min_element() >= REACH + margin, "{target}");
             assert!(below.z >= 5. + margin && above.z >= 17. + margin, "{target}");
@@ -491,7 +450,6 @@ mod tests {
         let mut volume = start;
         for i in 0..100 { volume = Volume::follow(Some(volume), Vec3::new(8. + 0.5 * (i % 3 - 1) as f32, 0., 0.), 48.); }
         assert_eq!(volume, start);
-        // Another size starts anew.
         assert_eq!(Volume::follow(Some(volume), Vec3::ZERO, 96.).voxel, 4.);
         assert!(!volume.shares_probes_with(&Volume { voxel: 4., ..volume }));
     }
@@ -506,7 +464,6 @@ mod tests {
             assert!(vp.project_point3(low).distance(Vec3::new(-1., -1., 0.)) < 1e-4);
             assert!(vp.project_point3(high).distance(Vec3::ONE) < 1e-4);
             assert_eq!(pixels, [[256, 128], [128, 256], [256, 256]][axis]);
-            // The shader reads the axis from the depth row.
             let depth = vp.row(2).truncate().abs();
             assert_eq!(depth[axis], depth.max_element());
         }
@@ -521,7 +478,6 @@ mod tests {
         assert!(!next.voxelize && next.trace && next.before == Some(first.volume));
         for _ in 0..SETTLED { step(&mut tracker, Vec3::X); }
         assert!(!step(&mut tracker, Vec3::X).trace);
-        // The volume moves: the scene is new at its border and older probes keep their history.
         let moved = step(&mut tracker, Vec3::X * 20.);
         assert!(moved.voxelize && moved.trace && moved.before == Some(first.volume));
         for _ in 0..=SETTLED { step(&mut tracker, Vec3::X * 20.); }
@@ -531,7 +487,6 @@ mod tests {
         for _ in 0..=SETTLED { tracker.advance(Vec3::X * 20., 48., SKY, [0; 7], &lamp); }
         assert!(!tracker.advance(Vec3::X * 20., 48., SKY, [0; 7], &lamp).trace);
         assert!(tracker.advance(Vec3::X * 20., 48., Sky { night_boost: 2., ..SKY }, [0; 7], &lamp).trace);
-        // Far away nothing of the old light is of use.
         assert_eq!(step(&mut tracker, Vec3::X * 500.).before, None);
     }
 
@@ -539,7 +494,6 @@ mod tests {
         Light { position: [x, y, z, reach], ..bytemuck::Zeroable::zeroed() }
     }
 
-    /// Settles under some lamps, then tells whether others wake the probes.
     fn wakes(before: &[Light], after: &[Light]) -> bool {
         let mut tracker = Tracker::default();
         let mut advance = |lights: &[Light]| tracker.advance(Vec3::ZERO, 48., SKY, [0; 7], lights);
@@ -552,7 +506,6 @@ mod tests {
 
     #[test]
     fn only_lamps_that_reach_the_volume_wake_the_probes() {
-        // The volume ends 64 metres from the middle, and its margin is one voxel of two metres.
         let near = lamp([10., 0., 5.], 8.);
         let far = |x| lamp([x, 0., 5.], 20.);
         assert!(!wakes(&[near, far(90.)], &[near, far(95.)]), "a distant lamp moves");
@@ -589,7 +542,6 @@ mod tests {
             step(&mut tracker, Vec3::ZERO).voxelize
         }).count();
         assert_eq!(looks, 4);
-        // Snow on the ground changes its colour.
         for _ in 0..PATIENCE { tracker.advance(Vec3::ZERO, 48., SKY, [0; 7], &[]); }
         assert!(!step(&mut tracker, Vec3::ZERO).voxelize);
         assert!(tracker.advance(Vec3::ZERO, 48., SKY, [1; 7], &[]).voxelize);

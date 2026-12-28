@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cross, triangles } from './support/triangles.mjs';
 import * as kit from '../kit/index.js';
 import { latLonToMeters } from '../osm/index.js';
-import { origin, ways } from '../examples/jastarnia/map.js';
-import { mainland, seaTowers } from '../examples/jastarnia/mainland.js';
-import { coast, place, seam } from '../examples/jastarnia/peninsula.js';
+import { origin, ways } from '../examples/sea/map.js';
+import '../scripts/buildings/examples.mjs';
 
+const { mainland, seaTowers } = await import('../examples/sea/mainland.js');
+const { coast, place, seam } = await import('../examples/sea/peninsula.js');
 const { tiles, models, materials } = mainland(kit);
 const meshes = tiles.flatMap(t => t.meshes), instances = tiles.flatMap(t => t.instances);
 const radius = 6_371_000;
 const height = ([x, y, z]) => z + (x * x + y * y) / (2 * radius);
 const bearing = ([x, y]) => (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
-const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
 function aboveSeaAt(p) {
-  for (const { vertices, indices } of meshes) {
-    for (let i = 0; i < indices.length; i += 3) {
-      const a = vertices[indices[i]], b = vertices[indices[i + 1]], c = vertices[indices[i + 2]];
+  for (const mesh of meshes) {
+    for (const [a, b, c] of triangles(mesh)) {
       const u = cross(b, c, p), v = cross(c, a, p), w = cross(a, b, p);
       if (u >= 0 && v >= 0 && w >= 0)
         return height([p[0], p[1], (u * a[2] + v * b[2] + w * c[2]) / (u + v + w)]);
@@ -43,13 +43,12 @@ test('the far shoreline follows mapped coastline segments on both sides of the b
 test('the three sandbars cover their mapped area and leave both channels open', () => {
   const { vertices, indices } = meshes.find(m => m.material === 'farShoal');
   let area = 0;
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = vertices[indices[i]], b = vertices[indices[i + 1]], c = vertices[indices[i + 2]];
+  for (const [a, b, c] of triangles({ vertices, indices })) {
     area += cross(a, b, c) / 2;
     for (const gap of [-2650, -300])
       assert.ok(Math.max(a[1], b[1], c[1]) < gap || Math.min(a[1], b[1], c[1]) > gap);
   }
-  // Signed boundary integral of the six OpenStreetMap ways around the islands.
+  // Island boundaries come from six OpenStreetMap ways.
   const boundary = ways.filter(w => [1015692566, 1268029367, 1268029368, 1268029371, 1268029373, 1268029375].includes(w.id));
   let mapped = 0;
   for (const { line } of boundary)
@@ -73,8 +72,6 @@ test('Sea Towers use real scale and the same mean sea level as the anchorage', (
   assert.ok(Math.abs(mast - 141.6) < 0.001);
   assert.ok(seaTowers[2] > tower.at[2] && seaTowers[2] < tower.at[2] + mast);
 
-  // The straight sight line from a low camera to the quay passes through
-  // the sea at mid-distance. The line from 200 m clears the water.
   const middle = -((distance / 2) ** 2) / (2 * radius);
   assert.ok((1 + tower.at[2]) / 2 < middle && (200 + tower.at[2]) / 2 > middle);
   const ships = instances.filter(s => s.model === 'farFreighter');
@@ -109,8 +106,7 @@ test('distant ground faces up in single precision and the skyline uses a compact
     }
     assert.ok(vertices.every(p => p.length === 3 && p.every(Number.isFinite)));
     const points = vertices.map(p => p.map(Math.fround));
-    for (let i = 0; i < indices.length; i += 3) {
-      const a = points[indices[i]], b = points[indices[i + 1]], c = points[indices[i + 2]];
+    for (const [a, b, c] of triangles({ vertices: points, indices })) {
       assert.ok(cross(a, b, c) > 0);
     }
   }

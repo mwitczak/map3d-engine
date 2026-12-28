@@ -1,9 +1,7 @@
-// Camera settings in WGS84 and degrees. North is 0°, east is 90°.
-// Preparation supplies the summit records independently of the terrain.
+// WGS84 positions with angles in degrees. Bearings start at north and increase clockwise.
 export const sites = {
   carynska: {
     title: 'Połonina Caryńska', region: 'Bieszczady', origin: [49.1350755, 22.6089065],
-    // Narrow, surveyed crests in the eastern part of the 60 m ring.
     detail: { west:4680, east:7680, south:-1080, north:2880, step:15, parent:60 },
     azimuth: 81.5, pitch: -4.3, vertical: 43, above: 1.65,
   },

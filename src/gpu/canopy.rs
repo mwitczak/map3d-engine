@@ -1,39 +1,25 @@
-//! The closed canopies of all resident tiles: textures with a layer for each, a buffer with their nodes, and which patches of
-//! them a view shows.
 use crate::foliage::{Relief, CANOPY_NODES, CANOPY_SIDE, CANOPY_STEP, RELIEF_LEVELS};
 use crate::geometry::Bounds;
 use glam::Vec3;
 use wgpu::*;
 
-/// Metres across a patch and patches along a tile.
 const PATCH: usize = 64;
 const PATCHES: usize = CANOPY_SIDE / PATCH;
-/// Places along a side of a patch, with both ends.
 const SIDE: usize = PATCH / CANOPY_STEP + 1;
-/// The canopy takes over from single plants between these distances. The shader has them too.
 pub(super) const HANDOVER: [f32; 2] = [270., 330.];
-/// The same for shadows.
 pub(super) const CASTOVER: [f32; 2] = [140., 190.];
-/// Trees hand over together in squares of this many metres.
 pub(super) const CELL: f32 = 16.;
-/// From here on every second node is enough, then every fourth. The shader has them too.
 const PITCH: [f32; 2] = [550., 950.];
-/// Tiles with a canopy at the same time, about 17 MiB. More of them keep their single plants.
 const MOST: u32 = 32;
 const NODE_BYTES: u64 = (CANOPY_NODES * CANOPY_NODES * 4) as u64;
 
-/// A patch in a view: its south-western corner, the layer of its tile with the patch in bits 8 to 11 and the pitch from bit 12 on,
-/// and the height from which distances count.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Patch { corner: [f32; 2], what: u32, base: f32 }
 
-/// The canopy of one tile.
 pub(super) struct Cover {
     pub layer: u32,
-    /// Those with anything in them.
     patches: Vec<(u32, Bounds)>,
-    /// Mean height of its ground.
     pub base: f32,
 }
 
@@ -44,7 +30,6 @@ pub(super) struct Canopies {
     textures: [Texture; 2],
     free: Vec<u32>,
     room: u32,
-    /// Counts the stores so far. Bind groups must follow a new one.
     pub version: u32,
 }
 
@@ -65,7 +50,6 @@ fn node_buffer(device: &Device, layers: u32) -> Buffer {
 
 fn view(texture: &Texture) -> TextureView { texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() }) }
 
-/// GPU bytes of one canopy.
 pub(super) const BYTES: u64 = {
     let (mut texels, mut level) = (0, 0);
     while level < RELIEF_LEVELS { texels += ((CANOPY_SIDE >> level) * (CANOPY_SIDE >> level)) as u64; level += 1; }
@@ -98,10 +82,8 @@ impl Canopies {
         self.version += 1;
     }
 
-    /// Whether another canopy fits.
     pub fn has_room(&self) -> bool { !self.free.is_empty() || self.room < MOST }
 
-    /// Upload a canopy, or return nothing if there is no room for more.
     pub fn add(&mut self, device: &Device, queue: &Queue, west: f32, south: f32, nodes: &[u8], relief: &Relief) -> Option<Cover> {
         if !self.has_room() { return None; }
         if self.free.is_empty() { self.grow(device, queue); }
@@ -122,7 +104,6 @@ impl Canopies {
     pub fn remove(&mut self, cover: &Cover) { self.free.push(cover.layer); }
 }
 
-/// The patches of a canopy that hold anything, and the mean height of the ground.
 fn patches(west: f32, south: f32, nodes: &[u8]) -> (Vec<(u32, Bounds)>, f32) {
     let node = |i: usize, j: usize| {
         let b = &nodes[(j * CANOPY_NODES + i) * 4..][..4];
@@ -149,14 +130,12 @@ fn patches(west: f32, south: f32, nodes: &[u8]) -> (Vec<(u32, Bounds)>, f32) {
     (out, sum / (PATCHES * PATCHES * SIDE * SIDE) as f32)
 }
 
-/// Triangles of a patch at every pitch, one after another, as places in a square of `SIDE`.
 pub(super) fn indices() -> Vec<u16> {
     let mut out = Vec::new();
     for step in [1, 2, 4] {
         for j in (0..SIDE - 1).step_by(step) {
             for i in (0..SIDE - 1).step_by(step) {
                 let at = |u: usize, v: usize| ((j + v * step) * SIDE + i + u * step) as u16;
-                // The diagonal runs to the north-east, as in the square of twice the size.
                 out.extend([at(0, 0), at(1, 0), at(1, 1), at(0, 0), at(1, 1), at(0, 1)]);
             }
         }
@@ -164,21 +143,18 @@ pub(super) fn indices() -> Vec<u16> {
     out
 }
 
-/// Where the triangles of a pitch are among all of them.
 pub(super) fn indices_of(pitch: usize) -> std::ops::Range<u32> {
     let count = |pitch: usize| { let cells = ((SIDE - 1) >> pitch) as u32; cells * cells * 6 };
     let first = (0..pitch).map(count).sum();
     first..first + count(pitch)
 }
 
-/// The share of a square that its canopy shows. `at` is any place in it.
 pub(super) fn handed_over(at: Vec3, eye: Vec3, base: f32, range: [f32; 2]) -> f32 {
     let middle = |v: f32| ((v / CELL).floor() + 0.5) * CELL;
     super::foliage::smoothstep(range[0], range[1], Vec3::new(middle(at.x), middle(at.y), base).distance(eye))
 }
 
 impl Cover {
-    /// Hand over every patch that may show with its pitch and whether it has no single plants left.
     pub fn each(&self, west: f32, south: f32, eye: Vec3, base: f32, range: [f32; 2], mut show: impl FnMut(usize, bool, &Bounds, Patch)) {
         for (number, around) in &self.patches {
             let flat = |v: Vec3| Vec3::new(v.x, v.y, base);
@@ -247,7 +223,6 @@ mod tests {
         assert_eq!(shown(Vec3::new(128., 128., 400.)).len(), 16);
         assert!(shown(Vec3::new(128., 128., 700.)).iter().all(|p| p.0 == 1 && p.1 & 255 == 3 && p.1 >> 12 == 1));
         assert!(shown(Vec3::new(-1200., 128., 10.)).iter().all(|p| p.0 == 2));
-        // A square shows either its trees or the canopy, and all of its trees agree.
         assert_eq!(handed_over(Vec3::new(1., 1., 5.), Vec3::new(8., 8., 101.), 1., HANDOVER), 0.);
         assert_eq!(handed_over(Vec3::new(1., 1., 5.), Vec3::new(8., 8., 401.), 1., HANDOVER), 1.);
         let half = |x| handed_over(Vec3::new(x, 1., 5.), Vec3::new(308., 8., 1.), 1., HANDOVER);

@@ -1,13 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import * as engine from '../sdk/index.js';
+import { sdk as engine } from './support/wasm.mjs';
 import { author } from '../examples/buildings/author.js';
 import harbour from '../fixtures/harbour.json' with { type: 'json' };
 
 const { readBuildingProgram, compileBuildings, BuildingProgramError, buildingSite, packSource } = engine;
-await engine.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const { manifest, source } = await author(engine, harbour);
 const site = buildingSite(harbour.city, { release: 'v1', frame: 'site' });
 

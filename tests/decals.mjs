@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { OVERLAY_LIMITS, initialize, validateFrame } from '../sdk/index.js';
+import { OVERLAY_LIMITS, validateFrame } from './support/wasm.mjs';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
 const check = decals => validateFrame({ ...base, dynamics: { ...base.dynamics, decals } });
 const mark = { at: [1, 2, 0], width: 2, length: 4 };

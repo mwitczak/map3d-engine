@@ -1,12 +1,11 @@
-// The meadow example: the same land every time, with everything that plants and their borders need to be tried on.
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { cross, triangles } from './support/triangles.mjs';
+import { localImports } from '../scripts/local-imports.mjs';
 
-const kit = new URL('../kit/index.js', import.meta.url).href;
-registerHooks({ resolve: (name, context, next) => name === '@map3d/kit' ? { url: kit, shortCircuit: true } : next(name, context) });
-const site = await import('../examples/meadow/site.js');
-const { inside, toLine } = await import(kit);
+localImports('kit');
+const site = await import('./scenes/meadow.js');
+const { inside, toLine } = await import('../kit/index.js');
 const { HALF, HOUSES, PLANTING, ROUTES, TILE, VIEWS, WATER } = site;
 
 const tiles = site.landTiles();
@@ -17,8 +16,8 @@ test('the land is three kilometres wide, whole and the same every time', () => {
   let area = 0;
   for (const { meshes } of tiles) for (const { id, vertices, indices } of meshes) {
     if (!/\/(?:grass|litter|grass>litter)$/.test(id)) continue;
-    for (let i = 0; i < indices.length; i += 3) {
-      const [a, b, c] = [0, 1, 2].map(k => vertices[indices[i + k]]), size = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+    for (const face of triangles({ vertices, indices })) {
+      const size = cross(...face) / 2;
       assert.ok(size > 0, 'the ground faces up');
       area += size;
     }
@@ -30,7 +29,6 @@ test('a part of the land is the same as in the whole', () => {
   const whole = new Map(tiles.map(t => [t.id, t]));
   const some = site.landTiles({ middle: [300, -300], reach: 200 });
   assert.ok(some.length > 3 && some.length < 20);
-  // By name first, since a whole tile is long to compare.
   for (const tile of some) assert.ok(whole.has(tile.id) && tile.meshes.length > 0, tile.id);
   for (const tile of some) assert.equal(JSON.stringify(tile) === JSON.stringify(whole.get(tile.id)), true, tile.id);
 });

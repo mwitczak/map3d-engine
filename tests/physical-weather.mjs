@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { CAPABILITIES, initialize, limitFrame, validateFrame } from '../sdk/index.js';
+import { CAPABILITIES, limitFrame, validateFrame } from '../sdk/index.js';
 import {
   windVelocity, advanceOffset, extinctionPerM, precipitationRate,
   physicalEnvironment, stageFrame, conditions,
@@ -60,7 +59,7 @@ test('V2 tier selection preserves physical state and strips no invalid weather s
 });
 
 test('physical weather snapshots round trip through WASM validation', async () => {
-  await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
+  await import('./support/wasm.mjs');
   const frame = make();
   for (const name of ['low', 'medium', 'high', 'ultra'])
     await validateFrame(JSON.parse(JSON.stringify(limitFrame(name, frame))));
@@ -77,7 +76,7 @@ test('physical weather snapshots round trip through WASM validation', async () =
 });
 
 test('V2 validates cloud thickness and bounds both layer lists during decoding', async () => {
-  await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
+  await import('./support/wasm.mjs');
   const frame = make();
   const medium = frame.dynamics.environment.medium;
   const low = medium.layers[0];

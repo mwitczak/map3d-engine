@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { buildingCutaway, initialize, limitFrame, validateFrame } from '../sdk/index.js';
+import { buildingCutaway, limitFrame, validateFrame } from './support/wasm.mjs';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const base = JSON.parse(readFileSync(new URL('../fixtures/frame.json', import.meta.url)));
 const single = { center: [0, 0, 5], radius: 2 };
 const frame = cutaway => ({ ...base, camera: { ...base.camera, eye: [0, -40, 25], cutaway } });

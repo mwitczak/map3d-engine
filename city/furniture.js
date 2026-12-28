@@ -11,7 +11,9 @@ import { polygonsOf } from './cut.js';
 import { Ground } from './ground.js';
 import { contains, nodeName } from './plan.js';
 import { stationsOf } from './raised.js';
-import { MAX_INDICES } from './shape.js';
+import { GeometryLimitError, MAX_INDICES } from './shape.js';
+
+const MAX_LAMPS = 125_000;
 
 function segmentList(ways = []) {
   const segs = [];
@@ -66,9 +68,6 @@ function capRole(name) {
   return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
-/**
- * Street furniture placement and draped 3D barriers, planters and transit platforms.
- */
 export class Furniture {
   #city;
   #style;
@@ -103,7 +102,7 @@ export class Furniture {
     return Math.atan2(near.uy, near.ux);
   }
 
-  /** Static barrier, planter and transit platform meshes clipped cleanly per tile. */
+  /** Clips barriers, planters and platforms to the tile. */
   meshes(name, options = {}) {
     checkName(name, 'Furniture');
     checkFurnitureOptions(options, ['limit']);
@@ -120,7 +119,7 @@ export class Furniture {
     return [...meshes.values()].filter(m => m.indices.length);
   }
 
-  /** Neutral placement records inside the tile, ready to map to kit or custom models. */
+  /** Returns tile placements without assigning models. */
   placements(name, options = {}) {
     checkName(name, 'Furniture');
     checkFurnitureOptions(options, ['free', 'map', 'bridgesAbove']);
@@ -167,7 +166,6 @@ export class Furniture {
       push('lamp', role, x, y, yaw, [1, 1, zScale], 0);
     }
 
-    // Procedural road-side lamps along lit paved streets using world-grid stationing.
     const spacing = style.lampSpacing ?? 32;
     const offsetExtra = style.lampOffset ?? 0.85;
     const dedupe = style.lampDedupe ?? 16;
@@ -179,12 +177,15 @@ export class Furniture {
     const nearHalo = (x, y) => x >= left - halo && x <= right + halo && -y >= top - halo && -y <= bottom + halo;
 
     const candidates = [];
+    let places = MAX_LAMPS;
     for (const s of this.#streetSegs) {
       if (!s.paved || s.lit === false || s.width < 3.5 || s.length < 0.5) continue;
       if (Math.max(s.a[0], s.b[0]) < left - halo || Math.min(s.a[0], s.b[0]) > right + halo) continue;
       if (Math.max(-s.a[1], -s.b[1]) < top - halo || Math.min(-s.a[1], -s.b[1]) > bottom + halo) continue;
       const sa = [s.a[0], -s.a[1]], sb = [s.b[0], -s.b[1]];
-      const { first, last, t } = stations(sa, sb, spacing);
+      const { first, last, count, t } = stations(sa, sb, spacing);
+      places -= count;
+      if (places < 0) throw new GeometryLimitError('Furniture: more indices than the limit');
       const offset = s.width / 2 + offsetExtra;
       const nx = -s.uy, ny = s.ux;
       const role = s.lamp === 'major' || (!s.lamp && s.width >= majorWidth)
@@ -286,7 +287,7 @@ export class Furniture {
     return records;
   }
 
-  /** Engine-ready instances for this tile (skips records whose model role is not configured in `style.models`). */
+  /** Skips roles missing from `style.models`. */
   instances(name, options = {}) {
     return this.placements(name, options)
       .filter(item => Boolean(item.model))

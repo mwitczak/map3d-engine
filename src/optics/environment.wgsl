@@ -38,7 +38,6 @@ fn lowTransmission(origin: vec3f, r: vec3f, footprint: f32) -> f32 {
 }
 
 fn projectClouds(local: vec2u, index: u32) {
-    // The full-size target stays bound while dispatching only this strip.
     let id = local + vec2u(0u,wx.fieldSeed.y);
     let q = projectPoint(id,index);
     var low = 1.0;
@@ -97,8 +96,6 @@ fn mipEnvironment(@builtin(global_invocation_id) id: vec3u) {
     textureStore(lutOut,id.xy,textureSampleLevel(environmentMap,longitudeWrap,uv,0,0.0));
 }
 
-/// Integrate cosine-weighted radiance divided by pi. A horizontal normal
-/// averages all azimuths. Ground return uses the same albedo as the sky LUT.
 fn reduceSky(beam: vec3f) {
     var up = vec3f(0);
     var side = vec3f(0);

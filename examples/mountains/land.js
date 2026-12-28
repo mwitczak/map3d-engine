@@ -1,6 +1,7 @@
 import { Shapes, clamp, cut, inside, noise, random, step, toSegment } from '@map3d/kit';
 import { terrain } from './terrain.js';
 import { sites } from './sites.js';
+import { decodeLine } from '../viewer/lines.js';
 
 const prepare='Run node examples/mountains/prepare.mjs --fetch from the repository root, then reload this page.';
 let catalogue;
@@ -29,12 +30,8 @@ export async function landscape(key) {
   const [heights, cover, vectors, tops] = await Promise.all([ground,land,map,objects].map(read));
   const site = { ...sites[key], peaks };
   const mesh = terrain(site.origin,heights,cover,site.detail);
-  const features = JSON.parse(new TextDecoder().decode(vectors)).map(([type,id,line])=>{
-    let x=0, y=0;
-    const points = [];
-    for (let i=0;i<line.length;i+=2) points.push([(x+=line[i])/10,(y+=line[i+1])/10]);
-    return { type, id, points };
-  });
+  const features = JSON.parse(new TextDecoder().decode(vectors)).map(([type,id,line]) =>
+    ({ type, id, points: decodeLine(line) }));
   return { key, site, mesh, features, ...surface(key,mesh,features,tops) };
 }
 
@@ -45,8 +42,6 @@ const tags = {
   scrub:SHRUB, heath:SHRUB, orchard:SHRUB, bare_rock:ROCK, scree:ROCK, water:LAKE, farmland:FIELD,
 };
 
-// Scan-convert the mapped outlines into a local two-metre lookup. Small
-// enclosed clearings take priority over surrounding woodland and vice versa.
 function outlines(features,farm) {
   const radius = 4200, cells = new Uint8Array(radius*radius);
   const coord = x => Math.ceil((x+radius-1)/2);
@@ -63,9 +58,6 @@ function outlines(features,farm) {
     areas.push({ p, area:Math.abs(area), low, high, kind, id });
   }
   for (const { p, low, high, kind, id } of areas.sort((a,b)=>b.area-a.area)) {
-    // Use the upper nibble for a crop or mowing tone. Estimate the long
-    // axis of each mapped parcel from its outline, then run broad swaths
-    // along that axis. Cultivation and harvest dates are illustrative.
     const field = farm && (kind===FIELD || kind===GRASS);
     let c,s,tone;
     if (field) {
@@ -104,9 +96,6 @@ function outlines(features,farm) {
     cells[Math.floor((x+radius)/2)+radius*Math.floor((y+radius)/2)] : 0;
 }
 
-// Estimate field strips only where no land-use polygon was recorded.
-// Connected clearings stop at surveyed hedges, tracks and streams.
-// The swath follows each clearing's major axis, not a world-space grid.
 function clearings(features,tops,mapped) {
   const size=1024, cells=new Uint8Array(size*size), queue=new Uint32Array(cells.length);
   const x=i=>4*(i%size)-2046, y=i=>4*Math.floor(i/size)-2046;
@@ -154,15 +143,10 @@ function clearings(features,tops,mapped) {
 }
 
 const patch = noise(927), speckle = noise(1288);
-// Broad swaths survive the five and ten metre grids. Finer streaks
-// pick out individual tussocks in the same drying pattern.
 export const dryness = (x,y) => clamp(0.52 + patch(x/75,y/48)*0.93 +
   speckle((x+0.38*y)/26,y/16)*0.77 + speckle((x+0.38*y)/8,y/4)*0.46 +
   0.16*patch(x/1.5,y/2,1));
 
-// Keep one level across the tarn, including the boundary. Intersect the
-// measured relief with a level plane, constraining mixed bank returns with
-// the signed distance to the mapped shoreline.
 function shore(mesh,outline) {
   const { x,y,z }=mesh, bed=new Shapes(), lake=new Set();
   const east=outline.map(p=>p[0]), north=outline.map(p=>p[1]);
@@ -174,7 +158,6 @@ function shore(mesh,outline) {
     if (inside(outline,x[i],y[i])) lake.add(i);
     bank.push(i);
   }
-  // Round the median water return to a decimetre to reject shoreline outliers.
   const levels=Array.from(lake,i=>z[i]).sort((a,b)=>a-b);
   if (!levels.length) throw Error('No elevations inside lake outline');
   const lakeZ=Math.round(10*levels[Math.floor(levels.length/2)])/10;
@@ -217,8 +200,6 @@ function surface(key,mesh,features,tops) {
     return map===SHRUB || map===WOOD ? GRASS : map;
   }
   function fieldTone(a,b,d,kind) {
-    // Pre-filter boundaries to the mesh footprint to keep oblique cuts
-    // through fields from following the stair steps of the sampling grid.
     const tone=(u,v)=>{
       const sward=mapped(u,v)>>4;
       return sward ? (sward-1)/14 : strip(u,v) ?? (kind===GRASS ? 0.24 : 0.56);
@@ -251,8 +232,6 @@ function surface(key,mesh,features,tops) {
     if (farm && (kind===GRASS || kind>=FIELD)) {
       const sward=packed>>4;
       const basis=fieldTone(a,b,d,kind);
-      // Interpolate the finish in linear light. Keep a middle-valued
-      // meadow green when it meets the much brighter straw.
       tone=clamp(basis+(sward?0.18:0.235)*(tone-0.5)+0.05*speckle(a/22,b/66))**1.74;
     }
     variation[i]=tone;
@@ -270,8 +249,6 @@ const palettes = [
   ['water'], ['clover','ripe'], ['floor','hay'], ['pine','sod'], ['shale','sod'], ['rock','pine'],
 ];
 
-// Average incident slopes for snow deposition on a west wind. A lee slope
-// retains more than an exposed crest. Very steep faces shed the snow.
 function slopes({ x,y,z,triangles }) {
   const east = new Float32Array(z.length), north = new Float32Array(z.length), count = new Uint8Array(z.length);
   triangles((a,b,c)=>{
@@ -299,15 +276,9 @@ export function deposits({key,mesh:{x,y,z},gradients:{east,north}}) {
   return snow;
 }
 
-// A soft snow surface over the grass immediately around the ridge observer.
-// Smooth the measured metre grid with a cubic B-spline, then fill hollows
-// and sculpt shallow streaks along the same west wind as the snow mask.
-// Leave the ground intact. The margin disappears beneath it at every edge.
 function drifts(mesh,snow) {
   const basis=t=>[(1-t)**3/6,(4-6*t*t+3*t**3)/6,(1+3*t+3*t*t-3*t**3)/6,t**3/6];
   const radius=18, side=249, vertices=[], indices=[], next=random(682);
-  // Concentrate the irregular net around the eye. Offsetting a vertex
-  // by at most 18% of one cell preserves each triangle's winding.
   function coordinate(i) {
     const t=2*(i+0.36*(next()-0.5))/(side-1)-1;
     return radius*t*(0.62+0.38*t*t);

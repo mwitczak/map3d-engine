@@ -1,17 +1,11 @@
 import { checkHeight, checkHorizon, checkHorizonOptions, checkHorizonStyle, checkLimit, checkName, checkSeed, failHorizon } from './check.js';
 import { GeometryLimitError, MAX_INDICES, hash, quad, spend, surface } from './shape.js';
 
-/** Angle between two rays that makes the outer border look round. */
 const WIDEST = Math.PI / 64;
-/** How far a place of the edge can lie beside a straight line that joins its neighbours. */
 const STRAIGHT = 0.001;
-/** Most cells of a ring. */
 const MAX_CELLS = MAX_INDICES / 6;
-/** Buildings and tree crowns reach this far into the ground. */
 const SUNK = 0.5;
-/** Lots are about this wide, at most two in a cell. */
 const LOT = 45;
-/** Kinds of open land that make patches where the application does not name the cover. */
 const OPEN = ['meadow', 'farmland', 'grass'];
 
 const clamp = (v, low = 0, high = 1) => Math.min(high, Math.max(low, v));
@@ -20,7 +14,6 @@ const smooth = v => { const t = clamp(v); return t * t * (3 - 2 * t); };
 const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
 const far = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 
-/** A number from 0 up to 1 for whole numbers, always the same one. */
 function dice(seed, a, b, c = 0) {
   let h = seed ^ Math.imul(a, 0x8da6b343) ^ Math.imul(b, 0xd8163841) ^ Math.imul(c, 0xcb1ab31f);
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
@@ -28,7 +21,6 @@ function dice(seed, a, b, c = 0) {
   return ((h ^ (h >>> 15)) >>> 0) / 2 ** 32;
 }
 
-/** Smooth noise from 0 up to 1 with bumps of about `size` metres. */
 function noise(seed, size) {
   const single = (x, y, octave) => {
     const i = Math.floor(x), j = Math.floor(y), u = smooth(x - i), v = smooth(y - j);
@@ -42,7 +34,6 @@ function noise(seed, size) {
   };
 }
 
-/** Places on the border of the hole, counterclockwise and `step` apart, without heights. */
 function border(inner, center, step) {
   if (typeof inner === 'number') {
     const count = Math.max(3, Math.ceil((2 * Math.PI * inner) / step - 1e-6));
@@ -53,7 +44,6 @@ function border(inner, center, step) {
   }
   const [[west, north], [east, south]] = inner;
   const columns = Math.max(1, Math.round((east - west) / step)), rows = Math.max(1, Math.round((north - south) / step));
-  // Counted from the north-western corner, as the points of a `Ground` are.
   const x = i => (i === columns ? east : west + ((east - west) * i) / columns);
   const y = j => (j === rows ? south : north - ((north - south) * j) / rows);
   const out = [];
@@ -64,7 +54,6 @@ function border(inner, center, step) {
   return out;
 }
 
-/** Twice the area, and the middle of the area. */
 function middle(ring) {
   const o = ring[0];
   let area = 0, x = 0, y = 0;
@@ -77,16 +66,13 @@ function middle(ring) {
   return { area, center: [o[0] + x / area, o[1] + y / area] };
 }
 
-/** Whether every place between `from` and `to` lies on the line that joins the two. */
 function straight(ring, from, to) {
   const a = ring[from], b = ring[to % ring.length], length = far(a, b);
   for (let i = from + 1; i < to; i++) if (Math.abs(cross(a, b, ring[i])) > STRAIGHT * length) return false;
   return true;
 }
 
-/** Surroundings beyond the detailed tiles: one sheet of ground from their border to a far circle, with simple
- * buildings and woods. Cells grow with the distance. Rays leave the centre through places of the inner edge, so each
- * cell lies between two rays and two rings and no cell can fold over. */
+/** The surrounding terrain extends from the detailed tile boundary to a circle. */
 export class Horizon {
   #style;
   #seed;
@@ -95,15 +81,10 @@ export class Horizon {
   #woods;
   #skirt;
   #center;
-  /** For each ray its places from the inner edge outwards. */
   #rays = [];
-  /** Angle of each ray, counted from the first one. */
   #angles = [];
-  /** For each ray the places of the inner edge up to the next ray, with both ends. */
   #runs = [];
-  /** Metres from the inner to the outer end of each ray. */
   #spans = [];
-  /** How far along the rays each ring lies, from 0 to 1. */
   #rings = [0];
 
   constructor(shape, style, { seed = 0 } = {}) {
@@ -160,7 +141,6 @@ export class Horizon {
     });
   }
 
-  /** Picks the rays and the rings. */
   #lay(ring, cell, outer) {
     const center = this.#center;
     const turn = (a, b) => Math.atan2(cross(center, a, b), (a[0] - center[0]) * (b[0] - center[0]) + (a[1] - center[1]) * (b[1] - center[1]));
@@ -170,7 +150,6 @@ export class Horizon {
       const b = ring[(i + 1) % ring.length], angle = turn(a, b);
       if (!(angle > 0 && angle < Math.PI - 1e-6)) failHorizon('the whole edge must be visible from center, which lies inside it');
       around += angle;
-      // Only long pieces get places in between, since the detailed ground may not have them.
       const long = far(a, b) > 2 * cell || angle > 4 * WIDEST;
       const parts = long ? Math.ceil(Math.max(far(a, b) / cell, angle / WIDEST)) : 1;
       fine.push(a);
@@ -212,7 +191,6 @@ export class Horizon {
     return this.#rays[(k + 1) % this.#rays.length];
   }
 
-  /** The triangles of a cell, facing up. The first ring keeps every place of the inner edge. */
   #triangles(k, i) {
     const ray = this.#rays[k], next = this.#next(k);
     const b = ray[i + 1], c = next[i + 1];
@@ -227,7 +205,6 @@ export class Horizon {
     return out;
   }
 
-  /** Ray and ring of the cell at a place, or undefined where there is none. */
   #find(x, y) {
     const p = [x, y], [cx, cy] = this.#center, [sx, sy] = this.#rays[0][0];
     let angle = Math.atan2((sx - cx) * (y - cy) - (sy - cy) * (x - cx), (sx - cx) * (x - cx) + (sy - cy) * (y - cy));
@@ -239,7 +216,6 @@ export class Horizon {
       else high = at;
     }
     const ray = this.#rays[k], next = this.#next(k), last = ray.length - 1;
-    /** Metres beyond a ring. */
     const beyond = i => -cross(ray[i], next[i], p) / far(ray[i], next[i]);
     if (beyond(0) < -2 * STRAIGHT || beyond(last) > 2 * STRAIGHT) return;
     let i = 0;
@@ -251,7 +227,7 @@ export class Horizon {
     return [k, i];
   }
 
-  /** Height of the drawn ground, or null beside the ring. */
+  /** Returns ground height or null outside the ring. */
   height(x, y) {
     const cell = this.#find(x, y);
     if (!cell) return null;
@@ -265,7 +241,6 @@ export class Horizon {
     return z;
   }
 
-  /** Tells the cover of a cell from its middle and its distance to the inner edge. */
   #land() {
     const { cover = {}, walls = [], canopy } = this.#style;
     if (this.#cover) {
@@ -286,7 +261,6 @@ export class Horizon {
     };
   }
 
-  /** The corners of a footprint with their heights, or nothing if it leaves the ring or covers a corner of the edge. */
   #footing(corners, k, i) {
     const footing = corners.map(([x, y]) => [x, y, this.height(x, y)]);
     if (footing.some(p => p[2] === null)) return;
@@ -320,7 +294,6 @@ export class Horizon {
     quad(mesh(roof), [...c], [...d], [...west], [...east]);
   }
 
-  /** A lump of tree crowns with a round top. */
   #trees(mesh, budget, footing, x, y, tall) {
     const count = footing.length, crown = mesh(this.#style.canopy), first = crown.vertices.length;
     spend(budget, count * 9);
@@ -333,7 +306,6 @@ export class Horizon {
     }
   }
 
-  /** What stands in a cell. */
   #fill(mesh, budget, kind, k, i, seed) {
     const { walls = [], canopy } = this.#style;
     const town = kind === 'urban' && walls.length > 0;
@@ -347,7 +319,6 @@ export class Horizon {
       const pick = what => dice(seed, k, i, n * 16 + what);
       const u = (n + 0.5) / across, v = 0.5 + (town ? (pick(10) - 0.5) * 0.3 : 0);
       const [x, y] = [0, 1].map(axis => mix(mix(a[axis], d[axis], u), mix(b[axis], c[axis], u), v));
-      /** Places given in metres along the rings and along the rays, turned a little. */
       const around = (places, turn) => {
         const cos = Math.cos(yaw + turn), sin = Math.sin(yaw + turn);
         return this.#footing(places.map(([p, q]) => [x + p * cos - q * sin, y + p * sin + q * cos]), k, i);
@@ -368,13 +339,13 @@ export class Horizon {
     }
   }
 
-  /** Tiles named `name/0`, `name/1` and so on, counterclockwise. */
+  /** Numbers tiles counterclockwise from `name/0`. */
   tiles(name, options = {}) {
     checkName(name, 'Horizon');
     checkHorizonOptions(options);
     const { limit = MAX_INDICES, sectors = 8 } = options;
     checkLimit(limit, 'Horizon');
-    const budget = { left: limit, where: 'Horizon' };
+    const budget = { limit, used: 0, where: 'Horizon' };
     const { terrain, cover = {} } = this.#style, land = this.#land(), seed = this.#seed('lots');
     const count = this.#rays.length, parts = Math.min(sectors, count), rings = this.#rings;
     return Array.from({ length: parts }, (_, part) => {
@@ -387,7 +358,6 @@ export class Horizon {
       for (let k = from; k < to && this.#skirt > 0; k++) {
         const run = this.#runs[k], down = ([x, y, z]) => [x, y, z - this.#skirt];
         spend(budget, 6 * (run.length - 1));
-        // It faces the centre, from where a gap at the edge could be seen.
         for (let j = 1; j < run.length; j++) quad(mesh(terrain), down(run[j]), down(run[j - 1]), [...run[j - 1]], [...run[j]]);
       }
       for (let i = 0; i + 1 < rings.length; i++) {

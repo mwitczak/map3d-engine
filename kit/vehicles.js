@@ -10,7 +10,6 @@ const SIDES = [-1, 1];
 const wheels = (material, rows, diameter, width, track) => rows.flatMap(y => SIDES.map(k =>
   axle(material, [k * (track - width) / 2, y, diameter / 2], diameter, width, fixed)));
 
-/** Lamps at both ends of a body. Each kind is there only when it has a material. */
 const lamps = ({ headlight, taillight, left, right }, { length, x, z, size: [w, h] }) => SIDES.flatMap(k => {
   const y = length / 2 - 0.03, turn = k < 0 ? left : right;
   return [
@@ -20,7 +19,6 @@ const lamps = ({ headlight, taillight, left, right }, { length, x, z, size: [w, 
   ];
 });
 
-/** Length, width and height, then the length, middle and taper of the cabin as shares of the car. */
 const CARS = {
   hatchback: [4.05, 1.76, 1.48, 0.66, -0.13, 0.8],
   sedan: [4.7, 1.82, 1.44, 0.54, -0.05, 0.74],
@@ -28,7 +26,6 @@ const CARS = {
   suv: [4.6, 1.9, 1.72, 0.68, -0.13, 0.84],
 };
 
-/** A passenger car. */
 export function car({ style = 'hatchback', body, glass, tyre, trim = tyre, length, width, height, ...lights }) {
   const shape = CARS[style];
   if (!shape) throw new RangeError('Unknown car style ' + style);
@@ -44,7 +41,7 @@ export function car({ style = 'hatchback', body, glass, tyre, trim = tyre, lengt
   ]);
 }
 
-/** A delivery van. With `windows` it carries people instead of goods. */
+/** Windows select the passenger configuration. */
 export function van({ body, glass, tyre, trim = tyre, windows = false, length = 5.6, width = 2, height = 2.45, ...lights }) {
   const [L, W, H] = [length, width, height], low = H * 0.12, nose = H * 0.5;
   return model([
@@ -60,13 +57,19 @@ export function van({ body, glass, tyre, trim = tyre, windows = false, length = 
   ]);
 }
 
-/** Doors on one side of a long body, spread over its length. */
 const doors = (material, side, { length, width, low, tall, count }) => Array.from({ length: count }, (_, i) =>
   box(material, [side * width / 2, length * ((i + 0.5) / count - 0.5) * 0.86, low + tall / 2], [0.06, 1.3, tall]));
 
-/** A city bus. `side` is where its doors are, 1 on the right and -1 on the left. */
+function doorSide(drivingSide = 'right') {
+  if (drivingSide === 'left') return -1;
+  if (drivingSide === 'right') return 1;
+  throw new TypeError('Expected drivingSide to be right or left');
+}
+
+/** Doors face the kerb unless an explicit platform side is supplied. */
 export function bus({
-  body, glass, tyre, trim = tyre, roof = body, door, sign, accent, side = 1, length = 12, width = 2.55, height = 3.1, ...lights
+  body, glass, tyre, trim = tyre, roof = body, door, sign, accent, drivingSide, side = doorSide(drivingSide),
+  length = 12, width = 2.55, height = 3.1, ...lights
 }) {
   const [L, W, H] = [length, width, height], low = 0.32, sill = H * 0.4, head = H * 0.83;
   return model([
@@ -91,7 +94,6 @@ const bogies = (material, length, width, wheel) => {
   ]);
 };
 
-/** Two folded arms and a contact bar from a roof up to the wire. */
 const pantograph = (material, y, from, to) => [
   box(material, [0, y, from + 0.06], [1, 1.2, 0.12]),
   SIDES.map(k => box(material, [k * 0.3, y, (from + to) / 2], [0.05, 0.05, to - from])),
@@ -99,13 +101,11 @@ const pantograph = (material, y, from, to) => [
 ];
 
 const ENDS = { both: [1, -1], front: [1], rear: [-1], none: [] };
-/** The ends of a rail vehicle that have a cab, as signs along Y. */
 function cabs(ends) {
   if (!Object.hasOwn(ENDS, ends)) throw new RangeError('Unknown ends ' + ends);
   return ENDS[ends];
 }
 
-/** White lamps on a front cab and red ones on a rear cab. */
 const railLamps = ({ headlight, taillight }, cab, { length, x, z, size }) => cab.flatMap(end => {
   const material = end > 0 ? headlight : taillight;
   return SIDES.map(k => material && box(material, [k * x, end * (length / 2 - 0.02), z], [size, 0.1, size * 0.7]));
@@ -113,11 +113,10 @@ const railLamps = ({ headlight, taillight }, cab, { length, x, z, size }) => cab
 
 /** One section of a tram. `ends` says where it has a cab, and `wire` is the height of the contact wire. */
 export function tram({
-  body, glass, frame, roof = frame, door, accent, sign, ends = 'both', side = 1, wire, length = 14, width = 2.4, height = 3.3,
-  ...lights
+  body, glass, frame, roof = frame, door, accent, sign, ends = 'both', drivingSide, side = doorSide(drivingSide),
+  wire, length = 14, width = 2.4, height = 3.3, ...lights
 }) {
   const [L, W, H] = [length, width, height], cab = cabs(ends), low = 0.28, sill = H * 0.4, head = H * 0.78;
-  // Sections without a cab end in a bellows that overlaps the next one.
   const bellows = SIDES.filter(end => !cab.includes(end));
   return model([
     part('taperedBox', body, [0, 0, (low + sill) / 2], [W, L, sill - low], { taper: 0.985 }),
@@ -134,7 +133,7 @@ export function tram({
   ]);
 }
 
-/** The sections of a tram from the front to the rear. Each one is a model of its own, so that the tram can bend. */
+/** Returns separate section models in front-to-rear order. */
 export function tramSections(count, options) {
   if (!Number.isInteger(count) || count < 1) throw new RangeError('A tram needs a whole number of sections');
   if (count === 1) return [tram({ ...options, ends: 'both' })];
@@ -162,7 +161,7 @@ export function locomotive({
   ]);
 }
 
-/** A railway wagon for passengers or goods. `load` is the material of a tank or of what lies on a flat wagon. */
+/** `load` supplies the material for a tank or flat wagon cargo. */
 export function wagon({
   style = 'passenger', body, frame, glass, roof = frame, accent, load = body, length = 18, width = 2.8, height = 3.8, taillight,
 }) {
@@ -199,7 +198,6 @@ export function wagon({
   ]);
 }
 
-/** Someone who sits in a boat, from the hips up. */
 const seated = (clothes, skin, [x, y, z]) => clothes && [
   wedge(clothes, [x, y, z + 0.31], [0.42, 0.28, 0.62], 0.8),
   part('crown', skin, [x, y, z + 0.8], [0.24, 0.24, 0.3], fixed),
@@ -208,8 +206,8 @@ const seated = (clothes, skin, [x, y, z]) => clothes && [
 const BOATS = { sailboat: [6.6, 2.2, 0.75], motorboat: [6, 2.2, 0.8], rowboat: [3.6, 1.4, 0.45], kayak: [4.6, 0.7, 0.36] };
 
 /**
- * A boat that floats with its waterline at `z = 0`. `height` is the freeboard.
- * `clothes` seats someone in it, and `lamp` adds a light at the highest point.
+ * Waterline at z = 0. Height is freeboard.
+ * Optional clothing adds an occupant and the lamp sits at the highest point.
  */
 export function boat({
   style = 'sailboat', hull, deck = hull, trim = deck, sail = deck, glass = trim, clothes, skin = clothes, lamp, length, width, height,
@@ -253,11 +251,7 @@ export function boat({
   ]);
 }
 
-/**
- * A bar with a lens on each side for the roof of a vehicle, as an actor of its
- * own. Give `left` the `brake` trigger and `right` the `reverse` trigger, so
- * that `strobeSignals` can switch each lens in daylight and at night.
- */
+/** For `strobeSignals`, assign the brake trigger to the left lens and reverse to the right. */
 export function lightbar({ base, left, right = left, width = 1.2, depth = 0.28, height = 0.13 }) {
   return model([
     box(base, [0, 0, height * 0.2], [width, depth * 0.9, height * 0.4]),

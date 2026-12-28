@@ -1,41 +1,43 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./place.css">
+<link rel="stylesheet" href="../viewer/viewer.css">
 <title>Building catalogue · Map3D</title>
 <style>
-  body { align-content: start; padding: 1.8rem 2.4vw }
-  header { padding: .3rem 0 1.2rem }
-  h1 { font-size: clamp(1.7rem, 3vw, 2.8rem) }
-  p { color: #64746b; margin: .45rem 0 0 }
+  body { max-width: 1920px; margin: auto; padding: var(--top) var(--right) var(--bottom) var(--left) }
+  header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .5rem 1rem }
+  body > header { margin-bottom: 1rem }
+  header div, dialog header strong { margin-right: auto }
+  header a { display: inline-flex; align-items: center }
+  h1 { font-size: 1.2rem; margin: 0; letter-spacing: -.025em }
+  p { color: var(--muted); margin: .2rem 0 0 }
   section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14.6rem), 1fr)); gap: .85rem }
-  section button { display: block; position: relative; padding: 0; background: #fffdf7; text-align: left; overflow: hidden }
-  section button:focus-visible, section button:hover { outline: solid 2px #994126; outline-offset: 1px }
+  section button { display: block; position: relative; padding: 0; background: var(--paper); text-align: left; white-space: normal; overflow: hidden }
+  section button:focus-visible, section button:hover { outline: solid 2px var(--accent); outline-offset: 1px }
+  canvas { display: block; width: 100%; cursor: grab }
   section canvas { aspect-ratio: 1.6; cursor: pointer }
   section strong { display: block; padding: .68rem .8rem; font-size: .9rem }
-  small { position: absolute; top: .65rem; left: .7rem; font: 600 .8rem monospace; color: #35423c }
-  dialog { width: min(94vw, 150svh); padding: 0; border: 0; border-radius: .6rem; color: inherit; background: #f7f4ec }
-  dialog::backdrop { background: #13201dd6 }
-  dialog header { padding: .7rem 1rem; gap: .8rem }
-  dialog header strong { margin-right: auto }
+  small { position: absolute; top: .65rem; left: .7rem; font-variant-numeric: tabular-nums }
+  dialog { width: min(94vw, 150svh); padding: 0; border: 0; border-radius: var(--radius); color: inherit; background: var(--paper) }
+  dialog canvas { touch-action: none }
   footer { justify-content: space-between; padding: 1rem }
-  footer #spec { display: block; margin-left: 0 }
   @media(max-width: 720px) { section { grid-template-columns: 1fr 1fr } section strong { font-size: .76rem } }
 </style>
-<header>
+<body class="catalogue">
+<header class="surface">
   <div>
     <h1>Building catalogue</h1>
     <p id="status" role="status">Preparing the lowlands collection…</p>
   </div>
-  <a href="./index.html">Explore Valley Road →</a>
+  <a href="../village/?view=farm">Village</a><a href="/">All demos</a>
 </header>
 <section aria-label="Building families"></section>
 <dialog aria-labelledby="name">
   <header>
     <strong id="name"></strong>
-    <button id="save">Save PNG</button>
+    <button id="save" class="primary">Save PNG</button>
     <button id="close">Close</button>
   </header>
   <canvas width="480" height="300" aria-label="Drag to orbit and scroll to zoom"></canvas>
@@ -51,4 +53,5 @@
 }}
 </script>
 <script type="module" src="./guide.js"></script>
+</body>
 </html>

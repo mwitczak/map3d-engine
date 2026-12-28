@@ -1,14 +1,10 @@
-//! Visibility of the solar disc. A view owns its history, so a resize, a
-//! change of sample count or a photograph cannot inherit another view's glare.
 use crate::{Frame, Medium};
+use super::source::SUN_VEIL;
 use glam::{Mat4, Vec3};
 use wgpu::*;
 
 const OPEN_SECONDS: f32 = 0.08;
 
-/// Sun in camera coordinates (right, down, forward), with the strength in W.
-/// Measure the angular distance to the nearest side plane, including on wide
-/// and portrait screens. The nominal projection stays fixed across a photo.
 pub(super) fn project(vp: Mat4, sun: Vec3, strength: f32) -> [f32; 4] {
     if strength <= 0. || sun.z <= 0. { return [0.; 4]; }
     let clip = vp * sun.extend(0.);
@@ -72,7 +68,6 @@ impl Veil {
         Self { state, last: None, reduction: None }
     }
 
-    /// The atmospheric profile can replace the HDR image at the same size.
     pub fn unbind(&mut self) {
         self.last = None;
         self.reduction = None;
@@ -98,7 +93,7 @@ impl Veil {
         if self.reduction.is_some() { return; }
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("solar visibility"),
-            source: ShaderSource::Wgsl(concat!(include_str!("../lens.wgsl"), include_str!("../sun_veil.wgsl")).into()),
+            source: ShaderSource::Wgsl(SUN_VEIL.into()),
         });
         let pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("solar visibility"), layout: None, module: &module,
@@ -165,8 +160,7 @@ mod tests {
     #[test]
     fn validate_solar_reduction() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let source = concat!(include_str!("../lens.wgsl"), include_str!("../sun_veil.wgsl"));
-        let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        let module = naga::front::wgsl::parse_str(SUN_VEIL).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SUN_VEIL)));
         Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
     }
 }

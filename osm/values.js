@@ -5,7 +5,6 @@ const UNITS = new Map([
 
 export const round = (value, digits = 2) => Math.round(value * 10 ** digits) / 10 ** digits + 0;
 
-/** The value in lower case without what follows a semicolon, or an empty text. */
 export const word = value => String(value ?? '').split(';')[0].trim().toLowerCase();
 
 export function parseMeasure(value) {
@@ -17,7 +16,6 @@ export function parseMeasure(value) {
   return unit ? round(plain[1].replace(',', '.') * unit, 4) : undefined;
 }
 
-/** The first of these tags that holds a measure between two limits. */
 export function measure(tags, names, least, most) {
   for (const name of names) {
     const value = parseMeasure(tags[name]);
@@ -25,13 +23,11 @@ export function measure(tags, names, least, most) {
   }
 }
 
-/** A number without a unit, such as of storeys or lanes. */
 export function number(value) {
   const text = word(value).replace(',', '.');
   return /^-?\d+(\.\d+)?$/.test(text) ? Number(text) : undefined;
 }
 
-/** Leaves out the fields that have no value. */
 export const defined = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 
 const yes = value => value !== '' && value !== 'no';
@@ -40,7 +36,7 @@ export function structureOf(tags) {
   const layer = number(tags.layer);
   const whole = Number.isInteger(layer) ? layer : undefined;
   const tunnel = word(tags.tunnel);
-  // A street through a building or below a roof against avalanches lies on the ground.
+  // The OpenStreetMap tunnel values building_passage and avalanche_protector can describe roads at grade.
   if ((yes(tunnel) && tunnel !== 'building_passage' && tunnel !== 'avalanche_protector') || word(tags.location) === 'underground')
     return { kind: 'tunnel', layer: whole ?? -1 };
   if (yes(word(tags.bridge))) return { kind: 'bridge', layer: whole ?? 1 };

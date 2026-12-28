@@ -1,31 +1,20 @@
-//! Textures for surfaces seen up close, computed on the GPU when a frame first asks for them.
-
 use super::{roots::Roots, wall_light::WallLight};
 use wgpu::*;
 
 const SIZE: u32 = 256;
-/// Layers of noise before the materials in the first texture.
 const NOISES: u32 = 2;
 const LAYERS: u32 = 27;
 const LEVELS: u32 = SIZE.ilog2() + 1;
-/// Streets are mostly seen at a low angle, where a pixel is several times longer than wide.
-/// Devices without support for this use less.
 const ANISOTROPY: u16 = 8;
 
-/// What the shaders of the scene read. It is always there, so that switching
-/// the detail on or off never changes a pipeline.
 pub(super) struct Detail {
     views: [TextureView; 2],
     sampler: Sampler,
     baked: bool,
-    /// Where things stand on the ground.
     pub roots: Roots,
-    /// The light between buildings.
     pub wall_light: WallLight,
 }
 
-/// Retain live handles when the first request for a material comes from a still.
-/// Clones share the underlying GPU allocation.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) struct SavedDetail {
     views: [TextureView; 2],
@@ -51,8 +40,6 @@ impl SavedDetail {
     pub fn restore(self, detail: &mut Detail) {
         detail.views = self.views;
         detail.baked = self.baked;
-        // A shared root texture may describe the exposure camera. Keep
-        // its corresponding centre so the next live draw refreshes it.
         if detail.roots.view() != self.roots.view() { detail.roots = self.roots; }
     }
 }
@@ -65,14 +52,13 @@ fn texture(device: &Device, size: u32, layers: u32, levels: u32, usage: TextureU
     })
 }
 
-/// The dimension is given, since a texture with one layer would otherwise become a plain picture.
+/// A single-layer 2D texture defaults to a 2D view even when the shader expects an array.
 fn view(texture: &Texture, first: u32, count: Option<u32>) -> TextureView {
     texture.create_view(&TextureViewDescriptor {
         dimension: Some(TextureViewDimension::D2Array), base_mip_level: first, mip_level_count: count, ..Default::default()
     })
 }
 
-/// The shader that fills the textures, with one pipeline for each step.
 struct Baker<'a> { device: &'a Device, shader: ShaderModule }
 
 impl Baker<'_> {
@@ -93,7 +79,6 @@ impl Baker<'_> {
         pass.dispatch_workgroups(x, y, z);
     }
 
-    /// Fill the layers of noise, then all smaller sizes of the given textures.
     fn finish(&self, pass: &mut ComputePass, textures: &[(&[TextureView], u32)]) {
         let color = textures[0].0;
         self.run(pass, &self.pipeline("vary"), &[(0, BindingResource::TextureView(&color[0]))], [SIZE / 8, SIZE / 8, NOISES]);
@@ -109,7 +94,6 @@ impl Baker<'_> {
 }
 
 impl Detail {
-    /// The noise, and one pixel for each other texture until a frame needs more.
     pub fn new(device: &Device, queue: &Queue) -> Self {
         let color = texture(device, SIZE, NOISES, LEVELS, TextureUsages::STORAGE_BINDING);
         let levels: Vec<_> = (0..LEVELS).map(|level| view(&color, level, Some(1))).collect();
@@ -137,7 +121,6 @@ impl Detail {
         }) }
     }
 
-    /// Fill the textures once. True means that they are new, so that bind groups must follow.
     pub fn bake(&mut self, device: &Device, queue: &Queue) -> bool {
         if self.baked { return false; }
         let baker = Self::baker(device);
@@ -147,7 +130,6 @@ impl Detail {
         let measured = device.create_buffer(&BufferDescriptor {
             label: Some("surface detail"), size: u64::from(LAYERS) * 32, usage: BufferUsages::STORAGE, mapped_at_creation: false,
         });
-        // 14 MiB that are only needed until the work is done.
         let sketched = device.create_buffer(&BufferDescriptor {
             label: Some("surface detail"), size: u64::from(LAYERS * SIZE * SIZE) * 8, usage: BufferUsages::STORAGE, mapped_at_creation: false,
         });
@@ -166,7 +148,6 @@ impl Detail {
         true
     }
 
-    /// Stand for all textures where a bind group has to notice new ones.
     pub fn changing(&self) -> [&TextureView; 3] { [&self.views[0], self.roots.view(), self.wall_light.view()] }
 
     pub fn entries(&self) -> [BindGroupEntry<'_>; 5] {
@@ -186,7 +167,6 @@ mod tests {
     const BAKE: &str = include_str!("../detail_bake.wgsl");
     const SAMPLE: &str = include_str!("../detail.wgsl");
 
-    /// The rows of a constant array, each with the numbers in it.
     fn rows(source: &str, name: &str) -> Vec<Vec<f32>> {
         let start = source.split(&format!("const {name} = array<")).nth(1).unwrap();
         let body = start.split_once(">(").unwrap().1.split("\n);").next().unwrap();
@@ -204,7 +184,7 @@ mod tests {
     fn the_bake_is_valid_without_optional_features() {
         let module = naga::front::wgsl::parse_str(BAKE).unwrap();
         Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
-        // Browsers only guarantee writing to storage textures.
+        // Reading storage textures requires support beyond baseline WebGPU.
         assert_eq!(BAKE.matches("texture_storage_2d_array<rgba8unorm, write>").count(), BAKE.matches("texture_storage").count());
         for entry in ["sketch", "measure", "vary", "bake", "halve"] { assert!(module.entry_points.iter().any(|e| e.name == entry)); }
     }
@@ -220,7 +200,6 @@ mod tests {
         let (looks, tiles) = (rows(SAMPLE, "RECIPES"), numbers(BAKE, "TILE"));
         let variants = Finish::Planks.variant() as usize;
         assert_eq!((looks.len(), tiles.len()), (12 + variants, LAYERS as usize));
-        // Bark has its own function, which reads its layer.
         let mut seen: [bool; LAYERS as usize] = std::array::from_fn(|i| i == 8);
         let world = include_str!("../world.wgsl");
         assert!(world.contains(&format!("const BARK_TILE: f32 = {:.1};", tiles[8])));
@@ -233,7 +212,6 @@ mod tests {
         assert_eq!(seen, [true; LAYERS as usize]);
         assert_eq!(numbers(BAKE, "CONTRAST").len(), LAYERS as usize);
         assert!(BAKE.contains(&format!("const NOISES = {NOISES}u;")) && SAMPLE.contains(&format!("const NOISES: i32 = {NOISES};")));
-        // What a variant falls back to is the tag that its vertices hold.
         let families = numbers(world, "FAMILY");
         assert_eq!((families.len(), numbers(world, "PATCHED").len()), (variants, variants));
         for finish in [Finish::Meadow, Finish::Lawn, Finish::Crops, Finish::Wetland, Finish::Stubble, Finish::ForestFloor, Finish::Gravel,

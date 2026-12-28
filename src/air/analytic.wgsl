@@ -1,12 +1,8 @@
-// Shared by the fast material path, reflected rays and the local volume.
-// Returns the exact mean density of an exponential capped below its base.
 fn meanDensity(z0: f32, z1: f32, layer: vec4f) -> f32 {
     let lo = min(z0, z1);
     let hi = max(z0, z1);
     let start = max(lo, layer.x);
     let above = max(0.0, hi - start);
-    // Compute the fraction in metres. Subtracting two normalized heights
-    // can round a nearly horizontal segment above the bank down to zero.
     var share = 1.0;
     if (lo < layer.x) { share = above / max(hi - lo, 1e-10); }
     let a = (start - layer.x) / layer.y;
@@ -31,7 +27,6 @@ fn surfaceSky(n: vec3f) -> vec3f {
     return mix(vec3f(0.14, 0.11, 0.08), vec3f(0.37, 0.45, 0.54), n.z * 0.5 + 0.5) * view.ambient.xyz;
 }
 
-// Reflections start where the ray crosses the plane, never at the virtual eye.
 fn airOrigin(p: vec3f) -> vec3f {
     var start = view.eye.xyz;
     if (view.extra.w > 0.0) {
@@ -47,8 +42,6 @@ fn terrainEdge(uv: vec2f) -> f32 {
     return 1.0 - smoothstep(0.44, 0.5, max(d.x, d.y));
 }
 
-// On the small profile the third slice carries packed bare earth. Missing
-// coverage fades only the shallow bank. No field means a uniform test plane.
 fn coarseGround(p: vec2f) -> vec2f {
     if (wx.terrain.w == 0.0 || wx.flags.x != 1.0) { return vec2f(0, 1); }
     let uv = terrainUV(p);
@@ -57,8 +50,6 @@ fn coarseGround(p: vec2f) -> vec2f {
     return vec2f(wx.terrain.z + h, 2.0 * texel.b * terrainEdge(uv));
 }
 
-// Integral of extinction and scattering for this segment. An absorbing
-// bank also attenuates the background, but contributes no fog radiance.
 fn fastAir(a: vec3f, b: vec3f, sky: bool, ray: vec3f) -> vec4f {
     let mid = (a + b) * 0.5;
     var sigma = vec2f(0);
@@ -80,8 +71,6 @@ fn fastAir(a: vec3f, b: vec3f, sky: bool, ray: vec3f) -> vec4f {
 
 fn mistDiffuse(ray: vec3f) -> vec3f {
     let up = skyIrradiance(vec3f(0, 0, 1));
-    // The light reaching haze under an opaque roof of stratus has a
-    // grazing falloff like that of the diffuse sky above it.
     let clear = up * vec3f(0.92, 0.99, 1.12);
     if (wx.kinds.x == 3.0 && wx.eye.z < wx.layers[0].y) {
         let deck = wx.layers[0];
@@ -102,7 +91,6 @@ fn thinSky(ray: vec3f) -> vec4f {
     let clear = skyRadiance(start, ray);
     if (wx.mist[0].z + wx.mist[1].z <= 0.0) { return clear; }
     var d = 8000.0;
-    // The closed ceiling bounds the inversion seen below it.
     if (wx.kinds.x == 3.0 && ray.z > 0.0 && start.z < wx.layers[0].x) {
         let nearer = min(d, (wx.layers[0].x - start.z) / ray.z);
         d = mix(nearer, d, exp(-wx.layers[0].w / ray.z));

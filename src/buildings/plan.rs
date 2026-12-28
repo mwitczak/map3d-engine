@@ -54,9 +54,6 @@ fn observed_rise(b: &BuildingEvidence) -> Option<u32> {
     confirmed(&b.roof.height_cm).or_else(|| groups::surveyed_rise(b))
 }
 
-// A relative direction refers to the longest outside wall, which can
-// differ from the long side of the minimum-area rectangle. Break ties in
-// survey order using the same centimetre lengths as the city roof frame.
 fn roof_axis(b: &BuildingEvidence, direction: Option<f64>, orientation: Option<&str>) -> f64 {
     if let Some(d) = direction { return -d; }
     let Some(relative) = orientation else { return radians(b.axis_deg10.into()); };
@@ -102,14 +99,11 @@ fn roof(d: &Decisions, choice: &RoofTemplate, r: &BuildingProgram, min_height: f
     if matches!(shape, RoofForm::Gabled | RoofForm::Hipped | RoofForm::HalfHipped)
         && direction.is_none() && orientation.is_none() && rise.is_none()
         && (b.outline.outer.len() > 4 || !b.outline.holes.is_empty()) {
-        // A re-entrant corner or courtyard can leave much less horizontal
-        // room for a measured slope than the bounding rectangle suggests.
         if let Some(width) = super::run::wing_run(&b.outline, axis) { run = width; }
         else if pitch.is_some() { wings = Some(false); }
     }
     let hash = d.hash("architecture.pitch", 0, None);
     let mut angle = pitch.unwrap_or_else(|| between(hash, choice.pitch_deg10.unwrap_or([300, 300])));
-    // A flat template cannot cancel a confirmed shape, direction or rise.
     if angle == 0 && shape != RoofForm::Flat {
         if pitch.is_some() { reasons.push("roof.pitch-conflict".into()); }
         angle = r.thresholds.get("pitchedDeg10").copied().unwrap_or(300).clamp(1, 899) as u32;
@@ -154,8 +148,6 @@ fn band(b: &FacadeBand, d: &Decisions, program: &Program, template: &BuildingTem
     }
 }
 
-// A frontage can meet several neighbours. The longest single gap matters
-// for a doorway, even when individual intervals overlap or arrive unsorted.
 fn exposed_width(face: &FaceEvidence) -> u32 {
     if face.shared_intervals_cm.is_empty() { return face.length_cm; }
     let mut spans = face.shared_intervals_cm.clone();
@@ -176,8 +168,6 @@ fn role_hint(face: &FaceEvidence) -> Option<FaceRole> {
 }
 
 fn frontage(b: &BuildingEvidence, t: &BuildingTemplate, f: &Facts) -> usize {
-    // Match the shortest ground pattern accepted by fitBays in the city
-    // package. A tiny bevel can be much closer to the road than the entrance.
     let minimum = t.bands.iter().find(|v| v.floors.first == 0 && v.faces.contains(&FaceRole::Street)
         && v.when.as_ref().is_none_or(|p| matches(p, f))).map_or(0, |v| {
         let bay = v.pattern.iter().find(|a| matches!(a.role, BayRole::Entrance | BayRole::Door | BayRole::Stair))
@@ -188,8 +178,6 @@ fn frontage(b: &BuildingEvidence, t: &BuildingTemplate, f: &Facts) -> usize {
         let explicit = match role_hint(a) { Some(FaceRole::Street) => true, Some(_) => return None, None => false };
         let width = u64::from(exposed_width(a));
         if width < 10 && !explicit { return None; }
-        // Prefer a broad, directly facing run over a short oblique return.
-        // Use integer ranks so native and browser plans break ties alike.
         let facing = a.facing1000.unwrap_or(1000).clamp(0, 1000) as u64;
         let distance = a.street_distance_cm.unwrap_or(100).max(100);
         let projected = width * facing / u64::from(distance);
@@ -339,8 +327,6 @@ fn resolve(d: &Decisions, facts: &mut Facts, program: &Program, site: &BuildingS
     let roof_material = bank.color(program, limit, material(d, program, roof_set, "architecture.cover", t), &b.roof.color, &mut reasons);
     let attachments = attachments(d, t, facts, confident, program)?;
     let overhang = if flat { 0. } else { metres(choice.eaves_cm) };
-    // Include the corner mitre, entrance step and the outermost trim of a
-    // projected bay. Roof furniture is supported entirely inside the footprint.
     let maximum_projection = attachments.iter()
         .filter(|a| !matches!(a.anchor, Anchor::Roof | Anchor::Slope | Anchor::Ridge))
         .map(|a| a.size[1] + a.offset[1].abs() + 0.15)
@@ -371,7 +357,6 @@ fn wall_height(plan: &BuildingPlan) -> f64 {
     plan.wall_height.unwrap_or_else(|| plan.height.unwrap() - plan.roof.height)
 }
 
-/// Complete, compatible rows share a roof envelope. Explicit heights and clearances stay authoritative.
 fn rows(r: &BuildingProgram, buildings: &Map<&BuildingEvidence>, plans: &mut [BuildingPlan]) {
     for group in r.groups.iter().filter(|g| g.share_roof) {
         let mut rows: Map<Vec<usize>> = Map::new();
@@ -398,8 +383,6 @@ fn rows(r: &BuildingProgram, buildings: &Map<&BuildingEvidence>, plans: &mut [Bu
                     axis = [-axis[1], axis[0]];
                     bounds = extent(axis, points());
                 }
-                // A shared ridge can turn or span a deeper return. Preserve
-                // an observed rise first, otherwise use the final row run.
                 let addresses = || members.iter().map(|&i| buildings[&plans[i].key]);
                 if addresses().any(|b| confirmed(&b.roof.pitch_deg10).is_some_and(|v| v > 0))
                     && addresses().all(|b| observed_rise(b).is_none()) {

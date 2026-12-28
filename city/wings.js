@@ -11,8 +11,6 @@ export function broken(planes, rise, bend) {
   return planes.flatMap(f => [p => lower * f(p), p => rise * (b - upper * q) + upper * f(p)]);
 }
 
-// In the coordinates of the principal walls, enumerate maximal solid rectangles.
-// Their union is the building. A hole contributes four inner eaves, not a lid.
 function rectangles(rings) {
   const values = axis => rings.flat().map(p => p[axis]).sort((a, b) => a - b).filter((x, i, v) => !i || x - v[i - 1] > EPS);
   const x = values(0), y = values(1), w = x.length - 1, h = y.length - 1;
@@ -48,8 +46,6 @@ function rectangles(rings) {
           const u = x[right] - x[left], v = y[top] - y[bottom];
           result.push({
             l: x[left], r: x[right], b: y[bottom], t: y[top], run: Math.min(u, v) / 2,
-            // A gable can terminate only at an entirely exposed end. An end at a
-            // junction tapers to zero so the adjacent slopes meet continuously.
             ends: [u > v && !strip(left - 1, bottom, top, false), u > v && !strip(right, bottom, top, false),
               v > u && outside(bottom - 1), v > u && outside(top)],
           });
@@ -85,8 +81,6 @@ function area(points) {
 
 const solid = polygon => polygon.length >= 3 && area(polygon) > 1e-9;
 
-// Remove the convex region where every plane of a second wing is higher.
-// Equal coplanar pieces belong to the first wing only.
 function subtract(poly, f, other, first) {
   let inside = poly;
   const outside = [];
@@ -114,9 +108,6 @@ function orthogonal(paths) {
   }));
 }
 
-// Coordinates in the survey are independent centimetres. Estimate the
-// common rotation from all walls (a quarter turn is equivalent), then
-// coalesce only coordinates whose spread can be explained by that rounding.
 function rectify(paths) {
   let u = 0, v = 0;
   for (const ring of paths) for (const [i, [x, y]] of ring.entries()) {
@@ -155,9 +146,6 @@ function interpolate([a, b, c], [, i, j]) {
   return [a[0] + (b[0] - a[0]) * i + (c[0] - a[0]) * j, a[1] + (b[1] - a[1]) * i + (c[1] - a[1]) * j];
 }
 
-// Piecewise affine correspondence. Each patch of the ideal roof is clipped
-// to this triangulation before it moves back to the exact measured outline.
-// Adjacent facets, wall tops and the height function then agree on every edge.
 function surveyMap(paths, rings) {
   const grid = paths.flat(), measured = rings.flat(), holes = [];
   let n = 0;
@@ -188,8 +176,6 @@ function surveyMap(paths, rings) {
   };
 }
 
-/** The upper envelope of the wing roofs produces ridges, hips and re-entrant valleys.
- * Irregular or very complex plans keep the ordinary triangulated roof. */
 export function wingProfile(rings, frame, shape, rise, bend, maxSlope = Infinity) {
   if (rings[0].length <= 4 && rings.length === 1 || rings.reduce((n, r) => n + r.length, 0) > 64) return;
   const { ux, uy, along, across, u0, v0 } = frame;
@@ -234,11 +220,9 @@ export function wingProfile(rings, frame, shape, rise, bend, maxSlope = Infinity
       if (wing.sides.some(test => test(p) < -EPS)) continue;
       z = Math.max(z, Math.min(...wing.planes.map(f => f(p))));
     }
-    // Continue the eaves slope outwards over the fascia.
     if (z === -Infinity) return Math.max(...wings.map(w => Math.min(...w.sides.map(s => slope * s(p)))));
     return Math.max(0, z);
   };
-  // Clip wall tops at exactly the same vertices as the upper envelope.
   function boundary(a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
     const cuts = [0, 1];

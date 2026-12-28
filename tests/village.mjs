@@ -1,34 +1,43 @@
-// The village example: complete ground, visible roads and the same tiles in every season.
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
+import { barycentric, triangles } from './support/triangles.mjs';
+import { localImports } from '../scripts/local-imports.mjs';
 
-const kit = new URL('../kit/index.js', import.meta.url).href;
-registerHooks({ resolve: (name, context, next) => name === '@map3d/kit' ? { url: kit, shortCircuit: true } : next(name, context) });
+localImports('kit');
 const { across, avenue, createLand, road, street, track } = await import('../examples/village/land.js');
 const { pack } = await import('../examples/village/pack.js');
 
 const lands = Object.fromEntries(['spring', 'summer', 'autumn', 'winter'].map(s => [s, createLand(s)]));
 
-/** Finds the highest material above a place. */
+test('the village distinguishes worn tar, woodland litter, growing rows and harvest', () => {
+  assert.equal(pack.finishes.road, 'asphalt');
+  assert.equal(pack.finishes.worn, 'wornAsphalt');
+  assert.equal(pack.finishes.shoulder, 'dirt');
+  assert.equal(pack.finishes.forestFloor, 'forestFloor');
+  for (const suffix of ['1', '2', 'Side']) {
+    for (const name of ['sprouting', 'wheatGreen', 'barleyGreen', 'beet', 'corn']) assert.equal(pack.finishes[name + suffix], 'crops');
+    for (const name of ['meadowFresh', 'meadowCut', 'meadowLate']) assert.equal(pack.finishes[name + suffix], 'meadow');
+    assert.equal(pack.finishes['stubble' + suffix], 'stubble');
+    assert.equal(pack.finishes['wheatGold' + suffix], 'grain');
+  }
+});
+
 function surface(tiles) {
   const size = 20, cells = new Map();
-  for (const { meshes } of tiles) for (const { material, vertices, indices } of meshes) for (let i = 0; i < indices.length; i += 3) {
-    const t = [vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]]], xs = t.map(p => p[0]), ys = t.map(p => p[1]);
+  for (const { meshes } of tiles) for (const mesh of meshes) for (const t of triangles(mesh)) {
+    const xs = t.map(p => p[0]), ys = t.map(p => p[1]);
     for (let x = Math.floor(Math.min(...xs) / size); x <= Math.max(...xs) / size; x++) for (let y = Math.floor(Math.min(...ys) / size); y <= Math.max(...ys) / size; y++) {
       const key = x * 10007 + y;
       if (!cells.has(key)) cells.set(key, []);
-      cells.get(key).push([t, material]);
+      cells.get(key).push([t, mesh.material]);
     }
   }
   return (x, y) => {
     let best;
-    for (const [[a, b, c], material] of cells.get(Math.floor(x / size) * 10007 + Math.floor(y / size)) ?? []) {
-      const area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-      if (Math.abs(area) < 1e-9) continue;
-      const v = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / area, w = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / area;
-      if (v < -1e-6 || w < -1e-6 || v + w > 1 + 1e-6) continue;
-      const z = a[2] + v * (b[2] - a[2]) + w * (c[2] - a[2]);
+    for (const [face, material] of cells.get(Math.floor(x / size) * 10007 + Math.floor(y / size)) ?? []) {
+      const hit = barycentric(face, x, y);
+      if (!hit || hit.u < -1e-6 || hit.v < -1e-6 || hit.u + hit.v > 1 + 1e-6) continue;
+      const { z } = hit;
       if (!best || z > best.z) best = { z, material };
     }
     return best;
@@ -71,7 +80,6 @@ test('furrows differ in width and height, and crops meet the grass without a gap
 test('the ground fades across every edge between two natural materials', () => {
   const plain = m => m.replace(/(Side|[12])$/, '');
   for (const [season, { tiles }] of Object.entries(lands)) {
-    // What each corner shows, as a share per material. A corner may lie on both sides of a blend.
     const shown = new Map(), pairs = new Set();
     for (const { meshes } of tiles) for (const m of meshes) {
       if (m.blend) {
@@ -123,7 +131,6 @@ test('grass grows on verges beside the roads and follows the slope', () => {
   for (const { at: [x, y, z], tilt, model } of plants) {
     assert.ok(road(x, y) > 0.5, `${model} ${road(x, y)} m from a road`);
     assert.ok(tilt.every(a => Math.abs(a) < 0.9), `${model} leans ${tilt}`);
-    // Brambles at a hedge can stand under the top of the crop beside it.
     if (!model.startsWith('turf')) continue;
     const below = top(x, y);
     assert.ok(below && z > below.z - 0.35 && z < below.z + 0.35, `${model} at ${z} over ${below?.material} at ${below?.z}`);

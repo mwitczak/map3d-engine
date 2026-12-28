@@ -1,4 +1,3 @@
-//! Public scene format. See docs/SDK.md for coordinates and generation rules.
 mod contract;
 pub use contract::*;
 mod medium;
@@ -33,8 +32,8 @@ pub use buildings::{compile_buildings, read_building_program, BuildingManifest, 
 mod packs;
 pub use packs::{content_hash, read_pack, read_region};
 
-/// Validate and return canonical local CPU vertices for reproducibility checks.
-/// Little-endian targets, 11 f32s per vertex (position, normal, sRGB, roughness, metallic).
+/// Returns local vertices on little-endian targets.
+/// Each has 11 floats in position, normal, sRGB, roughness and metallic order.
 pub fn bake(scene: Scene) -> Result<Vec<f32>> {
     Ok(TileSet::new(scene)?.bake())
 }

@@ -1,5 +1,3 @@
-// Appended to lens.wgsl. Average projected equal-area samples of the *source*,
-// never the surrounding halo, reflections, bloom or other bright objects.
 @group(0) @binding(12) var<storage, read_write> visibility: vec4f;
 var<workgroup> taps: array<f32, 32>;
 
@@ -28,10 +26,8 @@ fn measureSun(@builtin(local_invocation_index) i: u32) {
         let current = taps[0] / 32.0;
         var result = current;
         if (view.disc.w > 1.0) {
-            // A photograph has its own running mean over the jittered views.
             result = visibility.x + (current - visibility.x) / view.disc.w;
         } else if (view.disc.w == 0.0 && view.disc.z < 1.0) {
-            // Closing is immediate. A paused edit can change the occluder.
             if (view.disc.z == 0.0) {
                 if (visibility.y == current) { result = visibility.x; }
             } else if (current > visibility.x) {

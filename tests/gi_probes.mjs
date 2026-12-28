@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { initialize, validateFrame } from '../sdk/index.js';
+import { validateFrame } from './support/wasm.mjs';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
 const check = giProbes => validateFrame({
   ...base, dynamics: { ...base.dynamics, effects: { ...base.dynamics.effects, giProbes } },

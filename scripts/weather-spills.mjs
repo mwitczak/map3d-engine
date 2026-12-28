@@ -1,14 +1,4 @@
-// Offline only. Mesa's native identifiers have no implied WGSL entry point.
-// Run separately per backend with unfiltered INTEL_DEBUG=vs,fs,cs output.
-//   node scripts/weather-spills.mjs --inventory > native.map.json
-//   node scripts/weather-spills.mjs --scan native.mesa
-//   node scripts/weather-spills.mjs --check native.map.json native.mesa
-// Fill in backend (native or chromium), provenance and the reviewed receiver
-// inventory. Add target-specific lens, shadow and override configurations.
-// For each stage, list scan IDs in variants and cite the trace or isolated
-// compilation in evidence. The tool cannot independently verify attribution.
-// Exit 1 flags SIMD8 spills or fills, 2 includes incomplete or scan-only
-// results. Exit 0 on --check applies only to the declared scope.
+// Mesa's native shader IDs do not identify WGSL entry points. Attribution requires independent evidence.
 import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -45,8 +35,6 @@ export function inventory() {
     const add = (name, vertex) => pipeline('legacy' + samples + '/' + name, name, vertex);
     for (const name of ['lightAir', 'lightClouds', 'composeAir']) add(name, 'horizon');
   }
-  // Minimum receiver matrix. Additional overrides and output formats must
-  // come from the operator's pipeline inventory for this build and backend.
   for (const n of [1, 4]) {
     for (const split of ['', 'Split']) {
       const soft = n === 4 ? 'Soft' : '';
@@ -73,7 +61,6 @@ export function inventory() {
       pipeline(`receiver/${n}/probed/${pass}`, pass, 'fullscreen');
   }
   for (const name of ['light', 'trace']) pipeline('receiver/gi/' + name, name);
-  // A cast shadow can use a different vertex program from its visible surface.
   pipeline('caster/Leaves', 'leafShadow', 'shadowLeaves');
   for (const part of ['Wood', 'Spray', 'Picture', 'Canopy'])
     pipeline('caster/' + part, part.toLowerCase() + 'Shadow', 'shadow' + part);
@@ -121,8 +108,7 @@ const variantId = r => [r.stage, r.source, r.binary, 'SIMD' + r.width].join('/')
 const slot = s => [s.pipeline, s.stage, s.entry].join('/');
 const present = value => typeof value === 'string' && value.trim().length > 0;
 
-// Never infer attribution from instruction counts, order or shader size.
-// Shared binaries can be reused across pipelines with the same entry point.
+// Pipelines using the same entry point can share a compiled binary.
 export function audit(logs, manifest) {
   const problems = logs.flatMap(log => log.problems);
   const variants = new Map();

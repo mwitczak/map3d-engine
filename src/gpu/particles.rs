@@ -7,10 +7,8 @@ use wgpu::*;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct Instance {
-    /// Centre, then radius.
     center: [f32; 4],
     color: [f32; 4],
-    /// Metres over which the particle fades in front of a surface, then 1 for an additive one.
     look: [f32; 2],
 }
 
@@ -24,8 +22,6 @@ impl From<&Particle> for Instance {
     }
 }
 
-/// Sort from back to front. Premultiplied colour lets both kinds of blending share one
-/// draw, so that smoke covers the sparks behind it and not those in front.
 pub(super) fn collect(particles: &[Particle], camera: &Camera, out: &mut Vec<Instance>) {
     out.clear();
     out.extend(particles.iter().filter(|p| p.alpha > 0.).map(Instance::from));

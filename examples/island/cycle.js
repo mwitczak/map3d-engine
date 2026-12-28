@@ -1,13 +1,11 @@
-import { clamp, keyframes, mix, stageFrame, step } from '@map3d/kit';
+import { clamp, keyframes, mix, orbitPose, stageFrame, step, wrap } from '@map3d/kit';
 
-/** One loop shows a summer day, a storm, a night and a winter day. */
 export const LOOP = 96;
 const TURN = Math.PI * 2;
 
 const fields = ['elevation', 'side', 'daylight', 'night', 'rain', 'snow', 'wetness', 'snowCover', 'fog', 'wind',
   'sun', 'autumn', 'winter', 'radius', 'lift', 'aim', 'exposure', 'swing', 'near'];
 const keys = [
-  //  t  elev   side  day   night rain snow wet  cover fog   wind  sun  aut  win  rad  lift aim exp   swing near
   [0,   0.03, 2.65, 0.42, 0.55, 0,   0,   0,   0.12, 0.20, 0.15, 1,   0,   0.2, 150, 38, 7,  0.3,  -0.2, 0],
   [7,   0.20, 2.55, 0.85, 0.05, 0,   0,   0,   0,    0.13, 0.2,  1,   0,   0,   146, 52, 5,  0.1,  0.1,  0],
   [18,  0.80, 2.15, 1,    0,    0,   0,   0,   0,    0.07, 0.25, 1,   0,   0,   138, 80, 0,  -0.1, 0.75, 0],
@@ -24,10 +22,8 @@ const keys = [
   [96,  0.03, 2.65, 0.42, 0.55, 0,   0,   0,   0.12, 0.20, 0.15, 1,   0,   0.2, 150, 38, 7,  0.3,  -0.2, 0],
 ];
 
-/** Interpolate the day at a time in seconds. */
+/** Time is in seconds. */
 export const moment = time => keyframes(keys, fields, time, LOOP);
-
-const wrap = angle => ((angle % TURN) + TURN) % TURN;
 
 function environment(now, turn) {
   const bearing = angle => wrap(Math.PI / 2 - angle);
@@ -45,7 +41,6 @@ const WHITE = [1, 1, 1];
 const actor = (id, model, at, yaw, scale = 1, tint = WHITE) =>
   ({ id, model, at, yaw, scale: typeof scale === 'number' ? [scale, scale, scale] : scale, tint });
 
-/** Place everything that moves. The same time always gives the same picture. */
 export function animate(island, time, now) {
   const actors = [], tilts = {}, signals = {};
   const { rail } = island;
@@ -76,9 +71,10 @@ export function animate(island, time, now) {
     }
   });
 
+  const phase = time / LOOP * TURN;
   const boats = [['sloop', 0.2, 1, 9], ['yacht', 1.9, 1, 15], ['trawler', 3.3, -1, 20], ['sloop', 4.4, 1, 12], ['yacht', 5.4, -1, 24]];
   boats.forEach(([model, start, way, margin], i) => {
-    const angle = start + way * time / LOOP * TURN / 2 * (i === 2 ? 2 : 1);
+    const angle = start + way * phase;
     const spot = a => {
       let r = 0;
       for (let k = -4; k <= 4; k++) r += island.offshore(a + k * 0.09, margin) / 9;
@@ -86,8 +82,8 @@ export function animate(island, time, now) {
     };
     const a = spot(angle), b = spot(angle + way * 0.02), id = 'boat/' + i;
     const yaw = Math.atan2(a[0] - b[0], b[1] - a[1]), sway = 0.03 + 0.07 * now.wind;
-    actors.push(actor(id, model, [a[0], a[1], -0.12 + 0.07 * Math.sin(time * 1.7 + i)], yaw, 1.25));
-    tilts[id] = [sway * 0.5 * Math.sin(time * 1.5 + i), sway * Math.sin(time * 1.1 + i * 2) + (model === 'trawler' ? 0 : now.wind * 0.1)];
+    actors.push(actor(id, model, [a[0], a[1], -0.12 + 0.07 * Math.sin(phase * 26 + i)], yaw, 1.25));
+    tilts[id] = [sway * 0.5 * Math.sin(phase * 23 + i), sway * Math.sin(phase * 17 + i * 2) + (model === 'trawler' ? 0 : now.wind * 0.1)];
     actors.push(actor('wake/' + i, 'wake', [a[0], a[1], 0], yaw, [1.25, 1.25, 1]));
   });
   for (let i = 0; i < 3; i++) {
@@ -114,32 +110,30 @@ export function animate(island, time, now) {
     const grey = mix(1, 0.5, storm);
     actors.push(actor('cloud/' + i, 'cloud', [drift * 150, across * 105, 37 + (i % 4) * 3.5], 0.2 + i, Math.max(0.02, size), [grey, grey, grey * 1.03].map(v => clamp(v))));
   }
-  const rise = time / LOOP * TURN;
-  actors.push(actor('balloon', 'balloon', [Math.cos(rise + 0.5) * 47, Math.sin(rise + 0.5) * 47, 25 + 3 * Math.sin(rise * 2)], rise, 1.15));
+  actors.push(actor('balloon', 'balloon', [Math.cos(phase + 0.5) * 47, Math.sin(phase + 0.5) * 47, 25 + 3 * Math.sin(phase * 2)], phase, 1.15));
   for (let i = 0; i < 8; i++) {
     const a = time * TURN * (3 + i % 2) / LOOP + i * 0.5 + (i > 4 ? 2 : 0), r = 11 + (i % 3) * 3.4, id = 'gull/' + i;
     const center = i > 4 ? beacon : [island.plan.bay[0] * 0.9, island.plan.bay[1] * 0.9, 9];
     const flap = 0.75 + 0.75 * Math.sin(time * 9 + i * 2) * step(-0.2, 0.5, Math.sin(time * 0.9 + i));
-    actors.push(actor(id, 'gull', [center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r, center[2] + 1 + (i % 4) * 1.3], a, [0.95, 0.95, flap]));
+    actors.push(actor(id, 'gull', [center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r, center[2] + 1 + (i % 4) * 1.3], a, [0.95, 0.95, Math.max(0.1, flap)]));
     tilts[id] = [0, -0.35];
   }
   return { actors, tilts, signals };
 }
 
-/** The complete engine frame for a time, a view and a canvas shape. */
 export function frameAt(island, time, aspect, view = {}) {
   const now = moment(time);
   const { south, flip, village } = island.plan;
   const turn = south + flip * now.swing;
-  const angle = turn + (view.turn ?? 0), fovY = 0.52;
+  const angle = turn + (Number.isFinite(view.turn) ? view.turn : 0), fovY = 0.52;
   const narrow = Math.max(1, 1.5 / aspect) ** 0.88;
-  const reach = Math.hypot(now.radius, now.lift) * (view.zoom ?? 1) * narrow;
-  const pitch = clamp(Math.atan2(now.lift, now.radius) + (view.pitch ?? 0), 0.08, 1.45);
+  const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1;
+  const reach = Math.hypot(now.radius, now.lift) * zoom * narrow;
+  const pitch = clamp(Math.atan2(now.lift, now.radius) + (Number.isFinite(view.pitch) ? view.pitch : 0), 0.08, 1.45);
   const target = [village[0] * 0.8 * now.near, village[1] * 0.8 * now.near, now.aim];
-  const eye = [target[0] + Math.cos(angle) * Math.cos(pitch) * reach, target[1] + Math.sin(angle) * Math.cos(pitch) * reach, target[2] + Math.sin(pitch) * reach];
+  const { eye } = orbitPose({ target, yaw: angle, pitch, distance: reach });
   const { actors, tilts, signals } = animate(island, time, now);
   for (const a of actors) {
-    // Keep clouds and the balloon out of the shot when they drift past the lens.
     if (!/^(cloud|balloon)/.test(a.id)) continue;
     const t = clamp(eye.reduce((sum, e, i) => sum + (a.at[i] - target[i]) * (e - target[i]), 0) / reach ** 2);
     const gap = Math.hypot(...eye.map((e, i) => a.at[i] - mix(target[i], e, t)));
@@ -162,7 +156,7 @@ export function frameAt(island, time, aspect, view = {}) {
     tilts,
     effects: {
       tilt: 0.12, focusBand: 0.16, exposure: now.exposure, saturation: 1.04, warmth: 0.05, vignette: 0.22,
-      bloom: 0.32, relief: 0.55, reflections: 0.7, sky: 1, srgbInput: true,
+      bloom: 0.32, relief: 0.55, reflections: 0.7, sky: 1, srgbInput: true, surfaceDetail: true,
     },
   });
 }

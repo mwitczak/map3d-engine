@@ -49,8 +49,6 @@ impl OpticalState {
     fn new(quality: u32, view: &View, m: &Medium, terrain: Row, source: [f32; 3]) -> Self {
         let air = &m.air;
         let rgb = |v: [f32; 3], w| Vec3::from(v).extend(w).to_array();
-        // Interpolate between adjacent integer orientations of the
-        // periodic cirrus field. Exactly one component varies on an edge.
         let velocity = Vec2::from(m.wind_en);
         let speed = velocity.abs().max_element();
         let axis = if speed > 0. { velocity / speed * 2. } else { Vec2::X * 2. };
@@ -81,7 +79,6 @@ impl OpticalState {
         state.kinds[3] = view.direct[3];
         for (i, l) in m.layers.iter().enumerate() {
             state.layers[i] = [l.base_z, l.top_z, l.cover, l.tau];
-            // All isotropic fields repeat after 288 km (32 km, 3.2 km, 180 m).
             let [x, y] = l.offset_en.map(|v| ((v + 144000.).rem_euclid(288000.) - 144000.) as f32);
             state.offsets[i] = [x, y, l.erosion, l.g];
             state.kinds[i] = match l.kind {
@@ -129,8 +126,6 @@ impl Generation {
     }
 }
 
-// Keep the shadow writer on the same solar ray, centre and layer offsets
-// for every strip. Changes to static layer or field parameters cancel a build.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ShadowJob {
     pub slice: usize,
@@ -179,9 +174,6 @@ impl Cascade {
             self.published = tick;
             job = Some(snapshot);
         } else if tick > last_tick {
-            // Near: three strips, then a tick to finish the blend. The four
-            // free ticks per 16-sample cycle build the far map. At a reduced
-            // sample cadence allow both to advance, at most one strip each.
             let due = if i == 0 { tick % 4 != 0 || tick - last_tick > 1 } else { tick / 4 != last_tick / 4 };
             if due && (self.pending.is_some() || moved || next.offsets != self.current.offsets) {
                 let (mut frozen, strip) = self.pending.unwrap_or((snapshot, 0));
@@ -201,8 +193,6 @@ impl Cascade {
                 job = Some(frozen);
             }
         }
-        // Never reference a partially overwritten generation. The final
-        // strip completes in this encoder before the first consumer runs.
         self.current.write(state, 2 * i, next.offsets);
         if tick == self.published && self.current.map[3] != self.previous.map[3] {
             self.previous.write(state, 2 * i + 1, next.offsets);
@@ -290,12 +280,7 @@ impl Schedule {
         let mut shadow = [None; 2];
         let patterned = m.layers.iter().any(|l| l.kind != CloudKind::Closed && l.cover * l.tau > 0.);
         if patterned && state.sun[2] > 0.025 && m.direct > 0. && state.source[..3].iter().any(|&v| v > 0.) {
-            // Accumulate small solar changes against the last projected ray,
-            // so a continuous day cycle does not rebake both scales every frame.
             let slope = Vec2::from_slice(&state.sun) / state.sun[2];
-            // Both the producer and the receiver use footprints on z=0.
-            // Follow local bare earth. Without a survey, prefer nearby
-            // receivers below base and transition to the flat plane aloft.
             let z = receiver_z.unwrap_or_else(|| {
                 let [base, top, ..] = state.layers[0];
                 view.eye[2] * ((top - view.eye[2]) / (top - base)).clamp(0., 1.)
@@ -332,8 +317,6 @@ impl Schedule {
                     offsets: state.offsets,
                 };
                 if dual {
-                    // A small camera move can use the current world patch. A
-                    // large displacement must not wait for an entire cycle.
                     let immediate = changed || separation >= span / 8.;
                     shadow[i] = cache.update(i, job, immediate, separation >= span / 32., self.tick, &mut state);
                 } else {
@@ -349,7 +332,6 @@ impl Schedule {
         }
         let change = invalidate
             || light
-            || sky
             || old.eye[2] != state.eye[2]
             || state.wind != old.wind
             || state.molecular != old.molecular

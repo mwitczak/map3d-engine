@@ -9,15 +9,11 @@ export function field({ half, cell, columns, rows, values }) {
   };
 }
 
-/**
- * Ground that is straight between the points of a square grid. Cells of
- * different sizes then meet without gaps, as long as no cell is larger than
- * `size` and none crosses a grid line.
- */
+/** Cells meet without gaps if they stay within a grid cell of side `size`. */
 export function levelled(height, size) {
   const grid = new Map();
   const corner = (i, j) => {
-    const key = i * 100003 + j;
+    const key = i + ':' + j;
     if (!grid.has(key)) grid.set(key, height(i * size, j * size));
     return grid.get(key);
   };
@@ -29,9 +25,8 @@ export function levelled(height, size) {
 }
 
 /**
- * Distance to the nearest shore, read from a grid of `cell` metres: positive on
- * land and negative in the water. Water is what lies in a ring of `lake` and in
- * no ring of `land`. Distances are cut off at `reach` metres.
+ * Shore distance in metres, positive on land and negative
+ * in water, capped at `reach`. Land rings exclude water.
  */
 export function shoreField({ land, lake, half, cell, reach }) {
   const columns = Math.round(2 * half[0] / cell) + 1, rows = Math.round(2 * half[1] / cell) + 1;
@@ -49,7 +44,6 @@ export function shoreField({ land, lake, half, cell, reach }) {
   }
   for (let j = 0; j < rows; j++) {
     const y = j * cell - half[1];
-    /** Marks the grid points of this row that lie in a ring. */
     const fill = (ring, value) => {
       const crossings = ring.flatMap((a, n) => {
         const b = ring[(n + 1) % ring.length];
@@ -69,7 +63,7 @@ export function shoreField({ land, lake, half, cell, reach }) {
 
 const key = (x, y, size) => Math.floor(x / size) + ':' + Math.floor(y / size);
 
-/** Splits shapes and plants over square tiles, so that the engine can skip what is out of view. */
+/** Assigns shapes and plants to square tiles. */
 export class Tiles {
   shapes = new Map();
   plants = new Map();
@@ -79,7 +73,7 @@ export class Tiles {
     if (!this.shapes.has(k)) this.shapes.set(k, new Shapes());
     return this.shapes.get(k);
   }
-  /** `tilt` leans a plant with its ground, as `leaning` finds it. */
+  /** Use the local tilt returned by `leaning`. */
   plant(model, at, yaw, scale, variation = 0, tilt) {
     const k = key(at[0], at[1], this.size);
     if (!this.plants.has(k)) this.plants.set(k, []);
@@ -212,24 +206,25 @@ export function slopeMeshes(mesh, rock, minGrade = 0.65) {
     return [{ ...solid, id: mesh.id + '/rock', material: rock }];
   }
   const subset = (id, material, indices) => {
-    const remap = new Uint32Array(mesh.vertices.length), vertices = [], weights = [];
+    const remap = new Uint32Array(mesh.vertices.length), vertices = [], weights = [], creases = [];
     for (let i = 0; i < indices.length; i++) {
       const orig = indices[i];
       if (!remap[orig]) {
         remap[orig] = vertices.push(mesh.vertices[orig]);
         if (mesh.blend) weights.push(mesh.blend.weights[orig]);
+        if (mesh.creases) creases.push(mesh.creases[orig]);
       }
       indices[i] = remap[orig] - 1;
     }
-    return { id, material, vertices, indices, ...mesh.blend && material === mesh.material && { blend: { ...mesh.blend, weights } } };
+    return { id, material, vertices, indices, ...mesh.creases && { creases },
+      ...mesh.blend && material === mesh.material && { blend: { ...mesh.blend, weights } } };
   };
   return [subset(mesh.id, mesh.material, flat), subset(mesh.id + '/rock', rock, steep)];
 }
 
 /**
- * Lay one cell of ground whose material `kindAt(x, y)` names. The cell takes the kind at its middle and fades towards
- * corners of another kind, so that two kinds meet without a step. A cell can fade into one other kind only, the one at
- * most of its corners, so a small step stays where three kinds meet. Kinds in `solid`, such as water, keep a sharp edge.
+ * Blends the centre material with at most one other corner material.
+ * Three-way joins can show a step. Solid materials keep sharp edges.
  */
 export function layCell(out, points, kindAt, solid = []) {
   const middle = [0, 1].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
@@ -239,7 +234,7 @@ export function layCell(out, points, kindAt, solid = []) {
   out.polygon(own, points, other && [other, kinds.map(k => k === own || solid.includes(k) ? 0 : 1)]);
 }
 
-/** Recursively subdivide square grid cells while `split(x, y, size)` returns true, then call `emit(x, y, size)`. */
+/** Subdivides while `split` returns true and calls `emit` once per leaf cell. */
 export function refine({ minX, minY, maxX, maxY, step: size }, split, emit) {
   const visit = (x, y, s) => {
     if (split(x, y, s)) {
@@ -251,8 +246,7 @@ export function refine({ minX, minY, maxX, maxY, step: size }, split, emit) {
 }
 
 /**
- * Cut a convex polygon across ordered `[material, field, map?, edge?]` layers and return the uncovered remainder.
- * `edge` is `[material, width]`: where the field falls from `width` to zero, the layer fades into that material.
+ * Cuts a convex polygon by ordered layers and returns the remainder. Edge pairs give fade material and width.
  */
 export function cutLayers(out, polygon, layers) {
   let rest = polygon;
@@ -263,7 +257,6 @@ export function cutLayers(out, polygon, layers) {
     if (match.length >= 3) {
       const lay = (points, blend) => { if (points.length >= 3) out.polygon(material, map ? points.map(map) : points, blend); };
       if (edge && edge[0] !== material) {
-        // The field is bent inside a cell, but the cut runs straight. Reading it as zero there keeps the border clean.
         const reach = new Map(match.map(p => [p, rest.includes(p) ? field(p) : 0]));
         const [whole, fading] = cut(match.map(p => [...p, reach.get(p)]), p => p.at(-1) - edge[1]);
         const bare = list => list.map(p => p.slice(0, -1));

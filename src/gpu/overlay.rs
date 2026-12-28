@@ -2,7 +2,6 @@ use super::{decals, particles, HDR};
 use crate::{indirect, Camera, FrameDynamics};
 use wgpu::*;
 
-/// The resources of the scene that the overlay shaders read.
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub camera: &'a Buffer,
@@ -12,7 +11,6 @@ pub(super) struct Inputs<'a> {
     pub lights: &'a Buffer,
     pub light_cells: &'a Buffer,
     pub depth: &'a TextureView,
-    /// These never change, so they are not part of what makes a bind group stale.
     pub probes: &'a super::Probes,
     pub detail: &'a super::Detail,
     pub optics: &'a super::optics::Optics,
@@ -27,7 +25,6 @@ impl Inputs<'_> {
     }
 }
 
-/// What the bind groups were made from. New buffers or targets make them stale.
 #[derive(PartialEq)]
 struct Bound {
     buffers: [Buffer; 4],
@@ -40,10 +37,8 @@ pub(super) struct Style {
     pub indirect: bool,
 }
 
-/// Overlay shaders share the lighting and the air of the world. Joining them here keeps one copy in the binary.
 pub(super) fn after_world(source: &str) -> String { [super::WORLD, source].concat() }
 
-/// How one kind of overlay is drawn. The entry points are for the plain and the split target.
 pub(super) struct Recipe<'a> {
     pub label: &'static str,
     pub source: std::borrow::Cow<'a, str>,
@@ -60,7 +55,6 @@ impl Recipe<'_> {
             label: Some(self.label), source: ShaderSource::Wgsl(self.source.as_ref().into()),
         });
         let color = ColorTargetState { format: HDR, blend: Some(self.blend), write_mask: ColorWrites::ALL };
-        // The alpha of the second target holds the slope of the surface, which stays.
         let surface = ColorTargetState { format: indirect::SURFACE, write_mask: ColorWrites::COLOR, ..color.clone() };
         let split = usize::from(style.indirect);
         device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -85,7 +79,6 @@ impl Recipe<'_> {
     }
 }
 
-/// One instanced draw. Nothing is allocated before a frame needs it.
 #[derive(Default)]
 struct Layer {
     pipeline: Option<(Style, RenderPipeline)>,
@@ -94,7 +87,6 @@ struct Layer {
     count: u32,
 }
 
-/// Capacity in instances. It grows in powers of two, so that a slowly growing trail rarely reallocates.
 fn capacity(count: usize) -> usize { count.next_power_of_two().max(64) }
 
 impl Layer {
@@ -131,7 +123,6 @@ impl Layer {
     }
 }
 
-/// What a frame lays over the world.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Content {
     pub decals: bool,
@@ -139,15 +130,11 @@ pub(super) struct Content {
 }
 
 impl Content {
-    /// Whether part of the frame needs a pass of its own after the world. Particles read the depth of the
-    /// finished scene. Decals join the world, and then rain and snow have to wait until the indirect light
-    /// has gathered the light of the surfaces.
     pub fn follows_world(self, indirect: bool, precipitation: bool) -> bool {
         self.particles || (indirect && self.decals && precipitation)
     }
 }
 
-/// Decals and particles over the world.
 #[derive(Default)]
 pub(super) struct Overlay {
     decals: Layer,
@@ -157,8 +144,6 @@ pub(super) struct Overlay {
 }
 
 impl Overlay {
-    /// The live overlay is parked for a photo. Count the new list buffers
-    /// at their allocated capacity, including the unused tail of each list.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn instance_bytes(&self) -> u64 {
         [&self.decals, &self.particles].into_iter()
@@ -170,7 +155,6 @@ impl Overlay {
         self.particles.groups = None;
     }
 
-    /// Upload what the frame holds.
     pub fn prepare(&mut self, device: &Device, queue: &Queue, camera: &Camera, dynamics: Option<&FrameDynamics>,
                    style: Style, inputs: Inputs) -> Content {
         decals::collect(dynamics.map_or(&[], |d| &d.decals), &mut self.marks);
@@ -216,7 +200,6 @@ mod tests {
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
-        // Only the scene depth has several samples. The shadow map never does.
         assert_eq!(particles::source(4).matches("texture_depth_multisampled_2d").count(), 1);
         assert!(!particles::source(1).contains("texture_depth_multisampled_2d"));
     }

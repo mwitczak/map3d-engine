@@ -5,7 +5,7 @@ import { Buildings, Furniture, Land, Streets, Tracks } from '../city/index.js';
 import {
   areaKind, createHeights, createProjection, epsg2180ToWgs84, groundFromHeights, latLonToMeters, mapBarrier, mapBuilding, mapCalming,
   mapCrossing, mapPath, mapStreet, mapTrack, mapTree, mapWaterway, metersToLatLon, osmToCity, parseAsciiGrid, parseMeasure, sampleBilinear,
-  sampleNearest, structureOf, toGrid, wgs84ToEpsg2180,
+  sampleNearest, structureOf, toGrid, wgs84ToEpsg2180, lonLatToEpsg2180, epsg2180ToLonLat,
 } from '../osm/index.js';
 
 const near = (actual, expected, tolerance) => {
@@ -13,16 +13,16 @@ const near = (actual, expected, tolerance) => {
   actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) <= tolerance, `${actual} is not ${expected}`));
 };
 
-// Projection
-
 test('EPSG:2180 agrees with an independent series of a higher order', () => {
   assert.equal(toGrid, wgs84ToEpsg2180);
+  assert.equal(toGrid, lonLatToEpsg2180);
+  assert.equal(epsg2180ToLonLat, epsg2180ToWgs84);
   for (const [lon, lat, east, north] of [
-    [16.906, 52.4158, 357632.2823, 507605.4655], // Poznan
-    [16.17, 53.6057, 312824.9033, 641592.7261], // Bielawa
-    [21.0122, 52.2297, 637382.2044, 486757.2095], // Warsaw
-    [14.12, 52.8, 171195.8181, 559431.9525], // the western border
-    [24.15, 50.85, 862329.4981, 344097.3695], // the eastern border
+    [16.906, 52.4158, 357632.2823, 507605.4655],
+    [16.17, 53.6057, 312824.9033, 641592.7261],
+    [21.0122, 52.2297, 637382.2044, 486757.2095],
+    [14.12, 52.8, 171195.8181, 559431.9525],
+    [24.15, 50.85, 862329.4981, 344097.3695],
     [19, 52, 500000, 459309.2094],
   ]) {
     near(toGrid(lon, lat), [east, north], 0.001);
@@ -38,7 +38,6 @@ test('local metres point east and north and have the length of the ellipsoid', (
   assert.ok(east > 67.9 && east < 68.2 && north > 111.2 && north < 111.4);
   const back = metersToLatLon(2992.7936, 1581.0211, origin);
   near([back.lat, back.lon], [52.43, 16.95], 1e-8);
-  // Over the date line and south of the equator.
   const fiji = { lat: -17, lon: 179.999 }, [x, y] = latLonToMeters(-17.001, -179.999, fiji);
   assert.ok(x > 212 && x < 214 && y < -110 && y > -111.5);
   const place = metersToLatLon(x, y, fiji);
@@ -53,7 +52,6 @@ test('projections share an origin and differ in their axes', () => {
   const [x, y] = grid.toMeters(point), [east, north] = toGrid(point.lon, point.lat);
   near([x, y], [east - grid.gridOrigin[0], north - grid.gridOrigin[1]], 0);
   const [u, v] = local.toMeters(point);
-  // The grid is turned by the convergence of its meridians and scaled by about 0.9998 here.
   assert.ok(Math.abs(Math.hypot(x, y) / Math.hypot(u, v) - 0.9995) < 0.0005);
   assert.ok(Math.abs(Math.atan2(y, x) - Math.atan2(v, u)) > 0.02);
   for (const p of [local, grid]) {
@@ -65,7 +63,14 @@ test('projections share an origin and differ in their axes', () => {
   assert.throws(() => createProjection({ lat: 0, lon: 0, system: 'utm' }), /system must be/);
 });
 
-// Heights
+test('a foreign origin cannot silently select the Polish height grid', () => {
+  const projection = createProjection({ lat: 51.5, lon: -0.1 });
+  const grid = { columns: 1, rows: 1, cell: 1, west: -0.6, south: 51, values: new Float32Array([14]) };
+  assert.throws(() => createHeights(grid, { projection }), /EPSG:2180.*origin.*crs.*wgs84.*local/);
+  assert.equal(createHeights(grid, { projection, crs: 'wgs84' })(0, 0), 14);
+  assert.equal(createHeights(grid, { projection, crs: 'local' })(-0.1, 51.5), 14);
+  assert.ok(Number.isNaN(createHeights(grid, { projection, crs: 'epsg2180' })(0, 0)));
+});
 
 const SHEET = `ncols 3
 nrows 2
@@ -107,21 +112,16 @@ test('bad ASCII grids fail with the reason', () => {
 test('nearest and bilinear samples respect centres, edges and missing data', () => {
   const grid = parseAsciiGrid(SHEET);
   const both = (x, y) => [sampleNearest(grid, x, y), sampleBilinear(grid, x, y)];
-  // Centres.
   assert.deepEqual(both(105, 215), [1, 1]);
   assert.deepEqual(both(115, 205), [5, 5]);
-  // Between two and between four centres.
   assert.deepEqual(both(108, 215), [1, 1.3]);
   assert.equal(sampleBilinear(grid, 110, 210), 3);
   near([sampleBilinear(grid, 107.5, 212.5)], [0.75 * 0.75 + 2 * 0.25 * 0.75 + 4 * 0.75 * 0.25 + 5 * 0.0625], 1e-9);
-  // The half cell along the edge and the edges themselves.
   assert.deepEqual(both(100, 220), [1, 1]);
   assert.deepEqual(both(102, 200), [4, 4]);
   assert.equal(sampleBilinear(grid, 100, 210), 2.5);
   assert.deepEqual(both(130, 220), [3, 3]);
-  // Outside.
   for (const [x, y] of [[99.99, 210], [130.01, 210], [110, 199.99], [110, 220.01], [NaN, 210]]) assert.deepEqual(both(x, y), [NaN, NaN]);
-  // Missing data stays missing in its own cell and has no weight in the cells beside it.
   assert.deepEqual(both(125, 205), [NaN, NaN]);
   assert.deepEqual(both(121, 209), [NaN, NaN]);
   assert.deepEqual(both(119, 205), [5, 5]);
@@ -137,10 +137,9 @@ test('height functions work in scene metres over several grids', () => {
   const left = sheet(east - 20, north - 10, 10, [80, 82, 84, NaN]), right = sheet(east - 10, north - 10, 10, [90, 92, 94, 96]);
   const height = createHeights([left, right], { projection, level: 80 });
   near([height(-15, 5)], [0], 1e-6);
-  near([height(-5, -5)], [14], 1e-6); // no data in the first grid
-  near([height(-5, 5)], [2], 1e-6); // the first grid counts
+  near([height(-5, -5)], [14], 1e-6);
+  near([height(-5, 5)], [2], 1e-6);
   assert.ok(Number.isNaN(height(50, 0)));
-  // The same place through another scene projection and through degrees.
   const local = createProjection({ lat: 52.4158, lon: 16.906 });
   const place = local.toMeters(projection.toLatLon([-12, 5]));
   near([createHeights([left, right], { projection: local, level: 80 })(...place)], [height(-12, 5)], 1e-5);
@@ -158,8 +157,6 @@ test('height functions work in scene metres over several grids', () => {
   assert.equal(groundFromHeights(() => NaN, [[0, 0], [1, 1]], 1, { missing: 0 }).points[0][2], 0);
   assert.throws(() => groundFromHeights(() => 0, [[1, 0], [0, 1]], 1), /south-western/);
 });
-
-// Tags
 
 test('measures have units and structures have layers', () => {
   for (const [text, metres] of [['3.5', 3.5], ['3,5 m', 3.5], ['350 cm', 3.5], ['12\'6"', 3.81], ['10 ft', 3.048], ['4;5', 4], [7, 7], ['-1.5', -1.5]])
@@ -187,7 +184,6 @@ test('street tags give widths, lanes, sidewalks and surfaces', () => {
   for (const tags of [{}, { highway: 'footway' }, { highway: 'construction' }, { highway: 'constructor' }, { highway: 'pedestrian', area: 'yes' }])
     assert.equal(mapStreet(tags), undefined);
 
-  // One way along the line, against it, and by the class of the street.
   assert.deepEqual(mapStreet({ highway: 'primary', oneway: 'yes' }).lanes, { forward: 2, backward: 0 });
   assert.deepEqual(mapStreet({ highway: 'tertiary', oneway: '-1', lanes: '1' }).lanes, { forward: 0, backward: 1 });
   assert.deepEqual(mapStreet({ highway: 'motorway', lanes: '3' }).lanes, { forward: 3, backward: 0 });
@@ -287,11 +283,8 @@ test('land, water, barrier and tree tags', () => {
   assert.equal(mapTree({ natural: 'wood' }), undefined);
 });
 
-// Elements
-
 const projection = createProjection({ lat: 52.4158, lon: 16.906, system: 'epsg2180' });
 
-/** Elements from places in metres. Ways that name the same place share its node. */
 class Extract {
   elements = [];
   #nodes = new Map();
@@ -407,6 +400,27 @@ test('closed roundabouts get an island even if they consist of several ways', ()
   assert.deepEqual(build({ width: '29' }).roundabouts, []);
 });
 
+test('a clockwise British roundabout has its inferred walk and cycle lane on the outside', () => {
+  const projection = createProjection({ lat: 51.5, lon: -0.1 });
+  const tags = { highway: 'tertiary', junction: 'roundabout', cycleway: 'lane' };
+  const ring = Array.from({ length: 25 }, (_, i) => [20 * Math.cos(i * Math.PI / 12), -20 * Math.sin(i * Math.PI / 12)]);
+  const way = (id, tags, points) => ({ type: 'way', id, tags, geometry: points.map(projection.toLatLon) });
+  const elements = [way(1, tags, ring),
+    way(2, { highway: 'primary', bridge: 'yes' }, [[0, 20], [0, 55]]),
+    way(3, { highway: 'primary', tunnel: 'yes' }, [[0, 55], [0, 100]])];
+  const left = { drivingSide: 'left' };
+  const { city, bridges, tunnels } = osmToCity(elements, { projection, ...left });
+  for (const data of [city, bridges[0].city, tunnels[0].city]) assert.equal(data.drivingSide, 'left');
+  assert.equal(city.roundabouts.length, 1);
+  assert.deepEqual(city.streets[0].walks, { left: 2.2 });
+  assert.deepEqual(city.streets[0].bikes, { left: 1.5 });
+  assert.deepEqual(mapStreet({ ...tags, oneway: '-1' }, left).bikes, { right: 1.5 });
+  const sided = { highway: 'secondary', oneway: 'yes', 'cycleway:right': 'lane', sidewalk: 'right', 'parking:left': 'parallel' };
+  assert.deepEqual(mapStreet(sided, left), mapStreet(sided));
+  assert.deepEqual(osmToCity(elements, { projection, drivingSide: 'right' }), osmToCity(elements, { projection }));
+  assert.throws(() => mapStreet(tags, { drivingSide: 'either' }), /drivingSide/);
+});
+
 test('building parts replace the outline that they cover', () => {
   const outline = { building: 'church', height: '20', 'building:colour': 'white' };
   const parts = (...sizes) => sizes.reduce((e, [x, w, tags], i) => e.way(10 + i, box(x, 0, w, 10), { 'building:part': 'yes', ...tags }),
@@ -414,9 +428,7 @@ test('building parts replace the outline that they cover', () => {
   const full = parts([0, 30, {}], [30, 10, { height: '50', 'roof:shape': 'pyramidal' }], [32, 6, { height: '60', min_height: '50' }]);
   assert.deepEqual(full.map(b => [b.key, b.part ?? 0, b.height, b.base, b.foot]), [['w1', 0, 20, 3, -1], ['w1', 1, 50, 4, 2], ['w1', 2, 10, 53.8, 53.8]]);
   assert.ok(full.every(b => b.kind === 'church' && b.facade === 'cream'));
-  // A single tower does not replace the nave.
   assert.deepEqual(parts([30, 10, { height: '50' }]).map(b => [b.part ?? 0, b.height]), [[0, 20], [1, 50]]);
-  // A part without a building, and a way that repeats its relation.
   const { city } = new Extract().way(1, box(0, 0, 9, 9), { 'building:part': 'yes' }).way(2, box(50, 0, 9, 9), { building: 'yes' })
     .relation(3, [[2, 'outer']], { type: 'multipolygon', building: 'yes' }).city();
   assert.deepEqual(city.buildings.map(b => b.key), ['r3', 'w1']);
@@ -453,7 +465,6 @@ const style = {
 };
 
 test('a small town goes from tags and an ASCII grid to meshes', () => {
-  // 20 m cells that rise by 1 m for every 20 m to the north, from 60 m at the southern edge.
   const [east, north] = projection.gridOrigin, rows = 20;
   const asc = [`ncols ${rows}`, `nrows ${rows}`, `xllcorner ${east - 200}`, `yllcorner ${north - 200}`, 'cellsize 20', 'NODATA_value -9999',
     ...Array.from({ length: rows }, (_, row) => Array(rows).fill(60 + rows - row - 0.5).join(' '))].join('\n');
@@ -479,7 +490,6 @@ test('a small town goes from tags and an ASCII grid to meshes', () => {
   extract.elements.find(e => e.id === 1).nodes.splice(1, 0, extract.node([-90, 0], { highway: 'crossing' }));
   const { city, bridges, trees } = extract.city({ ground: height, bounds });
 
-  // The outline runs from 20 to 32 m north of the origin.
   const [house] = city.buildings;
   near([house.base, house.foot], [1.6, 0], 0.011);
   assert.equal(trees.length, 5);
@@ -507,8 +517,6 @@ test('a small town goes from tags and an ASCII grid to meshes', () => {
   const deck = new Streets(bridges[0].city, style.streets).bridge('b', { ground, joints: bridges[0].joints, height: (x, y, z) => z + 1, style: style.bridge });
   has(deck, 'asphalt', 'slab', 'parapet');
 });
-
-// The package
 
 test('the package has no dependencies and no other package needs it', () => {
   const root = new URL('../', import.meta.url), read = name => readFileSync(new URL(name, root), 'utf8');

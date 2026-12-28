@@ -1,9 +1,6 @@
 use super::*;
 use std::mem::{replace, take};
 
-/// Keep exactly the resources that vary with the camera, sample count, output
-/// format or optical history. Shared maps and streaming edits are serialized
-/// by the SDK. No tiles, actor meshes or texture packs are copied.
 struct Live {
     size: Extent3d,
     samples: u32,
@@ -25,6 +22,7 @@ struct Live {
     mirror: Option<Mirror>,
     wet_mirror: Option<Mirror>,
     reflections: Option<Reflections>,
+    ocean: Option<ocean::Water>,
     volumetrics: Option<Volumetrics>,
     meter: Option<Meter>,
     gi: GiProbes,
@@ -44,8 +42,6 @@ impl Live {
         let optics = optics::Optics::new(device, 0);
         let targets = Targets::new(device, SIZE, &lens, &e.camera, 1, indirect.as_ref(), &optics);
         let gi = GiProbes::new(device);
-        // A new tracker fills every dirty page before the first probe solve.
-        // The live tracker ordinarily publishes just six blocks per frame.
         let walls = enclosed.then(|| replace(&mut e.detail.wall_light, wall_light::WallLight::new(device)));
         let inputs = Inputs {
             camera: &e.camera,
@@ -92,8 +88,6 @@ impl Live {
             air: replace(&mut e.air, air),
             overlay: take(&mut e.overlay),
             plants,
-            // Streams destroys its buffer on drop. Give the exposure a
-            // private stream and let it grow for the frozen actors only.
             moving: replace(&mut e.moving, Streams::reserve(device, "capture actors", 4)),
             lights: [e.light_data.clone(), e.light_cells.clone()],
             detail: detail::SavedDetail::new(&e.detail),
@@ -105,6 +99,7 @@ impl Live {
             mirror: e.mirror.take(),
             wet_mirror: e.wet_mirror.take(),
             reflections: e.reflections.take(),
+            ocean: e.ocean.take(),
             volumetrics: e.volumetrics.take(),
             meter: e.meter.take(),
             gi: replace(&mut e.gi, gi),
@@ -116,12 +111,11 @@ impl Live {
     }
 
     fn restore(self, e: &mut Engine) {
-        // Release view-local groups before the pass targets and the optical
-        // resources they reference, including both reflected camera views.
         if let Some(weather) = e.weather.as_mut() {
             weather.unbind();
         }
         e.weather = self.weather;
+        e.ocean = self.ocean;
         e.size = self.size;
         e.samples = self.samples;
         e.format = self.format;
@@ -136,6 +130,7 @@ impl Live {
         }
         e.moving = self.moving;
         [e.light_data, e.light_cells] = self.lights;
+        e.city.invalidate();
         self.detail.restore(&mut e.detail);
         e.shadows = self.shadows;
         if e.shadows.shelter.is_none() {
@@ -158,8 +153,6 @@ impl Live {
         e.optics = self.optics;
         e.timer = self.timer;
         e.frames = self.frames;
-        // The live bind groups still reference exactly these handles.
-        // No GPU allocations or rebinding are needed after an error.
     }
 }
 
@@ -208,8 +201,7 @@ impl Job {
         })
     }
 
-    /// The map promise can be fulfilled just before the host cancels.
-    /// A callback must never read a buffer destroyed by that cancellation.
+    /// A map callback can run after cancellation has destroyed the buffer.
     #[cfg(target_arch = "wasm32")]
     pub fn readback_lifetime(&self) -> std::rc::Weak<()> {
         std::rc::Rc::downgrade(&self.lifetime)
@@ -241,8 +233,6 @@ impl Job {
         Ok((shot.readback.clone(), shot.index == shot.samples))
     }
 
-    /// Nominal payload of the active capture targets, moments, staging, overlays,
-    /// timer buffers, optical textures and probe volumes. Excludes driver memory and shared scene caches.
     pub fn bytes(&self, e: &Engine) -> u64 {
         let t = &e.targets;
         let mut bytes = PIXELS * (8 + 4 + 16 + 4 + 4) + self.shot.counter.size();
@@ -257,6 +247,9 @@ impl Job {
         }
         if let (Some(saved), Some(plants)) = (&self.live.plants, &e.plants) {
             bytes += saved.added_bytes(plants);
+        }
+        if let Some(ocean) = &e.ocean {
+            bytes += ocean.bytes;
         }
         if t.indirect.is_some() {
             bytes += PIXELS * 20;
@@ -276,7 +269,6 @@ impl Job {
         if e.reflections.is_some() {
             let pixels = if self.shot.samples == 16 { PIXELS / 4 } else { PIXELS };
             bytes += pixels * 16;
-            // Photo air borrows the main opaque pair for both views.
             for mirror in [&e.mirror, &e.wet_mirror].into_iter().flatten() {
                 if !mirror.photo() {
                     bytes += pixels * 4;

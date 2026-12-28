@@ -1,6 +1,6 @@
 use map3d_engine::*;
 
-const DUNES: &str = include_str!("../examples/desert/dunes.json");
+const DUNES: &str = include_str!("desert/dunes.json");
 
 fn source(text: &str, priority: i32) -> Source {
     Source { text: text.into(), priority, sha256: content_hash(text) }
@@ -16,7 +16,7 @@ fn island() -> Scene {
     let mut east = west.instances.pop().unwrap();
     east.model = "cactus".into();
     east.variation = 0.4;
-    scene.tiles.push(Tile { id: "east".into(), meshes: vec![], instances: vec![east], light: None });
+    scene.tiles.push(Tile { id: "east".into(), meshes: vec![], instances: vec![east], lamps: vec![], light: None });
     scene
 }
 
@@ -159,6 +159,27 @@ fn a_scene_holds_eight_different_card_styles() {
     };
     assert!(kinds(8, true).is_ok() && kinds(20, false).is_ok());
     assert_eq!(kinds(9, true).unwrap_err(), "more than eight card styles");
+}
+
+#[test]
+fn optional_model_numbers_must_be_finite_even_in_overridden_models() {
+    use serde_json::{json, Value};
+    let mut pack: Value = serde_json::from_str(DUNES).unwrap();
+    pack["id"] = json!("base");
+    for (path, field, value) in [
+        ("/models", "palm", json!({"parts": [], "reach": 1e39})),
+        ("/models/palm", "distant", json!({"model": "cactus", "from": -1e39})),
+        ("/models/palm/parts/0", "flare", json!(1e39)),
+        ("/models/palm/parts/1", "triangles", json!([[[0, 0, 0], [1, 0, 0], [0, 1, -1e39]]])),
+    ] {
+        let mut bad = pack.clone();
+        bad.pointer_mut(path).unwrap()[field] = value;
+        let lower = source(&bad.to_string(), 0);
+        assert_eq!(read_pack(&lower).unwrap_err(), "nonfinite pack number", "{field}");
+        let mut scene = island();
+        scene.packs.push(lower);
+        assert_eq!(bake(scene).unwrap_err(), "nonfinite pack number", "{field}");
+    }
 }
 
 #[test]

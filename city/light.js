@@ -1,21 +1,13 @@
-/** Side of a cell in metres, and heights above the ground that hold a probe in each cell. The engine expects both. */
 const CELL = 2.5;
 const HEIGHTS = [0.5, 3.5, 9.5, 21.5];
-/** Cells to a side of the map of roofs that make up one cell of light. */
 const FINE = 2;
-/** The sky is searched in this many directions, at these distances in metres. */
 const DIRECTIONS = 12;
 const RINGS = [1.6, 2.8, 4.4, 6.8, 10.5, 16, 24, 36, 54];
-/** Buildings further away than this from a tile add nothing to its light. */
 export const LIGHT_REACH = 56;
-/** Cells inside buildings take the mean of others up to this many cells away. */
 const FILL = 2;
-/** Most cells to a side of a tile. */
 const MOST = 1024;
-/** Light walls, for buildings without a known colour. */
 const PLAIN = [0.74, 0.71, 0.66];
 
-/** The cells whose middle lies between two opposite corners. */
 export function cellsOf([x0, y0, x1, y1]) {
   const first = v => Math.ceil(v / CELL - 0.5);
   const at = [first(x0), first(y0)];
@@ -24,7 +16,6 @@ export function cellsOf([x0, y0, x1, y1]) {
 
 export const fits = ({ columns, rows }) => columns > 0 && rows > 0 && columns <= MOST && rows <= MOST;
 
-/** Writes the tops of the solids into a fine map. A place under two of them belongs to the higher one. */
 function roofs(solids, [left, low], wide, high) {
   const tops = new Float32Array(wide * high).fill(-Infinity);
   const owners = new Uint32Array(wide * high);
@@ -52,7 +43,6 @@ function roofs(solids, [left, low], wide, high) {
   return { tops, owners };
 }
 
-/** Height of the ground in each cell, from the solids around it. The nearest ones count most. */
 function grounds(solids, [column, row], columns, rows) {
   const sum = new Float32Array(columns * rows), weights = new Float32Array(columns * rows);
   for (const { base, box } of solids) {
@@ -74,10 +64,6 @@ function grounds(solids, [column, row], columns, rows) {
   return sum;
 }
 
-/**
- * The sky that a place below a wide roof or bridge sees past its edges: the open share, then its lean. A solid tells
- * nothing about its underside, so that its top stands for it. `ways` walk away from the place in steps of a cell.
- */
 function beneath(tops, middle, z, ways) {
   const seen = [0, 0, 0], up = rise => rise / Math.sqrt(1 + rise * rise);
   for (const { x, y, walk } of ways) {
@@ -88,24 +74,17 @@ function beneath(tops, middle, z, ways) {
       if (!out) edge = Math.min(edge, rise / ((k + 1.5) * CELL));
       else if (rise > 0) hidden = Math.max(hidden, rise / ((k + 1) * CELL));
     }
-    // Light comes in between what stands beyond the edge and the edge itself.
     if (!out || edge <= hidden) continue;
     const open = (up(edge) - up(hidden)) / DIRECTIONS;
     seen[0] += open;
     seen[1] += 2 * x * open;
     seen[2] += 2 * y * open;
   }
-  // Cells at the edge count as beside a wall, which hides half of the sky. No place further in is brighter.
   const most = Math.min(1, 0.5 / seen[0]);
   return seen.map(v => v * most);
 }
 
-/**
- * How much of the sky solids hide around each cell of a tile, on which side, and the colour of the walls there.
- * A solid is `{ rings, box, base, top, color }`: `top` gives the height of its roof at a place.
- */
 export function lightAround(cells, solids) {
-  // Cells beyond the border help to fill those inside buildings, so that both tiles at a border agree.
   const columns = cells.columns + 2 * FILL, rows = cells.rows + 2 * FILL;
   const first = [cells.at[0] - FILL, cells.at[1] - FILL];
   const fine = CELL / FINE, margin = FINE * Math.ceil(LIGHT_REACH / CELL);
@@ -130,17 +109,13 @@ export function lightAround(cells, solids) {
       for (let l = 0; l < layers; l++) sky[3 * (cell * layers + l)] = 1;
       continue;
     }
-    // The middle of the cell is the corner that `middle` shares with the three before it.
     const corners = (margin + j * FINE) * wide + margin + i * FINE, middle = corners + wide + 1;
-    // The lowest place counts, so that a lane between two houses stays open.
     const own = Math.min(tops[corners], tops[corners + 1], tops[corners + wide], tops[middle]);
     for (let l = 0; l < layers; l++) {
       const wanted = ground[cell] + HEIGHTS[l];
       inside[cell * layers + l] = own > wanted && l < layers - 1 && (l > 0 || own - ground[cell] > 2.5) ? 1 : 0;
       z[l] = Math.max(wanted, own + 0.4);
     }
-    // Inside probes are replaced in pack(), and never contribute to
-    // another probe. Trace only the open heights above them.
     let firstOpen = 0;
     while (inside[cell * layers + firstOpen]) firstOpen++;
     const floor = z[firstOpen];
@@ -177,17 +152,12 @@ export function lightAround(cells, solids) {
   return pack(cells, { columns, ground, sky, inside, colors, shown, below, cover });
 }
 
-/**
- * The cells of the tile itself in bytes. Those inside buildings or below bridges take the light of open neighbours.
- * Without any, as in the middle below a wide bridge, they keep what comes in from its sides.
- */
 function pack({ at, columns: width, rows: height }, { columns, ground, sky, inside, colors, shown, below, cover }) {
   const layers = HEIGHTS.length;
   const cells = width * height;
   const light = { at, columns: width, rows: height,
     ground: new Array(cells), walls: new Array(3 * cells), sky: new Array(3 * layers * cells) };
   const byte = v => Math.round(255 * Math.min(1, Math.max(0, v)));
-  // 128 stands for zero, which has to stay exact.
   const signed = v => 128 + Math.round(127 * Math.min(1, Math.max(-1, v)));
   const mean = new Float64Array(3);
   const neighbours = [], weights = [];
@@ -195,8 +165,6 @@ function pack({ at, columns: width, rows: height }, { columns, ground, sky, insi
     neighbours.push(y * columns + x);
     weights.push(1 / Math.max(1, x * x + y * y));
   }
-  // A wall colour is visibility-weighted. A height probe borrows only
-  // the sky of open probes at the very same height.
   const around = (cell, layer) => {
     let total = 0;
     mean[0] = mean[1] = mean[2] = 0;
@@ -220,8 +188,6 @@ function pack({ at, columns: width, rows: height }, { columns, ground, sky, insi
     const target = j * width + i;
     light.ground[target] = Number.isNaN(ground[cell]) ? null : Math.round(100 * ground[cell]) / 100;
     if (shown[cell]) {
-      // Round as in the floating-point colour map, without a view or
-      // intermediate array for each cell.
       for (let c = 0; c < 3; c++) light.walls[3 * target + c] = byte(Math.fround(colors[3 * cell + c] / shown[cell]));
     } else {
       const seen = around(cell, -1) ? mean : inside[cell * layers] ? cover(cell) : PLAIN;

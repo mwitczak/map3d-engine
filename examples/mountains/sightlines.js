@@ -1,3 +1,4 @@
+import { worldToScreen } from '../../kit/index.js';
 import { rad, tangent } from './geodesy.js';
 
 export function observer(site, ground, east = 0, north = 0) {
@@ -15,14 +16,14 @@ export function summits(site, ground, eye = observer(site,ground)) {
   });
 }
 
-// Project an east/north/up point into the photograph, in fractions of the frame.
-export function project(point, eye, { azimuth, pitch, vertical }, aspect) {
+export function cameraAt(eye, { azimuth, pitch, vertical }, reach = 20) {
   const a = azimuth*rad, p = pitch*rad;
-  const [x,y,z] = point.map((v,i)=>v-eye[i]);
-  const ahead = x*Math.sin(a)+y*Math.cos(a);
-  const depth = ahead*Math.cos(p)+z*Math.sin(p);
-  if (depth <= 0) return null;
-  const scale = 0.5/(depth*Math.tan(vertical*rad/2));
-  return [0.5+scale*(x*Math.cos(a)-y*Math.sin(a))/aspect,
-    0.5-scale*(z*Math.cos(p)-ahead*Math.sin(p))];
+  const target = [eye[0]+reach*Math.sin(a)*Math.cos(p), eye[1]+reach*Math.cos(a)*Math.cos(p), eye[2]+reach*Math.sin(p)];
+  return { eye, target, fovY:vertical*rad };
+}
+
+// Returns screen coordinates as fractions of width and height.
+export function project(point, eye, view, aspect) {
+  const pixel = worldToScreen(cameraAt(eye,view), { width:aspect, height:1 }, point);
+  return pixel ? [pixel.x/aspect, pixel.y] : null;
 }

@@ -18,10 +18,7 @@ export function sceneAt(scenes, length, time, choice = {}, free) {
   };
 }
 
-/**
- * Build a complete engine frame from camera, timing, environment (`now` from
- * `conditions` or direct `environment`), actors, signals, tilts and effects.
- */
+/** Accepts a direct environment or `now` from `conditions`. */
 export function stageFrame({
   time,
   aspect,

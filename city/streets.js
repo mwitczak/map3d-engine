@@ -9,10 +9,8 @@ import clip from './polygons.js';
 import { addParapets, addPiers, climbing, onCap, raise, rampParapet, ROAD_LIFT, splitAtEnds, staying } from './raised.js';
 import { MAX_INDICES, surface } from './shape.js';
 
-/** Metres of a path above the ground. */
 const PATH_LIFT = 0.02;
 
-/** Kerbs with one wall from the ground to the top instead of two. */
 function farWalls(mesh, grid, outline, lips, height, include) {
   const outer = edges(outline);
   const raised = edges(lips);
@@ -33,7 +31,6 @@ function farWalls(mesh, grid, outline, lips, height, include) {
   grid.walls(mesh, lips, ROAD_LIFT, height, (a, b) => !outer.has(edgeKey(a, b)) && include(a, b) && shared(a, b));
 }
 
-/** The material of the style for each kind of surface. */
 const finish = {
   arrow: 'lane',
   turn: 'lane',
@@ -61,7 +58,7 @@ const isPath = p => p.role === 'path' || p.role === 'cycleway' || p.role === 'st
   p.role === 'pathPanel' || p.role === 'pathMark';
 const onWalk = p => p.role === 'kerb' || p.role === 'sidewalk' || p.role === 'sideMark' || p.role === 'sidePanel';
 
-/** Streets, paths and crossings of a city as surfaces that do not overlap. */
+/** Street, path and crossing surfaces do not overlap. */
 export class Streets {
   #city;
   #style;
@@ -113,7 +110,6 @@ export class Streets {
     if (!laid) return [];
     const { strips, mesh, meshes, exposed, ends, high, under } = laid;
     const sides = mesh('street-edge', 'kerb');
-    // Streets that stay on the ground have an outline of their own, so that the raised ones have walls beside them.
     for (const [{ outline, lips }, support] of [[high, grid], [under, low]]) {
       if (detail === 'near') {
         support.walls(sides, outline, 0, ROAD_LIFT, exposed);
@@ -174,7 +170,6 @@ export class Streets {
     grid.fill(slab, inside(outline), bottom);
     slab.indices.reverse();
     grid.walls(slab, outline, bottom, ROAD_LIFT, exposed);
-    // The end face of the slab stays just below the surface that covers it.
     if (caps.length) grid.walls(slab, outline, bottom, ROAD_LIFT - 0.04, (a, b) => !exposed(a, b));
     const rails = surface(name + '/parapet', style.parapet);
     const floors = [{ polygons: lips, lift: top }, { polygons: outline, lift: ROAD_LIFT }];
@@ -196,7 +191,6 @@ export class Streets {
     return areasOf(sweep(clip.union, shapes.map(p => p.polygon)));
   }
 
-  /** Cuts all surfaces to one another and lays each on the ground that `placing` gives it. */
   #lay(name, grid, margin, joints, detail, placing, onCrossing) {
     const style = this.#style;
     const { areas, strips, caps, ends } = streetPlan(this.#city, style, margin, joints);

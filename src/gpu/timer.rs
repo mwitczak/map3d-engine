@@ -1,7 +1,6 @@
 use std::{collections::VecDeque, sync::{Arc, Mutex}};
 use wgpu::*;
 
-/// The timed parts of a frame, in drawing order.
 #[derive(Clone, Copy)]
 pub(super) enum Part {
     AtmosphereLut, CloudShadow, SkyEnvironment, RootMap, Shadow, Probes, Mirror, Scene, Light,
@@ -11,18 +10,13 @@ pub(super) enum Part {
 
 pub(crate) const PARTS: usize = Part::Photo as usize + 1;
 const BYTES: u64 = 2 * 8 * PARTS as u64;
-/// Results on their way at once. A result takes a few frames, and a slow frame must not miss its turn.
 const SLOTS: usize = 6;
-/// Results to keep for a host that never asks for them.
 const KEPT: usize = 600;
 
-/// The number of a frame, counted from one, milliseconds per part and elapsed GPU
-/// time between the outermost timestamps. Gaps count only towards the latter.
 pub(crate) type Measured = (u64, [f64; PARTS], f64);
 
 #[derive(Default)]
 struct State {
-    /// The read buffers that belong to an earlier frame until its result arrives.
     busy: [bool; SLOTS],
     latest: Option<[f64; PARTS]>,
     results: VecDeque<Measured>,
@@ -38,7 +32,6 @@ impl State {
     }
 }
 
-/// Measures GPU time per part. It skips a frame only while every read buffer waits for a result.
 pub(super) struct Timer {
     set: QuerySet,
     resolved: Buffer,
@@ -71,21 +64,16 @@ impl Timer {
         self.resolved.size() + self.readable.iter().map(Buffer::size).sum::<u64>()
     }
 
-    /// The final pixel readback can complete before the timestamp maps.
-    /// Failed maps retire their slot too, so no host needs to wait for them.
     #[cfg(target_arch = "wasm32")]
     pub fn pending(&self) -> bool {
         self.state.lock().is_ok_and(|state| state.busy.contains(&true))
     }
 
-    /// The results since the last call, oldest first.
     pub fn take(&self) -> Vec<Measured> { self.state.lock().map(|mut s| s.results.drain(..).collect()).unwrap_or_default() }
 
-    /// A free read buffer for this frame.
     pub fn start(&self) -> Option<usize> { self.state.lock().ok()?.busy.iter().position(|busy| !busy) }
 
-    /// Timestamps for a pass. A part of several passes starts with its first and ends with its last.
-    /// Those in between get nothing, because WebGPU rejects a pass that asks for timestamps and writes none.
+    /// WebGPU requires at least one query index when timestamp writes are present.
     pub fn pass(&self, part: Part, first: bool, last: bool) -> Option<RenderPassTimestampWrites<'_>> {
         let [start, end] = indices(part, first, last);
         start.or(end).map(|_| RenderPassTimestampWrites {
@@ -93,7 +81,6 @@ impl Timer {
         })
     }
 
-    /// The same for a compute pass.
     pub fn compute(&self, part: Part, first: bool, last: bool) -> Option<ComputePassTimestampWrites<'_>> {
         self.pass(part, first, last).map(|RenderPassTimestampWrites { query_set, beginning_of_pass_write_index, end_of_pass_write_index }|
             ComputePassTimestampWrites { query_set, beginning_of_pass_write_index, end_of_pass_write_index })
@@ -101,7 +88,7 @@ impl Timer {
 
     pub fn resolve(&self, encoder: &mut CommandEncoder, slot: usize, drawn: [bool; PARTS]) {
         for part in (0..PARTS as u32).filter(|&i| drawn[i as usize]) {
-            // Resolved data starts at multiples of 256 bytes, so each part is moved into place.
+            // WebGPU query resolve offsets must be multiples of 256 bytes.
             encoder.resolve_query_set(&self.set, 2 * part..2 * part + 2, &self.resolved, 0);
             encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.readable[slot], u64::from(part) * 16, 16);
         }
@@ -113,9 +100,8 @@ impl Timer {
         drop(state);
         let (state, buffer, period) = (self.state.clone(), self.readable[slot].clone(), self.period);
         self.readable[slot].slice(..).map_async(MapMode::Read, move |result| {
-            // wgpu 24 records the range when mapping starts. WebGPU unmap
-            // clears it even after a rejection. Native unmap reports an error
-            // for an idle buffer, so retire a failed native slot permanently.
+            // wgpu 24 records the range when mapping starts. WebGPU permits unmap after rejection.
+            // Native unmap reports an error on an idle buffer.
             #[cfg(not(target_arch = "wasm32"))]
             if result.is_err() { return; }
             let times = result.is_ok().then(|| {
@@ -145,7 +131,6 @@ fn indices(part: Part, first: bool, last: bool) -> [Option<u32>; 2] {
     [first.then_some(at), last.then_some(at + 1)]
 }
 
-/// Milliseconds per part. A part that was not drawn took no time.
 fn elapsed(stamps: &[u64], drawn: [bool; PARTS], period: f64) -> [f64; PARTS] {
     std::array::from_fn(|i| if drawn[i] {
         stamps[2 * i + 1].saturating_sub(stamps[2 * i]) as f64 * period * 1e-6

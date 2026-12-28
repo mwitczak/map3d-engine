@@ -6,12 +6,9 @@ function independent(name) {
   if (/atelier\.dunes/i.test(name))
     throw new Error('client dependency in core');
 }
-/** Every module that a script names, in any form of import. */
 const modules = text => [...text.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')
   .matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"`])(.*?)\1/g)].map(m => m[2]);
-/** The optional packages build plain data and borrow only types from the engine. */
 const plugins = ['kit', 'city', 'osm', 'trees-pl', 'buildings-pl', 'roads-pl'];
-/** Neither the engine nor another package needs a plugin, and a plugin needs nothing outside itself. */
 function separate(root, file, text) {
   for (const name of modules(text)) {
     for (const plugin of plugins)
@@ -20,13 +17,11 @@ function separate(root, file, text) {
       throw new Error('outside dependency in ' + root);
   }
 }
-/** The engine and its tools draw any plants. Names of real ones and of countries belong to a package of data. */
 const taxa = /\b(?:pinus|pines?|betula|birch|sosna|brzoza|quercus|poland|polish|polska)\b/i;
 for (const file of ['src/foliage.wgsl', 'sdk/index.js', 'sdk/streaming.js', ...['src/foliage', 'src/gpu', 'src/air', 'src/optics', 'scripts/foliage']
   .flatMap(root => readdirSync(root, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile()).map(entry => entry.parentPath + '/' + entry.name))])
   assert(!taxa.test(readFileSync(file, 'utf8')), 'name of a real plant or country in ' + file);
-/** That package holds data and a list of it: no shaders, no scripts for others and nothing that opens a connection. */
 for (const file of JSON.parse(readFileSync('trees-pl/package.json', 'utf8')).files) assert.match(file, /^(?:index\.js|index\.d\.ts|[\w-]+\.json|assets)$/);
 assert.doesNotMatch(readFileSync('trees-pl/index.js', 'utf8'), /\bfetch\b|XMLHttp|WebSocket|\bhttps?:|@fragment|@vertex/);
 const regional = /(?<![\p{L}\d])(?:kamienica|oficyna|kostka|wielka[\s_-]?p[lł]yta|owt[\s_-]?67|w[\s_-]?70|szczecin|tysi[aą]clatka|stodo[lł]a|obora|osiedle)(?![\p{L}\d])/iu;
@@ -57,7 +52,6 @@ for (const root of ['src', 'sdk', ...plugins]) {
 }
 const version = name => JSON.parse(readFileSync(name + '/package.json', 'utf8')).version;
 for (const plugin of plugins) assert.equal(version(plugin), version('sdk'));
-/** Declared packages follow the same rule as imports. */
 function declared(root, { dependencies, optionalDependencies, peerDependencies = {} }) {
   const names = Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies });
   if (names.some(name => !plugins.includes(root) || name !== '@map3d/engine' || !(name in peerDependencies)))

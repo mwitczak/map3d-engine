@@ -1,15 +1,12 @@
 use super::{attachment, Inputs, HDR};
 use crate::{Environment, RenderEffects};
 use glam::{Vec2, Vec3};
-use std::borrow::Cow;
+use super::source::legacy_air as source;
 use wgpu::*;
 
-/// Haze that full rain and full snow add, per metre.
 const RAIN_HAZE: f32 = 0.004;
 const SNOW_HAZE: f32 = 0.003;
-/// Width of the cloud pattern in metres. The shader holds the same number.
 const PATTERN: f32 = 760.;
-/// Skylight of a flash of full strength straight above, and the distance in metres at which half of it is left.
 const FLASH: Vec3 = Vec3::new(0.5, 0.6, 0.85);
 const FLASH_REACH: f32 = 1500.;
 
@@ -22,7 +19,6 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    /// Nothing when the frame has neither light in the air nor clouds to draw. `sunny` and `lamps` tell what shines.
     pub fn new(effects: &RenderEffects, environment: Option<&Environment>, target: Vec3, sunny: bool, lamps: bool) -> Option<Self> {
         let shafts = effects.volumetrics.as_ref().filter(|v| (sunny && v.sun > 0.) || (lamps && v.lights > 0.));
         let deck = environment.and_then(|e| e.clouds.as_ref()).filter(|_| effects.sky > 0.);
@@ -42,13 +38,10 @@ impl Settings {
     pub fn clouds(&self) -> bool { self.form[2] > 0. }
 }
 
-/// How far the clouds of the frame have moved in pattern widths, and their cover. Reflections and
-/// shadows on the ground follow both. Nothing without a deck.
 pub(super) fn pattern(environment: Option<&Environment>) -> Option<(Option<f32>, f32)> {
     environment?.clouds.as_ref().map(|d| (d.drift.map(|metres| metres / PATTERN), d.cover))
 }
 
-/// Skylight that lightning adds to the scene around the target.
 pub(super) fn flash(environment: Option<&Environment>, target: Vec3) -> Vec3 {
     let Some(deck) = environment.and_then(|e| e.clouds.as_ref()) else { return Vec3::ZERO };
     let away = deck.flash_at.map_or(0., |at| Vec2::from(at).distance(Vec2::new(target.x, target.y)));
@@ -59,14 +52,6 @@ fn half(size: Extent3d) -> Extent3d {
     Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size }
 }
 
-/// Only the depth of the scene has several samples. The shadow maps have one.
-fn source(samples: u32) -> Cow<'static, str> {
-    use super::source::LEGACY_AIR as SOURCE;
-    if samples == 1 { SOURCE.into() }
-    else { SOURCE.replace("sceneDepth: texture_depth_2d", "sceneDepth: texture_depth_multisampled_2d").into() }
-}
-
-/// Light in the air and a deck of clouds, both drawn at half the output size and laid over the scene.
 pub(super) struct Volumetrics {
     air: RenderPipeline,
     clouds: RenderPipeline,
@@ -83,7 +68,7 @@ pub(super) struct Targets {
 impl Volumetrics {
     pub fn new(device: &Device, samples: u32) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("volumetrics"), source: ShaderSource::Wgsl(source(samples)),
+            label: Some("volumetrics"), source: ShaderSource::Wgsl(source(samples).into()),
         });
         let constants = [("depthSamples".into(), f64::from(samples))].into();
         let pass = |name, blend| device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -102,7 +87,6 @@ impl Volumetrics {
         });
         let over = BlendState {
             color: BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::SrcAlpha, operation: BlendOperation::Add },
-            // The input sky stores 1 - disc. Leave disc * cloud transmission in alpha.
             alpha: BlendComponent { src_factor: BlendFactor::OneMinusDstAlpha, dst_factor: BlendFactor::Zero, operation: BlendOperation::Add },
         };
         Self {
@@ -125,7 +109,7 @@ impl Volumetrics {
             compare: Some(CompareFunction::LessEqual),
             min_filter: FilterMode::Linear, mag_filter: FilterMode::Linear, ..Default::default()
         });
-        // Automatic layouts hold only the bindings that a pass reads.
+        // Automatic layouts include only bindings used by the pipeline.
         let group = |pipeline: &RenderPipeline, own: &[(u32, BindingResource)]| {
             let shared = [(0, world.camera.as_entire_binding()), (13, BindingResource::TextureView(depth)),
                 (14, self.settings.as_entire_binding())];
@@ -162,7 +146,6 @@ impl Volumetrics {
         Self::pass(encoder, &self.clouds, &t.groups[1], &t.clouds, LoadOp::Clear(Color::TRANSPARENT), times);
     }
 
-    /// Light the air if the frame asks for it, then lay everything over the scene in `color`.
     pub fn draw<'a>(&self, encoder: &mut CommandEncoder, t: &Targets, color: &TextureView, air: bool,
                     timing: impl Fn(bool, bool) -> Option<RenderPassTimestampWrites<'a>>) {
         if air { Self::pass(encoder, &self.air, &t.groups[0], &t.air, LoadOp::Clear(Color::TRANSPARENT), timing(true, false)); }

@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { Buildings, GeometryLimitError, Streets, flatGround } from '../city/index.js';
+import { barycentric, signedArea as area, triangles } from './support/triangles.mjs';
+import { Buildings, GeometryLimitError, Streets, flatGround, streetDecals, streetWear } from '../city/index.js';
+import { addStepHandrails } from '../city/details.js';
+import { Ground } from '../city/ground.js';
+import { addParapets } from '../city/raised.js';
+import { createProjection, osmToCity } from '../osm/index.js';
 
 const style = {
   road: 'asphalt', sidewalk: 'paving', kerb: 'stone', lane: 'white', crossing: 'zebra', cycleway: 'red',
@@ -19,31 +24,17 @@ const cross = (more = {}) => ({
 const role = mesh => mesh.id.split('/').at(-1);
 const all = (meshes, name) => meshes.filter(m => role(m) === name);
 
-/** Every surface above a place, as its role and height. Walls have no area from above. */
 function above(meshes, x, y) {
   const found = [];
-  for (const m of meshes)
-    for (let i = 0; i < m.indices.length; i += 3) {
-      const [a, b, c] = m.indices.slice(i, i + 3).map(j => m.vertices[j]);
-      const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-      if (Math.abs(det) < 1e-9) continue;
-      const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / det;
-      const v = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
-      if (u > 1e-9 && v > 1e-9 && u + v < 1 - 1e-9)
-        found.push({ role: role(m), z: a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]), up: det > 0 });
-    }
+  for (const m of meshes) for (const face of triangles(m)) {
+    const hit = barycentric(face, x, y);
+    if (hit && hit.u > 1e-9 && hit.v > 1e-9 && hit.u + hit.v < 1 - 1e-9)
+      found.push({ role: role(m), z: hit.z, up: hit.det > 0 });
+  }
   return found;
 }
 const roleAt = (meshes, x, y) => above(meshes, x, y).map(f => f.role).join('+');
 const near = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-6, message ?? `${a} is not ${b}`);
-function area(mesh) {
-  let sum = 0;
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    sum += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
-  }
-  return sum;
-}
 const total = (meshes, name) => all(meshes, name).reduce((n, m) => n + area(m), 0);
 const extent = (meshes, axis) => {
   const v = meshes.flatMap(m => m.indices.map(i => m.vertices[i][axis]));
@@ -63,9 +54,107 @@ test('the same data gives the same meshes, also after JSON, and stays as it was'
   assert.equal(JSON.stringify(city), text);
 });
 
+test('street wear splits exposed paving in place, keeping kerbs, paint, crossings and input untouched', () => {
+  const meshes = draw({ streets: [east({ walks, lanes: { forward: 1, backward: 1 } })], crossings: [{ at: [20, 0] }] });
+  const ground = [{ id: 'grass', material: 'grass', vertices: [[-60, 5, 0], [60, 5, 0], [60, 60, 0], [-60, 60, 0]],
+    indices: [0, 1, 2, 0, 2, 3] }];
+  const options = { seed: 7, asphalt: 'asphalt', paving: ['paving'], ground };
+  const original = structuredClone(meshes);
+  const worn = streetWear(meshes, options);
+  assert.deepEqual(meshes, original);
+  assert.deepEqual(streetWear(structuredClone(meshes), options), worn);
+  const bands = worn.meshes.filter(m => m.blend);
+  assert(bands.length > 0);
+  for (const m of bands) {
+    assert.equal(m.material, 'paving');
+    assert.equal(m.blend.material, 'grass');
+    assert.equal(m.vertices.length, m.blend.weights.length);
+    assert(m.blend.weights.some(w => w === 0) && m.blend.weights.some(w => w > 0 && w <= 1));
+  }
+  const protectedMeshes = list => list.filter(m => ['stone', 'street-edge', 'crossing', 'lane'].includes(role(m)));
+  assert.deepEqual(protectedMeshes(worn.meshes), protectedMeshes(meshes));
+  const sum = list => list.reduce((n, m) => n + area(m), 0);
+  near(sum(worn.meshes), sum(meshes));
+  const count = list => list.reduce((n, m) => n + m.indices.length, 0);
+  const limit = count(meshes) + 12;
+  assert(count(streetWear(meshes, { ...options, limit }).meshes) <= limit);
+  assert.deepEqual(streetWear(meshes, { ...options, tier: 'low' }), { meshes, decals: [] });
+  for (const tier of ['medium', 'high', 'ultra']) assert.deepEqual(streetWear(meshes, { ...options, tier }), worn);
+  assert.deepEqual(streetWear(meshes, { ...options, ground: [] }).meshes, meshes);
+  assert.throws(() => streetWear(meshes, { tier: 'other' }), /tier/);
+  assert.throws(() => streetWear(meshes, { seed: 0.1 }), /seed/);
+});
+
+test('sloping road repairs stay on the surface, outside overlaid paint, and within one tile budget', () => {
+  const z = (x, y) => 0.08 * x + 0.02 * y;
+  const quad = (id, material, x, y, w, h) => ({ id, material, indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([u, v]) => [u, v, z(u, v)]) });
+  const roads = Array.from({ length: 32 }, (_, i) => quad(i + '/asphalt', 'road', i * 100, -3, 100, 6));
+  const paint = [quad('t/lane', 'road', 0, -0.08, 3200, 0.16), quad('t/crossing', 'white', 20, -3, 4, 6)];
+  const ground = [quad('soil', 'soil', 0, -6, 3200, 12)];
+  const make = seed => streetWear([...roads, ...paint], { seed, asphalt: 'road', ground });
+  const { meshes, decals } = make(19);
+  assert(meshes.some(m => m.blend?.material === 'soil'));
+  assert(meshes.filter(m => m.blend).every(m => m.vertices.every(([x, y, h]) => Math.abs(h - z(x, y)) < 1e-8)));
+  assert.deepEqual(meshes.slice(-2), paint);
+  assert(decals.length > 0 && decals.length <= 128);
+  assert.deepEqual(decals, make(19).decals);
+  assert.notDeepEqual(decals, make(20).decals);
+  assert(decals.some(d => d.shape === 'ellipse') && decals.some(d => d.width < 0.05) && decals.some(d => !d.shape && d.width > 0.1));
+  for (const { at: [x, y, h], normal, width, length } of decals) {
+    near(h, z(x, y));
+    near(normal[0] / normal[2], -0.08);
+    near(normal[1] / normal[2], -0.02);
+    assert(Math.abs(y) > 0.08 && Math.abs(y) < 3 && (x < 20 || x > 24));
+    assert(width > 0 && length > 0);
+  }
+});
+
+test('a late broad carriageway beats narrow strips for the repair budget', () => {
+  const strips = (y, width) => Array.from({ length: 240 }, (_, i) => {
+    const x = 18 * i;
+    return { id: `${y}/${i}/asphalt`, material: 'road', indices: [0, 1, 2],
+      vertices: [[x, y, 0], [x + 6, y, 0], [x, y + width, 0]] };
+  });
+  const thin = strips(0, 1.4), wide = strips(36, 6);
+  const marks = roads => streetWear(roads, { seed: 39, asphalt: 'road' }).decals;
+  assert.equal(marks(thin).length, 128);
+  const full = marks([...thin, ...wide]);
+  assert.equal(full.length, 128);
+  assert(full.every(m => m.at[1] > 36));
+  assert.deepEqual(full, marks([...wide, ...thin]));
+});
+
+test('street wear preserves coverage when a verge is too narrow for packed coordinates', () => {
+  const x = 2 ** 24;
+  const slab = (id, material, y) => ({ id, material, indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[x, y, 0], [x + 8, y, 0], [x + 8, y + 4, 0], [x, y + 4, 0]] });
+  const path = slab('t/path', 'paving', 0);
+  const worn = streetWear([path], { paving: ['paving'], ground: [slab('park', 'grass', 4)] });
+  assert.deepEqual(worn, { meshes: [path], decals: [] });
+});
+
+test('thin road repairs fade before patches, snow covers both and the source stays reusable', () => {
+  const marks = [0.03, 0.5].map(width => ({ at: [0, 0, 0], width, length: 1, alpha: 0.5 }));
+  const view = (z, snowCover = 0) => streetDecals(marks, { camera: { eye: [0, 0, z], fovY: Math.PI / 2 },
+    dynamics: { environment: { atmosphere: { snowCover } } } });
+  assert.deepEqual(view(2), marks);
+  assert(view(12)[0].alpha < 0.5 && view(12)[0].alpha > 0);
+  assert.deepEqual(view(40), marks.slice(1));
+  assert.deepEqual(view(140), []);
+  assert.deepEqual(view(2, 1), []);
+  assert.equal(view(2, 0.5)[0].alpha, 0.25);
+  const camera = { eye: [0, 0, 2], fovY: Math.PI / 2 };
+  assert.equal(streetDecals([{ ...marks[0], alpha: undefined }], { camera })[0].alpha, 1);
+  assert.deepEqual(streetDecals(marks, { camera, dynamics: { decals: Array(16383) } }), marks.slice(0, 1));
+  const far = { ...marks[1], at: [35, 0, 0] };
+  assert.deepEqual(streetDecals([far, marks[1]], { camera, dynamics: { decals: Array(16383) } }), [marks[1]]);
+  assert.deepEqual(streetDecals(marks, { camera, dynamics: { environment: { medium: { snowCover: 1 } } } }), []);
+  assert.equal(marks[0].alpha, 0.5);
+});
+
 test('a street has a carriageway, kerbs and sidewalks at their heights', () => {
   const meshes = draw({ streets: [east({ walks: { left: 3, right: 1 } })] }, { ground: flatGround([60, -60], [-60, 60], 7) });
-  // Left of a street to the east is north.
   for (const [y, name, z] of [[0, 'asphalt', 0.12], [3.9, 'asphalt', 0.12], [4.1, 'stone', 0.24], [4.3, 'sidewalk', 0.24],
     [7, 'sidewalk', 0.24], [-4.1, 'stone', 0.24], [-5, 'sidewalk', 0.24]]) {
     const [found, ...more] = above(meshes, 10.3, y);
@@ -91,7 +180,6 @@ test('a junction is one surface without gaps or overlaps', () => {
     if (!found.length) empty++;
   }
   assert.ok(empty > 1000);
-  // Kerbs stop at the junction.
   assert.equal(roleAt(meshes, 4.05, 0.3), 'asphalt');
   assert.equal(roleAt(meshes, 4.08, 4.09), 'stone');
   assert.equal(roleAt(meshes, 5, 5.3), 'sidewalk');
@@ -131,7 +219,6 @@ test('a split keeps the ground between its branches open', () => {
 test('lanes have dashes, a solid divider and arrows for their drivers', () => {
   const city = { streets: [east({ width: 12, lanes: { forward: 2, backward: 1 }, turns: { forward: ['left', null], backward: ['straight'] } })] };
   const meshes = draw(city);
-  // Traffic to the east keeps to the southern side.
   const along = y => Array.from({ length: 400 }, (_, i) => roleAt(meshes, -49.9 + i * 0.2487, y) === 'lane');
   assert.ok(along(2.003).every(Boolean), 'one solid line between the directions');
   const dashes = along(-2.003).filter(Boolean).length / 400;
@@ -143,7 +230,6 @@ test('lanes have dashes, a solid divider and arrows for their drivers', () => {
   const ahead = places.filter(p => p[0] > 0), back = places.filter(p => p[0] < 0);
   assert.ok(ahead.every(p => p[1] < 1.6 && p[1] > -1.2 && p[0] > 42 && p[0] < 47), 'left arrow in the left lane');
   assert.ok(back.every(p => p[1] > 3 && p[1] < 5 && p[0] < -42), 'straight arrow against the line');
-  // The head of the left arrow lies left of its shaft, and north is left on the way east.
   assert.ok(Math.max(...ahead.map(p => p[1])) > 0.8 && Math.min(...ahead.map(p => p[1])) > -0.2);
   assert.deepEqual(draw({ streets: [flip({ ...city.streets[0], lanes: { forward: 1, backward: 2 },
     turns: { forward: ['straight'], backward: ['left', null] } })] }), meshes, 'the direction of the line does not matter');
@@ -153,6 +239,32 @@ test('paint keeps clear of a junction', () => {
   const meshes = draw(cross({ lanes: { forward: 1, backward: 1 } }));
   const [low] = extent(all(meshes, 'lane').filter(m => m.id.includes('/we/0,0/50,0/')), 0);
   assert.ok(low >= 5 && low < 7, `${low}`);
+});
+
+test('British two-way paint keeps the driver’s arrow order, including on reversed pieces', () => {
+  const projection = createProjection({ lat: 51.5, lon: -0.1 });
+  const { city } = osmToCity([{ type: 'way', id: 11, geometry: [[-50, 0], [50, 0]].map(projection.toLatLon),
+    tags: { highway: 'primary', width: '12', 'lanes:forward': '2', 'lanes:backward': '1',
+      'turn:lanes:forward': 'left|none', 'turn:lanes:backward': 'through', sidewalk: 'right' },
+  }], { projection, drivingSide: 'left' });
+  const street = city.streets[0];
+  street.stop = { start: true, end: true };
+  const meshes = draw(city);
+  assert.equal(roleAt(meshes, 13.23, -2.003), 'lane');
+  assert.equal(roleAt(meshes, 4.12, 2.003), 'asphalt');
+  assert.equal(roleAt(meshes, 4.12, -7.1), 'sidewalk');
+  const points = role => all(meshes, role).flatMap(m => m.indices.map(i => m.vertices[i]));
+  const arrows = points('turn-arrow'), bars = points('stop');
+  assert.ok(arrows.some(([x, y]) => x > 0 && y > 4.8), 'left arrow points north in the northernmost lane');
+  assert.ok(arrows.some(([x, y]) => x < 0 && y < -3));
+  assert.ok(arrows.every(([x, y]) => x > 0 ? y > 3 : y < -3));
+  assert.ok(bars.some(([x, y]) => x > 0 && y > 5) && bars.some(([x, y]) => x < 0 && y < -5));
+  assert.ok(bars.every(([x, y]) => x > 0 ? y > -2 : y < -2));
+  const reversed = flip({ ...street, lanes: { forward: 1, backward: 2 }, walks: { left: 2.2 },
+    turns: { forward: ['straight'], backward: ['left', null] } });
+  assert.deepEqual(draw({ streets: [reversed], drivingSide: 'left' }), meshes);
+  assert.deepEqual(draw({ streets: [street], drivingSide: 'right' }), draw({ streets: [street] }));
+  assert.throws(() => draw({ streets: [street], drivingSide: 'either' }), /drivingSide/);
 });
 
 test('unpaved streets have no paint and no kerb of their own', () => {
@@ -204,7 +316,6 @@ test('a crossing at a bend turns with it and one at a split stays on the wide si
   const bend = line => draw({ streets: [street('b', line)], crossings: [{ at: [0, 0] }] });
   const [stripes] = all(bend([[-50, 0], [0, 0], [49, 8]]), 'crossing');
   assert.equal(stripes.id, 't/node/0,0/crossing');
-  // The long sides of the stripes run halfway between the two arms.
   const [a, b, c] = stripes.vertices;
   const [long] = [[a, b], [b, c]].map(([p, q]) => [q[0] - p[0], q[1] - p[1]]).sort((p, q) => Math.hypot(...q) - Math.hypot(...p));
   assert.ok(Math.abs(Math.atan(long[1] / long[0]) - Math.atan2(8, 49) / 2) < 1e-4);
@@ -223,7 +334,6 @@ test('a slip lane in short pieces does not take the crossing before it away', ()
   const count = streets => all(draw({ streets, crossings: [{ at: [0, 0] }] }), 'crossing').length;
   for (const main of [wide([[-50, 0], [0, 0]]), wide([[0, 0], [-50, 0]])])
     for (const lane of [slip, back(slip)]) assert.equal(count([main, on, lane]), 1);
-  // A street from the side, near the split, does.
   assert.equal(count([wide([[-50, 0], [0, 0]]), on, slip, street('side', [[0.6, 0.1], [2, 40]], { width: 5 })]), 0);
   assert.equal(count([wide([[-50, 0], [0, 0]]), on, street('side', [[0, 0], [0, 40]], { width: 5 })]), 0);
 });
@@ -277,7 +387,6 @@ test('paths have their height and sidewalks that of the street', () => {
   near(at('sidewalk')[0].z, 0.24);
 });
 
-/** Uneven ground of cells of 5 m by 6 m. */
 function hills([x0, y0], columns, rows) {
   const points = [];
   for (let j = 0; j <= rows; j++) for (let i = 0; i <= columns; i++) {
@@ -301,8 +410,7 @@ test('streets follow every fold of the ground', () => {
   for (const m of meshes) {
     if (role(m) === 'street-edge') continue;
     const lift = ['stone', 'sidewalk'].includes(role(m)) ? 0.24 : 0.12;
-    for (let i = 0; i < m.indices.length; i += 3) {
-      const [a, b, c] = m.indices.slice(i, i + 3).map(j => m.vertices[j]);
+    for (const [a, b, c] of triangles(m)) {
       const mid = k => (a[k] + b[k] + c[k]) / 3;
       near(mid(2), groundAt(ground, mid(0), mid(1)) + lift);
       checked++;
@@ -343,8 +451,7 @@ test('coarser detail keeps the surfaces and saves walls', () => {
 
 test('kerb walls face away from what they hold', () => {
   const [edge] = all(draw({ streets: [east()] }), 'street-edge');
-  for (let i = 0; i < edge.indices.length; i += 3) {
-    const [a, b, c] = edge.indices.slice(i, i + 3).map(j => edge.vertices[j]);
+  for (const [a, b, c] of triangles(edge)) {
     const normal = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
     if (Math.abs(a[1]) > 4.1 && Math.abs(normal) > 1e-9) assert.equal(Math.sign(normal), Math.sign(a[1]));
   }
@@ -418,6 +525,12 @@ test('ground that is not a sheet of equal cells fails', () => {
   assert.ok(by(points.map(([x, y, z], i) => (i === 4 ? [x + 0.04, y, z] : [x, y, z])))().length);
 });
 
+test('ground samples must include a height even in a sparse array', () => {
+  const ground = flatGround([-6, -6], [6, 6]);
+  delete ground.points[1][2];
+  assert.throws(() => draw({ streets: [east()] }, { ground }), /ground\.points\[1\] must be three finite numbers/);
+});
+
 test('streets far from the scene centre fail instead of closing', () => {
   const at = x => () => draw({ streets: [street('s', [[x - 50, 0], [x + 50, 0]], { lanes: { forward: 1, backward: 1 } })] },
     { ground: flatGround([x - 60, -60], [x + 60, 60]) });
@@ -447,7 +560,6 @@ test('nearly coinciding edges are cut without an error', () => {
 });
 
 test('the end of a street has no kerb across it', () => {
-  // Both sides of a free-standing wall would lie on one line.
   const raised = meshes => all(meshes, 'street-edge').flatMap(m => m.vertices.flatMap((b, i) => (i % 4 || b[2] < 0.1 ? [] : [[b, m.vertices[i + 2]]])));
   for (let i = 0; i < 60; i++) {
     const c = Math.cos(i * 0.1047 + 0.003), s = Math.sin(i * 0.1047 + 0.003);
@@ -509,7 +621,6 @@ test('a small quarter keeps its result', () => {
   assert.equal(hash.digest('hex').slice(0, 16), 'b2fcf662e62166e5');
 });
 
-/** Streets with bends, splits, slip lanes, cycle lanes and crossings of every kind, the same for the same seed. */
 function district(seed) {
   let s = seed;
   const r = () => (s = (s * 48271) % 2147483647) / 2147483647;
@@ -537,7 +648,6 @@ function district(seed) {
     const line = r() < 0.5 ? [from, middle, to] : [from, to];
     add(r() < 0.5 ? line : line.reverse(), width());
   }
-  // Two wide roads that split into short pieces of narrower lanes, level and turned.
   for (const [x, y, dx, dy] of [[-70, -78, 1, 0], [75, -70, 0.28, 0.96]]) {
     const go = (t, off) => place(x + dx * t - dy * off, y + dy * t + dx * off);
     const wide = pick([10, 14]);
@@ -546,7 +656,6 @@ function district(seed) {
     add([go(40, 0), go(47, -1), go(90, -12)], pick([5, 7]));
     if (r() < 0.6) add([go(0, 0), go(-30, 1)], wide - pick([0, 3]));
     if (r() < 0.4) add([go(90, 3), go(40, 0)], 4);
-    // A short street from the side, close behind the split.
     if (r() < 0.6) add([go(50, 2), go(52, 30)], 5);
     crossings.push({ at: go(pick([0, 40, 40]), 0) }, { line: [go(58, -20), go(58, 20)] }, { line: [go(37, -9), go(38, 9)], cycle: true, width: 2 });
   }
@@ -556,7 +665,6 @@ function district(seed) {
     paths.push({ key: 'p' + i, line: [a, b, c], width: 1 + r() * 2, kind: pick(['path', 'cycleway', 'sidewalk']) });
     crossings.push({ line: [b, a], marked: r() > 0.2, ...(r() < 0.5 && { width: 1 + r() * 4 }), ...(r() < 0.3 && { cycle: true }) });
   }
-  // The same for each side of the world, and every other street against its direction.
   const [c, d] = [[1, 0], [0, 1], [-1, 0], [0, -1]][seed % 4];
   const turn = ([x, y]) => [x * c - y * d + 0, x * d + y * c + 0];
   streets.forEach((way, i) => {
@@ -590,7 +698,6 @@ test('mixed districts keep their shape', () => {
 });
 
 const bridges = { slab: 'concrete', parapet: 'rail', thickness: 0.6, parapetHeight: 1, pierSpacing: 10 };
-/** A street that climbs from both sides to 6 m, over another one. */
 const viaduct = (turn = p => p) => {
   const height = (x, y, z) => { const [u, v] = turn([x, y]); return Math.abs(u) < 9 ? z + 6 * Math.max(0, Math.min(1, (55 - Math.abs(v)) / 35)) : z; };
   const folds = [-55, -20, 20, 55].map(y => [[0, y], [1, y]].map(turn));
@@ -631,7 +738,6 @@ test('a ramp climbs, has walls to the ground and parapets where it is high', () 
 
 test('a ramp may lie askew on a slope and leave the tile', () => {
   const [c, s] = [Math.cos(0.5), Math.sin(0.5)];
-  // u runs along the street from the place (17, -9), v to its left.
   const place = (u, v) => [17 + u * c - v * s, -9 + u * s + v * c];
   const local = ([x, y]) => [(x - 17) * c + (y + 9) * s, (y + 9) * c - (x - 17) * s];
   const slope = (x, y) => 0.05 * x - 0.03 * y;
@@ -675,7 +781,6 @@ test('a ramp may lie askew on a slope and leave the tile', () => {
   const ends = list => list.flatMap(faces).filter(([low, , , foot]) => local(low)[0] > 25 && local(foot)[0] > 25).length;
   assert.ok(ends(all(whole, 'retaining-wall')) > 0, 'the bridge rests on a wall');
   assert.equal(ends(all(whole, 'street-edge')), 0);
-  // Two tiles draw each part once, and the border is not on the axis of anything.
   const joined = [meshes(sheet(-60, 11, -60, 60)), meshes(sheet(11, 60, -60, 60))], one = meshes(sheet(-60, 60, -60, 60));
   const size = list => panels(list).reduce((n, [a, b, c, d]) => n + Math.hypot(d[0] - a[0], d[1] - a[1]) * (b[2] - a[2] + c[2] - d[2]) / 2, 0);
   assert.ok(Math.abs(size(joined.flat()) - size(one)) < 0.05);
@@ -711,7 +816,6 @@ test('a bridge has a slab, parapets along its edges and no wall at its joints', 
   const [slab] = all(meshes, 'soffit');
   const lowest = Math.min(...slab.vertices.map(v => v[2]));
   assert.ok(Math.abs(lowest - (0.12 - 0.6 + 6)) < 0.2 && lowest < 5.53);
-  // Its lower side faces down.
   for (let i = 0; i < 6; i += 3) {
     const [a, b, c] = slab.indices.slice(i, i + 3).map(j => slab.vertices[j]);
     assert.ok((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) < 0);
@@ -720,7 +824,6 @@ test('a bridge has a slab, parapets along its edges and no wall at its joints', 
     near(high[2] - low[2], 1);
     near(low[0], next[0]);
   }
-  // The end face is lower at a joint, so that the asphalt of the ramp covers it.
   const ends = list => Math.max(...all(list, 'soffit').flatMap(m => m.indices.flatMap((_, i) => {
     if (i % 3) return [];
     const [a, b, c] = m.indices.slice(i, i + 3).map(j => m.vertices[j]);
@@ -728,6 +831,20 @@ test('a bridge has a slab, parapets along its edges and no wall at its joints', 
   })));
   near(ends(meshes), 0.08);
   near(ends(bridge()), 0.12);
+});
+
+test('unsafe map stations stop pier placement even on a short bridge', () => {
+  const map = [[1e18, 60], [1e18 + 1024, -60]];
+  const made = new Streets({ streets: [east()] }, style);
+  assert.throws(() => made.bridge('b', { ground: field, height: () => 6, style: bridges, piers: { map } }), GeometryLimitError);
+});
+
+test('parapets reject unrepresentable intermediate panel positions', () => {
+  const x = 1e18, end = x + 1024;
+  const grid = new Ground(flatGround([x, -2], [end, 2]), { where: 'Streets', left: Infinity });
+  const outline = [[[[x, 0], [end, 0], [end, 1], [x, 0]]]];
+  const options = { height: 1, ends: [], floors: [], wanted: () => true };
+  assert.throws(() => addParapets({}, grid, outline, options), GeometryLimitError);
 });
 
 test('piers stand under the bridge at the same places for every tile', () => {
@@ -741,7 +858,6 @@ test('piers stand under the bridge at the same places for every tile', () => {
   assert.deepEqual(piers(), [-45, -35, -25, -15, -5, 5, 15, 25, 35, 45]);
   assert.deepEqual(piers({ ground: flatGround([-60, -60], [60, 0]) }), [-45, -35, -25, -15, -5]);
   assert.deepEqual(piers({ ground: flatGround([-60, 0], [60, 60]) }), [5, 15, 25, 35, 45]);
-  // One that is not free moves by a part of the spacing.
   const seen = [];
   assert.deepEqual(piers({ piers: { free: ([x, y], radius) => { seen.push([x, radius]); return Math.abs(y - 5) > 1; } } }), [-45, -35, -25, -15, -5, 6.5, 15, 25, 35, 45]);
   assert.ok(seen.every(([x, radius]) => Math.abs(x) < 1e-9 && radius > 2 && radius < 3));
@@ -765,10 +881,8 @@ test('two tiles of a ramp and a bridge meet at their border', () => {
   assert.deepEqual([...west].sort(), [...east].sort());
 });
 
-/** Metres of parapet that are higher than 1 cm. */
 const railing = (meshes, where = () => true) => meshes.filter(m => /parapet$/.test(role(m))).flatMap(faces)
   .filter(([a, b, , d]) => b[2] - a[2] > 0.01 && where((a[0] + d[0]) / 2, (a[1] + d[1]) / 2)).reduce((n, [a, , , d]) => n + Math.hypot(d[0] - a[0], d[1] - a[1]), 0);
-/** Metres of outline without the ends of the streets, which are `widths` wide. */
 const rim = (made, widths) => made.outline({ ground: field }).flat().reduce((n, ring) => n + ring.reduce((m, p, i) => m + Math.hypot(p[0] - ring.at(i - 1)[0], p[1] - ring.at(i - 1)[1]), 0), 0) - widths.reduce((a, b) => a + b);
 
 test('all edges of a raised junction have a parapet, and only its ends have none', () => {
@@ -791,7 +905,6 @@ test('all edges of a raised junction have a parapet, and only its ends have none
 
 test('a ramp has its walls beside a street that stays on the ground', () => {
   const wall = list => all(list, 'retaining-wall').flatMap(faces).filter(([a, b, c, d]) => Math.max(b[2] - a[2], c[2] - d[2]) > 1).reduce((n, [a, , , d]) => n + Math.hypot(d[0] - a[0], d[1] - a[1]), 0);
-  // In line, down to the ground at the place where the other street goes on.
   const height = (x, y, z) => z + 5 * Math.max(0, Math.min(1, -x / 20));
   const folds = [-20, 0].map(x => [[x, 0], [x, 1]]);
   for (const length of [30, 50]) {
@@ -838,13 +951,11 @@ test('raised paths have parapets and a bridge of paths piers', () => {
   }
   const piers = made.bridge('b', { ground: field, height: up, style: bridges }).filter(m => role(m) === 'piers').flatMap(m => m.vertices);
   assert.ok(piers.some(v => v[1] > 30));
-  // None below a path beside the street.
   const count = paths => new Streets({ streets: city.streets, paths }, style).bridge('b', { ground: field, height: up, style: bridges }).filter(m => role(m) === 'piers').flatMap(m => m.vertices).length;
   assert.equal(count([{ key: 'p', line: [[-40, 5.5], [40, 5.5]], width: 2.6 }]), count([]));
 });
 
 test('a path goes on without a step where one piece is raised and the next is not', () => {
-  // The ramp ends between two samples, so the first piece hardly rises, but the place where they meet does.
   const height = (x, y, z) => z + Math.max(0, x) * 0.5;
   const line = [[-40, 10], [0.4, 10], [0.4, 40]];
   for (const turn of [line, [...line].reverse()]) {
@@ -860,7 +971,6 @@ test('a path whose side lies on a ramp climbs with it', () => {
   const meshes = draw({ paths: [{ key: 'p', line, width: 2 }] }, { raised: { height, folds: [[[0, 0], [0, 1]]], style: bridges } });
   near(zAt(all(meshes, 'path'), 0.4, 0.1), 2.02);
   near(zAt(all(meshes, 'path'), -0.8, 0.1), 0.02);
-  // A continuation at the joint climbs as well when only the side of the joint is raised.
   const next = draw({ paths: [{ key: 'p', line: [[-0.5, -30], [-0.5, 0], [-10, 0]], width: 2 }] }, { raised: { height, folds: [[[0, 0], [0, 1]]], style: bridges } });
   near(zAt(all(next, 'path'), 0.4, -15.1), 2.02);
   near(zAt(all(next, 'path'), -0.2, 0.1), 0.02);
@@ -885,7 +995,6 @@ test('piers of a bridge that runs askew stand under its middle on sloping ground
     near(size(0), 1.44);
     near(size(1), 4.8);
     const [x, y] = place(middle(0));
-    // Whole steps along the longer axis, or moved by a part of one near an end.
     assert.ok([5, 6.5, 3.5, 8, 2].some(v => Math.abs(Math.abs(y % 10) - v) < 1e-6));
     if (Math.abs(middle(0)) < 30) near(Math.abs(y % 10), 5);
     const foot = Math.min(...pier.map(v => v[2])), cap = pier.filter(v => v[2] > deck(...v) - 0.5);
@@ -899,7 +1008,6 @@ test('piers of a bridge that runs askew stand under its middle on sloping ground
 test('a bridge that is too low or too narrow has no piers, and forks share theirs', () => {
   const piers = (streets, height, use = bridges) => new Streets({ streets }, style).bridge('b', { ground: field, height: (x, y, z) => z + height, style: use })
     .filter(m => role(m) === 'piers').reduce((n, m) => n + m.vertices.length / 32, 0);
-  // The slab, the head of a pier and its shortest shaft need 0.48 + 0.55 + 0.9 m.
   assert.equal(piers([east()], 1.9), 0);
   assert.equal(piers([east()], 1.95), 10);
   assert.equal(piers([east({ width: 1.3 })], 6), 0);
@@ -916,7 +1024,6 @@ test('two streets that end side by side have no parapet or kerb across their end
     const bridge = made.bridge('b', { ground: field, height: up, style: bridges, joints });
     const ramp = made.meshes('b', { ground: field, joints, raised: { height: up, style: bridges } });
     for (const meshes of [bridge, ramp]) assert.equal(across(meshes.filter(m => /parapet$|street-edge$/.test(m.id))), 0, `${y}`);
-    // Without joints the ends have a kerb, but no parapet either.
     const open = made.bridge('b', { ground: field, height: up, style: bridges });
     assert.equal(across(all(open, 'parapet')), 0);
   }
@@ -982,7 +1089,6 @@ test('stop bars and yield rows sit inside approaching lanes outside junctions', 
   const meshes = draw(s);
   const stops = all(meshes, 'stop');
   assert.ok(stops.length > 0, 'crossing stop bars drawn');
-  // At x=25 crossing (width 4 => 23..27), eastbound right-half stop bar sits around x=22.1, y<0
   assert.equal(roleAt(meshes, 22.1, -2), 'stop');
   assert.equal(roleAt(meshes, 22.1, 2), 'asphalt', 'opposite lane has no stop bar at entry side');
 
@@ -990,11 +1096,29 @@ test('stop bars and yield rows sit inside approaching lanes outside junctions', 
   const major = east();
   const yMeshes = draw({ streets: [major, minor] });
   assert.ok(all(yMeshes, 'yield').length > 0, 'yield triangles drawn');
-  // Northbound approaching end [0,0] on [0,-30]->[0,0]: triangle base stays south of y=-4 (outside east junction)
   assert.ok(extent(all(yMeshes, 'yield'), 1)[1] < -4, 'yield stays clear of major road');
 
   const stopped = draw({ streets: [street('main', [[-30, 0], [30, 0]], { lanes: { forward: 1, backward: 1 }, stop: { start: true, end: true } })] });
   assert.ok(all(stopped, 'stop').length > 0, 'explicit end stop bars drawn');
+});
+
+test('unsafe manhole and drain station indices fail before enumeration', () => {
+  const x = 1e18;
+  const streets = [street('s', [[x, 0], [x + 1024, 0]], { width: 3e18 })];
+  for (const kind of ['manhole', 'drain'])
+    assert.throws(() => draw({ streets }, {}, { ...style, [kind]: 'iron' }), { message: 'Street "s": too many markings' });
+});
+
+test('parking ticks keep their positions across a tile border', () => {
+  const streets = [street('s', [[0, 0], [200, 0]], { parking: { right: 'parallel' } })];
+  const ticks = (west, east) => all(draw({ streets }, { ground: flatGround([west, -10], [east, 10]) }), 'parking');
+  const whole = ticks(0, 200);
+  const tiled = [...ticks(0, 100), ...ticks(100, 200)];
+  for (let i = 0; i < 37; i++) {
+    const x = 0.81 + i * 5.5;
+    assert.equal(roleAt(whole, x, -2.37), 'parking');
+    assert.equal(roleAt(tiled, x, -2.37), 'parking');
+  }
 });
 
 test('parking bays, traffic calming and manholes stay clear of crossings and junctions', () => {
@@ -1037,6 +1161,27 @@ test('roundabouts build raised kerbs, aprons and central islands', () => {
   near(zAt(apron, 8.9, 0.1), 0.12 + style.kerbHeight);
   const hollow = draw({ streets: [east()], roundabouts: [{ key: 'rb', island: ring, fill: false }] }, {}, detailStyle);
   assert.equal(hollow.filter(m => role(m) === 'roundabout-island').length, 0);
+});
+
+test('a long flight of steps rejects an unsafe handrail post count', () => {
+  const grid = new Ground(field, { left: Infinity, where: 'Streets' });
+  const strips = [{ path: 'steps', a: [-5e17, 0], ux: 1, uy: 0, length: 1e18, left: 1, right: 1 }];
+  assert.throws(() => addStepHandrails(new Map(), strips, grid, style, 'st'), GeometryLimitError);
+});
+
+test('handrails follow terrain that climbs to the north', () => {
+  const ground = flatGround([-10, 0], [10, 10]);
+  for (const point of ground.points) point[2] = point[1];
+  const paths = [{ key: 'st', line: [[0, 2], [0, 8]], width: 2, kind: 'steps', handrail: 'left' }];
+  const [low, high] = extent(all(draw({ paths }, { ground }), 'handrail'), 2);
+  near(low, 2.02);
+  near(high, 8.96);
+});
+
+test('the outside of a bend in raised steps stays on the raised surface', () => {
+  const paths = [{ key: 'st', line: [[-10, 0], [0, 0], [0, 10]], width: 2, kind: 'steps', handrail: false }];
+  const meshes = draw({ paths }, { raised: { height: () => 4, style: bridges } });
+  near(zAt(all(meshes, 'steps'), 0.2, -0.3), 4.02);
 });
 
 test('steps draw treads and handrails, and tunnel portals extrude headwalls and wings', () => {

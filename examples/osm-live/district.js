@@ -1,43 +1,50 @@
-import { anchor, DENSE, height, mergeElements, owns, padded, projectionAt, runsIn } from './tiles.js';
+import { anchor, DENSE, drivingSideAt, owns, padded, projectionAt, runsIn } from './tiles.js';
 import { surfaces } from './surfaces.js';
+import { foundations, waterField } from './ground.js';
+import { streetLights } from './lighting.js';
+import { ageingFor } from '../buildings/ageing.js';
+import { crossingUse, roadTags } from '../city/markings.js';
+import { signNode } from '../city/sites.js';
 
-async function read(tile) {
-  let data;
-  try { data = JSON.parse(await tile.blob.text()); }
-  catch { throw new Error('Invalid map response. Check the Overpass endpoint.'); }
-  if (!Array.isArray(data?.elements)) throw new Error('Invalid map response.');
-  if (data.remark) {
-    if (/memory/i.test(data.remark)) throw new Error(DENSE);
-    throw new Error('Overpass returned an incomplete map. Try Refresh later.');
+function roadEvidence(features, projection, city, osm) {
+  const signs = [], crossings = new Map(), ways = new Map();
+  const project = p => projection.toMeters(p).map(v => Math.round(v * 100) / 100);
+  for (const e of features) {
+    const { tags } = e;
+    if (!tags) continue;
+    const node = e.type === 'node' && Number.isFinite(e.lat) && Number.isFinite(e.lon);
+    if (node && signNode(tags)) signs.push({ at: project(e), tags: roadTags(tags) });
+    if (!osm.mapCrossing(tags)) continue;
+    const use = crossingUse(tags);
+    if (!use) continue;
+    const points = node ? [e] : [e.geometry?.[0], e.geometry?.at(-1)];
+    if (points.every(p => Number.isFinite(p?.lat) && Number.isFinite(p.lon)))
+      crossings.set(points.map(project).join('/'), use);
   }
-  if (data.elements.length > 12000) throw new Error(DENSE);
-  const polish = data.elements.some(item => item.type === 'area');
-  const stamp = Date.parse(data.osm3s?.timestamp_osm_base) || tile.saved;
-  return { ...tile, data, stamp, polish };
+  for (const w of [...city.streets, ...city.paths]) ways.set(w.key, w.line);
+  return { signs, crossings, ways };
 }
 
-// Guard work that expands before the mesh budgets apply, particularly very
-// long relations and runs of trees spaced at intervals along a line.
-function visibleFeatures(osm, elements, projection) {
-  const features = [];
-  let points = 0, rows = 0;
-  for (const e of elements.values()) {
-    if (osm.structureOf(e.tags ?? {}).kind === 'tunnel') continue;
-    points += e.geometry?.length ?? 0;
-    for (const member of e.members ?? []) points += member.geometry?.length ?? 0;
-    if (points > 220000) throw new Error(DENSE);
-    if (e.tags?.natural === 'tree_row') {
-      let last;
-      for (const p of e.geometry ?? []) {
-        const next = p && projection.toMeters(p);
-        if (last && next) rows += Math.hypot(next[0] - last[0], next[1] - last[1]);
-        if (rows > 160000) throw new Error(DENSE);
-        last = next;
-      }
+function localRoads(source, local, structures, elements, trees, points) {
+  const ways = {}, crossings = [];
+  const raised = structures.flatMap(s => [...s.city.streets, ...s.city.paths]);
+  for (const w of [...local.streets, ...local.paths, ...raised]) {
+    const [key, run] = w.key.split(':');
+    const tags = roadTags(elements.get('way/' + key.slice(1).split('_')[0])?.tags ?? {});
+    if (run) {
+      const line = source.ways.get(key);
+      let station = 0;
+      for (let i = 1; i < Number(run); i++)
+        station += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]);
+      tags.station = station;
     }
-    features.push(e);
+    ways[w.key] = tags;
   }
-  return features;
+  for (const c of local.crossings) {
+    const use = source.crossings.get(c.at ? c.at.join(',') : [c.line[0], c.line.at(-1)].join('/'));
+    crossings.push(use ? { ...c, ...use } : c);
+  }
+  return { ways, crossings, signs: points(source.signs), trees: points(trees) };
 }
 
 function pointsOfInterest(elements, projection, city, kit) {
@@ -51,8 +58,6 @@ function pointsOfInterest(elements, projection, city, kit) {
   }
   city.lamps = lamps;
   city.signals = signals;
-  // Give the background of mapped village residential areas a grass finish.
-  // More specific land cover, including squares and paths, takes priority.
   if (!villages.length) return;
   const homes = new Set(elements.filter(e => e.tags?.landuse === 'residential').map(e => e.type[0] + e.id));
   for (const area of city.areas) {
@@ -62,10 +67,8 @@ function pointsOfInterest(elements, projection, city, kit) {
   }
 }
 
-// Project and resolve parent/part coverage once for the union. An edge can
-// change when the other answer supplies e.g. a long way with no nearby nodes.
 function neighbourhood(survey, elements, tile, bounds) {
-  const { city, trees, bridges } = survey;
+  const { city, trees, bridges, tunnels } = survey;
   const halo = padded(tile.bounds);
   const [[west, south], [east, north]] = halo;
   const nearby = points => {
@@ -84,33 +87,35 @@ function neighbourhood(survey, elements, tile, bounds) {
   }
   const points = list => list.filter(p => owns(halo, p.at));
   const local = {
+    ...(city.drivingSide && { drivingSide: city.drivingSide }),
     buildings,
     streets: runsIn(city.streets, halo), paths: runsIn(city.paths, halo), tracks: runsIn(city.tracks, halo),
     crossings: city.crossings.filter(c => c.at ? owns(halo, c.at) : nearby(c.line)),
     roundabouts: city.roundabouts.filter(r => nearby(r.island)), calming: points(city.calming),
     areas: city.areas.filter(a => nearby(a.outer)),
     waterways: runsIn(city.waterways, halo), barriers: runsIn(city.barriers, halo),
-    lamps: points(city.lamps), signals: points(city.signals),
+    lamps: points(city.lamps), signals: points(city.signals), tunnels: points(city.tunnels),
   };
-  // An ordinary raised traffic island would bury any trams crossing it.
   local.roundabouts = local.roundabouts.filter(({ key, island }) => {
     const [x, y, u, v] = bounds(island);
     if (!runsIn(local.tracks, [[x, y], [u, v]]).length) return true;
     local.areas.push({ key, kind: 'grass', outer: island });
     return false;
   });
-  const spans = bridges.filter(b =>
-    [...b.city.streets, ...b.city.paths, ...b.city.tracks].some(w => nearby(w.line)));
+  const passes = b => [...b.city.streets, ...b.city.paths, ...b.city.tracks].some(w => nearby(w.line));
+  const spans = bridges.filter(passes), below = tunnels.filter(passes);
   const paving = {};
   for (const w of [...local.streets, ...spans.flatMap(b => b.city.streets)]) {
     const key = 'way/' + w.key.slice(1).split(/[_:]/)[0];
     const { surface, highway } = elements.get(key)?.tags ?? {};
-    if (w.paved === false) paving[w.key] = 'gravel';
+    if (['dirt', 'earth', 'ground'].includes(surface)) paving[w.key] = 'dirt';
+    else if (w.paved === false) paving[w.key] = 'gravel';
     else if (['sett', 'cobblestone', 'unhewn_cobblestone'].includes(surface)) paving[w.key] = 'setts';
     else if (surface === 'paving_stones' || highway === 'pedestrian') paving[w.key] = 'sidewalk';
   }
   return {
-    city: local, tags, polish: tile.polish, paving, bridges: spans,
+    city: local, tags, polish: tile.inside, paving, bridges: spans, tunnels: below,
+    ...(tile.inside && { roadSurvey: localRoads(survey.roads, local, [...spans, ...below], elements, trees, points) }),
     trees: trees.filter(t => owns(tile.bounds, t.at)),
   };
 }
@@ -122,7 +127,7 @@ function evidenceForStyle({ evidence: e }) {
 }
 
 async function architecture(context, { city, polish }, tile, revision) {
-  const { engine, program, scene } = context;
+  const { engine, program, scene, height, ageing } = context;
   const resolved = new Map();
   if (polish && city.buildings.some(evidenceForStyle)) {
     const buildings = city.buildings.map(b => ({
@@ -133,10 +138,9 @@ async function architecture(context, { city, polish }, tile, revision) {
         release: revision, frame: 'local', registerStatus: 'missing', landStatus: 'missing',
       });
       const compiled = await engine.compileBuildings(site, await program(), scene.seed);
-      const entries = engine.buildingEntries(site, compiled, { ground: height });
+      const entries = engine.buildingEntries(site, compiled, { ground: height, ageing });
       entries.forEach((entry, i) => resolved.set(compiled.plans[i].key, entry));
     } catch (error) {
-      // Partial or contradictory evidence can still yield plain city meshes.
       if (error.kind !== 'Evidence' && !/^Invalid building outline /.test(error.message)) throw error;
     }
   }
@@ -146,14 +150,12 @@ async function architecture(context, { city, polish }, tile, revision) {
     const own = owns(tile.bounds, anchor(b));
     const entry = evidenceForStyle(b) && resolved.get(b.evidence.key);
     if (entry && own) regional++;
-    // Use the source key and part number also for mixed resolved/plain groups.
-    (own ? buildings : neighbours).push(entry ? { ...entry, key: b.key, part: b.part ?? 0 } : b);
+    const plain = !entry && ageing?.({ provenance: b.evidence });
+    (own ? buildings : neighbours).push(entry ? { ...entry, key: b.key, part: b.part ?? 0 } : plain ? { ...b, ageing: plain } : b);
   }
   return { buildings, neighbours, regional };
 }
 
-// Pick the displayed solids, including courtyards and lifted parts. Their
-// vertical extents come from the meshes, even for an inferred pitched roof.
 function pickRecords(own, resolved, meshes, tags, bounds) {
   const tops = new Map();
   for (const mesh of meshes) {
@@ -163,41 +165,52 @@ function pickRecords(own, resolved, meshes, tags, bounds) {
     for (const p of mesh.vertices) top = Math.max(top, p[2]);
     tops.set(name, top);
   }
-  return resolved.flatMap(({ key, part = 0, outer, holes = [], base, minHeight }, i) => {
+  return resolved.flatMap(({ key, part = 0, outer, holes = [], base, foot, minHeight }, i) => {
     const top = tops.get(key + '/' + part);
     if (!Number.isFinite(top)) return [];
     const e = own[i].evidence, source = e.sourceKey, parent = e.parent?.split('/component/')[0];
     return [{ key: e.key, source, parent, tags: tags[source], parentTags: tags[parent],
-      outer, holes, box: bounds(outer), bottom: (base ?? 0) + (minHeight ?? 0), top }];
+      outer, holes, box: bounds(outer), bottom: minHeight ? (base ?? 0) + minHeight : foot ?? base ?? 0, top }];
   });
 }
 
 async function build(context, tile, data, signature) {
-  const { engine, city: { Buildings }, osm, kit, style, scene, meter } = context;
-  const { city, tags } = data;
+  const { engine, city: { Buildings }, kit, style, scene, meter } = context;
+  const { city, tags, ground } = data;
   const { id, bounds } = tile;
-  const ground = osm.groundFromHeights(height, bounds, 50);
   const { buildings, neighbours, regional } = await architecture(context, data, tile, signature);
   const block = new Buildings({ buildings, neighbours, streets: city.streets }, style.architecture, { seed: scene.seed });
   const houses = block.meshes(id, { detail: 'near', limit: 1800000 });
   const picks = pickRecords(city.buildings.filter(b => owns(bounds, anchor(b))), buildings, houses, tags, kit.bounds);
   const light = block.light(bounds.flat(), { materials: meter.materials });
-  const { meshes, instances } = surfaces(context, data, tile, ground);
-  const packed = engine.packTile({ id, meshes: meshes.concat(houses), instances, light });
+  const { meshes, instances, decals } = surfaces(context, data, tile, ground);
+  const packed = engine.packTile({ id, meshes: meshes.concat(houses), instances, light, lamps: data.lamps });
   const cost = meter.measure(packed);
   const empty = !picks.length && !instances.length && meshes.every(m => m.id === id + '/land/ground');
-  return { id, packed, signature, cost, picks, regional, empty };
+  return { id, packed, signature, cost, picks, decals, regional, empty, urbanShare: data.urbanShare };
 }
 
-export async function readDistrict({ osm, kit }, { origin, tiles }) {
-  const sources = await Promise.all(tiles.map(read));
-  const elements = mergeElements(sources);
+export async function readDistrict({ osm, kit }, request) {
+  const { origin, tiles, field, elements, drivingSide = drivingSideAt(origin) } = request.elements ? request : await osm.readTileWindow(request);
   const projection = projectionAt(origin, osm.createProjection);
-  const features = visibleFeatures(osm, elements, projection);
+  const features = [...elements.values()].filter(e => osm.structureOf(e.tags ?? {}).kind !== 'tunnel' ||
+    (field && e.type === 'way' && (e.tags.highway || e.tags.railway)));
   const [x, y, u, v] = kit.bounds(tiles.flatMap(t => t.bounds));
-  const survey = osm.osmToCity(features, { projection, bounds: padded([[x, y], [u, v]]), evidence: true, ground: height });
+  const survey = osm.osmToCity(features, {
+    projection, drivingSide, bounds: padded([[x, y], [u, v]]), evidence: true, ground: field ? undefined : () => 0,
+  });
+  const terrain = waterField({ osm, kit }, survey.city, elements, field);
+  const height = osm.terrainHeight(terrain, { triangles: true });
+  if (terrain) foundations(survey.city.buildings, height, terrain);
   pointsOfInterest(features, projection, survey.city, kit);
-  return { stamp: sources[0].stamp, districts: sources.map(tile => neighbourhood(survey, elements, tile, kit.bounds)) };
+  if (tiles.some(t => t.inside)) survey.roads = roadEvidence(features, projection, survey.city, osm);
+  const lighting = streetLights(kit, survey.city, elements, tiles, height);
+  const districts = tiles.map((tile, i) => ({
+    ...neighbourhood(survey, elements, tile, kit.bounds),
+    ...lighting[i],
+    ground: osm.groundFromHeights(height, tile.bounds, field ? field.cell : 50),
+  }));
+  return { stamp: tiles[0].stamp, districts, height, terrain };
 }
 
 export async function createBuilder(context) {
@@ -205,15 +218,16 @@ export async function createBuilder(context) {
   const meter = await engine.createGeometryMeter(scene);
   let regional;
   const program = () => regional ??= engine.readBuildingProgram(pl.manifest('lowlands'), scene.packs);
+  const ageing = context.style.wear?.tier === 'low' ? undefined : ageingFor(pl.look('lowlands'));
   return async request => {
-    const { stamp, districts } = await readDistrict(context, request);
+    const { stamp, districts, height, terrain } = await readDistrict(context, request);
     const changes = [];
     for (const [i, tile] of request.tiles.entries()) {
       const data = districts[i];
       const bytes = new TextEncoder().encode(JSON.stringify(data));
       const signature = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).join('-');
-      if (signature !== tile.signature) changes.push(await build({ ...context, meter, program }, tile, data, signature));
+      if (signature !== tile.signature) changes.push(await build({ ...context, height, meter, program, ageing }, tile, data, signature));
     }
-    return { stamp, changes };
+    return { stamp, changes, terrain };
   };
 }

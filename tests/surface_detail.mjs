@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { initialize, validateFrame } from '../sdk/index.js';
-import { limitFrame, listTiers } from '../sdk/tiers.js';
+import { validateFrame } from './support/wasm.mjs';
+import { applyLook, limitFrame, listTiers } from '../sdk/tiers.js';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
 const frame = effects => ({ ...base, dynamics: { ...base.dynamics, effects } });
 
@@ -20,5 +19,16 @@ test('a tier only ever takes surface detail away, and the result stays valid', a
     assert.equal(limited({ surfaceDetail: true }).surfaceDetail, effects.surfaceDetail || undefined, name);
     assert.ok(!('surfaceDetail' in limited({})), name);
     await validateFrame(limitFrame(name, frame({ surfaceDetail: true })));
+  }
+});
+
+test('outdoor ageing follows the existing finish switch and its explicit opt-outs', () => {
+  for (const { name: tier } of listTiers()) {
+    const detail = (effects, disable = [], finishes = true) =>
+      applyLook('outdoor-v1', frame(effects), { tier, facts: { finishes }, disable }).dynamics.effects.surfaceDetail;
+    assert.equal(detail({}), tier === 'low' ? undefined : true);
+    assert(!detail({ surfaceDetail: false }));
+    assert(!detail({}, ['surfaceDetail']));
+    assert(!detail({}, [], false));
   }
 });

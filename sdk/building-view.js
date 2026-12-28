@@ -33,9 +33,6 @@ export function cellBox([x, y], size, [u, v]) {
   return [a, b, a + size, b + size];
 }
 
-// Interleave the three low bits of the 32 m cells within each accounting
-// bin (Morton order). A visibility block is then less likely to span an
-// entire neighbourhood just because two addresses have consecutive IDs.
 function zone([x, y]) {
   const u = Math.floor(x / 3200), v = Math.floor(y / 3200);
   let index = 0;
@@ -43,13 +40,10 @@ function zone([x, y]) {
   return String(index).padStart(2, '0');
 }
 
-/** Deep-copy once from the public plain data. Work on one immutable, complete
- * snapshot until the application deliberately selects a different release. */
-export function buildingRelease(site, compiled, { originCm = [0, 0], ground } = {}) {
-  const resolved = buildingEntries(site, compiled, { originCm, ground });
-  // Thousands of different edges can use the same few band definitions.
-  // Share by the full serialized definition, never by archetype or face
-  // name. Structured clone preserves these references on worker transfer.
+/** Returns an immutable snapshot independent of subsequent edits to the source data. */
+export function buildingRelease(site, compiled, { originCm = [0, 0], ground, ageing } = {}) {
+  const resolved = buildingEntries(site, compiled, { originCm, ground, ageing });
+  // Structured cloning preserves shared references within one message.
   const templates = new Map();
   for (const { layout } of resolved) layout.faces = layout.faces.map(face => {
     const key = JSON.stringify(face.bands);
@@ -76,10 +70,6 @@ export function buildingRelease(site, compiled, { originCm = [0, 0], ground } = 
     const extent = root ?? { owner, bin, bounds: enlarged };
     extent.bounds = union(extent.bounds, enlarged);
     parents.set(parent, extent);
-    // The renderer sorts all feature IDs globally. Keep each geographic run
-    // together, even with alternating source IDs. This prefix uses only the
-    // canonical anchor, so a change of grid, detail or origin cannot change it.
-    // Escaping keeps even slashes and the service prefix in one path component.
     const region = [owner, bin.map(n => Math.floor(n / 4)), bin].map(coordinate).join(':');
     entry.key = region + ':' + zone(ownerAnchorCm) + ':' + encodeURIComponent(parent).replace(/~/g, '%7E');
     const { complete, registerStatus = plan.provenance.registerSource ? 'ready' : 'missing',
@@ -120,8 +110,6 @@ function hull(points) {
   return side(points).concat(side(points.reverse()));
 }
 
-// The hull is convex and counterclockwise. Its inward normals plus the axes
-// of the box form a complete separating axis test.
 export function visible({ polygon, bounds }, box) {
   if (!polygon.length || !overlap(bounds, box)) return false;
   for (let i = 0, prev = polygon.length - 1; i < polygon.length; prev = i++) {
@@ -132,8 +120,7 @@ export function visible({ polygon, bounds }, box) {
   return true;
 }
 
-/** Clip the twelve edges of an actual perspective frustum to a height slab.
- * Project the intersection to the ground, including off-axis and near clipping. */
+/** Returns the ground projection of the frustum clipped to the height slab, including off-axis views. */
 export function buildingOverview(camera, aspect, options = {}) {
   const { eye, target, up, fovY, near, far } = camera;
   const { ground = 0, top = ground, maxDistance = 5000, originCm = [0, 0] } = options;
@@ -181,8 +168,7 @@ function distanceToRing([x, y], ring) {
   return inside ? -d : d;
 }
 
-/** Query the immutable geographic solids, independent of decorative triangles.
- * Prefer an occupied footprint to an overlapping projection margin. */
+/** Picks geographic solids. An occupied footprint takes precedence over an overlapping margin. */
 export function pickBuilding(records, point, { projections = true } = {}) {
   if (!Array.isArray(point) || ![2, 3].includes(point.length) || !point.every(Number.isFinite))
     throw new TypeError('Expected a finite point in scene metres');
@@ -199,8 +185,6 @@ export function pickBuilding(records, point, { projections = true } = {}) {
   return chosen;
 }
 
-// Within the vertical slab the only possible first crossings are the edge
-// strips, their rounded ends, and the unexpanded walls of a courtyard.
 function rayEdge(origin, direction, a, b, pad, lo, hi) {
   const [x, y] = direction, u = b[0] - a[0], v = b[1] - a[1];
   const rx = origin[0] - a[0], ry = origin[1] - a[1], length = u * u + v * v;
@@ -226,8 +210,7 @@ function rayEdge(origin, direction, a, b, pad, lo, hi) {
   return first;
 }
 
-/** Intersect the same geographic prisms as point picking. Input and output
- * distances are metres regardless of the length of the supplied direction. */
+/** Ray distances are in metres regardless of the direction vector's length. */
 export function pickBuildingRay(records, { origin, direction }, { near = 0, far = Infinity, projections = true } = {}) {
   if (!vector(origin) || !vector(direction) || !(Math.hypot(...direction) > 1e-10) ||
       !Number.isFinite(near) || near < 0 || !(far > near) || typeof far !== 'number')
@@ -262,7 +245,7 @@ export function pickBuildingRay(records, { origin, direction }, { near = 0, far 
   return hit;
 }
 
-/** Conservative CPU counterpart to the renderer's cutaway broad phase. */
+/** Conservative CPU estimate of the renderer's cutaway region. */
 export function buildingCutaway(records, camera) {
   if (!camera.cutaway) return [];
   const { center, radius, path, pathRadius } = camera.cutaway;

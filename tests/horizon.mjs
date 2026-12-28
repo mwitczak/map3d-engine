@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cross, triangles } from './support/triangles.mjs';
 import { GeometryLimitError, Horizon } from '../city/index.js';
 
 const style = {
@@ -14,10 +15,7 @@ const GROUND = new Set(['earth', 'paving', 'moss', 'grass', 'crop']);
 const box = [[-300, 200], [300, -200]];
 const relief = (x, y) => 12 + 0.02 * x - 0.03 * y + 3 * Math.sin(x / 90) * Math.cos(y / 70);
 
-const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-const triangles = mesh => Array.from({ length: mesh.indices.length / 3 }, (_, i) =>
-  mesh.indices.slice(3 * i, 3 * i + 3).map(j => mesh.vertices[j]));
-const sheets = tiles => tiles.flatMap(t => t.meshes.filter(m => GROUND.has(m.material)).flatMap(triangles)).filter(t => Math.abs(cross(...t)) > 1e-6);
+const sheets = tiles => tiles.flatMap(t => t.meshes.filter(m => GROUND.has(m.material)).flatMap(m => [...triangles(m)])).filter(t => Math.abs(cross(...t)) > 1e-6);
 const bodies = tiles => tiles.flatMap(t => t.meshes.filter(m => !GROUND.has(m.material)));
 const indices = tiles => tiles.flatMap(t => t.meshes).reduce((sum, m) => sum + m.indices.length, 0);
 const area = ring => ring.reduce((sum, a, i) => {
@@ -25,7 +23,6 @@ const area = ring => ring.reduce((sum, a, i) => {
   return sum + (a[0] * b[1] - a[1] * b[0]) / 2;
 }, 0);
 
-/** Points on the border of a rectangle, as a ground with these cells has them, clockwise. */
 function borderOf([[west, north], [east, south]], cell, height) {
   const columns = (east - west) / cell, rows = (north - south) / cell, out = [];
   for (let i = 0; i < columns; i++) out.push([west + i * cell, north]);
@@ -35,7 +32,6 @@ function borderOf([[west, north], [east, south]], cell, height) {
   return out.map(([x, y]) => [x, y, height(x, y)]);
 }
 
-/** Edges that only one triangle of the sheet has. */
 function openEdges(faces) {
   const edges = new Map(), name = p => p.join();
   for (const face of faces) {
@@ -68,7 +64,7 @@ test('the sheet starts at exactly the points of the detailed ground and has no g
 
 test('a wall below the edge closes small gaps', () => {
   const shape = { edge: borderOf(box, 20, relief), outer: 2000 };
-  const walls = tiles => tiles.flatMap(t => t.meshes.filter(m => m.material === 'earth').flatMap(triangles)).filter(t => Math.abs(cross(...t)) < 1e-6);
+  const walls = tiles => tiles.flatMap(t => t.meshes.filter(m => m.material === 'earth').flatMap(m => [...triangles(m)])).filter(t => Math.abs(cross(...t)) < 1e-6);
   const wall = walls(new Horizon({ ...shape, skirt: 3 }, style).tiles('far'));
   assert.equal(wall.length, 2 * shape.edge.length);
   for (const [x, y, z] of wall.flat()) assert.ok([0, 3].some(d => Math.abs(relief(x, y) - d - z) < 1e-9));
@@ -90,7 +86,6 @@ test('the sheet covers the ring once, faces up and stays within the radii', () =
     for (const m of tiles.flatMap(t => t.meshes)) {
       for (const [x, y] of m.vertices) {
         assert.ok(Math.hypot(x, y) <= outer + 1e-6);
-        // Chords of a round edge lie a little inside of it.
         if (inner === 250) assert.ok(Math.hypot(x, y) >= 249, `${m.id} reaches into the hole`);
         else assert.ok(Math.max(Math.abs(x) / 300, Math.abs(y) / 200) >= 1 - 1e-9, `${m.id} reaches into the hole`);
       }
@@ -106,7 +101,6 @@ test('an uneven edge around a chosen centre works', () => {
   const covered = faces.reduce((sum, face) => sum + cross(...face) / 2, 0);
   assert.ok(Math.abs(covered / (Math.PI * 1500 ** 2 - area(edge)) - 1) < 0.003);
   for (const [x, y, z] of edge) assert.ok(Math.abs(horizon.height(x, y) - z) < 0.01);
-  // Without a height function the ground returns to the mean height of the edge.
   assert.ok(Math.abs(horizon.height(400, 1500) - 5) < 1e-9);
 });
 
@@ -174,10 +168,9 @@ test('buildings and trees stand in the ground and face outwards', () => {
       assert.ok(ground !== null && z < ground + 60 && z > ground - 40);
     }
   }
-  // The volume of a closed body is positive if its faces look outwards. Buildings lack only their level floor.
   const solid = new Horizon({ inner: 100, outer: 400, cover: () => 'urban', hills: { height: 0 } }, { terrain: 'earth', walls: ['cream'] });
   const meshes = bodies(solid.tiles('far'));
-  const volume = meshes.flatMap(triangles).reduce((sum, [a, b, c]) => {
+  const volume = meshes.flatMap(m => [...triangles(m)]).reduce((sum, [a, b, c]) => {
     const [p, q, r] = [a, b, c].map(([x, y, z]) => [x, y, z + 0.5]);
     return sum + (p[0] * (q[1] * r[2] - q[2] * r[1]) + p[1] * (q[2] * r[0] - q[0] * r[2]) + p[2] * (q[0] * r[1] - q[1] * r[0])) / 6;
   }, 0);
@@ -212,7 +205,6 @@ test('the size of the geometry stays small and has a limit', () => {
   assert.ok(total < 300_000, `${total} indices`);
   assert.equal(indices(horizon.tiles('far', { limit: total })), total);
   assert.throws(() => horizon.tiles('far', { limit: total - 1 }), GeometryLimitError);
-  // A finer edge costs triangles at the edge only.
   const fine = new Horizon({ inner: [[-500, 500], [500, -500]], step: 5, outer: 8000 }, { terrain: 'earth' });
   const coarse = new Horizon({ inner: [[-500, 500], [500, -500]], outer: 8000 }, { terrain: 'earth' });
   assert.ok(indices(fine.tiles('far')) - indices(coarse.tiles('far')) <= 9 * 800);

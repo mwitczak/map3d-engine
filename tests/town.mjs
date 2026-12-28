@@ -1,20 +1,37 @@
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { ways } from '../examples/jastarnia/map.js';
-import { canopy, survey } from '../examples/jastarnia/survey.js';
+import { cross, triangles } from './support/triangles.mjs';
+import { ways } from '../examples/sea/map.js';
+import '../scripts/buildings/examples.mjs';
 
-const sources = new Map(['city', 'kit'].map(pkg => ['@map3d/' + pkg, new URL('../' + pkg + '/index.js', import.meta.url).href]));
-registerHooks({
-  resolve: (name, context, next) => sources.has(name) ? { url: sources.get(name), shortCircuit: true } : next(name, context),
-});
-const { town } = await import('../examples/jastarnia/town.js');
-const { ground } = await import('../examples/jastarnia/peninsula.js');
+const { canopy, survey } = await import('../examples/sea/survey.js');
+const { town } = await import('../examples/sea/town.js');
+const { ground } = await import('../examples/sea/peninsula.js');
 const { tiles, models, materials, finishes, windowGrids } = town();
 const meshes = tiles.flatMap(tile => tile.meshes);
 const instances = tiles.flatMap(tile => tile.instances);
 
-test('Jastarnia covers surveyed walls and roofs, leaving the lighthouse to the shore', () => {
+test('street lamps keep the daytime paint and reserve the bulb material for the fitting', () => {
+  assert.ok(instances.some(item => item.model === 'townLamp'));
+  assert.deepEqual(materials.townBulb, materials.townWhite);
+  const users = Object.entries(models).filter(([, model]) => model.parts.some(part => part.material === 'townBulb'));
+  assert.deepEqual(users.map(([name]) => name), ['townLamp']);
+});
+
+test('street gaps get isolated night heads over land, clear of the modelled bulbs', () => {
+  const lamps = tiles.flatMap(tile => tile.lamps ?? []);
+  assert.ok(lamps.length > 0);
+  const heads = instances.filter(item => item.model === 'townLamp').map(({ at, yaw }) =>
+    [at[0] + 1.45 * Math.cos(yaw), at[1] + 1.45 * Math.sin(yaw)]);
+  for (const { material, at: [x, y, z] } of lamps) {
+    assert.equal(material, 'townBulb');
+    assert.ok(ground(x, y) > 0.22 && Math.abs(z - ground(x, y) - 6.23) < 1e-6);
+    assert.ok(heads.every(([u, v]) => Math.hypot(u - x, v - y) > 23));
+    heads.push([x, y]);
+  }
+});
+
+test('Sea covers surveyed walls and roofs, leaving the lighthouse to the shore', () => {
   const buildings = ways.filter(({ id, tags }) => tags.building && id !== 955951548);
   const walls = new Map(), roofs = new Map();
   for (const mesh of meshes) {
@@ -107,10 +124,9 @@ test('the main road remains visible over the uneven terrain between its vertices
   let visible = 0, area = 0;
   for (const { material, vertices, indices } of meshes) {
     if (material !== 'townAsphalt') continue;
-    for (let k = 0; k < indices.length; k += 3) {
-      const [a, b, c] = indices.slice(k, k + 3).map(i => vertices[i]);
+    for (const [a, b, c] of triangles({ vertices, indices })) {
       const [x, y, z] = a.map((v, j) => (v + b[j] + c[j]) / 3);
-      const size = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]));
+      const size = Math.abs(cross(a, b, c));
       if (z > ground(x, y)) visible += size;
       area += size;
     }

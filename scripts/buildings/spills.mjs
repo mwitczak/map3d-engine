@@ -1,5 +1,3 @@
-// Compare the native Building pipelines only. Attribute by the synchronous
-// production pipeline creation markers, never by instruction count or order.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -14,7 +12,7 @@ function requireThat(condition, message) {
 
 export function productionWorld() {
   const hash = createHash('sha256');
-  for (const name of ['world', 'detail', 'gi_probes', 'optics/common', 'optics/sheets', 'air/analytic'])
+  for (const name of ['local_light', 'view', 'world', 'detail', 'gi_probes', 'optics/common', 'optics/sheets', 'air/analytic'])
     hash.update(readFileSync(new URL('../../src/' + name + '.wgsl', import.meta.url)));
   return hash.digest('hex');
 }

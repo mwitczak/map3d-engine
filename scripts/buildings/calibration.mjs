@@ -1,5 +1,3 @@
-/** Offline count calibration for authored categorical priors. An observation
- * belongs to one geographic area. No point, address or contributor ID is kept. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -64,8 +62,7 @@ function observations(data, task) {
   return table;
 }
 
-/** Posterior mean with bounded settlement influence. Preserve the author's
- * proportions inside a category and retain each choice's independent random key. */
+/** Caps each settlement's influence and preserves relative weights within each category. */
 export function calibrate(tables, recipe, train) {
   const metrics = [];
   for (const task of recipe.tasks) {
@@ -90,8 +87,7 @@ export function calibrate(tables, recipe, train) {
   return metrics;
 }
 
-// Categorical Brier score: expected squared distance to the observed one-hot
-// vector. Evaluate the actual integer weights emitted to the building program.
+// Scores the emitted integer weights against observed categories using the Brier score.
 export function evaluate(metrics, holdout) {
   return metrics.map(({ task, used, prior, fitted }) => {
     const counts = observations(holdout, task);

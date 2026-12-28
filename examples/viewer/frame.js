@@ -1,6 +1,5 @@
 export { sceneAt, stageFrame as frame } from '@map3d/kit';
 
-/** Birds that circle in a wedge, unless it is dark or raining hard. */
 export function flock(time, now, { x = 0, y = 0, radius, height }) {
   if (now.day < 0.3 || now.environment.rain > 0.9) return [];
   return Array.from({ length: 9 }, (_, i) => {

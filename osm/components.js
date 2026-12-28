@@ -16,17 +16,12 @@ function canonical(points) {
   return path;
 }
 
-// Numeric order is translation invariant. Ring start, winding and hole
-// order are not part of a component's identity.
 export function sortComponents(polygons) {
   if (polygons.length < 2) return;
   const keys = new Map(polygons.map(p => [p, [canonical(p.outer), ...p.holes.map(canonical).sort(ring)]]));
   polygons.sort((a, b) => compare(keys.get(a), keys.get(b), ring));
 }
 
-// Fraction of the parent covered by the union of ground-floor parts.
-// Cut at every vertex and crossing. Within a strip each edge is linear
-// and their order is fixed, so the midpoint gives the exact integral.
 export function partCoverage(parent, parts) {
   if (!parts.length) return 0;
   const events = new Set(), edges = [];

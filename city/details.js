@@ -2,7 +2,7 @@ import { ROAD_LIFT } from './raised.js';
 import { subtract, sweep } from './cut.js';
 import { at, bounds } from './plan.js';
 import clip from './polygons.js';
-import { quad, surface } from './shape.js';
+import { GeometryLimitError, MAX_INDICES, quad, surface } from './shape.js';
 
 function addBox(mesh, grid, cx, cy, z0, length, width, height, dx, dy) {
   const norm = Math.hypot(dx, dy) || 1;
@@ -20,7 +20,7 @@ function addBox(mesh, grid, cx, cy, z0, length, width, height, dx, dy) {
 }
 
 function addBeam(mesh, grid, a, b, width, thick) {
-  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  const dx = b[0] - a[0], dy = b[1] - a[1];
   const len = Math.hypot(dx, dy);
   if (len < 1e-4) return;
   const nx = (-dy / len) * (width / 2), ny = (dx / len) * (width / 2);
@@ -39,7 +39,6 @@ function ensureMesh(meshes, name, key, material) {
   return mesh;
 }
 
-/** 3D handrails and posts along `steps` paths whose midpoint lies in this tile. */
 export function addStepHandrails(meshes, strips, grid, style, name) {
   const material = style.handrail ?? style.kerb;
   const steps = strips.filter(s => s.path === 'steps' && s.handrail !== false);
@@ -57,10 +56,11 @@ export function addStepHandrails(meshes, strips, grid, style, name) {
     for (const off of sides) {
       const [ax, ay] = at(s, 0, off);
       const [bx, by] = at(s, s.length, off);
-      const za = grid.height(ax, -ay) + 0.02;
-      const zb = grid.height(bx, -by) + 0.02;
+      const za = grid.height(ax, ay) + 0.02;
+      const zb = grid.height(bx, by) + 0.02;
       addBeam(mesh, grid, [ax, -ay, za + railHeight], [bx, -by, zb + railHeight], 0.09, 0.08);
       const posts = Math.max(1, Math.round(s.length / 3));
+      if (posts + 1 > MAX_INDICES / 36) throw new GeometryLimitError('Streets: more indices than the limit');
       for (let i = 0; i <= posts; i++) {
         const t = i / posts;
         const px = ax + (bx - ax) * t;
@@ -72,7 +72,6 @@ export function addStepHandrails(meshes, strips, grid, style, name) {
   }
 }
 
-/** Shrink a closed Y-south ring radially around its centroid by `inset` metres. */
 function insetRing(ring, inset) {
   const open = ring.slice(0, -1);
   const cx = open.reduce((s, p) => s + p[0], 0) / open.length;
@@ -86,7 +85,6 @@ function insetRing(ring, inset) {
   return shrunk;
 }
 
-/** Raised central islands and optional mountable aprons for roundabouts. */
 export function addRoundabouts(meshes, roundabouts = [], grid, style, name) {
   if (!roundabouts.length) return;
   const { left, top: minY, right, bottom: maxY } = grid;
@@ -123,7 +121,6 @@ export function addRoundabouts(meshes, roundabouts = [], grid, style, name) {
   }
 }
 
-/** Concrete headwalls, piers, dark mouth recess and stepped wing walls for road tunnel portals. */
 export function addTunnelPortals(meshes, tunnels = [], grid, style, name) {
   if (!tunnels.length) return;
   const { left, top, right, bottom } = grid;

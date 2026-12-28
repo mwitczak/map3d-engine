@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cross, signedArea as area, triangles } from './support/triangles.mjs';
 import { GeometryLimitError, Streets, Tracks, flatGround } from '../city/index.js';
 
 const rail = {
@@ -14,20 +15,17 @@ const make = (tracks, use = rail) => new Tracks({ tracks }, use);
 const draw = (tracks, options) => Object.fromEntries(make(tracks).meshes('t', { ground: field, ...options }).map(m => [m.id.slice(2), m]));
 const near = (a, b, message) => assert.ok(Math.abs(a - b) < 1e-6, message ?? `${a} is not ${b}`);
 const close = (a, b) => assert.ok(Math.abs(a - b) < 0.01, `${a} is not about ${b}`);
-/** Area of a mesh from above, so without its walls. */
-function area(mesh) {
-  let sum = 0;
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    sum += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
-  }
-  return sum;
-}
 const range = (mesh, axis) => {
   const v = mesh.indices.map(i => mesh.vertices[i][axis]);
   return [Math.min(...v), Math.max(...v)];
 };
 const square = (x0, y0, x1, y1) => [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
+
+test('a short wire in distant map coordinates cannot stall mast placement', () => {
+  const map = [[1e18, 60], [1e18 + 1024, -60]];
+  const tracks = make([straight({ wire: true })]);
+  assert.throws(() => tracks.masts('t', { ground: field, map }), GeometryLimitError);
+});
 
 test('a track has a bed, two rails and a wire at their heights', () => {
   const { bed, heads, wires } = draw([straight({ wire: true })]);
@@ -62,7 +60,6 @@ test('a bend is closed, also between two tracks that nearly meet', () => {
   const parts = draw([track('a', bend.slice(0, 2)), track('b', [[0.001, 0], ...bend.slice(2)])]);
   close(area(parts.bed), area(whole.bed));
   close(area(parts.heads), area(whole.heads));
-  // The wedges on the outer side at 45 degrees.
   const pieces = 2.6 * (60 + Math.hypot(50, 50) + 10);
   const wedge = 1.3 ** 2 * Math.sin(Math.PI / 4) / 2, inner = 1.3 ** 2 * Math.tan(Math.PI / 8);
   close(area(whole.bed), pieces + 2 * wedge - 2 * inner);
@@ -75,24 +72,20 @@ test('the direction and the order of the data do not matter', () => {
   assert.deepEqual(make(turned).masts('t', { ground: field }), make(tracks).masts('t', { ground: field }));
 });
 
-/** Whether a mesh covers a place, seen from above. */
 const covers = (mesh, x, y) => {
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    const side = (p, q) => (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
-    const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+  const side = (p, q) => cross(p, q, [x, y]);
+  for (const [a, b, c] of triangles(mesh)) {
+    const det = cross(a, b, c);
     if (det > 1e-9 && side(a, b) >= -1e-9 && side(b, c) >= -1e-9 && side(c, a) >= -1e-9) return true;
   }
   return false;
 };
 const toward = (degrees, r = 40) => [r * Math.cos((degrees * Math.PI) / 180), r * Math.sin((degrees * Math.PI) / 180)];
-/** Whether rails and bed go on around the origin from the west to a direction. */
 function goesOn({ heads, bed }, degrees) {
   const turn = (degrees * Math.PI) / 180;
   for (const side of [-1, 1])
     for (const [mesh, off] of [[heads, 0.7], [bed, 1.29]])
       for (let i = 0; i <= 20; i++) {
-        // Along the arc on the outer side of the bend. The inner sides cross.
         if (Math.sign(degrees) === side) continue;
         const a = (turn * i) / 20, r = off * (mesh === bed && i % 20 ? Math.cos(turn / 2) : 1) - (mesh === heads ? 0.02 : 0);
         if (!covers(mesh, -side * Math.sin(a) * r * 1, side * Math.cos(a) * r)) return false;
@@ -198,7 +191,6 @@ test('masts stand beside the wire at whole steps', () => {
   near(first.at[2], 0);
   assert.deepEqual([first.model, first.variation, first.id], ['mast', 0, 't/mast/-50,0']);
   assert.deepEqual(first.scale.map(v => Math.round(v * 1000) / 1000), [3, 1, 5.67]);
-  // The arm points from the mast to the wire.
   near(first.at[0] + 3 * Math.cos(first.yaw), -50);
   near(first.at[1] + 3 * Math.sin(first.yaw), 0);
   assert.deepEqual(masts([straight()]), []);
@@ -210,7 +202,6 @@ test('masts stand beside the wire at whole steps', () => {
   assert.deepEqual(other.map(m => Math.sign(m.at[1])), row.map(() => -side));
   near(seen[0][1][1], 0);
   assert.equal(masts([straight({ wire: true })], { free: () => false }).length, 0);
-  // Not on the track beside it.
   assert.deepEqual(masts([straight({ wire: true }), track('b', [[-70, 3 * side], [70, 3 * side]])]).map(m => Math.sign(m.at[1])), row.map(() => -side));
   const up = masts([straight({ wire: true })], { raised: { height: (x, y, z) => z + 5 } });
   near(up[0].at[2], 0);
@@ -223,7 +214,6 @@ test('masts of a line that runs askew, on two tiles', () => {
   const [c, s] = [Math.cos(1.2), Math.sin(1.2)];
   const place = (u, v) => [23 + u * c - v * s, 11 + u * s + v * c];
   const local = ([x, y]) => [(x - 23) * c + (y - 11) * s, (y - 11) * c - (x - 23) * s];
-  // The second track is on one side, so all masts of the first stand on the other. The third has no wire.
   const tracks = [track('a', [place(-80, 0), place(60, 0)], { wire: true }), track('b', [place(-80, 3.5), place(60, 3.5)], { wire: true }), track('c', [place(-80, 7), place(60, 7)])];
   const masts = ground => make(tracks).masts('t', { ground });
   const all = masts(field);

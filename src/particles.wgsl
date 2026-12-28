@@ -1,5 +1,3 @@
-// Appended to world.wgsl, so that smoke stands in the same light and air as the scene.
-
 @group(1) @binding(0) var sceneDepth: texture_depth_2d;
 
 struct Puff {
@@ -7,11 +5,9 @@ struct Puff {
     @location(0) corner: vec2f,
     @location(1) color: vec3f,
     @location(2) @interpolate(flat) alpha: f32,
-    /// Fade length in metres, whether the particle gives off light and its distance.
     @location(3) @interpolate(flat) look: vec3f,
 }
 
-/// Light on a small volume. It has no surface, so light from behind counts too.
 fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
     let s = Surface(vec4f(0), p, n, color, vec2f(1, 0), vec4u(0), vec2f(0));
     var light = localLight(s, n, 0.0, 0.0) + localLight(s, -n, 0.0, 0.0);
@@ -39,12 +35,10 @@ fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
         let n = normalize(offset + normalize(sight));
         light = mix(air.rgb, puffLight(p, n, linearColor(color.rgb)), through);
     }
-    // Fade out in front of the camera instead of being cut by the near plane.
     let near = clamp((clip.w - view.lens.x) / radius, 0.0, 1.0);
     return Puff(clip, corner, light, color.a * near, vec3f(look, clip.w));
 }
 
-/// Premultiplied colour. Coverage of zero adds the colour to what is behind it.
 fn puff(p: Puff) -> vec4f {
     var amount = p.alpha * (1.0 - smoothstep(0.0, 1.0, dot(p.corner, p.corner)));
     if (p.look.x > 0.0) {

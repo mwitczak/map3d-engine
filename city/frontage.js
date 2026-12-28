@@ -1,7 +1,5 @@
-/** How far windows stand out of their wall. */
 export const OPENING_OFFSET = 0.045;
 
-/** Free spans of a canonical face at one vertical interval, in metres along it. */
 export function exposedSpans(face, length, bottom, top) {
   if (face.role === 'party') return [];
   const hidden = [...face.coveredIntervals];
@@ -15,10 +13,8 @@ export function exposedSpans(face, length, bottom, top) {
   if (from < length) spans.push([from, length]);
   return spans;
 }
-/** Streets farther than this from an entrance are not faced. */
 export const STREET_REACH = 26;
 
-/** Whether the segment from `a` to `b` crosses the ring, or else lies inside or outside it. */
 function contact(ring, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1];
   let prev = ring.at(-1);
@@ -37,11 +33,6 @@ function contact(ring, a, b) {
   return hit ? 'inside' : 'outside';
 }
 
-/**
- * Height ranges of the other buildings that cover the whole opening from `a` to
- * `b`. Each roof is the lower envelope of affine planes, so its minimum over a
- * segment is at an end.
- */
 export function coveringWalls(solids, a, b) {
   const ranges = [];
   for (const { rings, bottom, profile } of solids) {
@@ -55,10 +46,6 @@ export function coveringWalls(solids, a, b) {
 
 export const buried = (walls, low, high) => walls.some(w => w.bottom <= low - 0.01 && w.top >= high + 0.01);
 
-/**
- * The edge of a counter-clockwise outline that has the entrance: a free one
- * that faces the nearest street, else the longest free one. -1 if none is free.
- */
 export function streetFront(outer, context, bayWidth, base, height, windowWidth, ribbon) {
   let best = -1, distance = Infinity, longest = 0;
   for (let i = 0; i < outer.length; i++) {

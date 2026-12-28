@@ -1,24 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { localImports } from '../scripts/local-imports.mjs';
 
-const kit = new URL('../kit/index.js', import.meta.url).href;
-const city = new URL('../city/index.js', import.meta.url).href;
-registerHooks({
-  resolve: (name, context, next) =>
-    name === '@map3d/kit' ? { url: kit, shortCircuit: true }
-      : name === '@map3d/city' ? { url: city, shortCircuit: true }
-        : next(name, context),
-});
+localImports('kit', 'city', 'roads-pl');
 
 const sdk = await import('../sdk/index.js');
-const { createCity } = await import('../examples/poznan/city.js');
-const { pack } = await import('../examples/poznan/pack.js');
+const { createCity } = await import('../examples/city/city.js');
+const { pack } = await import('../examples/city/pack.js');
 const tools = await import('../kit/index.js');
 
-const wasmBytes = readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url));
-await sdk.initialize(wasmBytes);
+await import('./support/wasm.mjs');
 
 test('validateFrame accepts hundreds of dynamic local lights and rejects invalid ones', async () => {
   const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
@@ -41,16 +33,30 @@ test('validateFrame accepts hundreds of dynamic local lights and rejects invalid
   );
 });
 
-test('poznan night pack and scene exceed 16 local street lamps with emissive downlights', async () => {
+test('City night pack and scene exceed 16 local street lamps with emissive downlights', async () => {
   const parsed = await sdk.readPack(await sdk.packSource(JSON.stringify(pack)));
   assert.ok(parsed.lighting.emitters.lampSodium.reach >= 18);
   assert.equal(parsed.lighting.emitters.lampSodium.trigger, 'downlight');
   assert.ok(parsed.lighting.emitters.lampLed.reach >= 18);
 
-  const data = JSON.parse(readFileSync(new URL('../examples/poznan/poznan.json', import.meta.url), 'utf8'));
+  const data = JSON.parse(readFileSync(new URL('../examples/city/city.json', import.meta.url), 'utf8'));
   const built = createCity(data);
   const lamps = built.tiles.flatMap(t => t.instances).filter(i => i.model === 'lampRoad' || i.model === 'lampMajor');
   assert.ok(lamps.length > 64, `expected > 64 lamps for scalable grid, got ${lamps.length}`);
+  const outer = built.tiles.flatMap(t => t.lamps ?? []);
+  const streets = outer.filter(l => l.facing === undefined);
+  const rooms = outer.filter(l => l.facing !== undefined);
+  assert.ok(streets.some(l => l.material === 'avenueLed'));
+  assert.ok(streets.every(l => parsed.lighting.emitters[l.material].trigger === 'downlight'));
+  const { avenueLed, lampSodium } = parsed.lighting.emitters;
+  const power = ({ radiance: [r, g, b], reach }) => (0.2126 * r + 0.7152 * g + 0.0722 * b) * reach ** 2;
+  assert.ok(Math.abs(power(avenueLed) / power(lampSodium) - 1) < 0.03);
+  assert.ok(rooms.length > 0 && rooms.length <= 16384);
+  assert.ok(rooms.every(l => l.material === 'litGlass' && Number.isFinite(l.facing) && l.at.every(Number.isFinite)));
+  assert.equal(new Set(rooms.map(l => l.at.join(','))).size, rooms.length);
+  const packed = sdk.packTile({ id: 'outside', meshes: [], instances: [], lamps: outer });
+  const header = new Uint8Array(packed, 8, new DataView(packed).getUint32(4, true));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(header)).lamps, outer);
 });
 
 test('the engine reads a pack of kit models and frames with strobes, beams and coupled vehicles', async () => {

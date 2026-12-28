@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Map3D Engine · Lamp island</title>
+<style>
+  body { margin: 4vh auto; width: min(94vw, 960px); background: #122625; color: ivory; font: 1rem system-ui; }
+  canvas { width: 100%; background: #234; border-radius: 12px; }
+  footer { display:flex; align-items:center; gap:1rem; flex-wrap:wrap; margin-top:1rem }
+  input { vertical-align: middle; accent-color: coral }
+  button { padding: .6rem 1rem; border: 0; border-radius: .4rem; background: coral; color:#122625 }
+</style>
+<h1>Lamp island</h1>
+<canvas width="960" height="540"></canvas>
+<footer>
+<label>Orbit <input id="orbit" type="range" min="-180" max="180" value="35"></label>
+<label>Distance <input id="radius" type="range" min="5" max="30" value="12"></label>
+<button disabled>Save PNG</button>
+<output>Opening WebGPU…</output>
+</footer>
+<script type="importmap">{"imports":{
+  "@map3d/engine":"./node_modules/@map3d/engine/index.js",
+  "@map3d/kit":"./node_modules/@map3d/kit/index.js",
+  "@map3d/trees-pl":"./node_modules/@map3d/trees-pl/index.js"
+}}</script>
+<script type="module">
+const status = document.querySelector('output');
+try {
+  const {createRenderer, savePicture} = await import('@map3d/engine');
+  const canvas = document.querySelector('canvas');
+  const orbit = document.querySelector('#orbit');
+  const radius = document.querySelector('#radius');
+  const save = document.querySelector('button');
+  const renderer = await createRenderer(canvas, {
+    onDeviceLost(error) {
+      orbit.disabled = radius.disabled = save.disabled = true;
+      status.textContent = error.message;
+    },
+  });
+  addEventListener('pagehide', e => { if (!e.persisted) renderer.dispose(); });
+  const scene = await (await fetch('./hello.json')).json();
+  const frame = await (await fetch('./frame.json')).json();
+  renderer.load(scene);
+  function draw() {
+    const a = orbit.valueAsNumber * Math.PI / 180;
+    const r = radius.valueAsNumber;
+    frame.camera.eye = [Math.sin(a)*r,-Math.cos(a)*r,7];
+    frame.camera.focus = Math.hypot(r, 6);
+    const presented = renderer.draw(frame);
+    save.disabled = !presented;
+    status.textContent = presented ? 'WebGPU' : 'Frame skipped. Move a slider to retry.';
+    return presented;
+  }
+  orbit.oninput = radius.oninput = draw;
+  draw();
+  let busy = false;
+  function cancel() {
+    if (!busy) return;
+    status.textContent = 'Cancelling…';
+    renderer.cancelCapture();
+  }
+  addEventListener('keydown', e => { if (e.key === 'Escape') cancel(); });
+  save.onclick = async () => {
+    if (busy) return cancel();
+    busy = true;
+    orbit.disabled = radius.disabled = true;
+    save.textContent = 'Cancel photo';
+    try {
+      await savePicture('island.png', { renderer, frame,
+        onProgress({ stage, completed, total }) {
+          status.textContent = stage === 'accumulating' ? `${completed} / ${total} samples` : stage;
+        },
+      });
+    } catch (error) {
+      status.textContent = error.name === 'AbortError' ? 'Photo cancelled' : String(error);
+    } finally {
+      busy = false;
+      orbit.disabled = radius.disabled = save.disabled;
+      save.textContent = 'Save PNG';
+    }
+  };
+} catch (error) {
+  status.textContent = String(error);
+}
+</script>
+</html>

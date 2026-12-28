@@ -18,16 +18,12 @@ export const WEATHER = {
   snow: { clouds: 0.95, sun: 0.12, fog: 0.17, wind: 0.2, rain: 0, snow: 0.9, wet: 0, light: 0.86 },
 };
 
-/** Lift low winter noon elevation slightly so only mornings and evenings turn golden. */
 export function lifted(season, hour, latitude) {
   const { azimuth, elevation } = sunAt({ latitude, tilt: SEASONS[season].tilt, hour });
   return { azimuth, elevation: elevation + 0.17 * step(0.12, 0.24, elevation) * step(0.6, 0.32, elevation) };
 }
 
-/**
- * Light, weather and picture settings for a season, an hour and one kind of weather.
- * `mist` describes a low fog layer (`height`, `fog`, `haze`); `clear` scales the haze of other weather.
- */
+/** `mist` specifies height, fog and haze for a low layer. `clear` scales haze in other weather. */
 export function conditions({ season, hour, weather }, { latitude, mist = { height: 9, fog: 0.3, haze: 0.25 }, clear = 1 }) {
   const sun = lifted(season, hour, latitude);
   const sky = WEATHER[weather];
@@ -74,7 +70,7 @@ export function keyframes(table, fields, time, loop = table.at(-1)[0]) {
   return Object.fromEntries(fields.map((name, k) => [name, mix(a[k + 1], b[k + 1], u)]));
 }
 
-/** Preserve the celestial and retained surface state while replacing V1 weather. */
+/** Replaces weather while preserving sun, moon, seasons and retained water. */
 export function physicalEnvironment(environment, medium) {
   const { rain, snow, clouds, atmosphere, heightFog, ...state } = environment;
   if (!medium || typeof medium !== 'object' || Array.isArray(medium)) throw new TypeError('Expected a medium');
@@ -87,6 +83,40 @@ export function windVelocity(speedMps, fromRadians) {
     throw new RangeError('Expected nonnegative speed and a finite bearing');
   if (speedMps === 0) return [0, 0];
   return [-speedMps * Math.sin(fromRadians), -speedMps * Math.cos(fromRadians)];
+}
+
+/** Representative wind speed in m/s for each Beaufort force from 0 to 12. */
+export const BEAUFORT_MPS = Object.freeze([0, 0.9, 2.4, 4.4, 6.7, 9.8, 12.3, 15.5, 18.9, 22.6, 26.4, 30.5, 35]);
+const seaHeight = [0, 0.034, 0.14, 0.38, 0.91, 1.72, 2.55, 3.55, 4.48, 5.67, 6.75, 7.84, 9.1];
+const seaPeriod = [1, 1.07, 1.75, 2.84, 4.06, 5.24, 6.15, 7.06, 7.86, 8.67, 9.42, 10.1, 10.8];
+
+/**
+ * Wind comes from a bearing in radians clockwise from north.
+ * Seas interpolate up to 35 m/s. Lakes use fixed periods up to 12 m/s.
+ */
+export function oceanState({ kind, speedMps, fromRadians, shelteredFromRadians = fromRadians }) {
+  if (!Number.isFinite(speedMps) || speedMps < 0) throw new RangeError('Expected nonnegative wind speed');
+  const state = (speed, significantHeight, peakPeriod, from) => ({
+    windEN: windVelocity(1, from).map(v => v * speed), significantHeight, peakPeriod,
+  });
+  if (kind === 'lake') {
+    const speed = Math.min(speedMps, 12), chop = (speed / 12) ** 2;
+    return {
+      open: state(speed, 0.14 * chop, 1.25, fromRadians),
+      sheltered: state(speed * 0.25, 0.04 * chop, 0.8, shelteredFromRadians),
+    };
+  }
+  if (kind !== 'sea') throw new RangeError('Expected sea or lake');
+  const speed = Math.min(speedMps, BEAUFORT_MPS.at(-1));
+  const hi = Math.max(1, BEAUFORT_MPS.findIndex(v => v >= speed)), lo = hi - 1;
+  const t = (speed - BEAUFORT_MPS[lo]) / (BEAUFORT_MPS[hi] - BEAUFORT_MPS[lo]);
+  const sample = values => (1 - t) * values[lo] + t * values[hi];
+  const height = sample(seaHeight), period = sample(seaPeriod), strong = Math.max(0, lo + t - 5);
+  return {
+    open: state(speed, height, period, fromRadians),
+    sheltered: state(speed * (0.22 + 0.15 * strong / 7), height * (0.056 + strong * 0.008),
+      Math.max(0.65, 0.31 * period), shelteredFromRadians),
+  };
 }
 
 /** Integrate an interval of linearly changing layer velocity from a checkpoint. */

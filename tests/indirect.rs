@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! These draw images. Run with a GPU: cargo test --test indirect -- --ignored
+mod support;
 use map3d_engine::{save_image, save_png, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::json;
 
@@ -49,14 +49,7 @@ fn draw_in(wall: bool, indirect_light: bool, dynamics: Option<&FrameDynamics>) -
     let mut png = Vec::new();
     let options = ImageOptions { width: SIZE, height: SIZE, indirect_light };
     save_image(scene(wall), &frame(), dynamics, options, &mut png).unwrap();
-    pixels(&png)
-}
-
-fn pixels(png: &[u8]) -> Vec<u8> {
-    let mut reader = png::Decoder::new(png).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data
+    support::rgba8(&png)
 }
 
 fn mean(image: &[u8], x: u32, y: u32) -> [f32; 3] {
@@ -99,5 +92,5 @@ fn images_repeat_and_the_default_stays_unchanged() {
     assert_eq!(draw(true, true), draw(true, true));
     let mut plain = Vec::new();
     save_png(scene(true), &frame(), SIZE, SIZE, &mut plain).unwrap();
-    assert_eq!(pixels(&plain), draw(true, false));
+    assert_eq!(support::rgba8(&plain), draw(true, false));
 }

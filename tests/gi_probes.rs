@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Those that draw images need a GPU: cargo test --test gi_probes -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, GiProbes, ImageOptions, RenderEffects, Scene};
 use serde_json::{json, Value};
 
@@ -9,7 +9,6 @@ fn quad(id: &str, material: &str, v: [[f32; 3]; 4]) -> Value {
     json!({ "id": id, "material": material, "vertices": v, "indices": [0, 1, 2, 0, 2, 3] })
 }
 
-/// A floor, and on request a red wall that faces the sun and stands behind the camera.
 fn scene(wall: Option<&str>) -> Scene {
     let mut meshes = vec![quad("floor", "grey", [[-60., -60., 0.], [60., -60., 0.], [60., 60., 0.], [-60., 60., 0.]])];
     if let Some(material) = wall {
@@ -32,7 +31,6 @@ fn scene(wall: Option<&str>) -> Scene {
     })).unwrap()
 }
 
-/// Looks down at the floor in front of the wall, which is not in view.
 fn frame() -> Frame {
     serde_json::from_value(json!({
         "tick": 0, "seconds": 0, "actors": [],
@@ -53,13 +51,9 @@ fn dynamics(night: bool, probes: Value, lights: Value) -> FrameDynamics {
 fn draw(scene: Scene, dynamics: &FrameDynamics, indirect_light: bool) -> Vec<u8> {
     let mut png = Vec::new();
     save_image(scene, &frame(), Some(dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data
+    support::rgba8(&png)
 }
 
-/// Mean colour of the image.
 fn mean(image: &[u8]) -> [f32; 3] {
     let mut sum = [0.; 3];
     for pixel in image.chunks_exact(image.len() / (SIZE * SIZE) as usize) {
@@ -76,7 +70,6 @@ fn a_switch_stands_for_the_defaults() {
     for off in [json!({}), json!({ "giProbes": false })] { assert_eq!(read(off), None); }
     for on in [json!(true), json!({})] { assert_eq!(read(json!({ "giProbes": on })), Some([1., 1., 48.])); }
     assert_eq!(read(json!({ "giProbes": { "radius": 96 } })), Some([1., 1., 96.]));
-    // Written settings read back the same, and none leave no trace.
     let written = serde_json::to_value(RenderEffects { gi_probes: Some(GiProbes::default()), ..Default::default() }).unwrap();
     assert_eq!(written["giProbes"], json!({ "intensity": 1.0, "nightBoost": 1.0, "radius": 48.0 }));
     assert!(serde_json::to_value(RenderEffects::default()).unwrap().get("giProbes").is_none());
@@ -118,7 +111,6 @@ fn glowing_walls_and_distant_lamps_light_the_night() {
     let (plain, none, one, more) = (glow(None), glow(Some(0.)), glow(Some(1.)), glow(Some(3.)));
     assert!(one[0] > plain[0] + 4. && one[0] > one[2] + 4., "{plain:?} {one:?}");
     assert!(none[0] < one[0] && one[0] < more[0], "{none:?} {one:?} {more:?}");
-    // The lamp reaches the wall, and only light from the wall reaches the floor in view.
     let lamp = json!([{ "at": [0, -6.5, 12], "radiance": [8, 6, 4], "reach": 9 }]);
     let [dark, lit] = [false, true].map(|on| mean(&draw(scene(Some("grey")), &dynamics(true, json!(on), lamp.clone()), false)));
     assert!(lit[0] > dark[0] + 1., "{dark:?} {lit:?}");

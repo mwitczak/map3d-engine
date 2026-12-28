@@ -1,23 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { localImports } from '../scripts/local-imports.mjs';
 
-const kit = new URL('../kit/index.js', import.meta.url).href;
-const city = new URL('../city/index.js', import.meta.url).href;
-registerHooks({
-  resolve: (name, context, next) =>
-    name === '@map3d/kit' ? { url: kit, shortCircuit: true }
-      : name === '@map3d/city' ? { url: city, shortCircuit: true }
-        : next(name, context),
-});
+localImports('kit', 'city', 'roads-pl');
 
 const sdk = await import('../sdk/index.js');
-const { createCity } = await import('../examples/poznan/city.js');
-const { pack } = await import('../examples/poznan/pack.js');
+const { createCity } = await import('../examples/city/city.js');
+const { pack } = await import('../examples/city/pack.js');
 
-const wasmBytes = readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url));
-await sdk.initialize(wasmBytes);
+await import('./support/wasm.mjs');
 
 test('validateFrame accepts wireAa true, false or omitted and rejects non-boolean values', async () => {
   const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.meta.url), 'utf8'));
@@ -30,14 +22,14 @@ test('validateFrame accepts wireAa true, false or omitted and rejects non-boolea
   );
 });
 
-test('readPack accepts Finish::Wire and Poznan tracks generate overhead wire geometry', async () => {
+test('readPack accepts Finish::Wire and City tracks generate overhead wire geometry', async () => {
   const custom = structuredClone(pack);
   custom.finishes.wire = 'wire';
   const parsed = await sdk.readPack(await sdk.packSource(JSON.stringify(custom)));
   assert.equal(parsed.finishes.wire, 'wire');
   assert.equal(parsed.rail.wire, 'wire');
 
-  const data = JSON.parse(readFileSync(new URL('../examples/poznan/poznan.json', import.meta.url), 'utf8'));
+  const data = JSON.parse(readFileSync(new URL('../examples/city/city.json', import.meta.url), 'utf8'));
   const built = createCity(data);
   const wires = built.tiles.flatMap(t => t.meshes).filter(m => m.material === pack.rail.wire && m.indices.length > 0);
   assert.ok(wires.length > 0, 'expected wired rail and tram overhead meshes');

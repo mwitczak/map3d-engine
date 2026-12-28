@@ -13,10 +13,6 @@ import { overviewVolume } from './overview.js';
 
 const LIGHT_HALO = LIGHT_REACH + 8;
 
-/**
- * A ring without repeated places, counter-clockwise as an exterior and clockwise
- * as a courtyard, from its least place. Empty if it encloses no area.
- */
 function outline(points, exterior) {
   const ring = [];
   for (const [x, y] of points) {
@@ -44,7 +40,6 @@ function outline(points, exterior) {
   return sorted;
 }
 
-/** Least x and y, then greatest x and y. */
 function boxOf(places) {
   const box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y] of places) {
@@ -56,7 +51,6 @@ function boxOf(places) {
   return box;
 }
 
-/** One entry with its clean rings, roof and box, or nothing if it encloses no area. */
 function measure(entry, style) {
   const shell = outline(entry.outer, true);
   if (!shell.length) return [];
@@ -81,13 +75,10 @@ function measure(entry, style) {
   }];
 }
 
-/** An overhang of this depth in metres shades a wall as `creases` expect. Shorter ones seem farther up. */
 const FULL_OVERHANG = 0.35;
 
-/** Height of the ground around the walls of one entry and, for each wall, that of a cornice or eaves above it. */
 function shelters(b, profile, base, bottom, wallBottom, facadeBase) {
   const under = (z, depth) => z + 1.5 * Math.max(0, FULL_OVERHANG - depth);
-  // On a slope the ground meets the walls between the floor and the lowest place around them.
   let cornice = Infinity, eaves = Infinity;
   const ground = wallBottom > base ? -Infinity : (base + Math.min(base, bottom + 1)) / 2;
   if (b.cornice) {
@@ -95,7 +86,6 @@ function shelters(b, profile, base, bottom, wallBottom, facadeBase) {
     cornice = under(profile.eaves - Math.min(height, (profile.eaves - facadeBase) * 0.35), depth);
   }
   if (b.eaves && profile.planes.length) eaves = under(profile.eaves - 0.14, b.eaves === true ? 0.36 : b.eaves);
-  // A gable rises past the eaves, so only a cornice runs along it.
   const rises = p => Math.min(...profile.planes.map(f => f(p))) > 0.08;
   const over = (p, q) => profile.planes.length && [p, q, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]].some(rises)
     ? cornice : Math.min(cornice, eaves);
@@ -104,14 +94,12 @@ function shelters(b, profile, base, bottom, wallBottom, facadeBase) {
 
 const entry = (map, name) => (name !== undefined && Object.hasOwn(map, name) ? map[name] : undefined);
 
-/** Material of the walls of an entry. */
 function wallMaterial(b, style, seed) {
   if (b.layout) return b.layout.wallMaterial;
   const key = hash(JSON.stringify([1, seed, b.key, 'facade']));
   return entry(style.facades, b.facade) ?? style.wallPalette[key % style.wallPalette.length];
 }
 
-/** Adds the meshes of one measured entry. `context` is missing when facades are left out. */
 function block(meshes, id, volume, style, budget, seed, context, detail, high, services, reduction, overview, landmarks) {
   const { building, shell, rings, profile, base, bottom } = volume;
   const b = building;
@@ -189,13 +177,12 @@ function block(meshes, id, volume, style, budget, seed, context, detail, high, s
     addRoofDetails(meshes, id, profile, shell, rings.slice(1), b, style, walls.material, roof.material, detail, budget);
   } else if (context && b.windows !== false) {
     const stack = entry(style.roofMaterials, 'chimney');
-    // Chimneys would rise above a total height.
     if (stack && b.levels >= 2 && palette && b.height === undefined)
       chimneys(meshes, id, roof, profile, shell, stack, style.flatRoof, budget);
   }
 }
 
-/** Checks and measures the buildings of a city. Bad data fails here with the key of the building. */
+/** Checks building data and reports failures with the building key. */
 export class Buildings {
   #style;
   #seed;
@@ -230,7 +217,6 @@ export class Buildings {
     ));
   }
 
-  /** The other buildings and the streets that can matter for the facades of one entry. */
   #around({ building, box }) {
     const key = String(building.key);
     return {
@@ -240,12 +226,12 @@ export class Buildings {
     };
   }
 
-  /** Meshes named `name/key/part/walls`, `/roof`, `/windows` and so on, for a tile. */
+  /** Tile mesh IDs use `name/key/part` followed by the surface name. */
   meshes(name, options = {}) {
     return this.geometry(name, { ...options, poseLimit: 0 }).meshes;
   }
 
-  /** One atomic set of wall, roof, detail and optional shared service geometry. */
+  /** Returns one atomic set of wall, roof, detail and optional shared service geometry. */
   geometry(name, options = {}) {
     const { only, members, facades: whole, detail, limit = MAX_INDICES, poseLimit = 0, overview = false, reuse = false } = options;
     const { overviewTolerance = 0, landmarks = false } = options;
@@ -254,7 +240,7 @@ export class Buildings {
     if (!Number.isFinite(overviewTolerance) || overviewTolerance < 0 || overviewTolerance > 6 || (overviewTolerance && !overview))
       throw new RangeError('Expected an overview tolerance from 0 to 6 metres');
     if (typeof reuse !== 'boolean') throw new TypeError('Expected boolean building geometry reuse');
-    const defaultReduction = options.reduction ?? (overview || whole === false ? 10 : 0);
+    const defaultReduction = options.reduction ?? (overview ? 10 : 0);
     checkName(name);
     checkDetail(detail, whole);
     const defaultLevel = detail ?? (whole === false || overview ? 'far' : 'near');
@@ -266,7 +252,8 @@ export class Buildings {
     if (!Number.isSafeInteger(poseLimit) || poseLimit < 0) throw new RangeError('Expected a nonnegative pose limit');
     checkOnly(only, this.#keys);
     if (members !== undefined) {
-      if (!(members instanceof Map) || only !== undefined || whole !== undefined) throw new TypeError('Expected one building selection');
+      if (typeof members?.get !== 'function' || typeof members[Symbol.iterator] !== 'function' || only !== undefined || whole !== undefined)
+        throw new TypeError('Expected one building selection');
       for (const [member, option] of members) {
         if (typeof member !== 'string' || !option || typeof option !== 'object') throw new TypeError('Invalid building selection');
         checkOnly(member, this.#keys);
@@ -276,7 +263,7 @@ export class Buildings {
           throw new RangeError('Invalid member reduction');
       }
     }
-    const meshes = [], services = [], budget = { left: limit, where: '' };
+    const meshes = [], services = [], budget = { limit, used: 0, where: '' };
     const pending = reuse ? new Map() : undefined;
     for (const volume of this.#own) {
       const { key, part = 0 } = volume.building;
@@ -285,8 +272,6 @@ export class Buildings {
       if (members && !option) continue;
       const level = option?.detail ?? defaultLevel, reduction = option?.reduction ?? defaultReduction;
       budget.where = `Building ${JSON.stringify(key)}`;
-      // The worker consumes the meshes as immutable input to the encoder.
-      // Never retain an additional shell, or several LODs for the same part.
       const retain = reuse && volume.building.layout && reduction < 10;
       if (reuse && !retain) pending.set(volume, undefined);
       const cached = retain && this.#last.get(volume);
@@ -296,27 +281,29 @@ export class Buildings {
         services.push(...cached.services);
         continue;
       }
-      const start = meshes.length, equipment = services.length, left = budget.left;
+      const start = meshes.length, equipment = services.length, used = budget.used;
       const needContext = reduction < 10 && (level !== 'far' || volume.building.layout) &&
         (volume.building.windows !== false || volume.building.blindWalls || volume.building.eaves);
       const context = needContext ? this.#around(volume) : undefined;
       const shape = overview ? overviewVolume(volume, overviewTolerance, this.#style) : volume;
       block(meshes, `${name}/${key}/${part}`, shape, this.#style, budget, this.#seed, context, level, this.#high,
         services, reduction, overview, landmarks);
-      if (retain) pending.set(volume, { name, level, reduction, corners: left - budget.left,
+      const { ageing } = volume.building;
+      if (ageing) for (let i = start; i < meshes.length; ++i) {
+        if (/\/(walls|roof|eaves|window-grid)$/.test(meshes[i].id)) meshes[i].ageing = ageing;
+      }
+      if (retain) pending.set(volume, { name, level, reduction, corners: budget.used - used,
         meshes: meshes.slice(start), services: services.slice(equipment) });
     }
     const instances = finishServices(name, services, meshes, poseLimit, budget);
-    // A failed budget probe must not replace the last complete selection
-    // with an uncharged partial detail. Shells retire their older meshes.
     if (pending) for (const [part, detail] of pending) {
       if (detail) this.#last.set(part, detail);
       else this.#last.delete(part);
     }
-    return { meshes, instances, corners: limit - budget.left };
+    return { meshes, instances, corners: budget.used };
   }
 
-  /** The light that these buildings and their neighbours leave on a tile, for its `light`. Nothing if none is near. */
+  /** Returns tile lighting or undefined when no buildings or extra solids are nearby. */
   light(bounds, options = {}) {
     const { materials = {}, solids = [] } = options;
     checkLight(bounds, materials, solids);

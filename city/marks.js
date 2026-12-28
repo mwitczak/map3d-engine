@@ -1,6 +1,6 @@
 import { MAX_TAPER, at, band, bounds, hull } from './plan.js';
 import { anchorLegends, between, joinBands, laneGaps, mappedRows, paintHatches, paintRow, paintWay, panel } from './paint.js';
-import { GeometryLimitError, hash, split } from './shape.js';
+import { GeometryLimitError, hash, split, stationSpan } from './shape.js';
 
 const EPS = 1e-6;
 const CROSSING_MARGIN_METERS = 0.25;
@@ -10,8 +10,6 @@ const station = (s, [x, y]) => (x - s.a[0]) * s.ux + (y - s.a[1]) * s.uy;
 const offset = (s, [x, y]) => (y - s.a[1]) * s.ux - (x - s.a[0]) * s.uy;
 const aligned = (s, t) => Math.abs(s.ux * t.uy - s.uy * t.ux) < 1e-8 && Math.abs(offset(s, t.a)) < EPS;
 
-// A slip lane or a narrower continuation leaves the widest approach ahead.
-// Its full asphalt width still reaches the node, unlike at a cross street.
 function forks(s, node, arms) {
   const away = r => (r.start === node ? 1 : -1);
   return (
@@ -20,10 +18,8 @@ function forks(s, node, arms) {
   );
 }
 
-// Later pieces of a split slip lane are still the same lane, not a new street.
 function beyondFork(s, node, arms, roads) {
   const name = 'node/' + node;
-  // The tapers at its two outer sides belong to the split as well.
   const beyond = new Set([name, name + '/left', name + '/right']);
   const forward = s.end === node ? 1 : -1;
   for (const arm of arms) {
@@ -93,7 +89,6 @@ function nearby(a, b, limit) {
   );
 }
 
-/** Where paths cross streets, the ones to paint first. Points and lines without paint only keep other paint away. */
 function crossings({ crossings = [], paths = [] }, roads, style) {
   const sites = [];
   for (const { at: place, marked = true, stop = false, cycle, width, combined, derived } of crossings) {
@@ -121,7 +116,6 @@ function crossings({ crossings = [], paths = [] }, roads, style) {
   }
   const lines = [
     ...crossings.filter(c => c.line),
-    // A cycle path is painted wherever it crosses a street, but not where it runs along one.
     ...paths.filter(p => p.kind === 'cycleway' && !p.paint)
       .map(({ line, width }) => ({ line, width, cycle: true, across: true, derived: true })),
   ];
@@ -206,8 +200,6 @@ function changesWidth(s, arm) {
   return false;
 }
 
-// A surveyed arm can have several vertices inside the junction. Follow it
-// only across straight, unbranched samples within the width being crossed.
 function junctionArms(joins, node, s, clearance, through) {
   for (const arm of joins.get(node)) {
     let road = arm, from = node;
@@ -229,10 +221,8 @@ function junctionArms(joins, node, s, clearance, through) {
   }
 }
 
-function junctions(areas, roads, clearance, joins) {
+function junctions(areas, roads, clearance, joins, roundabouts = []) {
   const byId = new Map(roads.map(s => [s.id, s]));
-  // A vertex sampled along a curve is not an intersection. Keep the two
-  // equal-width arms clear of one another, but still test all other roads.
   for (const s of roads) {
     for (const node of [s.start, s.end]) {
       const arms = joins.get(node) ?? [];
@@ -258,6 +248,10 @@ function junctions(areas, roads, clearance, joins) {
   const masks = areas
     .filter(a => a.role === 'road')
     .map(area => ({ ...bounds(area.ring), ...area, road: byId.get(area.id) }));
+  for (const { island } of roundabouts) {
+    const ring = island.map(south);
+    masks.push({ ...bounds(ring), ring, island: true });
+  }
   return (s, join, through) => {
     const gaps = [];
     if (through?.size)
@@ -297,17 +291,17 @@ function junctions(areas, roads, clearance, joins) {
           !!m.road && Math.abs(s.ux * m.road.ux + s.uy * m.road.uy) > Math.SQRT1_2 && !changesWidth(s, m.road);
         const lo = Math.min(...offsets);
         const hi = Math.max(...offsets);
-        gaps.push(
-          parallel ? [from, to, fullMargin ? 0 : inset, lo, hi, overlap] : [from, to, fullMargin ? 0 : inset, lo, hi]
-        );
+        if (m.island && hi - lo < EPS) continue;
+        const gap = [from, to, fullMargin ? 0 : inset, lo, hi];
+        if (parallel || m.island) gap.push(overlap);
+        gaps.push(gap);
       }
     }
     return gaps;
   };
 }
 
-// A single asphalt subtraction sees all separators and crossings on its
-// strip. Each quadrilateral needs eight endpoint events in polygon-clipping.
+// Each quadrilateral adds eight endpoint events to the polygon-clipping sweep.
 const MARKS_PER_STRIP = 4096;
 const MARKS_PER_TILE = 1_000_000 / 8;
 
@@ -337,7 +331,6 @@ function arrowShape(arrow) {
   return arrow.endsWith('left') ? stem.map(([x, y]) => [x, -y]) : stem;
 }
 
-/** From where to where along a street its marks can lie on the ground, or nothing. */
 function visible(s, { left, top, right, bottom }) {
   const wide = s.half + MAX_TAPER;
   let from = 0, to = s.length;
@@ -364,12 +357,14 @@ function lanes(plan, s, shown, gaps, style, grid) {
     for (const back of [5.5, 9.5, 13.5]) {
       const t = direction === 1 ? s.length - back : back;
       if (t < 2 || t > s.length - 2 || gaps.some(([a, b]) => a < t + 2 && b > t - 2)) continue;
-      const edge = direction === 1 ? high : low;
+      const edge = direction * s.trafficSide === 1 ? high : low;
       const scale = Math.min(1, (laneWidth - lineWidth) * 0.45);
       for (let i = 0; i < arrows.length; i++) {
         const arrow = arrows[i];
         if (!arrow) continue;
-        const centre = edge - direction * (arrows.length - i - 0.5) * laneWidth;
+        // OpenStreetMap orders turn lanes from the driver's left on either side of the road.
+        const centre = s.trafficSide === 1 ? edge - direction * (arrows.length - i - 0.5) * laneWidth
+          : edge + direction * (i + 0.5) * laneWidth;
         plan(s, 'arrow', 1, () =>
           arrowShape(arrow).map(([x, y]) => at(s, t + direction * x, centre + direction * y * scale))
         );
@@ -397,7 +392,6 @@ function lanes(plan, s, shown, gaps, style, grid) {
         plan(s, 'lane', 1, () => stripe(from, to));
         return;
       }
-      // Dashes away from the ground do not count.
       const first = Math.max(from, shown[0]);
       if (first >= Math.min(to, shown[1])) return;
       const start = Math.floor((base + first) / period) * period - base;
@@ -413,7 +407,7 @@ function lanes(plan, s, shown, gaps, style, grid) {
   }
 }
 
-function bikeLanes(plan, s, roads, gapsOf, reserved, grid) {
+function bikeLanes(plan, s, joins, gapsOf, reserved, grid, spans) {
   for (const side of [0, 1]) {
     const width = s.bikes?.[side];
     if (!width) continue;
@@ -422,29 +416,73 @@ function bikeLanes(plan, s, roads, gapsOf, reserved, grid) {
     const material = s.paint?.materials?.[(s.sign === -1 ? !side : side) ? 'right' : 'left'];
     const surface = ring => material ? { ring, material, variant: side } : ring;
     const own = reserved.get(s) ?? [];
-    const through = new Set();
+    const mixedAt = node => s.mixed?.some(link => link.node === node && link.side === side);
+    const through = new Set(), tips = [];
     for (const [node, t] of [
       [s.start, 0],
       [s.end, s.length]
     ]) {
-      const mixed = s.mixed?.some(link => link.node === node && link.side === side);
-      const next = mixed ? undefined : bikeArm(s, node, side, roads);
+      const mixed = mixedAt(node);
+      const next = mixed ? undefined : bikeArm(s, node, side, joins.get(node));
       if (!mixed && !next) continue;
       through.add('node/' + node);
-      if (!next || s.id > next.road.id || own.some(([a, b]) => a < t && b > t)) continue;
-      const u = next.road.start === node ? 0 : next.road.length;
-      const [from, to] = bikeEdges(next.road, next.side);
-      const joint = hull([at(s, t, low), at(s, t, high), at(next.road, u, from), at(next.road, u, to)]);
-      if (joint.length >= 3) plan(s, 'bikeLane', 1, () => surface(joint));
+      if (!next) continue;
+      const join = () => {
+        if (s.id > next.road.id) return;
+        const u = next.road.start === node ? 0 : next.road.length;
+        const [from, to] = bikeEdges(next.road, next.side);
+        const joint = hull([at(s, t, low), at(s, t, high), at(next.road, u, from), at(next.road, u, to)]);
+        if (joint.length >= 3) plan(s, 'bikeLane', 1, () => surface(joint));
+      };
+      if (spans) tips.push({ node, t, next, join });
+      else if (!own.some(([a, b]) => a < t && b > t)) join();
     }
     const gaps = gapsOf(s, undefined, through).filter(gap => gap[3] < high - EPS && gap[4] > low + EPS);
     between([...gaps, ...own], s.length, (from, to) => {
       if (to - from <= EPS) return;
-      // At a joint the lane is as long as the carriageway, so that both surfaces there show the same.
       const [before, after] = s.beyond ?? [0, 0];
-      plan(s, 'bikeLane', 1, () => surface(panel(s, -1 - side, low, high,
+      const draw = () => plan(s, 'bikeLane', 1, () => surface(panel(s, -1 - side, low, high,
         from === 0 ? -before : from, to === s.length ? to + after : to)));
+      if (!spans) return draw();
+      const continued = (from === 0 && (before || mixedAt(s.start))) || (to === s.length && (after || mixedAt(s.end)));
+      const links = tips.filter(({ t }) => from <= t && t <= to);
+      spans.add({ s, side, low, high, from, to, draw, continued, links });
     });
+  }
+}
+
+function drawBikeLanes(spans) {
+  const ends = new Map();
+  const keyOf = (node, s, side) => node + '/' + s.id + '/' + side;
+  for (const span of spans) for (const { node } of span.links)
+    ends.set(keyOf(node, span.s, span.side), span);
+  for (const first of spans) {
+    const run = new Set([first]);
+    let length = 0, minimum = 0, continued = false;
+    for (const span of run) {
+      spans.delete(span);
+      const { s, from, to, links, side } = span;
+      length += to - from;
+      if (span.continued) continued = true;
+      let cut = from > 0 || to < s.length;
+      for (const link of links) {
+        const other = ends.get(keyOf(link.node, link.next.road, link.next.side));
+        if (other) run.add(other);
+        else {
+          link.join = undefined;
+          cut = true;
+        }
+      }
+      if (cut) minimum = Math.max(minimum, 2 * s.bikes[side]);
+    }
+    for (const { s, low, high, from, to, draw, links } of run) {
+      if (!continued && length < minimum) {
+        (s.bikeCuts ??= []).push([from, to, low, high]);
+        continue;
+      }
+      for (const link of links) link.join?.();
+      draw();
+    }
   }
 }
 
@@ -460,15 +498,13 @@ function approachSpans(s) {
   const spans = [];
   const divider = s.paint?.divider !== undefined ? s.paint.divider * s.sign :
     s.divider > 0 ? low + s.divider * ((high - low) / (s.lanes || 1)) : 0;
-  if (s.oneway !== -1) {
-    const start = s.oneway === 1 ? low : divider;
-    const inset = Math.min(0.2, (high - start) * 0.15);
-    if (high - start - 2 * inset >= 0.6) spans.push([1, start + inset, high - inset]);
-  }
-  if (s.oneway !== 1) {
-    const end = s.oneway === -1 ? high : divider;
-    const inset = Math.min(0.2, (end - low) * 0.15);
-    if (end - low - 2 * inset >= 0.6) spans.push([-1, low + inset, end - inset]);
+  for (const dir of [1, -1]) {
+    if (s.oneway && s.oneway !== dir) continue;
+    const right = dir === s.trafficSide;
+    const start = s.oneway || !right ? low : divider;
+    const end = s.oneway || right ? high : divider;
+    const inset = Math.min(0.2, (end - start) * 0.15);
+    if (end - start - 2 * inset >= 0.6) spans.push([dir, start + inset, end - inset]);
   }
   return spans;
 }
@@ -480,8 +516,8 @@ function rowSpans(s) {
     if (!s.bikes?.[side]) continue;
     const [lo, hi] = bikeEdges(s, side);
     const flow = s.paint?.bikeFlow?.[(s.sign === -1 ? !side : side) ? 'right' : 'left'];
-    if (flow === 0) cycles.push([-1, lo, (lo + hi) / 2], [1, (lo + hi) / 2, hi]);
-    else cycles.push([flow ? s.sign * flow : side ? 1 : -1, lo, hi]);
+    if (flow === 0) cycles.push([-s.trafficSide, lo, (lo + hi) / 2], [s.trafficSide, (lo + hi) / 2, hi]);
+    else cycles.push([flow ? s.sign * flow : side ? s.trafficSide : -s.trafficSide, lo, hi]);
   }
   for (const band of s.paint?.bands ?? []) {
     if (!band.direction) continue;
@@ -542,8 +578,9 @@ function endMarkings(plan, s, dir, blocked, mode) {
 function parkingMarkings(plan, s, shown, blocked) {
   if (!s.parking) return;
   between(blocked, s.length, (from, to) => {
-    const loT = Math.max(from + 0.8, shown[0] - 6), hiT = Math.min(to - 0.8, shown[1] + 6);
-    if (hiT - loT < 2.4) return;
+    const origin = from + 0.8;
+    const loT = Math.max(origin, shown[0] - 6), hiT = Math.min(to - 0.8, shown[1] + 6);
+    if (to - 0.8 - origin < 2.4 || hiT < loT) return;
     for (const side of [0, 1]) {
       const kind = s.parking[side];
       if (!kind) continue;
@@ -558,9 +595,11 @@ function parkingMarkings(plan, s, shown, blocked) {
       const w = 0.08;
       const len = Math.hypot(depth, slant) || 1;
       const tx = slant / len, ty = depth / len;
-      const count = Math.floor((hiT - loT) / pitch) + 1;
-      plan(s, 'parking', Math.min(48, count), i => {
-        const cx = loT + i * pitch;
+      const first = Math.ceil((loT - origin) / pitch);
+      const end = Math.min(48, Math.floor((hiT - origin) / pitch) + 1);
+      if (first >= end) continue;
+      plan(s, 'parking', end - first, i => {
+        const cx = origin + (first + i) * pitch;
         if (cx > hiT) return;
         const t0 = cx - slant, t1 = cx;
         if (Math.min(t0, t1) < from + 0.2 || Math.max(t0, t1) > to - 0.2) return;
@@ -640,11 +679,16 @@ function manholeAndDrainMarkings(plan, s, shown, blocked, style) {
   if (!s.paved || s.half < 2.5 || s.length < 6 || s.manholes === false) return;
   const proj = s.a[0] * s.ux + s.a[1] * s.uy;
   const margin = 3;
+  const stations = (start, end, period) => {
+    const first = Math.ceil((proj + start) / period);
+    const last = Math.floor((proj + end) / period);
+    if (stationSpan(first, last) >= MARKS_PER_STRIP) throw new GeometryLimitError(`${s.where}: too many markings`);
+    return [first, last];
+  };
   const clear = (t, r) => !blocked.some(([a, b]) => a < t + r && b > t - r);
   if (style.manhole) {
     const period = 50;
-    const kFrom = Math.ceil((proj + Math.max(margin, shown[0])) / period);
-    const kTo = Math.floor((proj + Math.min(s.length - margin, shown[1])) / period);
+    const [kFrom, kTo] = stations(Math.max(margin, shown[0]), Math.min(s.length - margin, shown[1]), period);
     for (let k = kFrom; k <= kTo; k++) {
       const h = hash(`mh/${k}/${Math.round(s.a[0])},${Math.round(s.a[1])},${Math.round(s.b[0])},${Math.round(s.b[1])}`);
       const t = k * period - proj + ((((h >>> 3) % 1000) / 999) - 0.5) * 16;
@@ -664,8 +708,7 @@ function manholeAndDrainMarkings(plan, s, shown, blocked, style) {
       const start = Math.max(from + 1.5, margin, shown[0] - 2);
       const end = Math.min(to - 1.5, s.length - margin, shown[1] + 2);
       if (end - start < 8) return;
-      const kFrom = Math.ceil((proj + start) / period);
-      const kTo = Math.floor((proj + end) / period);
+      const [kFrom, kTo] = stations(start, end, period);
       for (let k = kFrom; k <= kTo; k++) {
         const h = hash(`dr/${k}/${Math.round(s.a[0])},${Math.round(s.a[1])},${Math.round(s.b[0])},${Math.round(s.b[1])}`);
         const t = k * period - proj + ((((h >>> 4) % 1000) / 999) - 0.5) * 6;
@@ -697,8 +740,6 @@ function stepTreads(plan, strips, grid) {
   }
 }
 
-// A surveyed pair can have less than a full gap between the crossings. Keep
-// both axes whenever possible. A combined site shares a row of blocks.
 function crossingSize(site, sites, style) {
   const { crossingWidth: walk, markings } = style;
   const width = Math.min(walk, site.pathWidth ?? walk);
@@ -716,7 +757,6 @@ function crossingSize(site, sites, style) {
   return room;
 }
 
-/** Keep the sides of each stripe parallel to traffic, even at a skewed crossing. */
 function across({ s, skew = 0 }, a, b, lo, hi) {
   return [at(s, a + lo * skew, lo), at(s, b + lo * skew, lo),
     at(s, b + hi * skew, hi), at(s, a + hi * skew, hi)];
@@ -727,7 +767,6 @@ function cycleSite(plan, site, a, b, width, patterns, grid) {
   plan(s, 'bikeCrossing', 1, () => across(site, a, b, -width, width), bend?.arms);
   if (!patterns) return;
   const { block, blockGap } = patterns.crossing;
-  if (b - a < 2 * block) return;
   grid.checkSpan(block);
   grid.checkSpan(blockGap);
   const count = Math.floor((2 * width + blockGap) / (block + blockGap));
@@ -758,7 +797,6 @@ function approachRows(plan, roads, sites, gaps, patterns, grid) {
         const [dir] = span;
         const edge = t - dir * (depth + crossing.setback);
         if (occupied.some(([a, b, d]) => d === dir && a < edge + crossing.setback && b > edge - crossing.setback)) continue;
-        // Two crossings in quick succession share one stopping position.
         if (!first(dir)) continue;
         const range = paintRow(plan, s, row, edge, span, gaps(s), grid);
         if (range) reserved.push(range);
@@ -767,7 +805,6 @@ function approachRows(plan, roads, sites, gaps, patterns, grid) {
         const [dir] = span;
         if (!first(dir)) continue;
         const edge = t - dir * (depth + crossing.cycleSetback);
-        // The bike bar can fall within the larger clearance reserved for lane lines.
         const clear = gaps(s).filter(([a, b]) => Math.abs((a + b) / 2 - t) > EPS);
         paintRow(plan, s, row, edge, span, clear, grid);
       }
@@ -779,7 +816,6 @@ function approachRows(plan, roads, sites, gaps, patterns, grid) {
   }
 }
 
-/** Adds what is painted on the streets to the areas that they cover. */
 export function markStreets(areas, strips, city, style, margin, grid, detail = 'near', onCrossing) {
   const roads = strips.filter(s => s.half > 0);
   const hasDetails = detail === 'near' && (style.manhole || style.drain);
@@ -798,7 +834,7 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
   const reach = Math.hypot(along, 2 * radius) + Math.hypot(radius, MAX_TAPER);
   if (reach >= margin) throw new RangeError(`Streets: markings need a margin of more than ${reach.toFixed(1)} m`);
   const joins = new Map();
-  const junctionGaps = junctions(areas, roads, junctionClearance, joins);
+  const junctionGaps = junctions(areas, roads, junctionClearance, joins, markings ? city.roundabouts : undefined);
   const runs = [];
   const totals = new Map();
   let remaining = MARKS_PER_TILE;
@@ -835,7 +871,6 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
     const scale = Math.hypot(1, site.skew ?? 0);
     const half = crossingSize(site, sites, style) * scale / 2;
     if (site.fork) {
-      // Keep the paint on the approach, against the place where the street splits.
       site.centre = at(s, site.fork.end ? s.length - half : half, 0);
     }
     const { centre } = site;
@@ -867,12 +902,14 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
       if (t < -pad || t > road.length + pad) continue;
       parts.push({ road, t, pad, depth });
       if (site.bend || road.half !== s.half) continue;
-      if (
-        (site.fork ? junctionGaps(road, site) : gaps(road)).some(
-          ([a, b, inset = 0]) => a + inset < t + depth - EPS && b - inset > t - depth + EPS
-        )
-      )
-        continue;
+      const conflicts = site.fork ? junctionGaps(road, site) : gaps(road);
+      if (conflicts.some(([a, b, inset = 0, , , ring]) => {
+        if (a + inset >= t + depth - EPS || b - inset <= t - depth + EPS) return false;
+        if (!site.skew || !ring) return true;
+        const distances = ring.map(p => station(s, p) - atCentre - site.skew * offset(s, p));
+        const limit = half + junctionClearance - inset - EPS;
+        return Math.min(...distances) < limit && Math.max(...distances) > -limit;
+      })) continue;
       const a = station(s, road.a) - atCentre;
       const b = station(s, road.b) - atCentre;
       coverage.push([Math.min(a, b), Math.max(a, b)]);
@@ -885,6 +922,13 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
     const period = stripeWidth + stripeGap;
     const count = Math.floor((2 * width + stripeGap) / period);
     if (count < 1) continue;
+    const combined = markings && site.combined;
+    const walkEnd = combined ? atCentre - half + crossingWidth * scale : atCentre + half;
+    const cycleStart = combined ? walkEnd - markings.crossing.block : atCentre - half;
+    if (markings && site.cycle) {
+      const { block } = markings.crossing;
+      if (!style.cycleway || atCentre + half - cycleStart <= 2 * block + EPS || 2 * width < block) continue;
+    }
     const overlap = eligible.some(({ site: p, depth: other, half: h }) => {
       const needs = site.skew && p.skew && aligned(s, p.s) ?
         half + h + width * Math.abs(site.skew - p.skew) : depth + other;
@@ -896,18 +940,13 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
     if (overlap) continue;
     reservations.push(...parts);
     grid.checkSpan(half * 2);
-    const combined = markings && site.combined;
-    // Report the accepted geometry, including the shift at a fork, before
-    // clipping. A post just over the tile border still belongs to this stripe.
     onCrossing?.({
       key: s.streetKey, at: [centre[0], -centre[1]], axis: [s.ux, -s.uy],
       halfWidth: s.half, halfLength: half, skew: site.skew ?? 0,
       pedestrians: !site.cycle || !!combined, bikes: !!site.cycle || !!combined, derived: !!site.derived,
     });
-    const walkEnd = combined ? atCentre - half + crossingWidth * scale : atCentre + half;
     if (site.cycle || combined) {
-      const start = combined ? walkEnd - markings.crossing.block : atCentre - half;
-      cycleSite(plan, site, start, atCentre + half, width, markings, grid);
+      cycleSite(plan, site, cycleStart, atCentre + half, width, markings, grid);
       if (!combined) continue;
     }
     plan(
@@ -955,6 +994,9 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
     approachRows(plan, roads, eligible, gaps, markings, grid);
     paintHatches(plan, roads, city.hatches, markings, grid);
     joinBands(plan, strips);
+    const spans = new Set();
+    for (const s of roads) if (s.bikes && visible(s, grid)) bikeLanes(plan, s, joins, junctionGaps, reserved, grid, spans);
+    drawBikeLanes(spans);
     for (const s of strips) {
       if (!s.path || !s.paint) continue;
       const shown = visible(s, grid);
@@ -970,7 +1012,7 @@ export function markStreets(areas, strips, city, style, margin, grid, detail = '
     const fullBlocked = obstacles(s);
     if (s.paint) paintWay(plan, s, shown, fullBlocked, style, grid, joins);
     else if (s.lanes) lanes(plan, s, shown, gaps(s), style, grid);
-    if (s.bikes) bikeLanes(plan, s, roads, junctionGaps, reserved, grid);
+    if (!markings && s.bikes) bikeLanes(plan, s, joins, junctionGaps, reserved, grid);
     if (s.stop?.[0]) endMarkings(plan, s, -1, fullBlocked, 'stop');
     if (s.stop?.[1]) endMarkings(plan, s, 1, fullBlocked, 'stop');
     if (s.yield?.[0]) endMarkings(plan, s, -1, fullBlocked, 'yield');

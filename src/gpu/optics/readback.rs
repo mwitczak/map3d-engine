@@ -1,5 +1,3 @@
-//! Compare the progressive solar projection with the same weather frozen
-//! at the start of each generation. A torn strip can pass CPU schedule tests.
 use super::*;
 use bytemuck::Zeroable;
 use glam::Mat4;
@@ -70,8 +68,6 @@ fn moving_strips_publish_only_complete_shadows_and_a_lower_deck_preserves_the_ze
     for tick in 0..=16 {
         frame(&mut o, tick, false);
     }
-    // At 16 the active near generation started on tick 13 and the far
-    // generation on tick 4. A reset always renders into the front slices.
     let near = layer(&device, &queue, &o.shadow.texture, 1);
     let far = layer(&device, &queue, &o.shadow.texture, 2);
     for (name, tick, front, partial) in [("near", 13, 0, near), ("far", 4, 2, far)] {

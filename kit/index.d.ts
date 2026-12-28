@@ -1,10 +1,9 @@
-import type { Actor, Camera, CardStyle, Environment, Medium, PhysicalEnvironment, PhysicalEffects, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, Seasonal, Signals, Tile } from '@map3d/engine';
+import type { Actor, Camera, CardStyle, Environment, Medium, PhysicalEnvironment, PhysicalEffects, Frame, LocalLight, Mesh, Model, Part, Point, RenderEffects, SeaState, Seasonal, Signals, Tile } from '@map3d/engine';
 
 type Ground = [number, number];
-/** Reads a value, such as a height, at a place on the ground. */
 export type Field = (x: number, y: number) => number;
 
-/** Seeded numbers in [0,1). The same seed always gives the same row. */
+/** The seed determines a repeatable sequence in [0, 1). */
 export function random(seed: number): () => number;
 /** A value moved into [0, length). The default length is one turn in radians. */
 export function wrap(value: number, length?: number): number;
@@ -14,27 +13,26 @@ export function clamp(value: number, low?: number, high?: number): number;
 export function mix(a: number, b: number, t: number): number;
 /** Smooth step from 0 at `low` to 1 at `high`. */
 export function step(low: number, high: number, value: number): number;
-/** Distance from a point to a segment on the ground. */
+/** Returns the shortest ground distance to the finite segment. */
 export function toSegment(x: number, y: number, a: Ground, b: Ground): number;
-/** Whether a point lies in a closed ring, by the even-odd rule. */
+/** Uses the even-odd rule on a closed ring. */
 export function inside(ring: Ground[], x: number, y: number): boolean;
-/** Cut a convex polygon along field zero. Returns the parts above and below it. */
+/** Splits a convex polygon at zero and returns the positive side first. */
 export function cut<P extends number[]>(polygon: P[], field: (point: P) => number): [P[], P[]];
 /** Local X and Y turned by yaw and moved to a place in the world. */
 export function frame(at: Point, yaw: number): (x: number, y: number, z: number) => Point;
-/** One solid or card of a model, with the usual values filled in. */
 export function part(shape: Part['shape'], material: string, center: Point, size: Point, extra?: Partial<Part>): Part;
-/** Collects triangles by material and turns them into engine meshes. */
+/** Groups triangles by material. */
 export class Shapes {
-  /** Points may fade into a second material, with a weight from 0 to 1 for each of them. */
+  /** Each vertex has a blend weight from 0 to 1. */
   polygon(material: string, points: number[][], blend?: [material: string, weights: number[]]): void;
-  /** Turns a flat polygon so that its front looks away from a point behind it. */
+  /** Orients the polygon front away from the reference point. */
   facing(material: string, points: Point[], behind: Point): void;
   box(material: string, frame: (x: number, y: number, z: number) => Point, center: Point, size: Point): void;
   meshes(name: string): Mesh[];
 }
 
-/** An upright box on the ground: `[minX, minY, maxX, maxY]`. */
+/** Bounds are ordered [minX, minY, maxX, maxY]. */
 export type Bounds = [number, number, number, number];
 /** A turned box on the ground. `size` runs along its own X and Y. */
 export interface TurnedBox {
@@ -42,40 +40,37 @@ export interface TurnedBox {
   size: [number, number];
   yaw: number;
 }
-/** Smallest upright box around points. */
 export function bounds(points: Iterable<readonly number[]>): Bounds;
-/** Distance from a point to a line of several points, `Infinity` without points. */
+/** Shortest ground distance to the polyline, or Infinity for an empty line. */
 export function toLine(x: number, y: number, line: Ground[]): number;
-/** Whether a point lies in an area of rings: the outline first, then its holes. */
+/** Supply the outline before the holes. */
 export function insideArea(rings: Ground[][], x: number, y: number): boolean;
 /** Box around a ring, turned along the longest edge of the ring. */
 export function orientedBox(ring: Ground[]): TurnedBox;
 /** The four corners of a turned box, counterclockwise. */
 export function boxRing(box: TurnedBox): Ground[];
-/** Finds items by their upright boxes, through a grid of square cells. */
 export class SpatialIndex<T> {
   /** Cell size in metres, near the size of a usual item. Default 16. */
   constructor(cell?: number);
   readonly cell: number;
   readonly size: number;
   add(item: T, box: Bounds): void;
-  /** Items whose boxes touch the given one, in the order in which they were added. */
+  /** Touching boxes count as matches. Results follow insertion order. */
   query(box: Bounds): T[];
   /** Items whose boxes touch a square of `reach` metres around a point. Default 0. */
   near(x: number, y: number, reach?: number): T[];
 }
-/** Places that are taken, such as roads, water, buildings and trunks. More can be added at any time. */
 export class Obstacles {
   /** Cell size of the index in metres. Default 16. */
   constructor(cell?: number);
   circle(at: Ground, radius: number): this;
   /** A line of the given full width, with round ends. Default 0. */
   line(points: Ground[], width?: number): this;
-  /** An area of rings: the outline first, then its holes. */
+  /** Supply the outline before the holes. */
   area(rings: Ground[][]): this;
-  /** Distance to the nearest obstacle: 0 in one, and `Infinity` if none is within `reach` metres. */
+  /** Distance in metres. Returns 0 inside an obstacle or Infinity if none is within `reach`. */
   distance(x: number, y: number, reach?: number): number;
-  /** Whether a circle of `radius` metres touches no obstacle. Default 0. */
+  /** Requires an obstacle-free circle in metres. Radius defaults to zero. */
   free(x: number, y: number, radius?: number): boolean;
 }
 
@@ -83,17 +78,16 @@ export type TypedArray = Int8Array | Uint8Array | Uint8ClampedArray | Int16Array
   | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
 /** Base64 text of the bytes of a typed array, a `DataView` or an `ArrayBuffer`. */
 export function toBase64(data: ArrayBufferView | ArrayBuffer): string;
-/** Typed array of Base64 text, `Uint8Array` by default. Numbers keep the byte order of the machine, which is little-endian on all common ones. */
+/** Decodes in host byte order. Defaults to Uint8Array. */
 export function fromBase64(text: string): Uint8Array;
 export function fromBase64<T extends TypedArray>(text: string, Type: new (buffer: ArrayBuffer) => T): T;
 
-/** One value per season. */
 export function year<T>(spring: T, summer: T, autumn: T, winter: T): Seasonal<T>;
-/** Card style of a tree that takes on the `turned` colours in autumn and is bare in winter. */
+/** Leaves use `turned` colours in autumn and fall in winter. */
 export function deciduous(turned: Point[], options?: { turning?: number; shed?: number; spring?: Point; twigs?: Point }): CardStyle;
-/** Card style that keeps its needles and only looks colder in winter. */
+/** Needles retain a winter tint. */
 export function evergreen(winter?: Point): CardStyle;
-/** Card style of upright blades that dry to `straw` and stay so until the new ones grow. */
+/** Blades retain the straw colour until new growth. */
 export function reeds(straw?: Point[], plumes?: Point): CardStyle;
 /** A deciduous tree. All sizes are in metres. */
 export function broadleafTree(seed: number, options: {
@@ -128,25 +122,22 @@ export function coniferTree(seed: number, options: {
   each: number;
   /** Trunk at the ground. Default 0.45. */
   thick?: number;
-  /** Round like a pine instead of pointed like a spruce. */
+  /** Selects a rounded crown with branches near the top. */
   round?: boolean;
 }): Model;
 /** Undergrowth without a trunk, about 4 m wide and 3 m high. */
 export function shrub(seed: number, leaves: string): Model;
-/** Several distant trees in one model, within `spread` metres. `light` leaves out a third of the cards. */
+/** Trees lie within `spread` metres. The light option omits a third of the cards. */
 export function grove(seed: number, options: { leaves: string; count: number; spread: number; height?: number; light?: boolean }): Model;
 /** Crossed upright cards for reeds, tall grass or crops. Sizes in metres. */
 export function clump(material: string, wide: number, tall: number, count?: number): Model;
-/** Sizes in metres. `reach` is how far from the camera the plant stands, 1 to 255, 35 by default. */
+/** Sizes in metres. View distance ranges from 1 to 255 m and defaults to 35 m. */
 export interface Herb {
   tall?: number;
   wide?: number;
   reach?: number;
 }
-/**
- * A round patch of grass for the ground near the camera. Give it the material of the ground with the finish `grass`,
- * so that it grows out of it in the same colour.
- */
+/** Use the same grass material as the ground. */
 export function turf(seed: number, material: string, options?: {
   /** Default 0.95. */
   radius?: number;
@@ -158,43 +149,38 @@ export function turf(seed: number, material: string, options?: {
   wide?: number;
   reach?: number;
 }): Model;
-/** A clump of uncut grass. `ears` is the material of the ears that stand above it. */
+/** `ears` sets the seed head material. */
 export function tallGrass(seed: number, material: string, options?: Herb & { ears?: string; stems?: number; blades?: number }): Model;
-/**
- * A patch of an uncut meadow, about 2.7 m wide. `material` is that of the ground. The others colour dry stalks with their ears, herbs,
- * flat flower heads and upright seed spikes, of which there are as many as you say. All are blades, so they need no other model for the distance.
- */
+/** A patch spans about 2.7 m. Supply the ground material and counts for each type of growth. */
 export function meadow(seed: number, material: string, options?: {
   straw?: string; leaves?: string; flowers?: string; seeds?: string;
   /** Default 1.35. */
   radius?: number;
   /** Height of the stalks. Default 0.7. */
   tall?: number;
-  /** Defaults: 120 blades, 24 stalks, 5 herbs, no heads and no spikes. */
+  /** Defaults to 120 blades, 24 stalks, five herbs, no heads and no spikes. */
   blades?: number; stalks?: number; herbs?: number; heads?: number; spikes?: number;
   reach?: number;
 }): Model;
-/** Broad leaves around a few stalks, as they grow by the roadside. */
 export function weeds(seed: number, material: string, options?: Herb & { stalks?: number; leaves?: number }): Model;
 export function fern(seed: number, material: string, options?: Herb & { fronds?: number; leaflets?: number }): Model;
 /** A low tangle of leaves for the foot of trees and hedges. */
 export function bramble(seed: number, material: string, options?: Herb & { leaves?: number }): Model;
-/** The `tilt` of an instance with this yaw that lies on the slope of `ground`, measured `step` metres to each side. Default 0.5. */
+/** Returns local tilt at this yaw. Samples `step` metres to each side, default 0.5. */
 export function leaning(ground: Field, x: number, y: number, yaw: number, step?: number): [number, number];
 export interface Thinning {
   /** Keep every nth card. */
   every: number;
   /** Enlarge the cards that stay by this factor. */
   grow: number;
-  /** Keep a solid trunk instead of two crossed cards. */
+  /** Retains a solid trunk in place of crossed cards. */
   trunk?: boolean;
 }
 /** The same plant with fewer and larger cards, for the distance. */
 export function lighter(model: Model, options: Thinning): Model;
-/** Add stand-ins to plants. Each step is used from its distance in metres. They are named `id/1`, `id/2` and so on. */
+/** Each model applies from its distance in metres. IDs start at `id/1`. */
 export function withDistance(plants: Record<string, Model>, steps: (Thinning & { from: number })[]): Record<string, Model>;
 
-/** One kind of plant in a mix. */
 export interface PlantKind {
   model: string;
   /** Share in the mix, relative to the other kinds. Default 1. */
@@ -206,7 +192,6 @@ export interface PlantKind {
   /** Radius in metres that `free` gets for this kind. Default 0. */
   room?: number;
 }
-/** A plant with the fields of an engine instance, apart from its ID. */
 export interface Plant {
   model: string;
   at: Point;
@@ -216,11 +201,10 @@ export interface Plant {
   variation: number;
 }
 export interface Planting {
-  /** The mix of plants, or the mix at a place. */
   kinds: PlantKind[] | ((x: number, y: number) => PlantKind[]);
   /** Share of the places that get a plant, 0..1. Default 1. */
   density?: number | Field;
-  /** Whether a plant may stand at a place, with `room` metres around it. */
+  /** Tests clearance in metres around a candidate plant. */
   free?(at: Ground, room: number): boolean;
   /** Ground height. A place without a finite height stays empty. Default 0. */
   height?: Field;
@@ -233,21 +217,17 @@ export interface Planting {
 }
 /** One of `kinds` by weight, for a number in [0,1). */
 export function pick<K extends { weight?: number }>(kinds: K[], value: number): K | undefined;
-/**
- * Plants over an area, a box or the part of an area in a box. Boxes side by side
- * give the same plants as one large box. `free` and the fields may therefore be
- * asked about places up to `apart` metres and one cell outside the box.
- */
+/** Adjacent boxes match their union. Callbacks may sample up to `apart` metres plus one cell beyond the box. */
 export function scatter(options: Planting & {
-  /** Rings of the area: the outline first, then its holes. */
+  /** Supply the outline before the holes. */
   area?: Ground[][];
-  /** Its high sides belong to the next box. */
+  /** Maximum edges are exclusive. */
   box?: Bounds;
   /** Cell size of the grid in metres. A cell has one plant at most. */
   spacing: number;
-  /** Share of its cell over which a plant can move, 0..1. Default 0.8. */
+  /** Fraction of the cell available for movement, from 0 to 1. Defaults to 0.8. */
   jitter?: number;
-  /** Least distance between two plants. Of plants that are too close, some are left out. Default 0. */
+  /** Minimum plant spacing, default 0. Closer candidates can be omitted. */
   apart?: number;
 }): Plant[];
 /** Plants in rows along a line, at equal distances measured on the line. */
@@ -255,19 +235,19 @@ export function alley(options: Planting & {
   line: Ground[];
   /** Distance between the plants of a row in metres. */
   spacing: number;
-  /** Full width of what the rows stand beside. Default 0. */
+  /** Width of the strip between the rows before applying offsets, in metres. Defaults to zero. */
   width?: number;
   /** Metres from the edge to a row. Default 0. */
   offset?: number;
-  /** Further metres outwards over which plants vary. Default 0. */
+  /** Extra outward variation in metres, default 0. */
   spread?: number;
   /** Seen along the line. Default `both`. */
   sides?: 'left' | 'right' | 'both';
-  /** Share of the spacing over which a plant can move along the line, 0..1. Default 0. */
+  /** Fraction of the spacing available for movement along the line, from 0 to 1. Defaults to zero. */
   jitter?: number;
 }): Plant[];
 
-/** A gabled building with its ridge along local X. Leave out a material to leave out what it is for. */
+/** The ridge runs along local X. Omit a material to omit that part. */
 export function house(out: Shapes, place: (x: number, y: number, z: number) => Point, options: {
   /** Length, depth and wall height in metres. */
   w: number; d: number; tall: number;
@@ -276,13 +256,16 @@ export function house(out: Shapes, place: (x: number, y: number, z: number) => P
   wall: string; roof: string; trim?: string; plinth?: string; window?: string; chimney?: string; canopy?: boolean | string;
 }): void;
 
-/** A grid of values that is read between its points. `values` run along X first, from `-half`. */
+/** Values start at `-half` and run along X first. Intermediate points are interpolated. */
 export function field(grid: { half: Ground; cell: number; columns: number; rows: number; values: ArrayLike<number> }): Field;
-/** Ground that is straight between the points of a square grid, so that cells of different sizes meet without gaps. No cell may be larger than `size` or cross a grid line. */
+/** Cells meet without gaps if they stay within a grid cell of side `size`. */
 export function levelled(height: Field, size: number): Field;
-/** Distance to the nearest shore in metres, positive on land and cut off at `reach`. Water lies in a ring of `lake` and in no ring of `land`. */
+/**
+ * Shore distance in metres, positive on land and negative
+ * in water, capped at `reach`. Land rings exclude water.
+ */
 export function shoreField(options: { land: Ground[][]; lake: Ground[][]; half: Ground; cell: number; reach: number }): Field;
-/** Splits shapes and plants over square tiles, so that the engine can skip what is out of view. */
+/** Assigns shapes and plants to square tiles. */
 export class Tiles {
   constructor(size: number);
   at(x: number, y: number): Shapes;
@@ -302,23 +285,22 @@ export interface LakeBank {
 export function lakeLevel(elevation: number | undefined, measured: number | undefined, provisional: number | undefined, tolerance?: number): number | undefined;
 /** Compute a flat water level and signed shore distance for one standing-water lake outline. */
 export function lakeBank(lake: Lake, height: (x: number, y: number) => number | undefined, reach: number): LakeBank | undefined;
-/** Flatten vertices within `diagonal` of lakes and smoothstep back to terrain height `z` over `blend` metres. */
+/** Flattens vertices within `diagonal` of the lake and blends back to terrain height over `blend` metres. */
 export function bankHeight(banks: LakeBank[], x: number, y: number, z: number, diagonal: number, blend: number): number;
 /** Wrap a terrain `height` field so standing-water lakes are flat and shores blend smoothly. */
 export function flattenLakes(height: Field, lakes: Lake[], options?: { cell?: number; diagonal?: number; blend?: number }): Field;
 /** Separate triangles whose slope is at least `minGrade` into `<mesh.id>/rock`. */
 export function slopeMeshes(mesh: Mesh, rock: string, minGrade?: number): Mesh[];
 /**
- * Lay one cell of ground whose material `kindAt(x, y)` names. It takes the kind at its middle and fades towards
- * corners of another kind, the one at most corners if there are several, so a small step stays where three
- * kinds meet. Kinds in `solid`, such as water, keep a sharp edge.
+ * Blends the centre material with at most one other corner material.
+ * Three-way joins can show a step. Solid materials keep sharp edges.
  */
 export function layCell(out: Shapes, points: number[][], kindAt: (x: number, y: number) => string, solid?: string[]): void;
 /** Traverse `[minX, maxX) × [minY, maxY)` in cells of `step`, subdividing while `split` returns true. */
 export function refine(area: { minX: number; minY: number; maxX: number; maxY: number; step: number }, split: (x: number, y: number, size: number) => boolean, emit: (x: number, y: number, size: number) => void): void;
 /**
- * Cut a convex polygon across ordered `[material, field, map?, edge?]` layers and return the uncovered remainder.
- * `edge` is `[material, width]`: where the field falls from `width` to zero, the layer fades into that material.
+ * Applies layers in order to a convex polygon and returns the remainder.
+ * Edge pairs give fade material and width.
  */
 export function cutLayers<P extends number[]>(out: Shapes, polygon: P[], layers: [material: string, field: (point: P) => number, map?: (point: P) => number[], edge?: [material: string, width: number]][]): P[];
 
@@ -328,9 +310,11 @@ export function declination(day: number): number;
 export function sunAt(options: { latitude: number; tilt: number; hour: number }): { azimuth: number; elevation: number };
 /** Days since J2000.0 for a UTC timestamp in milliseconds, ISO string, or Date. */
 export function ephemerisDays(time: number | string | Date): number;
-/** Low-order solar ephemeris returning `azimuth` and `elevation` in radians for UTC time and radian coordinates. */
+/** Takes UTC time and coordinates in radians. Returns azimuth and elevation in radians. */
 export function sunPosition(options: { latitude: number; longitude?: number; time: number | string | Date }): { azimuth: number; elevation: number };
-/** Lunar sky angles and brightness, either from an opposite-sun shorthand or full ephemeris in radians. */
+/**
+ * A sun direction places a full moon opposite the sun. Geographic inputs use UTC time and angles in radians.
+ */
 export function moonAt(input: { azimuth: number; elevation: number }): { azimuth: number; elevation: number; strength: number };
 export function moonAt(input: { latitude: number; longitude?: number; time: number | string | Date; sunElevation?: number }): {
   azimuth: number; elevation: number; illumination: number; age: number; strength: number;
@@ -360,7 +344,6 @@ export interface Conditions {
 
 /** Sun direction for a season, hour and latitude, lifting low winter noon slightly. */
 export function lifted(season: SeasonName, hour: number, latitude: number): { azimuth: number; elevation: number };
-/** Light, weather and atmosphere settings for a season, hour and weather preset. */
 export function conditions(
   state: { season: SeasonName; hour: number; weather: WeatherName },
   place: { latitude: number; mist?: { height: number; fog: number; haze: number }; clear?: number },
@@ -380,7 +363,10 @@ export function sceneAt<S extends FilmScene>(scenes: S[], length: number, time: 
   fade: number;
   chosen: FilmScene;
 };
-/** Build a complete engine `Frame` from camera, environment or `Conditions`, actors and effects. */
+/**
+ * Explicit effects override `now` defaults, including the 0
+ * m mirror and precipitation 8, even with physical weather.
+ */
 export function stageFrame(options: {
   time: number;
   aspect: number;
@@ -393,6 +379,7 @@ export function stageFrame(options: {
   zoom?: number;
   focus?: number;
   blur?: number;
+  /** High camera shot, forcing the near plane to 8 m. Independent of quality tier. */
   high?: boolean;
   now?: Conditions;
   actors?: Actor[];
@@ -400,10 +387,21 @@ export function stageFrame(options: {
   tilts?: Record<string, [number, number]>;
 } & ({ environment?: Environment; effects?: RenderEffects } |
   { environment: PhysicalEnvironment; effects?: PhysicalEffects })): Frame;
-/** Keep sun, moon, seasons and retained water. Replace all legacy weather. */
+/** Replaces weather while preserving sun, moon, seasons and retained water. */
 export function physicalEnvironment(environment: Environment | Omit<PhysicalEnvironment, 'medium'>, medium: Medium): PhysicalEnvironment;
 /** From-bearing clockwise from north, in radians. Returns velocity in m/s. */
 export function windVelocity(speedMps: number, fromRadians: number): [number, number];
+/** Representative wind speeds in m/s indexed by Beaufort force 0..12. */
+export const BEAUFORT_MPS: readonly number[];
+/** Ocean wind comes from the bearing in radians clockwise from north. */
+export function oceanState(options: {
+  kind: 'sea' | 'lake';
+  /** Speed at 10 m in m/s, capped at 35 for sea and 12 for lake. */
+  speedMps: number;
+  fromRadians: number;
+  /** Defaults to the open-water bearing. */
+  shelteredFromRadians?: number;
+}): { open: SeaState; sheltered: SeaState };
 /** Trapezoidal velocity integration between two samples. */
 export function advanceOffset(offsetEN: [number, number], beforeEN: [number, number], afterEN: [number, number], seconds: number): [number, number];
 export function extinctionPerM(visibilityM: number, transmission: number): number;
@@ -440,17 +438,17 @@ export function bicycleRack(options: { metal: string; roof?: string; hoops?: num
 export function finish<T>(kind: T, ids: readonly string[]): [string, T][];
 /** Parts in nested lists. Empty values stand for parts that are left out. */
 export type Parts = Part | false | 0 | '' | null | undefined | readonly Parts[];
-/** A model from parts and nested lists of parts. */
+/** Flattens nested part lists and skips empty entries. */
 export function model(parts: Parts, options?: { distant?: Model['distant'] }): Model;
-/** The same parts moved by local metres. Rings of repeated parts are written out when they leave the axis. */
+/** Local translation in metres expands repeated parts moved off axis. */
 export function moved(parts: readonly Part[], offset: Point): Part[];
-/** A round part that lies across the model, along X, such as a wheel. */
+/** The axle runs along local X. */
 export function axle(material: string, center: Point, diameter: number, width: number, extra?: Partial<Part>): Part;
-/** A round part that lies along the model, along Y, such as a boiler. `size` is width, length and height. */
+/** Local Y is the length axis. Size gives width, length and height. */
 export function barrel(material: string, center: Point, size: Point, extra?: Partial<Part>): Part;
-/** A bird with spread wings that flies along `+Y`. Scale the actor in Z to flap them. */
+/** A bird faces +Y. Scaling Z moves its wings. */
 export function bird(options: { body: string; wing?: string; tip?: string; span?: number; length?: number }): Model;
-/** A slim mast grounded at `z = 0`, with optional `arms` of `arm` metres along `+X` and a lamp on top. */
+/** Base at z = 0. Optional arms extend `arm` metres along +X. */
 export function mast(options: {
   pole: string; brace?: string; lamp?: string; height?: number; width?: number; arm?: number; arms?: number;
 }): Model;
@@ -476,44 +474,48 @@ export function hut(options: {
 
 /** Overall size in metres. */
 export interface VehicleSize { length?: number; width?: number; height?: number }
-/** Materials of lamps. Leave one out to leave out its lamps. Emitters with the trigger of the same name light them. */
+/** Omitted materials disable the corresponding lamps. Emitters use matching trigger names. */
 export interface VehicleLamps { headlight?: string; taillight?: string; left?: string; right?: string }
 /** Vehicles head along `+Y` and stand on `z = 0`. Only `body` takes the tint of an actor. */
 export interface RoadVehicle extends VehicleSize, VehicleLamps { body: string; glass: string; tyre: string; trim?: string }
-/** A passenger car. */
 export function car(options: RoadVehicle & { style?: 'hatchback' | 'sedan' | 'estate' | 'suv' }): Model;
-/** A delivery van. With `windows` it carries people instead of goods. */
+/** Windows select the passenger configuration. */
 export function van(options: RoadVehicle & { windows?: boolean }): Model;
-/** A city bus. `side` is where its doors are, 1 on the right and -1 on the left. */
-export function bus(options: RoadVehicle & { roof?: string; door?: string; sign?: string; accent?: string; side?: 1 | -1 }): Model;
+interface TransitDoors {
+  door?: string;
+  /** Doors face the kerb. Default right. */
+  drivingSide?: 'right' | 'left';
+  /** Physical platform side, 1 right or -1 left. Overrides drivingSide. */
+  side?: 1 | -1;
+}
+export function bus(options: RoadVehicle & TransitDoors & { roof?: string; sign?: string; accent?: string }): Model;
 export interface RailVehicle extends VehicleSize {
   body: string; glass: string; frame: string; roof?: string; accent?: string; headlight?: string; taillight?: string;
   /** Height of the contact wire. Adds a pantograph when it is above the roof. */
   wire?: number;
 }
-export interface TramStyle extends RailVehicle { door?: string; sign?: string; side?: 1 | -1 }
-/** One section of a tram. `ends` says where it has a cab. White lamps are in front and red ones at the rear. */
+export interface TramStyle extends RailVehicle, TransitDoors { sign?: string }
+/** `ends` selects the cab positions. Lamps are white at the front and red at the rear. */
 export function tram(options: TramStyle & { ends?: 'both' | 'front' | 'rear' | 'none' }): Model;
-/** The sections of a tram from the front to the rear, each with the size in `options`. Place them with `convoy`. */
+/** Returns sections in front-to-rear order, each sized by the supplied options. */
 export function tramSections(count: number, options: TramStyle): Model[];
 /** An electric locomotive, or a diesel one without a `wire` height. */
 export function locomotive(options: RailVehicle): Model;
-/** A railway wagon for passengers or goods. */
 export function wagon(options: VehicleSize & {
   body: string; frame: string; roof?: string; accent?: string; taillight?: string;
-  /** Material of a tank or of what lies on a flat wagon. */
+  /** Material for a tank or flat wagon cargo. */
   load?: string;
 } & ({ style?: 'passenger'; glass: string } | { style: 'box' | 'flat' | 'tank'; glass?: string })): Model;
 /** A boat that heads along `+Y` and floats with its waterline at `z = 0`. `height` is the freeboard. */
 export function boat(options: VehicleSize & {
   style?: 'sailboat' | 'motorboat' | 'rowboat' | 'kayak';
   hull: string; deck?: string; trim?: string; sail?: string; glass?: string;
-  /** Seats someone in the boat. */
+  /** Adds a seated occupant. */
   clothes?: string; skin?: string;
   /** Adds a light at the highest point. */
   lamp?: string;
 }): Model;
-/** A bar with a lens on each side for the roof of a vehicle, as an actor of its own. Switch it with `strobeSignals`. */
+/** Separate roof actor with two lenses controlled by `strobeSignals`. */
 export function lightbar(options: {
   base: string;
   /** Material whose emitter has the trigger `brake`. */
@@ -534,24 +536,24 @@ export interface LinePlace {
   pitch: number;
   /** Metres from the start of the line. */
   distance: number;
-  /** Whether the way leads back to the start. */
+  /** True on the return leg. */
   reversed: boolean;
 }
 export interface Polyline {
   readonly points: Point[];
   readonly length: number;
   readonly closed: boolean;
-  /**
-   * The place at a distance in metres. `base` is the distance between two axles
-   * that both stand on the line, which turns a long vehicle smoothly through
-   * corners. The default mode is `loop` for a closed line and `clamp` for others.
-   */
+  /** Distance and axle spacing are in metres. Closed lines default to looping and open lines to clamping. */
   at(distance: number, options?: { mode?: TravelMode; base?: number }): LinePlace;
   /** The same for a share of the length, 0..1. */
   share(u: number, options?: { mode?: TravelMode; base?: number }): LinePlace;
 }
 /** A line that is read by the metres along it. Doubled points are left out. */
-export function polyline(points: readonly (Ground | Point)[], options?: { closed?: boolean }): Polyline;
+export function polyline(points: readonly (Ground | Point)[], options?: {
+  closed?: boolean;
+  /** At an interior vertex, use the preceding segment's direction. Default false. */
+  incoming?: boolean;
+}): Polyline;
 /** Evenly spaced places on a line that all move at `speed` metres per second. */
 export function fleet(line: Polyline, time: number, options: {
   count: number; speed: number;
@@ -560,22 +562,21 @@ export function fleet(line: Polyline, time: number, options: {
   mode?: 'loop' | 'pingpong'; base?: number;
 }): LinePlace[];
 /**
- * Places of coupled vehicles from the first to the last. `distance` is how far
- * the set has moved since its tail stood at the start of the line. With
- * `pingpong` the set never turns round and `reversed` tells which end leads.
+ * Distance starts with the tail at the origin.
+ * Ping-pong travel changes the leading end without turning. `reversed` identifies the return leg.
  */
 export function convoy(line: Polyline, distance: number, vehicles: readonly (number | { length: number; base?: number })[], options?: {
   /** Metres between two vehicles. Default 0.4. */
   gap?: number;
   mode?: TravelMode;
 }): LinePlace[];
-/** The pose of an actor. `tilt` is its entry in the tilts of a frame and replaces `pitch`. */
+/** The frame's tilt entry overrides pitch. */
 export interface ActorPose { at: Point; yaw?: number; pitch?: number; tilt?: [number, number]; scale?: Point }
-/** A direction in the frame of an actor, turned into the world as the engine turns the actor. */
+/** Converts a local actor direction to world coordinates using the actor's rotation. */
 export function aim(pose: Omit<ActorPose, 'at' | 'scale'>, direction: Point): Point;
 /** A place on an actor in local metres, such as its roof, as a place in the world. */
 export function attach(pose: ActorPose, offset: Point): Point;
-/** How a floating thing moves on the waves. `lift` is in metres, and `tilt` goes into the tilts of a frame. */
+/** Lift is in metres. Tilt uses the frame's rotation convention. */
 export function sway(time: number, options?: {
   lift?: number; pitch?: number; roll?: number;
   /** Steady lean to one side in radians, such as from the wind. */
@@ -583,7 +584,6 @@ export function sway(time: number, options?: {
   /** Seconds per wave. */
   period?: number; phase?: number;
 }): { lift: number; tilt: [number, number] };
-/** Actors for birds that circle a place in a wedge and beat their wings. */
 export function flock(time: number, options?: {
   count?: number; at?: Point; radius?: number;
   /** Metres per second. */
@@ -601,13 +601,12 @@ export function flock(time: number, options?: {
 export interface StrobePattern {
   /** Seconds until the pattern starts over. */
   period: number;
-  /** Seconds in which a flash fades in and out. Default 0. */
+  /** Fade duration in seconds at each end of a flash, default 0. */
   ramp?: number;
   /** For every channel its flashes as `[start, end]` in seconds. */
   channels: [start: number, end: number][][];
 }
 export type StrobeName = 'double' | 'triple' | 'warning' | 'work' | 'crossing' | 'beacon';
-/** Two and three quick flashes per side, two lamps in turn, a swelling lamp, a level crossing and a slow beacon. */
 export const STROBES: Record<StrobeName, StrobePattern>;
 export interface StrobeTiming {
   /** Seconds that the pattern is ahead. */
@@ -615,9 +614,9 @@ export interface StrobeTiming {
   /** Speed of the pattern. Default 1. */
   rate?: number;
 }
-/** Brightness of one channel at a time in seconds, 0 to 1. A channel past the last one starts over. */
+/** Channel brightness from 0 to 1 at a time in seconds. Channel indices wrap. */
 export function strobe(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming & { channel?: number }): number;
-/** Lights for the `lights` of a frame, with the dark ones left out. The lamps are local to `pose` when there is one. */
+/** Omits unlit lamps. Positions and directions are local to the optional pose. */
 export function strobeLights(
   pattern: StrobeName | StrobePattern, time: number, lamps: readonly (LocalLight & { channel?: number })[], options?: StrobeTiming & { pose?: ActorPose },
 ): LocalLight[];
@@ -625,14 +624,17 @@ export function strobeLights(
 export function strobeSignals(pattern: StrobeName | StrobePattern, time: number, options?: StrobeTiming): Signals;
 /** Headings of evenly spread beams that turn once in `period` seconds. */
 export function sweep(time: number, options?: { period?: number; beams?: number; phase?: number }): number[];
-/** Turning spot lights for the `lights` of a frame. `dip` is how far the beams point down in radians. */
+/** Dip measures the downward beam angle in radians. */
 export function sweepLights(time: number, options: {
   at: Point; radiance: Point; reach: number; dip?: number; period?: number; beams?: number; phase?: number;
 }): LocalLight[];
 
 /** Size of a full 35 mm film frame in millimetres. */
 export const FILM: Readonly<{ width: number; height: number }>;
-/** Angle of view in radians across `size` millimetres of film. The default 24 gives the vertical angle, 36 the horizontal one. */
+/**
+ * Field of view in radians for film dimensions in millimetres.
+ * Use 24 for vertical (default) or 36 for horizontal.
+ */
 export function focalToFov(focal: number, size?: number): number;
 /** Focal length in millimetres that sees an angle across `size` millimetres of film. Default 24. */
 export function fovToFocal(fov: number, size?: number): number;
@@ -640,9 +642,9 @@ export function fovToFocal(fov: number, size?: number): number;
 export function horizontalFov(fovY: number, aspect: number): number;
 /** Vertical angle of view for a horizontal one. `aspect` is width divided by height. */
 export function verticalFov(fovX: number, aspect: number): number;
-/** Angle of view after enlarging the image `zoom` times from the same place. */
+/** Field of view in radians for a zoom factor at a fixed position. */
 export function zoomFov(fov: number, zoom: number): number;
-/** Distance at which `height` metres fill the image. Use it to keep a subject's size when the lens changes. */
+/** Distance in metres at which the subject fills the image vertically. */
 export function framingDistance(fovY: number, height: number): number;
 export interface ZoomStop {
   /** Metres from the target, > 0. */
@@ -653,35 +655,33 @@ export interface ZoomStop {
 /** One zoom control for distance, pitch and lens together, from `close` at 0 to `wide` at 1. */
 export function zoomRange(close: ZoomStop, wide: ZoomStop, t: number): ZoomStop;
 
-/** The parts of a camera that place it. Spread it into `stageFrame` or pass it to `cameraFrom`. */
 export interface Pose {
   eye: Point;
   target: Point;
   /** Default +Z. */
   up?: Point;
 }
-/** The parts of a camera that projection needs. An engine `Camera` fits. */
 export interface View extends Pose {
   fovY: number;
   near?: number;
   far?: number;
 }
-/** Size of the image in the same pixels as the points in it. */
+/** Use the same pixel units for the viewport and image points. */
 export interface Viewport { width: number; height: number }
 export interface Ray {
   origin: Point;
   /** Unit length. */
   direction: Point;
 }
-/** Unit vectors of a camera, matching the image that the engine draws. Throws a RangeError for a view without a direction. */
+/** Returns orthonormal camera axes. A missing view direction raises RangeError. */
 export function cameraAxes(pose: Pose): { forward: Point; right: Point; up: Point };
 /** Ray through a point of the image, in pixels from its top left corner. */
 export function screenRay(camera: View, viewport: Viewport, at: [number, number]): Ray;
-/** Where a ray meets a plane, or undefined if it runs along the plane or away from it. Default plane: `z = 0`. */
+/** Defaults to the z = 0 plane. Returns undefined for parallel rays or intersections behind the origin. */
 export function rayPlane(ray: Ray, point?: Point, normal?: Point): Point | undefined;
 /** Place on level ground at `height` under a point of the image, or undefined above the horizon. */
 export function screenToGround(camera: View, viewport: Viewport, at: [number, number], height?: number): Point | undefined;
-/** Place of a world point in the image, or undefined if it is not in front of the eye. `depth` is metres along the view. */
+/** Depth is metres along the view. Returns undefined for points at or behind the eye. */
 export function worldToScreen(camera: View, viewport: Viewport, point: Point): { x: number; y: number; depth: number; visible: boolean } | undefined;
 
 /** The same angle in [-π, π). */
@@ -691,7 +691,7 @@ export function mixPoint<P extends number[]>(a: P, b: P, t: number): P;
 export function mixAngle(a: number, b: number, t: number): number;
 /** Slow start and end for `t` from 0 to 1, with no jump in speed or acceleration. */
 export function ease(t: number): number;
-/** Move a value toward a goal. `rate` is per second and `dt` in seconds. Two short steps equal one long step. */
+/** Rate is per second and `dt` is in seconds. Equal elapsed time gives equal damping. */
 export function damp(value: number, goal: number, rate: number, dt: number): number;
 /** `damp` for angles, along the shorter way round. */
 export function dampAngle(value: number, goal: number, rate: number, dt: number): number;
@@ -705,12 +705,11 @@ export interface Lens {
   near?: number;
   /** Default 9000. */
   far?: number;
-  /** Default: the distance to the target. */
+  /** Defaults to the target distance. */
   focus?: number;
   /** Default 0. */
   blur?: number;
 }
-/** Complete engine camera from a pose and lens. */
 export function cameraFrom(pose: Pose, lens?: Lens): Camera;
 export interface Orbit {
   target: Point;
@@ -733,9 +732,7 @@ export interface OrbitLimits {
   area?: { minX: number; minY: number; maxX: number; maxY: number };
 }
 export function orbitPose(orbit: Orbit): Required<Pose>;
-/** Orbit that gives an existing pose. */
 export function orbitFrom(pose: Pose): Orbit;
-/** Keep an orbit within its limits. */
 export function limitOrbit(orbit: Orbit, limits?: OrbitLimits): Orbit;
 /** Move the target over the ground in metres, to the right and away as seen in the image. */
 export function panOrbit(orbit: Orbit, right: number, away: number): Orbit;
@@ -764,20 +761,22 @@ export interface ChaseState extends Subject {
 /** Pose behind a subject, without damping. */
 export function chasePose(subject: Subject, offsets?: ChaseOffsets): Required<Pose>;
 /**
- * Advance a damped chase by `dt` seconds. Pass the returned state to the next
- * call, and undefined to start or after a jump. The rates are per second:
- * `follow` for the place, default 10, and `turn` for the heading, default 5.
- * At a constant speed the camera trails by the speed divided by `follow`.
+ * Reuse the returned state or omit it after a jump. Time steps are in seconds.
+ * Follow and turn rates default to 10 and 5 per second.
  */
 export function chaseStep(state: ChaseState | undefined, subject: Subject, dt: number, options?: ChaseOffsets & { follow?: number; turn?: number }): ChaseState;
-/**
- * Raise the eye to at least `clearance` metres above the ground, default 1.5.
- * `radius` also checks eight places around the eye. Places without a finite
- * height are ignored.
- */
+/** Clearance defaults to 1.5 m. A radius adds eight surrounding samples. Nonfinite heights are ignored. */
 export function clearTerrain<P extends Pose>(pose: P, height: (x: number, y: number) => number | undefined, options?: { clearance?: number; radius?: number }): P;
 
-export interface OrbitControls {
+interface PointerControls {
+  /** Ignore input while the application is busy. */
+  enabled?: () => boolean;
+  /** Override the conversion of wheel lines and pages to pixels. */
+  wheelDelta?: (event: WheelEvent) => number;
+  /** A single pointer released within five pixels of its starting place. */
+  onTap?: (event: PointerEvent) => void;
+}
+export interface OrbitControls extends PointerControls {
   /** Returns the current orbit, which the application owns. */
   read: () => Orbit;
   /** Receives the changed orbit, already within `limits`. */
@@ -791,13 +790,42 @@ export interface OrbitControls {
   zoomSpeed?: number;
   /** Move the target with two fingers, the right button or Shift. Default true. */
   pan?: boolean;
-  /** Vertical angle of view, so that the ground follows the pointer. Default 0.75. */
+  /** Fixed fraction of the distance per pixel on both ground axes, independent of lens and pitch. */
+  panSpeed?: number;
+  /** Vertical field of view in radians for pointer tracking. Defaults to 0.75. */
   fovY?: number;
 }
-/** Drive an orbit with a pointer, wheel or two fingers. Returns a function that removes every listener. */
+/** Returns a function that removes all input listeners. */
 export function attachOrbit(element: HTMLElement, controls: OrbitControls): () => void;
 
-/** Size of the screen in the pixels that all label functions use. X runs right and Y runs down from the top left. */
+/** Clockwise heading, upward pitch and vertical field of view, in radians. */
+export interface Look {
+  heading: number;
+  pitch: number;
+  fovY: number;
+}
+export interface LookLimits {
+  /** Heading wraps into one turn when both bounds are omitted. */
+  minHeading?: number;
+  maxHeading?: number;
+  minPitch?: number;
+  maxPitch?: number;
+  minFovY?: number;
+  maxFovY?: number;
+}
+export interface LookControls extends PointerControls {
+  read: () => Look;
+  write: (view: Look) => void;
+  limits?: LookLimits | (() => LookLimits);
+  /** Radians per CSS pixel. Defaults to the perspective scale at the centre of the image. */
+  anglePerPixel?: (fovY: number, height: number) => number;
+  /** Exponential change of the vertical field of view per wheel pixel. Default 0.0014. */
+  zoomSpeed?: number;
+}
+/** Drag to look around a fixed eye. Pinch or scroll to zoom. Returns a detach function. */
+export function attachLook(element: HTMLElement, controls: LookControls): () => void;
+
+/** Label coordinates are pixels right and down from the top left. */
 export interface LabelViewport { width: number; height: number }
 export interface ScreenPoint {
   x: number; y: number;
@@ -806,7 +834,7 @@ export interface ScreenPoint {
   /** Clip-space divisor. For a perspective camera this is the distance along the view direction. */
   w: number;
 }
-/** A point of a projected line. `at` is its place on the input: 2.25 is a quarter of the way from point 2 to 3. */
+/** `at` is a fractional input index. A value of 2.25 lies a quarter of the way from point 2 to 3. */
 export interface PathPoint extends ScreenPoint { at: number }
 export interface LabelPlace {
   x: number; y: number;
@@ -815,7 +843,7 @@ export interface LabelPlace {
 }
 export interface LabelBox extends LabelPlace { width: number; height: number }
 export interface LabelSegment extends LabelBox {
-  /** Above -90 and up to 90 degrees, in radians. */
+  /** Text orientation in (−π/2, π/2] radians. */
   angle: number;
   /** Place of the middle of the text on the input line. */
   at: number;
@@ -838,13 +866,15 @@ export interface PlacedLabel extends LabelBox {
   /** Index in `places`. */
   place: number;
 }
-/** The matrix that the engine draws a camera with: 16 numbers, column by column, with depth from 0 to 1. */
+/** Column-major matrix of 16 numbers. Depth runs from 0 at the near plane to 1 at the far plane. */
 export function viewProjection(camera: Pick<Camera, 'eye' | 'target' | 'fovY' | 'near' | 'far'> & { up?: Point }, aspect: number): number[];
-/** Where a point lies on the screen. Undefined when it is outside the near or far plane or more than `margin` pixels off the screen. Default margin 0. */
+/**
+ * Returns undefined outside the depth range or more than `margin` pixels off screen. Margin defaults to zero.
+ */
 export function projectPoint(matrix: ArrayLike<number>, point: readonly number[], viewport: LabelViewport, margin?: number): ScreenPoint | undefined;
-/** The visible parts of a line in the world, cut at the sides of the view and up to `margin` pixels outside the screen. */
+/** Clips visible runs to the viewport plus `margin` pixels. */
 export function projectPath(matrix: ArrayLike<number>, points: readonly (readonly number[])[], viewport: LabelViewport, margin?: number): PathPoint[][];
-/** The same slope, turned by half a circle where text would be upside down: above -90 and up to 90 degrees, in radians. */
+/** Equivalent text orientation in (−π/2, π/2] radians. */
 export function readableAngle(angle: number): number;
 export interface LabelSegmentOptions {
   /** Size of the text in pixels, with any space wanted around it. */
@@ -855,21 +885,18 @@ export interface LabelSegmentOptions {
   slope?: number;
   /** Prefer places near this point of the screen. Default the middle of each visible part. */
   focus?: readonly [number, number];
-  /** Place of the last frame. The label stays there in the world until another place is clearly better. */
+  /** Favours the previous position if it still fits. */
   previous?: { at: number };
   /** Most places to return. Default 6. */
   limit?: number;
 }
-/** Places along a projected street where a text can be read, best first and at least half a `width` apart. */
+/** Ranks readable positions best first, at least half a label width apart. */
 export function labelSegments(runs: readonly (readonly PathPoint[])[], options: LabelSegmentOptions): LabelSegment[];
 /** The best place of `labelSegments`, or undefined when the text fits nowhere. */
 export function labelSegment(runs: readonly (readonly PathPoint[])[], options: Omit<LabelSegmentOptions, 'limit'>): LabelSegment | undefined;
-/** Whether two turned boxes come closer than `gap` pixels. Boxes that only touch do not overlap. */
+/** Compares rotated boxes with a pixel gap. Touching edges alone do not overlap. */
 export function labelsOverlap(a: LabelBox, b: LabelBox, gap?: number): boolean;
-/**
- * Chooses labels that do not overlap, by priority and then in input order. Each
- * takes the first of its `places` that is free, or is left out.
- */
+/** Takes the first free position by descending priority. Ties favour previous labels, then input order. */
 export function layoutLabels(labels: readonly Label[], options?: {
   /** Keep labels wholly on this screen. */
   viewport?: LabelViewport;

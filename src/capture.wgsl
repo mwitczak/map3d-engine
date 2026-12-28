@@ -1,5 +1,3 @@
-// One writer per output pixel. Keep the unexposed mean and luminance M2
-// together so that temporal sampling costs a fixed 16 bytes per pixel.
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> moments: array<vec4f>;
 @group(0) @binding(2) var<uniform> sampleNumber: u32;
@@ -21,8 +19,6 @@ fn accumulate(@builtin(global_invocation_id) id: vec3u) {
     moments[i] = vec4f(mean, old.w + dot(y, delta) * dot(y, color - mean));
 }
 
-// A separate read-only binding permits a fragment pass to reuse the HDR
-// sample target. Bloom and the ordinary lens can then read the finished mean.
 @group(0) @binding(3) var<storage, read> finished: array<vec4f>;
 @group(0) @binding(4) var<uniform> resolveInfo: vec2u;
 

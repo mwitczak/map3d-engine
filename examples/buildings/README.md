@@ -1,24 +1,13 @@
-# Exploring a district
+# Building catalogue
 
-Run `examples/web/serve.sh` from the source checkout with the WASM build
-tools and TypeScript 5.8.3 available. Open the following paths under
-`http://127.0.0.1:8080` in a WebGPU browser.
+Follow the [setup instructions](../../docs/getting-started.md#run-the-demos) and open the
+[catalogue](http://127.0.0.1:8080/buildings/catalogue.html) to compare 28
+building families under the same daylight. Select a card to orbit the
+building, inspect the materials and dimensions or save a PNG.
 
-| Path | What to try |
-|---|---|
-| `/buildings/harbour.html` | Orbit a warehouse and a courtyard house and save a PNG. The waterfront uses its own JSON authoring example with no OSM data or regional pack. |
-| `/buildings/harbour.html?cutaway` | Start at the courtyard and orbit low over the quay. A connected camera cutaway reveals two sides of the courtyard floor. |
-| `/buildings/catalogue.html` | Compare 28 independently classified buildings under the same daylight. Open a card to orbit that building and save a PNG. |
-| `/buildings/` | Drive from a farmyard towards town. Pick a building for its resolved class, floor count, roof and current detail. Try the aerial stop at 1500 m. Change the light or region and save a PNG. |
-| `/buildings/?region=foothills` | Compare the second preset with lowlands using the same biome. |
-| `/buildings/?sync` | Generate the same district locally without a worker. |
-| `/poznan/?buildings=urban` | Follow the Jeżyce sequence on Medium. Click a building for its source ID and layout. Append `&sync` to use the local builder. Remove the query to return to the original generator. |
-
-Valley Road is an authored landscape. Its farmyards, market, fields,
-orchards and slopes demonstrate a pack author's workflow. The Poznań
-adapter supplements the example export with a [matched snapshot](../poznan/README.md#building-observations)
-where whole building outlines agree. The map credits in that example apply
-to both views.
+[Village](../village/README.md) places the same families along a road through
+fields, housing estates and a market. [City](../city/README.md#building-observations)
+uses a matched snapshot of building observations alongside the city export.
 
 Read [the SDK contract](../../docs/BUILDING_PROGRAM.md) for units, ownership,
 exact colours and rollback. [prepare.js](prepare.js) assembles the packs
@@ -36,9 +25,9 @@ Playwright and refuses remote requests. From the repository root run
 node scripts/buildings/chromium.mjs --trial --packages "$TRIAL/node_modules/@map3d"
 node scripts/buildings/chromium.mjs --intel --inspection "$OUT/details"
 node scripts/buildings/chromium.mjs --intel --ranges "$OUT/draws"
-node scripts/buildings/chromium.mjs --intel --pictures "$OUT/stills" --site poznan --baseline "$BASE"
+node scripts/buildings/chromium.mjs --intel --pictures "$OUT/stills" --site city --baseline "$BASE"
 node scripts/buildings/chromium.mjs --intel --pictures "$OUT/stills" --site valley
-node scripts/buildings/chromium.mjs --intel --bench "$OUT/times" --site poznan --baseline "$BASE" --modes previous,empty,legacy,shell,regional --in-flight 4
+node scripts/buildings/chromium.mjs --intel --bench "$OUT/times" --site city --baseline "$BASE" --modes previous,empty,legacy,shell,regional --in-flight 4
 node scripts/buildings/chromium.mjs --intel --bench "$OUT/times" --site valley --modes empty,legacy,shell,regional --in-flight 4
 node scripts/buildings/cpu.mjs
 ```

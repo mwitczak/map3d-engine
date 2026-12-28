@@ -1,6 +1,3 @@
-// Transparent details blend in HDR after atmospheric composition. Test
-// against each original opaque depth, preserving a wire's own range even
-// when the geometry behind it is the sky. Distances are along the view axis.
 fn foreground(clip: vec4f, softness: f32) -> f32 {
     var visibility = 0.0;
     for (var i=0;i<SAMPLES;i++) {
@@ -41,8 +38,6 @@ fn veil(clip: vec4f, color: vec3f, alpha: f32, additive: bool) -> vec4f {
     return veil(p.clip,p.color,mask*foreground(p.clip,p.look.x),p.look.y>0.0);
 }
 
-// A wire is a diffuse cylinder. Preserve the subpixel profile of vsWire
-// without bringing the surface atlas into the atmosphere bind group.
 @fragment fn airWire(w: WireSurface, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let s = Surface(w.clip,w.p,w.n,w.color,w.params,w.effect,w.uv);
     cutout(s);

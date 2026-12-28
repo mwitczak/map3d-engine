@@ -1,6 +1,3 @@
-// Worker kernels on the current CPU, with the same WASM, evidence and
-// terrain as the browser run. No GPU work, presentation, I/O or message
-// transport inside the samples. A new scene and builder for each sample.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
@@ -21,16 +18,17 @@ const { prepare } = await import('../../examples/buildings/prepare.js');
 
 async function fixtures(site) {
   if (site === 'valley') {
-    const { place } = await import('../../examples/buildings/place.js');
+    const { place } = await import('../../examples/village/valley.js');
     const { site: sample, pack } = place();
     return { sample, pack, options: { colorLimit: 16, profile },
       focus: [25, -18], cells: { 256: [0, 0], 600: [0, 0] } };
   }
-  assert.equal(site, 'poznan');
-  const { district } = await import('../../examples/poznan/architecture.js');
-  const { districtGround } = await import('../../examples/poznan/city.js');
-  const { pack } = await import('../../examples/poznan/pack.js');
-  const data = JSON.parse(file('examples/poznan/poznan.json'));
+  assert.equal(site, 'city');
+  const { district } = await import('../../examples/city/architecture.js');
+  const { districtGround } = await import('../../examples/city/city.js');
+  const { roadPack } = await import('../../examples/city/pack.js');
+  const { pack } = roadPack(tier);
+  const data = JSON.parse(file('examples/city/city.json'));
   const ground = districtGround(data);
   return { sample: () => district(data, ground), pack, options: { preset: 'urban', ground, profile },
     focus: [-83, -204], cells: { 256: [-1, -1], 600: [0, 0] } };
@@ -59,7 +57,7 @@ function summary(rows) {
 }
 
 const results = { tier, n, node: process.version, sites: {} };
-for (const name of values.site ? [values.site] : ['poznan', 'valley']) {
+for (const name of values.site ? [values.site] : ['city', 'valley']) {
   const { sample, pack, options, focus, cells } = await fixtures(name);
   const rows = [];
   for (let i = 0; i < n; ++i) {

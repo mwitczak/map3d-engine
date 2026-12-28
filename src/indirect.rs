@@ -1,20 +1,14 @@
 use crate::gpu::{attachment, depth_shader, HDR};
+use crate::gpu::source::{PLAIN, PROBED};
 use std::ops::Range;
 use wgpu::*;
 
 pub(crate) const SURFACE: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 const GEOMETRY: TextureFormat = TextureFormat::Rgba32Float;
 
-/// Without probes the even light depends on the slope alone.
-pub(crate) const PLAIN: &str = concat!(include_str!("indirect.wgsl"), "
-fn fillAt(p: vec2i, z: f32, n: vec3f, up: f32) -> vec3f { return fill(up); }
-fn fillAcross(p: vec2i, up: f32) -> vec3f { return fill(up); }
-");
-pub(crate) const PROBED: &str = concat!(include_str!("indirect.wgsl"), include_str!("gi_probes.wgsl"), include_str!("indirect_probes.wgsl"));
 pub(crate) const GATHER: Range<usize> = 0..2;
 pub(crate) const COMPOSE: Range<usize> = 2..3;
 
-/// Frames with and without probes use different pipelines, so that probes never touch the plain image.
 struct Fill {
     prepare: RenderPipeline,
     compose: RenderPipeline,
@@ -74,7 +68,7 @@ fn pass(device: &Device, shader: &ShaderModule, samples: u32, name: &str, format
     })
 }
 
-/// Automatic layouts hold only the bindings that a pass reads.
+/// Automatic layouts include only bindings used by the pipeline.
 fn group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, views: &[(u32, &TextureView)],
          probes: &[BindGroupEntry]) -> BindGroup {
     let entries: Vec<_> = [BindGroupEntry { binding: 0, resource: camera.as_entire_binding() }].into_iter()
@@ -119,7 +113,6 @@ impl Indirect {
         targets.probed = None;
     }
 
-    /// Prepare `targets` for a frame with probes.
     pub fn provide_probes(&mut self, device: &Device, camera: &Buffer, hdr: &TextureView, depth: &TextureView,
                           targets: &mut Targets, probes: &[BindGroupEntry], sky: &BindGroupEntry) {
         if targets.probed.is_some() { return; }
@@ -143,8 +136,6 @@ impl Indirect {
         }
     }
 
-    /// Draw some of the steps: `GATHER` reads the light of the scene and `COMPOSE` adds the result to it.
-    /// `probes` asks for their light, after `provide_probes`.
     pub fn draw<'a>(&self, encoder: &mut CommandEncoder, t: &Targets, steps: Range<usize>, probes: bool,
                     timing: impl Fn(bool, bool) -> Option<RenderPassTimestampWrites<'a>>) {
         let probed = self.probed.as_ref().zip(t.probed.as_ref()).filter(|_| probes);
@@ -158,7 +149,7 @@ impl Indirect {
                 view, resolve_target: None,
                 ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
             })).collect();
-            // A pass in the middle has no timestamp, and WebGPU rejects an empty set of them.
+            // WebGPU requires at least one query index when timestamp writes are present.
             let timestamp_writes = if i == 1 { None } else { timing(i == 0, i == 2) };
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(label), color_attachments: &attachments,
@@ -172,7 +163,6 @@ impl Indirect {
 }
 
 impl Targets {
-    /// Second color target of the geometry pass. The background reflects nothing.
     pub fn surface(&self, store: StoreOp) -> RenderPassColorAttachment<'_> {
         let resolved = &self.surface;
         RenderPassColorAttachment {

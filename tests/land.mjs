@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { signedArea as area2D, triangles } from './support/triangles.mjs';
 import { GeometryLimitError, Land, flatGround } from '../city/index.js';
 import { flattenLakes, lakeBank } from '../kit/index.js';
 
@@ -35,15 +36,6 @@ function makeGround(west, south, east, north, cols, rows, zAt = () => 0) {
   return { columns: cols, rows, points };
 }
 
-function area2D(mesh) {
-  let sum = 0;
-  for (let i = 0; i < mesh.indices.length; i += 3) {
-    const [a, b, c] = mesh.indices.slice(i, i + 3).map(j => mesh.vertices[j]);
-    sum += ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
-  }
-  return sum;
-}
-
 test('landcover drapes non-overlapping polygons with priority and holes over sloped ground', () => {
   const ground = makeGround(-20, -20, 20, 20, 4, 4, (x, y) => 0.1 * x + 0.05 * y);
   const land = new Land({
@@ -60,9 +52,6 @@ test('landcover drapes non-overlapping polygons with priority and holes over slo
   }, { ...style, rock: undefined });
   const meshes = land.meshes('c', { ground });
   const byMat = Object.fromEntries(meshes.map(m => [m.material, m]));
-  // pavement: [0,10]x[-10,10] = 200
-  // park: [-10,0]x[-10,10] minus hole [-2,0]x[-2,2] (8) = 192
-  // urban: total 1600 - 200 - 192 = 1208
   assert.ok(Math.abs(area2D(byMat.paving) - 200) < 1e-4, `paving ${area2D(byMat.paving)}`);
   assert.ok(Math.abs(area2D(byMat.lawn) - 192) < 1e-4, `lawn ${area2D(byMat.lawn)}`);
   assert.ok(Math.abs(area2D(byMat.courtyard) - 1208) < 1e-4, `courtyard ${area2D(byMat.courtyard)}`);
@@ -83,6 +72,44 @@ test('waterways buffer rounded channels with banks clipped against lake polygons
   assert.ok(Math.abs(total - 3600) < 1e-3, `total area ${total}`);
   assert.ok(area2D(byMat.canal) > 400 + 30 * 4 * 0.9, 'lake + river channels present');
   assert.ok(area2D(byMat['creek-bank']) > 20, 'stream banks present outside lake');
+});
+
+test('a cover kind cannot duplicate the terrain mesh name', () => {
+  const ground = flatGround([0, 0], [20, 20]);
+  const areas = [{ kind: 'grass', outer: [[0, 0], [10, 0], [10, 20], [0, 20]] }];
+  const meshes = new Land({ areas }, { terrain: 'grass', cover: { grass: 'lawn' } }).meshes('c', { ground });
+  assert.deepEqual(meshes.map(m => m.material).sort(), ['grass', 'lawn']);
+  assert.equal(new Set(meshes.map(m => m.id)).size, meshes.length);
+  assert.ok(meshes.every(m => Math.abs(area2D(m) - 200) < 1e-4));
+});
+
+test('unkeyed fields keep their own crop-row directions', () => {
+  const ground = flatGround([-20, 0], [20, 20]);
+  const areas = [
+    { kind: 'farmland', axis: 0, outer: [[-20, 0], [0, 0], [0, 20], [-20, 20]] },
+    { kind: 'farmland', axis: Math.PI / 2, outer: [[0, 0], [20, 0], [20, 20], [0, 20]] },
+  ];
+  const rows = { farmland: { pitch: 5, width: 1 } };
+  const meshes = new Land({ areas }, { ...style, rows }).meshes('farm', { ground });
+  assert.equal(new Set(meshes.map(m => m.id)).size, meshes.length);
+  const fields = new Set();
+  for (const mesh of meshes.filter(m => m.material === 'corn-row')) {
+    for (const triangle of triangles(mesh)) {
+      const axis = triangle.some(p => p[0] < 0) ? 1 : 0;
+      const values = triangle.map(p => p[axis]);
+      assert.ok(Math.max(...values) - Math.min(...values) <= 1.00001);
+      fields.add(axis);
+    }
+  }
+  assert.equal(fields.size, 2);
+});
+
+test('crop bands reject unsafe or excessive cuts in a scaled frame', () => {
+  const ground = flatGround([1, 0], [21, 20]);
+  const areas = [{ kind: 'farmland', axis: Math.PI / 2, outer: [[1, 0], [21, 0], [21, 20], [1, 20]] }];
+  const land = new Land({ areas }, style);
+  for (const eastScale of [1e20, 1e7])
+    assert.throws(() => land.meshes('farm', { ground, frame: { east: 0, north: 0, eastScale } }), GeometryLimitError);
 });
 
 test('farmland and orchard slice alternating crop row bands deterministically', () => {
@@ -124,7 +151,6 @@ test('validation rejects invalid areas, waterways, styles and limits', () => {
   assert.throws(() => new Land({}, style).meshes('lim', { ground: flatGround([0, 0], [20, 20]), limit: 1 }), GeometryLimitError);
 });
 
-/** Turns points about the origin and moves them to `at`. */
 const turned = (points, angle, at = [0, 0]) => points.map(([x, y]) => [
   at[0] + x * Math.cos(angle) - y * Math.sin(angle),
   at[1] + x * Math.sin(angle) + y * Math.cos(angle),
@@ -140,7 +166,6 @@ test('lake banks tell water from land along slanted shores', () => {
     const bank = lakeBank({ outline: [rings], level: 3 }, () => 0, 200);
     for (let u = -88; u <= 88; u += 6) for (let v = -67; v <= 67; v += 6) {
       const [[x, y]] = turned([[u, v]], angle, at);
-      // The same distance in the frame of the lake, where all shores are straight along an axis.
       const outer = Math.max(Math.abs(u) - 60, Math.abs(v) - 40), island = Math.max(Math.abs(u) - 15, Math.abs(v) - 10);
       const wet = outer < 0 && island > 0, d = bank.distance(x, y);
       assert.equal(d < 0, wet, `${degrees} degrees, reversed ${reverse}: ${d} at ${u}, ${v}`);

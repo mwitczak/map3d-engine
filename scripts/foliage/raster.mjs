@@ -1,17 +1,16 @@
-// Draws a plant from one direction without perspective, into cover, colour, facing and depth.
 import { add, clamp, cross, dot, hash, mix, sub, unit } from './math.mjs';
 
-/** The view towards a direction. Both ends of the engine follow this rule: right, up and towards the eye. */
+/** Returns view axes in right, up and toward-eye order. */
 export function frame(dir) {
   const right = Math.abs(dir[0]) + Math.abs(dir[1]) < 1e-6 ? [1, 0, 0] : unit(cross([0, 0, 1], dir));
   return { right, up: cross(dir, right), dir };
 }
-/** Half extents of an upright cylinder in such a view: across, upwards and towards the eye. */
+/** Cylinder half extents in right, up and toward-eye order. */
 export function extent([radius, half], dir) {
   const flat = Math.sqrt(Math.max(0, 1 - dir[2] * dir[2]));
   return [radius, half * flat + radius * dir[2], radius * flat + half * dir[2]];
 }
-/** All directions of an atlas in the order of its pictures. */
+/** Atlas directions in image order. */
 export function directions(n) {
   const out = [];
   for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) if (Math.abs(i) + Math.abs(j) <= n) out.push(unit([i, j, n - Math.abs(i) - Math.abs(j)]));
@@ -25,7 +24,6 @@ const oct = n => {
 };
 export const byte = v => clamp(Math.round(v * 255), 0, 255);
 
-/** How open each place of the crown lies to the sky, on a grid over the box around the plant. */
 export function openness(list, box) {
   const n = 20, fill = new Float64Array(n * n * n), [radius, half] = box;
   const cell = p => [(p[0] / radius * 0.5 + 0.5) * n, (p[1] / radius * 0.5 + 0.5) * n, p[2] / (2 * half) * n];
@@ -34,7 +32,6 @@ export function openness(list, box) {
     const p = add(add(c.at, c.x, (k % 3 - 1) * 0.3 * c.size[0]), c.y, (Math.floor(k / 3) - 1) * 0.3 * c.size[1]), i = index(cell(p));
     if (i >= 0) fill[i] += c.size[0] * c.size[1] / 9;
   }
-  // Metres of leaves to a cubic metre of crown dim the light along a ray.
   const room = (2 * radius / n) ** 2 * (2 * half / n), step = 2 * radius / n;
   const rays = [[0, 0, 1]];
   for (let k = 0; k < 8; k++) rays.push(unit([[1, 0.7, 0, -0.7, -1, -0.7, 0, 0.7][k], [0, 0.7, 1, 0.7, 0, -0.7, -1, -0.7][k], k % 2 ? 1.3 : 0.6]));
@@ -55,8 +52,8 @@ export function openness(list, box) {
 }
 
 /**
- * One picture of `side` pixels. `masks` are sprays of `maskSide` pixels. Gives four arrays of numbers per pixel:
- * leaf cover, wood cover, tone, two of the facing, leaf depth, openness and wood depth.
+ * Each pixel uses nine slots for leaf and wood cover, tone,
+ * two normal components, leaf depth, openness, wood depth and padding.
  */
 export function draw({ list, wood, box, middle, outward, open }, dir, side, masks, maskSide, fine = 4) {
   const { right, up } = frame(dir), [across, high, deep] = extent(box, dir), n = side * fine, centre = [0, 0, box[1]];
@@ -66,7 +63,6 @@ export function draw({ list, wood, box, middle, outward, open }, dir, side, mask
     const o = place(c.at), px = place(add(c.at, c.x)), py = place(add(c.at, c.y));
     const a = [px[0] - o[0], px[1] - o[1], px[2] - o[2]].map(v => v * c.size[0]), b = [py[0] - o[0], py[1] - o[1], py[2] - o[2]].map(v => v * c.size[1]);
     const area = a[0] * b[1] - a[1] * b[0];
-    // A card that is seen from its edge shows nothing.
     if (Math.abs(area) < 0.08 * c.size[0] * c.size[1] * (n / across * 0.5) * (n / high * 0.5)) return;
     const reach = i => 0.5 * (Math.abs(a[i]) + Math.abs(b[i]));
     const [x0, x1] = [clamp(Math.floor(o[0] - reach(0)), 0, n), clamp(Math.ceil(o[0] + reach(0)), 0, n)], [y0, y1] = [clamp(Math.floor(o[1] - reach(1)), 0, n), clamp(Math.ceil(o[1] + reach(1)), 0, n)];
@@ -86,7 +82,6 @@ export function draw({ list, wood, box, middle, outward, open }, dir, side, mask
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       const t = clamp(((x + 0.5 - a[0]) * d[0] + (y + 0.5 - a[1]) * d[1]) / square, 0, 1), own = mix(w.ra, w.rb, t) * scale;
       const u = x + 0.5 - a[0] - d[0] * t, v = y + 0.5 - a[1] - d[1] * t, wide = Math.max(own, 0.5), i = y * n + x;
-      // Wood that is thinner than a sample covers only some of them.
       if (u * u + v * v < wide * wide && hash(x, y, k + 5000) < own / wide) stem[i] = Math.max(stem[i], mix(a[2], b[2], t) + mix(w.ra, w.rb, t) / deep);
     }
   }

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { createFrameLog, createFrameTimer } from '../sdk/timing.js';
+import { validTimings } from './scenes/timers.js';
 
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} is not near ${expected}`);
 
@@ -12,8 +14,21 @@ function clocked(options) {
   return { clock, timer, spend };
 }
 
+test('weather and photo trials check every timer in engine order', () => {
+  const rust = readFileSync(new URL('../src/gpu/timer.rs', import.meta.url), 'utf8');
+  const fields = rust.match(/enum Part\s*\{([^}]+)\}/)[1].match(/\w+/g)
+    .map(name => name[0].toLowerCase() + name.slice(1));
+  assert.equal(fields.length, 22);
+  for (const capture of [false, true]) {
+    const entries = fields.map((name, i) => [capture && name === 'exposure' ? 'accumulate' : name, i]);
+    assert.ok(validTimings(Object.fromEntries(entries), capture));
+    assert.ok(!validTimings(Object.fromEntries(entries.filter(([name]) => name !== 'sunVeil')), capture));
+    [entries[0], entries[1]] = [entries[1], entries[0]];
+    assert.ok(!validTimings(Object.fromEntries(entries), capture));
+  }
+});
+
 test('the package entry exports the timer', async () => {
-  // The entry needs only these names, so the test runs without a WASM build.
   const names = ['open', 'bake', 'compile_foliage', 'decision', 'GeometryMeter', 'read_building_program',
     'read_foliage', 'read_pack', 'read_region', 'unpack_foliage', 'validate_frame'];
   const stub = `data:text/javascript,export default 0;${names.map(name => `export const ${name}=0;`).join('')}`;
@@ -175,7 +190,6 @@ test('the frame log joins gaps, tile changes and late GPU times', () => {
   assert.deepEqual([second.tiles, second.gpu], [[{ type: 'commit', ids: ['a'], at: 114, ms: 2 }], null]);
   draw(1, 1);
   draw(1, 1);
-  // The first frame has left the log. Its result, if it came again, belongs to nobody.
   log.measured([1, 9, 9, 2, 30, 2, 4, 40, 3]);
   const records = log.records();
   assert.deepEqual(records.map(r => [r.frame, r.gpu?.scene ?? null, r.tiles.length]), [[2, 30, 1], [3, null, 0], [4, 40, 0]]);

@@ -7,17 +7,21 @@ use source::WORLD;
 #[test]
 fn validate_all_shader_entry_points() {
     let trace = [WORLD, include_str!("../src/gi_trace.wgsl")].concat();
+    let plants = source::plants();
+    let air = source::legacy_air(1);
     for (source, entries) in [
         (WORLD, &["shadow", "shadowModel", "vs", "vsModel", "shade", "shadeCut",
             "shadeSplit", "shadeSplitCut", "horizon", "skyColor", "skySplit", "fall", "dropColor", "dropSplit"][..]),
-        (source::PLANTS, &["shadeWood", "shadeSpray", "shadePicture", "shadeCanopy"][..]),
-        (source::LEGACY_AIR, &["lightAir", "lightClouds", "composeAir"][..]),
+        (plants.as_str(), &["shadeWood", "shadeSpray", "shadePicture", "shadeCanopy"][..]),
+        (air.as_str(), &["lightAir", "lightClouds", "composeAir"][..]),
         (trace.as_str(),
             &["voxelize", "settle", "light", "forget", "trace"][..]),
-        (include_str!("../src/lens.wgsl"), &["fullscreen", "contactPass", "linearOutput", "encodedOutput"][..]),
+        (source::LENS, &["fullscreen", "contactPass", "linearOutput", "encodedOutput"][..]),
+        (source::FOCUS, &["separate", "widest", "around", "gather", "soften", "focused"][..]),
+        (source::SUN_VEIL, &["measureSun"][..]),
         (include_str!("../src/bloom.wgsl"), &["fullscreen", "extract", "spread"][..]),
-        (concat!(include_str!("../src/indirect.wgsl"), include_str!("../src/gi_probes.wgsl"), include_str!("../src/indirect_probes.wgsl")),
-            &["fullscreen", "prepare", "gather", "compose"][..]),
+        (source::PLAIN, &["fullscreen", "prepare", "gather", "compose"][..]),
+        (source::PROBED, &["fullscreen", "prepare", "gather", "compose"][..]),
     ] {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
@@ -29,9 +33,6 @@ fn validate_all_shader_entry_points() {
     }
 }
 
-// Inlined call sites in the unoptimized front end. Count a loop body once.
-// This catches new operations independent of vendor optimizations. The Intel
-// matrix separately tests the specialized code and its real register costs.
 #[derive(Debug, Default)]
 struct Cost {
     arithmetic: usize,
@@ -83,7 +84,6 @@ impl Cost {
 fn building_fragments_fit_the_original_surface_budget() {
     let module = naga::front::wgsl::parse_str(WORLD).unwrap();
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
-    // Inlined Naga counts on the release before the building program.
     let bindings = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 17, 18, 19, 22, 32, 33, 34, 35, 36, 37, 38, 39];
     for (name, arithmetic, branches) in [
         ("shade", 11911, 419), ("shadeCut", 11936, 422),

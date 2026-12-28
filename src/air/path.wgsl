@@ -1,12 +1,10 @@
-// Bindings local to the atmospheric passes. All radiance is linear, all path
-// lengths are metres except the half-float distances stored in kilometres.
 struct Flight {
     previousVP: mat4x4f,
     previousEye: vec4f,
-    drift: vec4f, // displacement since previous sample EN, jitter, motion
-    wind: vec4f, // valley displacement EN (metres), contact enabled, reserved
-    phase: vec4u, // checkerboard phase, reset, photo samples, independent sample
-    size: vec4u, // image and half-resolution dimensions
+    drift: vec4f,
+    wind: vec4f,
+    phase: vec4u,
+    size: vec4u,
 }
 @group(0) @binding(48) var<uniform> flight: Flight;
 @group(0) @binding(49) var hitDepth: texture_depth_2d;
@@ -42,7 +40,6 @@ fn rayDistance(d: f32, scale: f32) -> f32 {
     return select(hitZ(d)*scale, FULL_SKY, d >= 1.0);
 }
 
-// Intersect the planet as well as the local, tangential scene.
 fn horizonDistance(ray: vec3f) -> f32 {
     if (ray.z >= 0.0) { return FULL_SKY; }
     let h = max(0.0, wx.eye.z + wx.planet.y);
@@ -76,8 +73,6 @@ fn betweenPaths(a: vec4f, b: vec4f) -> vec4f {
     return vec4f(max(b.rgb - a.rgb, vec3f(0)) / a.a, clamp(b.a / a.a, 0.0, 1.0));
 }
 
-// Both the lattice and its neighbour must wrap. A displacement can
-// then cross the origin of the repeating field without a visible jump.
 fn mistNoise(p: vec2f, mask: i32) -> f32 {
     let c = vec2i(floor(p)) & vec2i(mask);
     let next = (c + 1) & vec2i(mask);
@@ -91,8 +86,6 @@ fn fieldAt(p: vec2f) -> vec2f {
     if (wx.terrain.w == 0.0) { return vec2f(0,1); }
     let uv = terrainUV(p);
     let q = textureSampleLevel(bareEarth, smoothly, uv, 0.0);
-    // Values in missing cells are zero. Undo the coverage of the height and
-    // moisture before applying coverage once to the valley weight.
     let inv = 1.0 / max(q.w, 0.0001);
     return vec2f(wx.terrain.z + q.x*inv, q.y*q.z*inv*terrainEdge(uv));
 }
@@ -111,25 +104,23 @@ fn shadowInAir(p: vec3f) -> f32 {
     return mix(t, 1.0, smoothstep(0.9,1.0,edge));
 }
 
-// Match the local light grid and spot cones used by the surfaces.
 fn scatteredLamps(p: vec3f, ray: vec3f, sigma: f32) -> vec3f {
-    if (view.ambient.w == 0.0 || view.lightGrid.z <= 0.0) { return vec3f(0); }
-    let cell = vec2i(floor((p.xy-view.lightGrid.xy)*view.lightGrid.z));
-    let side = i32(view.lightGrid.w);
-    if (any(cell < vec2i(0)) || any(cell >= vec2i(side))) { return vec3f(0); }
-    let address = u32(cell.y*side+cell.x)*2u;
-    let first = lightCells[address];
-    let count = min(lightCells[address+1u],4u);
+    if (view.ambient.w == 0.0) { return vec3f(0); }
+    let ranges = lightRanges(p.xy);
+    let count = min(ranges.y + ranges.w, 4u);
     var sum = vec3f(0);
     for (var i=0u; i<count; i++) {
-        let light = lightData[lightCells[first+i]];
+        let light = lightAt(ranges,i);
         let delta = light.position.xyz-p;
         let d = max(length(delta),0.01);
         if (d >= light.position.w) { continue; }
         let l = delta/d;
         let falloff = 1.0-d/light.position.w;
         var power = falloff*falloff*exp(-sigma*d);
-        if (light.forward.w > 0.5) { power *= smoothstep(0.22,0.81,l.z); }
+        if (light.forward.w > 0.5) {
+            if (view.city.x > 0.0) { power = downlightPower(falloff,l.z) * exp(-sigma*d); }
+            else { power *= smoothstep(0.22,0.81,l.z); }
+        }
         else if (dot(light.forward.xyz,light.forward.xyz)>0.5) {
             power *= smoothstep(0.76,0.95,dot(-l,light.forward.xyz));
         }
@@ -139,8 +130,6 @@ fn scatteredLamps(p: vec3f, ray: vec3f, sigma: f32) -> vec3f {
     return sum * view.direct.w;
 }
 
-// Optical depth and source weighted by optical depth. This representation
-// allows air, both mist components and cloud to occupy a step simultaneously.
 fn mixedMedium(a: vec3f, ray: vec3f, lengthM: f32, clear: vec4f, cloud: vec4f, turn: f32) -> vec4f {
     if (lengthM <= 0.0) { return PASS_AIR; }
     let b = a + ray*lengthM;
@@ -148,8 +137,6 @@ fn mixedMedium(a: vec3f, ray: vec3f, lengthM: f32, clear: vec4f, cloud: vec4f, t
     let cosine = dot(ray, wx.sun.xyz);
     var beam = 0.0;
     if (any(view.direct.rgb > vec3f(0))) { beam = projectedSun(p) * shadowInAir(p); }
-    // Remove only the blocked single-scattering contribution of the clear
-    // path. Multiple scattering and local sources remain in shadow.
     let h = max(0.0, wx.planet.y+p.z);
     let blocked = 1.0 - beam * wx.wind.w;
     let single = AIR_RADIANCE * airAt(h,cosine).directed * solarTransmission(h,wx.sun.z) * wx.source.rgb * lengthM;
@@ -217,7 +204,6 @@ fn gridAir(uv: vec2f, ray: vec3f, d: f32) -> vec4f {
     if (i<1.0) { local = mix(PASS_AIR,local,f); }
     if (d <= FOG_RANGE || local.w < 0.0001) { return local; }
     let tail = betweenPaths(clearAir(uv,FOG_RANGE), clearAir(uv,d));
-    // Beyond the local volume keep the elevated, broad inversion only.
     var tau = vec2f(0);
     for (var k=0u;k<2u;k++) {
         if (wx.scatter[k].z == 0.0) {
@@ -230,7 +216,6 @@ fn gridAir(uv: vec2f, ray: vec3f, d: f32) -> vec4f {
     return thenPath(local,vec4f(mix(source,tail.rgb,t),tail.w*t));
 }
 
-// Apply contact only to geometry, before inserting anything on the ray.
 fn airContact(p: vec2i, d: f32) -> f32 {
     if (flight.wind.z == 0.0 || d >= 1.0) { return 1.0; }
     let z = hitZ(d);

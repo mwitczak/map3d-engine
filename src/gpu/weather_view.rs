@@ -1,5 +1,3 @@
-//! Ordered atmospheric composition. Only the volume profile allocates the
-//! half-size history, the froxel grid and the multisample edge resolve.
 use super::{attachment, capture, terrain, Engine, Optics, Part, Targets, Timer, View, HDR, PARTS, WORLD};
 use crate::{Medium, Result};
 use std::cell::RefCell;
@@ -160,7 +158,6 @@ impl Program<RenderPipeline> {
     }
 }
 
-/// Compact checkerboard outputs occupy half the width of one complete history.
 struct Volume {
     blocks: TextureView,
     fog: TextureView,
@@ -343,8 +340,6 @@ impl WeatherView {
         }
     }
 
-    // Flight is shared with the main view. Its queue write in draw() precedes
-    // this command buffer's submission. Only the camera and viewport differ.
     pub fn reflect<'a>(
         &self,
         e: &Engine,
@@ -522,9 +517,6 @@ impl Engine {
         }
         let targets = &mut self.targets;
         if targets.weathered.is_some() != (quality >= 2) {
-            // The atmospheric input is the GI composition when present.
-            // Reuse the now-dead hardware resolve. Without GI we still need
-            // that image as input, so reserve a distinct destination.
             targets.weathered = (quality >= 2).then(|| {
                 if targets.indirect.is_some() {
                     targets.hdr.clone()
@@ -570,8 +562,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Texture and buffer payloads. Allocator padding, native driver caches
-    /// and presentation are intentionally outside this accounting.
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub(crate) fn weather_memory(&self) -> [u64; 10] {
         let fast = u64::from(self.optics.quality == 1) * 256 * 256 * 4;

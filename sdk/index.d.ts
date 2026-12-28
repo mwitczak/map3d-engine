@@ -1,4 +1,3 @@
-/* global AbortSignal, HTMLCanvasElement */
 export type Point = [number, number, number];
 export * from './buildings.js';
 export interface Material {
@@ -8,13 +7,14 @@ export interface Material {
 }
 export interface Part {
   /**
-   * A `card` is one flat rectangle in X and Y. A pack can cut it into leaves with `cards`.
-   * A `stem` is a tapered tube without lids that is lit as if it were perfectly round,
-   * unless its finish lays out bricks, boards or grain. Then its sides are flat like those of a `frustum`.
+   * Cards lie in XY. Stems are open tapered tubes with smooth
+   * shading unless the finish uses bricks, boards or grain.
    */
   shape: 'box' | 'taperedBox' | 'frustum' | 'crown' | 'card' | 'stem' | 'blade' | 'facets';
-  /** Only on a faceted part. Non-degenerate triangles in local coordinates (each component -1..1)
-   * before size, tilt and translation. Winding sets the normal. At most 2048 including repeats. */
+  /**
+   * Facets require nondegenerate local triangles in [−1, 1] before transforms.
+   * Winding sets normals. Maximum 2048 including repeats.
+   */
   triangles?: [Point, Point, Point][];
   material: string;
   center: Point;
@@ -28,8 +28,8 @@ export interface Part {
   /** Sides of a `stem`, 3 to 32. Default 8. */
   sides?: number;
   /**
-   * How much wider the foot of a `stem` is than its size, 0..2. Default 0. An upright stem that
-   * starts below the ground of its model has this width on the ground.
+   * Extra width at the stem foot as a fraction of size, from 0 to 2, default 0.
+   * Buried upright stems reach this width at ground level.
    */
   flare?: number;
 }
@@ -38,8 +38,8 @@ export interface Model {
   /** A lighter model that stands in from a distance in metres. It can name a further one. */
   distant?: { model: string; from: number };
   /**
-   * How far from the camera a model of `blade` parts stands, 1..255 metres. Such a model needs it and holds no other shape.
-   * Towards that distance the blades sink into the ground one by one, and beyond it they cost nothing.
+   * Required for blade-only models, from 1 to 255 m.
+   * Blades sink into the ground as the camera approaches this distance.
    */
   reach?: number;
 }
@@ -52,6 +52,7 @@ export interface StreetStyle {
   crossing: string;
   /** Optional finish for cycle paths and their crossings. */
   cycleway?: string;
+  /** Importer default. Streets draws the widths supplied on each way. */
   sidewalkWidth: number;
   kerbWidth: number;
   kerbHeight: number;
@@ -89,14 +90,14 @@ export interface ArchitectureStyle {
   windowGrid?: string;
   /** The same for arched storeys. Needs `windowGrid`. */
   archedWindowGrid?: string;
-  /** Least and most storeys of houses with arches and ledges. Default `[3, 5]`; `[0, 0]` for none. */
+  /** Storey range for arches and ledges. Defaults to [3, 5]. Use [0, 0] to disable them. */
   townHouseLevels?: [number, number];
   /** Large blocks with more storeys than this have wide windows and no block balconies. Default 10. */
   wideWindowsAbove?: number;
   /** Most rows of windows on a wall. Default 12. */
   maxWindowRows?: number;
 }
-/** The glass in the panes of a window grid: materials with the same `window` or `archedWindow` finish. */
+/** Both glazing materials must share the same window or arched window finish. */
 export interface WindowGrid {
   glazing: string;
   /** A second glass for a share of the panes, from 0 to 1. */
@@ -178,13 +179,12 @@ export type Finish =
   | 'standingSeam'
   | 'paving'
   | 'grain'
-  /** Ploughed earth. */
   | 'soil'
   | 'grass'
   | 'foliage'
   | 'asphalt'
   | 'timber'
-  /** For trunks and branches, best on `stem` parts. Not together with an emitter. */
+  /** Bark applies to trunks and branches and cannot share a material with an emitter. */
   | 'bark'
   | 'concrete'
   | 'water'
@@ -196,7 +196,7 @@ export type Finish =
   | 'wire'
   /** Directional return towards vehicle headlamps, with no emission. */
   | 'retroreflective'
-  /** With `surfaceDetail` these have surfaces of their own. Without it they look like a related finish above. */
+  /** Without `surfaceDetail` these variants use their base finish. */
   | 'meadow'
   | 'lawn'
   | 'crops'
@@ -214,14 +214,13 @@ export type Finish =
   | 'corrugated'
   | 'roofingFelt'
   | 'planks';
-/** One value per season. The current season weights blend them. */
+/** Season weights blend the four values. */
 export interface Seasonal<T> {
   spring: T;
   summer: T;
   autumn: T;
   winter: T;
 }
-/** How the `card` parts of a material are cut into leaves, and what the seasons do to them. */
 export interface CardStyle {
   /** `spray` has clusters of leaves on forked twigs, `branch` combed needles and `blades` stand upright. */
   shape: 'spray' | 'branch' | 'blades';
@@ -229,15 +228,15 @@ export interface CardStyle {
   tint?: Seasonal<Point>;
   /** One to three linear RGB colours that plants take on when they turn. Each plant takes one. Needs `turning`. */
   turned?: Point[];
-  /** How far plants turn in each season, 0..1. Needs `turned`. */
+  /** Fraction of seasonal colour change from 0 to 1. Requires `turned`. */
   turning?: Seasonal<number>;
-  /** How many leaves fall in each season, 0..1, which shows the twigs. Not for `blades`. */
+  /** Fraction of leaves shed per season, from 0 to 1. Excludes blades. */
   bare?: Seasonal<number>;
-  /** Spreads the start of a change over the plants, 0..1. At full change all of them are done. Default 0. */
+  /** Spreads the onset of seasonal changes across plants from 0 to 1. All finish together. */
   staggered?: number;
-  /** How much plants differ in brightness, 0..1. Default 0. */
+  /** Plant brightness variation from 0 to 1, default 0. */
   variation?: number;
-  /** Gives `blades` one height and more of them a plume, 0..1. Use it for crops. Default 0. */
+  /** Blade height uniformity and plume frequency from 0 to 1, default 0. */
   even?: number;
   /** Colour of the twigs, or of the plumes of `blades`. Darkened material colour by default. */
   accent?: Point;
@@ -258,7 +257,7 @@ export interface RegionalPreset {
   climate?: Atmosphere;
 }
 export interface Region {
-  /** Effective profiles for authoring. Use the original Source for the scene. */
+  /** Use the effective profiles for authoring and the original source for the scene. */
   pack: Pack;
   biome: string;
   terrain: string;
@@ -281,18 +280,18 @@ export interface Pack {
   rail?: RailStyle;
   lighting?: LightingStyle;
   weather?: WeatherStyle;
-  /** Map material IDs in this source to their surface finish. */
+  /** Keys must name materials in this pack. */
   finishes?: Record<string, Finish>;
   /**
-   * Turns the rows of `crops`, `stubble`, `cobblestone`, `pavingBlocks` and `planks`, by material ID. Degrees to the
-   * left of east on the ground and of level on a wall, rounded to steps of 22.5.
+   * Material row angles in degrees left of east on the ground
+   * or left of horizontal on a wall, rounded to 22.5° steps.
    */
   rows?: Record<string, number>;
   biomes?: Record<string, Biome>;
   regions?: Record<string, RegionalPreset>;
-  /** Map material IDs in this source to the look of their `card` parts. A scene holds eight different styles. */
+  /** Maps material IDs to card styles. A scene supports up to eight styles. */
   cards?: Record<string, CardStyle>;
-  /** Glass for window panels, by grid name. A mesh uses one with the material `<grid>/<wall material>`. */
+  /** Reference a named glazing grid with a `<grid>/<wall material>` mesh material. */
   windowGrids?: Record<string, WindowGrid>;
 }
 export interface Source {
@@ -306,17 +305,20 @@ export interface Mesh {
   vertices: Point[];
   indices: number[];
   /**
-   * A second material that shows through, from not at all at weight 0 to alone at 1. Up close the two grow into
-   * each other in tufts, and from afar they fade evenly. Neither may be metal, water, glass, bark, a wire or a light.
+   * One weight per vertex from 0 (base only) to 1 (second only).
+   * Excludes metals, water, glass, bark, wires and lights.
    */
   blend?: { material: string; weights: number[] };
   /**
-   * What hides the sky from each vertex of a wall: metres down to the ground, up to an overhang, and to a wall that
-   * meets this one on the left and on the right, seen from outside. 40 or more stands for nothing. The wall gets darker
-   * and dirtier there, and with `groundContact` so does the ground at its foot. Not with `blend`, and without effect
-   * on glass, water, plants, bark, wires and lights. A window grid reads only the first number.
+   * Distances in metres as seen from outside. Values of 40 or more mean no obstacle.
+   * Incompatible with `blend`. Window grids read only ground distance.
    */
   creases?: [ground: number, overhang: number, left: number, right: number][];
+  /**
+   * Runoff and growth on detailed masonry with creases or window grids and on tile roofs.
+   * Range 0 to 1, default 0. Blends ignore it.
+   */
+  ageing?: number;
 }
 export interface Instance {
   id: string;
@@ -332,11 +334,15 @@ export interface Tile {
   id: string;
   meshes: Mesh[];
   instances: Instance[];
-  /** What the buildings do to the light around them, for `wallShelter` and `wallBounce`. Without it the tile counts as open land.
-   * `Buildings.light` of `@map3d/city` makes it. */
+  /**
+   * Up to 65,536 city lights. Downlights reach (0, 64] m.
+   * Zero-reach windows require an outward angle in radians counterclockwise from +X.
+   */
+  lamps?: { material: string; at: Point; facing?: number }[];
+  /** Supplies `wallShelter` and `wallBounce`. Tiles without this data count as open land. */
   light?: TileLight;
 }
-/** A grid of cells of 2.5 m, row by row from the south, that count from the origin of the scene. */
+/** Cells measure 2.5 m from the scene origin. Rows start in the south. */
 export interface TileLight {
   /** The south-western cell, as whole numbers of cells east and north of the origin. */
   at: [number, number];
@@ -344,15 +350,16 @@ export interface TileLight {
   columns: number;
   /** 1..1024. */
   rows: number;
-  /** Height of the ground in each cell, or null where no building is near. */
+  /** Ground height per cell or null without nearby buildings. */
   ground: (number | null)[];
-  /** Colour of the walls around each cell: three whole numbers 0..255, on the scale of material colours. */
+  /** Three wall colour bytes per cell on the material colour scale. */
   walls: number[];
-  /** Twelve whole numbers 0..255 per cell, three for each of the heights 0.5, 3.5, 9.5 and 21.5 m above the ground: the open share
-   * of the sky, then how far it leans to the east and to the north, with 1 for -1, 128 for 0 and 255 for 1. */
+  /**
+   * For each cell at 0.5, 3.5, 9.5 and 21.5 m, store sky openness (0–255)
+   * and east and north biases (1–255, neutral 128).
+   */
   sky: number[];
 }
-/** A tile, its complete JSON or its packed bytes, for example from a worker. */
 export type TileInput =
   | (Tile & { json?: never; packed?: never })
   | {
@@ -362,6 +369,7 @@ export type TileInput =
       meshes?: never;
       instances?: never;
       light?: never;
+      lamps?: never;
     }
   | {
       id: string;
@@ -372,9 +380,32 @@ export type TileInput =
       meshes?: never;
       instances?: never;
       light?: never;
+      lamps?: never;
     };
-/** Encode in a worker and transfer the buffer. No renderer or WASM initialization needed. */
+/** The packed buffer is transferable. Packing requires neither a renderer nor WebAssembly initialization. */
 export function packTile(tile: Tile): ArrayBuffer;
+/** Arrays commit as a single edit. */
+export type SceneEdit = Tile | readonly Tile[];
+export interface LoadSceneOptions {
+  /** Start a new scene (default), or edit tiles in the current scene without reloading its header. */
+  mode?: 'load' | 'add' | 'replace';
+  seed?: number;
+  pack?: Pack | Source;
+  /** In place of pack. Prepared sources keep their hash and priority. */
+  packs?: readonly (Pack | Source)[];
+  materials?: Scene['materials'];
+  models?: Scene['models'];
+  seaFloor?: SeaFloor;
+  tiles?: Iterable<SceneEdit> | AsyncIterable<SceneEdit>;
+  signal?: AbortSignal;
+  /** Committed tiles. The total is known for arrays. */
+  onProgress?: (progress: { completed: number; total: number | undefined }) => void;
+}
+/** Pack each tile on demand and await each edit. Cancellation leaves previous commits in place. */
+export function loadScene(
+  renderer: Pick<StreamingRenderer, 'load' | 'addTile' | 'replaceTile' | 'replaceTiles'>,
+  options: LoadSceneOptions
+): Promise<void>;
 export interface Scene {
   format: 1;
   generator: 1;
@@ -398,6 +429,8 @@ export interface SeaFloor {
   depth: number[];
   /** From sheltered (0) to open (1) at each sample. Defaults to open. */
   exposure?: number[];
+  /** End the water at the outermost grid samples. Default false extends it to the far plane. */
+  bounded?: boolean;
 }
 export interface SeaState {
   /** Velocity towards east and north at 10 m above the water, m/s. */
@@ -431,7 +464,10 @@ export interface Camera {
   far: number;
   focus: number;
   blur: number;
-  /** Clear the sightline to a subject and optionally 1–8 further positions in metres. The path radius defaults to the subject radius. */
+  /**
+   * Clears the sightline through up to eight further positions in metres.
+   * Path radius defaults to the subject radius.
+   */
   cutaway?: { center: Point; radius: number; path?: Point[]; pathRadius?: number };
 }
 export interface Actor {
@@ -442,7 +478,6 @@ export interface Actor {
   scale: Point;
   tint: Point;
 }
-/** Normalized controls for visibility, drift, direct light and deposited snow. */
 export interface Atmosphere {
   fog: number;
   wind: number;
@@ -465,11 +500,14 @@ export interface Environment {
   /** Same angles as the sun and a phase-adjusted light fraction. */
   moon?: { azimuth: number; elevation: number; strength: number };
   atmosphere?: Atmosphere;
-  /** Metres above scene zero, density scale height in metres (0.1..100000) and the share of fog that stays above, 0..1. Default `haze` is 0.25. */
+  /**
+   * Base above scene zero and scale height (0.1 to 100000) in metres.
+   * Residual haze ranges from 0 to 1, default 0.25.
+   */
   heightFog?: { base: number; scale: number; haze?: number };
   /** Independent 0..1 palette weights. All zero preserves the pack tones. */
   seasons?: Seasonal<number>;
-  /** Clouds with a volume, in place of the `clouds` effect. Needs the `sky` effect. An empty object uses the defaults. */
+  /** V1 deck in place of flat clouds. Sky draws the deck. Shadows and flash can work without it. */
   clouds?: CloudDeck;
 }
 /** Clear atmosphere at scene zero. RGB coefficients are inverse metres. */
@@ -525,10 +563,11 @@ export interface Medium {
   direct?: number;
   diffuse?: number;
   air?: ClearAir;
-  /** At most two components. */
+  /** At most two mist components. */
   mist?: MistLayer[];
   /** At most three disjoint layers in ascending Z. Only the lowest may be cumulus. */
   layers?: CloudLayer[];
+  /** Validated replay metadata. The visible cover comes from layers. */
   totalCover?: number;
   /** Velocity towards east and north in m/s. */
   windEN?: [number, number];
@@ -549,11 +588,11 @@ export interface CloudDeck {
   cover?: number;
   /** From fair weather clouds to dark towers, 0..1. Default 0. */
   storm?: number;
-  /** Metres that the wind has carried the clouds. Default: a steady pace with frame time. */
+  /** Wind displacement in metres. Defaults to motion based on frame time. */
   drift?: number;
   /** Brightness of lightning in this frame, 0..1. It lights the clouds and the scene. Default 0. */
   flash?: number;
-  /** World X and Y of the lightning. Default: above the camera target. */
+  /** World X and Y, defaulting to the camera target. */
   flashAt?: [number, number];
 }
 export interface Signals {
@@ -587,11 +626,11 @@ export interface RenderEffects {
   relief?: number;
   /** Sky and light reflections on water and wet surfaces, 0..1. */
   reflections?: number;
-  /** Horizon gradient and solar or lunar disc, 0..1. */
+  /** V1 horizon gradient and solar or lunar disc, 0..1. V2 uses the physical sky. */
   sky?: number;
   /** Shade a tree crown as a volume with a sunny side and a dark inside, 0..1. For `spray` and `branch` cards. */
   crownShading?: number;
-  /** How much of their `reach` models of blades keep, 0..1. Zero draws none. Default 1. */
+  /** Fraction of blade viewing distance from 0 to 1. Zero hides all blades. Defaults to 1. */
   groundCover?: number;
   /** Sunlight that fog scatters towards the camera, 0..1. */
   fogGlow?: number;
@@ -599,37 +638,43 @@ export interface RenderEffects {
   clouds?: number;
   /** Give clouds a flat base, round tops and a shaded side, 0..1. Needs `clouds`. */
   cloudDepth?: number;
-  /** Height in metres of level water that reflects the scene. Other water reflects the sky. Costs another scene pass. */
+  /**
+   * Water plane height in metres, including zero.
+   * Omit to skip the pass. Mesh water requires positive reflections.
+   */
   mirror?: number;
-  /** Height in metres of the wet or icy ground around the camera target, which then reflects the scene.
-   * Needs `reflections`. Ground more than 4 m above or below it reflects only the sky.
-   * Costs another scene pass while the ground is wet or icy. */
+  /**
+   * Wet or icy ground reflection height in metres.
+   * Requires `reflections` and another scene pass. Beyond ±4 m only the sky reflects.
+   */
   wetMirror?: number;
-  /** Half the width in metres of the area in which decks and roofs keep rain, snow, puddles and ice
-   * off the ground below them, 1..10000. Omit it to let the weather through. */
+  /**
+   * Half-width of rain and snow shelter under roofs and decks in metres, 1 to 10000.
+   * Omit to let weather through.
+   */
   weatherShelter?: number;
-  /** Distance in metres around the camera target that casts shadows, 1..10000. */
+  /** Radius in metres around the camera target, 1..10000. Defaults to 1.3 times focus, clamped to 16..350. */
   shadowRange?: number;
-  /** Half the width in metres of a second, sharper shadow map on the ground ahead of the camera, 1..10000.
-   * It blends into the wide map at its border, and is never wider than it. Omit it to draw only the wide map. */
+  /**
+   * Near shadow map half-width in metres, 1 to 10000,
+   * capped at the wide map's extent. Omit for the wide map alone.
+   */
   nearShadowRange?: number;
   /** Shadows that soften away from the object, 0..1. */
   softShadows?: number;
   /** Large dry, moist and worn patches on `grass`, `grain`, `soil` and `asphalt`, and tar seams on `asphalt`, 0..1. */
   groundVariation?: number;
-  /** How blue the light of a clear sky makes the shade by day, 0..1. Clouds, a low sun and the night take it away.
-   * Default 1. 0 leaves shade as neutral as sunlight. Needs an `environment`. */
+  /** Blue tint of clear daytime shade in a V1 environment. Range 0 to 1, default 1. Zero is neutral. */
   shadeTint?: number;
-  /** Darker, littered ground close around walls with `creases` and around trunks, posts and shrubs that models stand on it with, 0..1. */
+  /** Ground darkening near walls with creases, trunks, posts and shrubs, from 0 to 1. */
   groundContact?: number;
-  /** Darker streets, courtyards and walls where buildings hide the sky, 0..1. Needs the `light` of the tiles and draws
-   * nothing. Default 0. */
+  /** Darkening where buildings block the sky. Requires tile lighting. Range 0 to 1, default 0. */
   wallShelter?: number;
-  /** Light and colour that sunlit walls and ground send on to walls and ground around them, 0..1. Needs the same `light`. Default 0. */
+  /** Reflected sunlight from nearby walls and ground. Requires tile lighting. Range 0 to 1, default 0. */
   wallBounce?: number;
   /** Wave height and foam of the `sea` finish, from 0 for a sheltered lake to 1 for open sea. Default 1. */
   waves?: number;
-  /** Displaced, spectral water reaching the horizon. Independent of a mesh with a sea finish. */
+  /** Displaced spectral water. Use scene.seaFloor.bounded to stop it at the survey edge. */
   ocean?: Ocean;
   /** Rain and snow density, 1..8. Default 1. */
   precipitation?: number;
@@ -639,18 +684,32 @@ export interface RenderEffects {
   agx?: boolean;
   /** Strength of the colour table from `renderer.setLut`, 0..1. Without a table it changes nothing. Default 0. */
   lut?: number;
-  /** Blur with separate layers in front of the focus and behind it. Replaces `camera.blur`. Omit it for the simple blur. */
+  /** Separate foreground and background blur replaces `camera.blur`. */
   depthOfField?: DepthOfField;
   /** Measure the picture on the GPU and correct its exposure over time. Omit it for a fixed exposure. */
   autoExposure?: AutoExposure;
-  /** Sunlight, moonlight and lamps that the air scatters towards the camera, with shadows. Omit it to skip the passes. */
+  /** Scatters sunlight, moonlight and lamp light in air. Omit to skip these passes. */
   volumetrics?: Volumetrics;
-  /** Even light that the scene around the camera sends from surface to surface, also from outside the image.
-   * `true` takes the defaults of `GiProbes`. Default off, without any cost. */
+  /** Filter night sources and scatter street light in either weather model. Omit to switch off. */
+  cityLights?: CityLights;
+  /**
+   * Includes indirect light from outside the view. True selects the default probe settings. Defaults to off.
+   */
   giProbes?: boolean | GiProbes;
-  /** Grain, stains and pores from textures on masonry, roofs and ground with a finish, which stay visible at low angles.
-   * Water follows them too, and near tree crowns get denser. The first frame that asks for it makes the textures, about 7 MiB. Default off. */
+  /**
+   * Adds surface textures and denser nearby crowns.
+   * Allocates the detail textures on first use. Defaults to off.
+   */
   surfaceDetail?: boolean;
+}
+/** An empty object uses the defaults. */
+export interface CityLights {
+  /** Upward light outside the resident streets in lumens per square metre, 0..10. Default 0. */
+  outsideLmPerM2?: number;
+  /** Nonblack relative linear RGB of the outside light, components 0..1. Default [1, 0.53, 0.23]. */
+  color?: [number, number, number];
+  /** Street grid and atmospheric sampling budget. Default high. */
+  quality?: 'low' | 'medium' | 'high';
 }
 /** An empty object uses the defaults. */
 export interface Volumetrics {
@@ -660,9 +719,9 @@ export interface Volumetrics {
   lights?: number;
   /** Share of light that a metre of clear air scatters, 0..0.1. Fog, rain and snow add to it. Default 0.001. */
   density?: number;
-  /** How much of the light keeps its direction, 0..0.9. Higher values brighten the air around the sun. Default 0.6. */
+  /** Forward scattering from 0 to 0.9. Higher values brighten the air near the sun. Defaults to 0.6. */
   anisotropy?: number;
-  /** Distance from the camera in metres that is lit, 1..2000. Default 200. */
+  /** Lit distance from the camera in metres, from 1 to 2000. Defaults to 200. */
   range?: number;
 }
 /** `focusBand` sets the sharp region and `tilt` turns the focal plane, as for `camera.blur`. */
@@ -671,7 +730,7 @@ export interface DepthOfField {
   focus?: number;
   /** Largest blur radius in output pixels, 0..32. Zero keeps the whole picture sharp. Default 8. */
   radius?: number;
-  /** Relative depth error past the focus band at which the blur is complete, 0.05..20. Smaller blurs sooner. Default 0.85. */
+  /** Relative depth error beyond the focus band for full blur, from 0.05 to 20. Defaults to 0.85. */
   nearFalloff?: number;
   farFalloff?: number;
 }
@@ -684,11 +743,11 @@ export interface AutoExposure {
   maxEv?: number;
   /** Stops added to the wanted brightness, within the limits, -5..5. Default 0. */
   compensation?: number;
-  /** Measured share of the pixels sorted by brightness, 0..1. Default 0.1 to 0.9, which leaves out lamps and deep shadows. */
+  /** Brightness quantiles to measure, from 0 to 1. Default interval is 0.1 to 0.9. */
   low?: number;
   high?: number;
 }
-/** A cube of RGBA values for sRGB colours. Red runs fastest, then green, then blue. Alpha is not used. */
+/** RGBA entries use sRGB with red varying fastest, then green and blue. Alpha is ignored. */
 export interface ColorLut {
   /** Entries along one side, 2..64. */
   size: number;
@@ -700,8 +759,7 @@ export interface GiProbes {
   intensity?: number;
   /** Strength of the light that lamps and lit windows add to the probes, 0..4. Default 1. */
   nightBoost?: number;
-  /** Half the width in metres of the area around the camera and ahead of it, 16..256.
-   * A larger area has coarser light at the same cost. Default 48. */
+  /** Half-width in metres, from 16 to 256, default 48. A wider area reduces resolution. */
   radius?: number;
 }
 export interface LocalLight {
@@ -714,11 +772,9 @@ export interface LocalLight {
   kind?: 'point' | 'downlight' | 'spot';
   /** Spot direction vector (required when `kind` is `'spot'`). */
   direction?: Point;
-  /** Let buildings and other obstacles stop this light. Only for `'spot'`, and for one light per frame:
-   * the closest to the camera target. Default false. */
+  /** Only the eligible spotlight nearest the camera target casts a shadow. Defaults to false. */
   castShadow?: boolean;
 }
-/** A flat mark on a surface, such as a wheel track, a contact shadow or a painted sign. */
 export interface Decal {
   /** Centre on the surface, in metres. */
   at: Point;
@@ -736,12 +792,12 @@ export interface Decal {
   alpha?: number;
   /** `track` has the bars of a tyre and sharp ends, so that strips can join. Default `'rectangle'`. */
   shape?: 'rectangle' | 'ellipse' | 'track';
-  /** Share of the half size over which the edge fades, 0..1. Default 0. */
+  /** Fraction of the half-size used for edge fading, from 0 to 1. Defaults to zero. */
   softness?: number;
   /** Metres that the decal is lifted towards the camera, 0..1, against flicker. Default 0.02. */
   bias?: number;
 }
-/** A round billboard for smoke, steam, spray or sparks. */
+/** Particles are round billboards. */
 export interface Particle {
   /** Centre in metres. */
   at: Point;
@@ -756,21 +812,20 @@ export interface Particle {
   /** `alpha` covers and receives light. `additive` gives off light. Default `'alpha'`. */
   blend?: 'alpha' | 'additive';
 }
-/** Most entries that one frame can hold. */
+/** Maximum entries per frame. */
 export const OVERLAY_LIMITS: Readonly<{ decals: number; particles: number }>;
 export interface FrameDynamics {
   version: 1;
   environment?: Environment;
   effects?: RenderEffects;
-  /** Optional subset of the current actors, keyed by actor ID. */
+  /** Required map keyed by actor ID. Any subset of actors is valid, including an empty map. */
   signals: Record<string, Signals>;
   /** Radians about local X and Y, after scaling and before yaw. */
   tilts?: Record<string, [number, number]>;
-  /** Dynamic frame-local point, downlight and spot lights. */
   lights?: LocalLight[];
-  /** Marks on surfaces. A later one lies on top. */
+  /** Later decals cover earlier ones. */
   decals?: Decal[];
-  /** Billboards in any order. The renderer sorts them by distance. */
+  /** Input order is arbitrary. Rendering follows distance order. */
   particles?: Particle[];
 }
 export interface FrameDynamicsV2 extends Omit<FrameDynamics, 'version' | 'environment' | 'effects'> {
@@ -787,8 +842,8 @@ export interface Frame {
   dynamics?: FrameDynamics | FrameDynamicsV2;
 }
 /**
- * Incremental edits that exceed the aggregate static vertex limit reject
- * with a RangeError named TileVertexLimitError and preserve resident tiles.
+ * Edits over the total static vertex limit raise a RangeError
+ * named TileVertexLimitError and preserve resident tiles.
  */
 export interface Renderer {
   load(scene: Scene): void;
@@ -805,7 +860,7 @@ export interface Renderer {
   dispose(): void;
 }
 export interface Timings {
-  /** `groundContact`: drawing where trunks, posts and walls stand. Zero while the map stays as it is. */
+  /** Ground contact map draw time, zero when reused. */
   rootMap: number;
   atmosphereLut: number;
   cloudShadow: number;
@@ -817,17 +872,17 @@ export interface Timings {
   weatherOverlay: number;
   /** All shadow maps and the shelter map together. */
   shadow: number;
-  /** `giProbes`. Zero while their light is settled. */
+  /** Probe time is zero after lighting settles. */
   probes: number;
   /** `mirror` and `wetMirror` together. */
   mirror: number;
-  /** Everything visible, with the sky, decals, particles, rain and snow. */
+  /** Includes sky, decals, particles and precipitation. */
   scene: number;
   /** Indirect light. */
   light: number;
   /** `environment.clouds`. */
   clouds: number;
-  /** `volumetrics`, and laying the light and the clouds over the scene. */
+  /** Includes compositing light and clouds over the scene. */
   volumetrics: number;
   /** Visibility of the solar disc before the lens pass. */
   sunVeil: number;
@@ -841,25 +896,25 @@ export interface Timings {
   /** Simple blur, colour, tone curve and `lut`. */
   photo: number;
 }
-/** One drawn frame. Work between two frames belongs to the later one. */
+/** Work between frames counts toward the later frame. */
 export interface FrameRecord {
   /** Drawn frames since the renderer opened, from 1. */
   frame: number;
-  /** When `draw` began, on the clock of `performance.now()`. */
+  /** Draw start time on the `performance.now()` clock. */
   at: number;
-  /** Milliseconds since `draw` began for the frame before. Zero for the first one. */
+  /** Milliseconds between draw starts, zero for the first frame. */
   interval: number;
   cpu: {
-    /** The whole call of `draw`. */
+    /** Total draw time in milliseconds, including `engine`. */
     draw: number;
-    /** The part of `draw` inside WASM: culling, buffers and commands for the GPU. */
+    /** Time inside WebAssembly during `draw`, including culling, buffer work and GPU command recording. */
     engine: number;
     /** Tile edits since the frame before, including their commits. */
     upload: number;
   };
   /** Changes of the resident tiles since the frame before. */
   tiles: { type: 'commit' | 'remove' | 'load'; ids: string[]; at: number; ms: number }[];
-  /** Null until the result arrives a few frames later, and where the browser has no timestamp queries. */
+  /** Null until GPU measurements arrive or when timestamp queries are unavailable. */
   gpu: Timings | null;
   /** Time between the first and last pass timestamps, including inter-pass gaps. */
   gpuSpanMs: number | null;
@@ -887,21 +942,59 @@ export interface WeatherMemory {
   hdrBytes: number;
   uniformBytes: number;
   allocatedBytes: number;
-  /** Payload of the two legacy half-size RGBA16F targets replaced by the volume route. */
+  /** Bytes in the two half-resolution RGBA16F targets replaced by the volume path. */
   displacedBytes: number;
   netBytes: number;
 }
+/** Committed scene and renderer inputs. Material flags describe the available packs. */
+export interface SceneFacts {
+  tileLight: boolean;
+  lamps: boolean;
+  blades: boolean;
+  finishes: boolean;
+  waterMaterials: boolean;
+  weatherMaterials: boolean;
+  lut: boolean;
+}
+export interface LookFacts extends Partial<SceneFacts> {
+  /** Height in metres of one visible water plane. Zero is valid. Omit for no added mirror. */
+  waterPlane?: number;
+  /** Day/night hint for soft shadows when the frame omits environment. */
+  night?: number | boolean;
+  /** Local hour, 0..24. Used only if neither the frame nor the facts give night. */
+  hour?: number;
+  /** Allow the look to enable history-dependent probes on ultra. */
+  allowHistory?: boolean;
+}
+export type LookEffect = 'sky' | 'bloom' | 'sunVeil' | 'relief' | 'reflections' | 'mirror' | 'wetMirror' |
+  'weatherShelter' | 'nearShadowRange' | 'softShadows' | 'groundVariation' | 'groundContact' | 'groundCover' |
+  'wallShelter' | 'wallBounce' | 'crownShading' | 'shadeTint' | 'waves' | 'wireAa' | 'cloudDepth' | 'fogGlow' |
+  'surfaceDetail' | 'volumetrics' | 'cityLights' | 'giProbes' | 'depthOfField' | 'autoExposure' | 'lut';
+export interface LookOptions {
+  /** Default medium. */
+  tier?: TierName | QualityTier;
+  facts?: LookFacts;
+  /** Applied even to explicit requests. Disabling reflections removes both planes. */
+  disable?: readonly LookEffect[];
+}
+export interface OptionWarning {
+  option: string;
+  /** Only callbacks receive tier reports for requests removed by the limiter. */
+  cause: 'tier' | 'input' | 'replaced';
+  message: string;
+}
 export interface StreamingRenderer extends Renderer {
+  /** Read again after scene edits or setLut. */
+  readonly facts: Readonly<SceneFacts>;
   /** Copy an immutable terrain snapshot or use uniform ground with null. */
   setWeatherTerrain(field: WeatherTerrain | null): void;
-  /** Nominal texture and buffer payload. Excludes allocator overhead, pipelines and swapchain. */
+  /** Nominal texture and buffer bytes excluding allocator overhead, pipelines and swap chain. */
   weatherMemory(): WeatherMemory;
   /** Exclusive 1080p still. A live draw or scene edit cancels it. */
   capture(frame: Frame, options?: CaptureOptions): Promise<CaptureResult>;
   cancelCapture(): void;
   /** Nominal job payload on the GPU, zero when released. */
   captureBytes(): number;
-  /** Active geometry sample count. */
   readonly samples: 1 | 4;
   /** Change edge quality on the next nonzero draw, keeping the scene and pending edits. */
   setSamples(count: 1 | 4): void;
@@ -909,15 +1002,18 @@ export interface StreamingRenderer extends Renderer {
   readonly displayPeak: number;
   /** Request a new limit, 1..8, applied on the next presentation. */
   setDisplayPeak(peak: number): void;
-  /** Upload a colour table for `effects.lut`, or remove it with null. It stays until the renderer is disposed. */
+  /** Persists until replaced or disposed. Pass null to remove the table. */
   setLut(lut: ColorLut | null): void;
-  /** GPU milliseconds of a recent frame. Null before the first result, without the `timings`
-   * option, or where the browser has no timestamp queries. */
+  /**
+   * GPU milliseconds for a recent frame. Null until a result arrives or if timing is disabled or unsupported.
+   */
   timings(): Timings | null;
   /** The last 600 frames, oldest first, with the `timings` option. Empty without it. */
   frameLog(): FrameRecord[];
-  /** Draws of static tile ranges in the most recently rendered frame, after culling and pipeline selection.
-   * Excludes actors, wires, overlays, procedural planting, and screen-space passes. */
+  /**
+   * Static tile ranges drawn after culling in the last frame.
+   * Excludes actors, wires, overlays, procedural planting and screen passes.
+   */
   drawRanges(): FrameRanges;
   /** Logical triangle corners in committed static tiles, including expanded poses and wires. */
   tileCorners(): number;
@@ -927,11 +1023,10 @@ export interface StreamingRenderer extends Renderer {
     peakBytes: number;
     budgetRejections: number;
   };
-  /** Stage one tile at a time and publish the group together. IDs must
-   * already be resident except the explicit subset `add`, which must be new.
-   * TileVertexLimitError applies to the whole proposed replacement set.
-   * A positive sliceMs may shorten an existing upload budget for this edit.
-   * Each decode, bake chunk, buffer write and final commit stays indivisible. */
+  /**
+   * Publishes atomically. Only `add` IDs must be new. The vertex limit applies to the whole edit.
+   * Positive `sliceMs` can shorten the upload budget between indivisible steps.
+   */
   replaceTiles(
     ids: readonly string[],
     build: (id: string) => TileInput | VegetatedTile | Promise<TileInput | VegetatedTile>,
@@ -942,6 +1037,11 @@ export function createRenderer(
   canvas: HTMLCanvasElement,
   options?: {
     onDeviceLost?: (error: Error) => void;
+    /**
+     * Once per renderer, option and cause. The default logger reports input and replaced values.
+     * Callbacks receive all causes. False disables warnings.
+     */
+    onWarning?: false | ((warning: OptionWarning) => void);
     /** Cap the canvas at 1920 by 1080 on creation and draw. Enabled by ultra. */
     clamp1080p?: boolean;
     samples?: 1 | 4;
@@ -970,6 +1070,55 @@ export function createRenderer(
     onUploadEnd?: (spentMs: number) => void;
   }
 ): Promise<StreamingRenderer>;
+export interface Page {
+  /** Queue one frame. Repeated requests before the next frame coalesce. */
+  request(): void;
+  /** Aborted on disposal, device loss or failure. */
+  readonly signal: AbortSignal;
+  dispose(): void;
+}
+export interface PageSetup extends Pick<Page, 'request' | 'signal'> {
+  renderer: StreamingRenderer;
+  /** Stop the page and report a failure from asynchronous application work. */
+  fail(error: unknown): void;
+}
+export interface PageFrame extends Pick<PageSetup, 'request' | 'signal' | 'renderer'> {
+  /** Animation timestamp and time since the preceding callback, in milliseconds. */
+  now: number;
+  interval: number;
+  aspect: number;
+  /** The buffer changed size since the last successful draw. */
+  resized: boolean;
+  /** Initial frame, request, resume, resize or skipped presentation. */
+  requested: boolean;
+}
+export interface PageOptions {
+  /** Supply missing outdoor settings and apply the tier. Defaults to medium with this look. */
+  look?: 'outdoor-v1';
+  /** Additional facts override the renderer snapshot for this view. */
+  facts?: LookFacts | ((info: PageFrame, frame: Frame) => LookFacts);
+  disable?: readonly LookEffect[];
+  /** Canvas sizing, default renderer options and frame limits. */
+  tier?: TierName | QualityTier;
+  /** Without a look, set false to use the tier only for sizing and renderer creation. */
+  limitFrames?: boolean;
+  rendererOptions?: Omit<NonNullable<Parameters<typeof createRenderer>[1]>, 'onDeviceLost'>;
+  /** Cap on device pixels per CSS pixel. */
+  pixelRatio?: number;
+  maxPixels?: number;
+  /** Override the default buffer size given CSS dimensions and the capped ratio. */
+  size?: (input: { width: number; height: number; ratio: number }) => { width: number; height: number };
+  /** Default true. Use false for a still or a function for play and pause. */
+  continuous?: boolean | (() => boolean);
+  /** Complete before the first frame. Optionally return a cleanup function. */
+  setup?: (page: PageSetup) => void | (() => void) | Promise<void | (() => void)>;
+  frame: (info: PageFrame) => Frame | null | undefined;
+  /** Receives the frame sent to draw, after any tier limits. A promise delays the next frame. */
+  onDraw?: (info: PageFrame, frame: Frame) => void | Promise<void>;
+  onError?: (error: unknown) => void;
+}
+/** Create and own a WebGPU renderer until disposal or a non-persisted pagehide. */
+export function runPage(canvas: HTMLCanvasElement, options: PageOptions): Page;
 /** Build a colour table from a function on sRGB values. The default is a neutral table with 16 entries per side. */
 export function createLut(size?: number, map?: (color: Point) => Point): ColorLut;
 export function packSource(text: string, priority?: number): Promise<Source>;
@@ -980,7 +1129,7 @@ export function readRegion(source: Source, name: string): Promise<Region>;
 export function bake(scene: Scene): Promise<Float32Array>;
 export interface DrawRanges {
   building: number; ground: number; model: number; foliage: number;
-  /** Subset using a camera cutaway pipeline. */
+  /** Already included in the draw totals. */
   cutaway: number;
 }
 export interface FrameRanges {
@@ -999,8 +1148,9 @@ export interface GeometryMeter {
   /** Winning scene materials decoded at renderer precision. */
   readonly materials: Record<string, Material>;
   measure(tile: Tile | ArrayBuffer): TileCost;
-  /** Consecutive counts in the input arrays, before feature sorting. Each part's
-   * memory includes the minimum allocation it would need as a separate tile. */
+  /**
+   * Counts follow input order before sorting. Each part includes the minimum allocation for a separate tile.
+   */
   measureParts(tile: Tile | ArrayBuffer, counts: [meshes: number, instances: number][]): {
     cost: TileCost; parts: Pick<TileCost, 'logicalCorners' | 'poses' | 'contacts' | 'gpuBytes'>[];
   };
@@ -1018,49 +1168,46 @@ export function decision(
 ): Promise<number>;
 export function initialize(bytes?: Uint8Array): Promise<void>;
 
-/** A tile with plants: its ordinary part under the same ID and the bytes of `compileFoliage`. Both appear together. */
+/** Tile and compiled plant bytes share an ID and appear together. */
 export interface VegetatedTile {
   id: string;
   base: TileInput;
   foliageV1: ArrayBuffer;
 }
-/** Hands over the bytes of an asset from wherever the application keeps them. The engine checks their hash. */
+/** The engine verifies the hash of each asset supplied by the caller. */
 export type OpenFoliage = (role: 'A' | 'B' | 'C' | 'D', asset: FoliageAsset) => ArrayBuffer | Uint8Array | Promise<ArrayBuffer | Uint8Array>;
 export interface FoliageStats {
   /** Plants of all resident tiles. */
   plants: number;
-  /**
-   * Plants in the last picture at each level of detail. A plant between two levels counts at both.
-   * `canopies` are squares of 64 m in which one surface stands for the inner plants of a wood.
-   */
+  /** A transition counts at both detail levels. Each canopy covers a 64 m square. */
   visible: { full: number; medium: number; light: number; far: number; pictures: number; canopies: number };
   /** Draw calls for plants in the main view, then in shadows and reflections. */
   draws: number;
   otherDraws: number;
-  /** GPU bytes of the records of all plants, of the pictures and masks and of the lists of visible plants. */
+  /** GPU byte counts cover plant records, atlas images, masks and visibility lists. */
   recordBytes: number;
   textureBytes: number;
   listBytes: number;
 }
 export interface Renderer {
   /**
-   * Load a scene together with the forms that its plants can take. Its packs must include those of the manifest.
-   * The current scene stays until every asset has arrived and passed its check. A scene that loads in between wins.
+   * Requires the manifest's packs. Keeps the current scene until all
+   * assets pass verification. An intervening load takes precedence.
    */
   loadWithFoliage(scene: Scene, manifest: FoliageManifest, open: OpenFoliage, options?: { signal?: AbortSignal }): Promise<void>;
   /** Null for a scene without a foliage manifest. */
   foliageStats(): FoliageStats | null;
 }
 
-/** What this engine can do beyond its first format, such as `foliageV1`. Ask before relying on it. */
+/** Check for optional engine features before using them. */
 export const CAPABILITIES: readonly string[];
 
-/** One form that plants can take. Lengths are metres of its models, which plants stretch to their own size. */
+/** Model dimensions are in metres before scaling to each plant. */
 export interface FoliageForm {
   key: string;
   /** Models for up to 28 m, up to 80 m and until pictures take over. */
   models: [string, string, string];
-  /** A model for afar, for a form without a layer. */
+  /** Required only for forms without an atlas layer. */
   far?: string;
   /** Layer of the atlas with its pictures, 0 to 7. */
   layer?: number;
@@ -1068,40 +1215,40 @@ export interface FoliageForm {
   size: Point;
   /** Lower and upper end of the leaves, and their radius. */
   crown: Point;
-  /** Material of the leaves, which needs an entry in `cards`. */
+  /** Leaf material must have a card style. */
   leaves: string;
   /** Colours of the wood. Up to `footHeight`, a share of the height, a stem looks like its foot. */
   wood: { foot: Point; trunk: Point; twig: Point; footHeight: number };
-  /** The first of its spray masks and how many there are. */
+  /** First spray mask and mask count. */
   sprays: [first: number, count: number];
-  /** How far wind moves its tips at most, in metres. */
+  /** Maximum wind displacement of the tips in metres. */
   bend: number;
-  /** How much sunlight shines through its leaves, 0 to 1. */
+  /** Fraction of sunlight transmitted by the leaves, from 0 to 1. */
   transmission: number;
   shrub?: boolean;
 }
 export interface Habitat {
   role: string;
-  /** From where few plants stand to where many do. */
+  /** Minimum and maximum stems per hectare. */
   stemsPerHa: [number, number];
   /** No two trunks stand closer, in metres. At most 12. */
   minSpacing: number;
-  /** Metres across a patch in which one form and one age dominate. */
+  /** Patch width range in metres for a dominant form and age. */
   patch: [number, number];
   forms: { key: string; weight: number }[];
-  /** Share of plants that differ from their patch. */
+  /** Fraction of plants that differ from their patch. */
   mixing: number;
-  /** Weights of young, half-grown, grown and old patches. */
+  /** Weights for young, half-grown, mature and old patches. */
   ages: [number, number, number, number];
-  /** What grows along the edge instead, and how deep. */
+  /** Replacement vegetation and depth at the edge. */
   fringe?: { role: string; depth: [number, number] };
-  /** For plants in rows. `aligned` ones turn with the row. */
+  /** Aligned plants turn with the row. */
   row?: { spacing: number; jitter?: number; aligned?: boolean; gaps?: number };
 }
 export interface FoliageRules {
   version: 1;
   habitats: Habitat[];
-  /** Other names for forms, such as those of a map. */
+  /** Maps alternate plant names to form keys in `growth`. */
   aliases?: Record<string, string>;
   /** Size of a grown plant in metres. */
   growth: Record<string, { height: [number, number]; diameter: [number, number] }>;
@@ -1116,14 +1263,12 @@ export interface FoliageAsset {
   height: number;
   layers: number;
 }
-/** Pins everything that decides how plants look and where they stand. */
 export interface FoliageManifest {
   schema: 1;
-  /** Capabilities that an engine needs for it. */
   requires: string[];
   minEngine: string;
   preset: string;
-  /** Packs that the scene must hold. */
+  /** The scene must supply the listed packs. */
   sources: { sha256: string; priority: number }[];
   /** `FoliageRules` as JSON text with its SHA-256. */
   rules: string;
@@ -1136,38 +1281,35 @@ export interface FoliageManifest {
   bakeHash: string;
 }
 type Ring = [number, number][];
-/** What is known about the land around one tile. Pass everything within 32 m beyond its bounds. */
+/** Include site data up to 32 m beyond the tile bounds. */
 export interface FoliageSite {
   id: string;
   revision: string;
   terrainRevision: string;
   originId: string;
-  /** West, south, east and north. The tile owns what stands on its western and southern border. */
+  /** West, south, east and north. The tile includes its west and south boundaries. */
   bounds: [number, number, number, number];
-  /** Heights from west to east and then northwards. The ground lies at zero without them. */
+  /** Heights run east in rows from the south. Missing ground defaults to zero. */
   ground?: { at: [number, number]; step: number; columns: number; rows: number; values: number[] };
   /** Areas of an outline and its holes. */
   stands?: { key: string; role: string; rings: Ring[] }[];
-  /** Always pass the whole line, not the part in this tile. */
+  /** Supply the entire row across tile boundaries. */
   rows?: { key: string; role: string; line: Ring }[];
-  /** Plants that somebody has seen. What is left out follows the rules. */
-  plants?: {
+  /** Each observed plant needs a habitat role, a form name (or alias), or both. */
+  plants?: ({
     key: string;
     at: [number, number];
-    role?: string;
-    /** A form or one of its other names. */
-    kind?: string;
     height?: number;
     diameter?: [number, number];
     yaw?: number;
-    /** Stays visible however small it gets. */
+    /** Remains visible at any projected size. */
     landmark?: boolean;
-  }[];
-  /** Glades, where nothing is scattered. */
+  } & ({ role: string; kind?: string } | { role?: string; kind: string }))[];
+  /** Clearings exclude scattered plants. */
   openings?: Ring[];
   /** Roads and paths. `clearance` stays free on each side, 1 m unless given. */
   routes?: { line: Ring; width: number; clearance?: number }[];
-  /** Houses and water. */
+  /** Excludes trunks from these outlines, including individually placed plants. */
   solids?: Ring[];
 }
 export interface PlantedTile {
@@ -1190,14 +1332,13 @@ export interface PlantedTile {
     seed: number;
   }[];
 }
-/** Check a manifest, with its hashes and references, and read what it holds. */
+/** Verifies manifest hashes and references. */
 export function readFoliage(manifest: FoliageManifest): Promise<{ forms: FoliageForm[]; rules: FoliageRules }>;
 /**
- * Decide which plants stand in one tile. Neighbours agree about their border in any order. Works without a GPU.
- * `dropped` names given plants that stood on a road, in a house or in water.
+ * Plants one tile without a GPU. Neighbouring borders agree in any order.
+ * `dropped` lists supplied plants displaced by routes or solids.
  */
 export function compileFoliage(site: FoliageSite, manifest: FoliageManifest, seed?: number): Promise<{ bytes: ArrayBuffer; count: number; dropped: string[] }>;
-/** Read the bytes of `compileFoliage` for tools and tests. */
 export function unpackFoliage(bytes: ArrayBuffer): Promise<PlantedTile>;
 
 export interface TileDescriptor {
@@ -1253,7 +1394,7 @@ export interface TileStreamerOptions {
   canvas?: HTMLCanvasElement;
   rendererOptions?: Parameters<typeof createRenderer>[1];
   scene?: Scene | (() => Scene | Promise<Scene>);
-  /** The plants of the scene. The streamer then calls `loadWithFoliage`, also after a lost device. */
+  /** The streamer loads the foliage manifest with the scene, including during device recovery. */
   foliage?: { manifest: FoliageManifest; open: OpenFoliage };
   buildTile: (
     request: TileBuildRequest,
@@ -1360,7 +1501,7 @@ export interface TimeSummary {
 export interface FrameTimerStats {
   /** Frames since the start or the last reset. */
   frames: number;
-  /** Frames in the rolling window. All values below cover these frames. */
+  /** Frames in the rolling window used for the statistics. */
   samples: number;
   budgetMs: number;
   /** Frames with more CPU time than the budget. */
@@ -1384,11 +1525,11 @@ export interface FrameTimer {
   measure<T>(name: string, work: () => T): T;
   /** Add milliseconds measured elsewhere, such as those that `onUploadEnd` reports. */
   add(name: string, ms: number): void;
-  /** Mark the end of a frame. A phase that is still open continues in the next one. */
+  /** Ends the frame. Open phases continue in the next frame. */
   frame(): void;
   /** Rolling results. Pass the previous result to fill the same object again. */
   stats(out?: FrameTimerStats): FrameTimerStats;
-  /** Forget all times and close every phase, for example when a hidden page returns. */
+  /** Clears all times and closes every phase. */
   reset(): void;
 }
 /** Measure the CPU time of named phases of a frame. `renderer.timings()` gives the GPU time. */
@@ -1402,7 +1543,7 @@ export function createFrameTimer(options?: {
 }): FrameTimer;
 
 export type TierName = 'low' | 'medium' | 'high' | 'ultra';
-/** Cost limits for one class of hardware. Profiles are frozen. */
+/** Quality profiles are frozen. */
 export interface QualityTier {
   readonly name: TierName;
   readonly renderer: {
@@ -1420,7 +1561,7 @@ export interface QualityTier {
     /** Width of the map for a light with `castShadow` in pixels, 256..4096. */
     readonly spotShadowSize: number;
   };
-  /** What a frame may use. The strength of an effect stays with the application. */
+  /** Specifies allowed effects. The application controls their strength. */
   readonly effects: {
     /** Upper limit in metres for `shadowRange` of a frame. */
     readonly shadowRange: number;
@@ -1442,20 +1583,22 @@ export interface QualityTier {
     readonly autoExposure: boolean;
     readonly bloom: boolean;
     readonly sunVeil: boolean;
-    /** Light in the air and clouds with a volume: `volumetrics`, `cloudDepth` and `environment.clouds`. */
+    /** Controls volumetric lighting, cloud depth and environment cloud volumes. */
     readonly volumetrics: boolean;
+    /** Maximum quality for an explicitly requested cityLights effect. */
+    readonly cityLights: 'low' | 'medium' | 'high';
     readonly giProbes: boolean;
     /** Baked grain and stains on surfaces with a finish, and denser crowns up close. */
     readonly surfaceDetail: boolean;
-    /** Steady thin wires. The renderer has them on, so `limitFrame` writes `wireAa: false` without this. */
+    /** Disabling this tier option makes `limitFrame` turn off wire antialiasing. */
     readonly wireAa: boolean;
-    /** Upper limit for `groundCover` of a frame, which `limitFrame` also writes where a frame has none. */
+    /** Caps `groundCover` and supplies it to frames that omit it. */
     readonly groundCover: number;
     /** Most entries in `dynamics.lights`, 0..2048. Lights of tiles and actors do not count. */
     readonly maxLights: number;
   };
   readonly streaming: {
-    /** Tiles on each side of the middle one: 1 is a grid of 3 by 3. */
+    /** Tiles on each side of the centre. A radius of one gives a 3 × 3 grid. */
     readonly radius: number;
     readonly levels: readonly Readonly<DetailLevel>[];
     /** Metres past a level before a tile changes. */
@@ -1470,7 +1613,6 @@ export interface QualityTier {
     readonly targetFps: number;
     /** Milliseconds for the CPU, and as many for the GPU. */
     readonly budgetMs: number;
-    /** The class of hardware that the tier is meant for. */
     readonly hardware: string;
   };
 }
@@ -1479,23 +1621,22 @@ export type TierOverrides = {
   [S in TierSection]?: Partial<QualityTier[S]>;
 };
 export const QUALITY_TIERS: Readonly<Record<TierName, QualityTier>>;
-/** All profiles from `low` to `ultra`. */
+/** Profiles in ascending order from `low` to `ultra`. */
 export function listTiers(): readonly QualityTier[];
 /** Throws a RangeError for an unknown name. */
 export function getTier(name: string): QualityTier;
 /**
- * Change single fields of a tier. Unknown fields and values out of range throw.
- * `budgetMs` follows `targetFps` unless you give both.
+ * Unknown fields and out-of-range values throw.
+ * The budget follows the target frame rate unless both are supplied.
  */
 export function resolveTier(
   name: string,
   overrides?: TierOverrides
 ): QualityTier;
-/** What the host knows about the device. Leave out what it does not know. */
+/** Omit unknown device properties. */
 export interface DeviceCapabilities {
-  /** False without WebGPU. `createRenderer` needs WebGPU, so `low` is then for a fallback of your own. */
+  /** Without WebGPU the low tier describes a host fallback. Renderer creation still requires WebGPU. */
   webgpu?: boolean;
-  /** A software adapter. */
   software?: boolean;
   /** A phone. When missing, a pixel ratio of 2.5 or more counts as one. */
   mobile?: boolean;
@@ -1511,11 +1652,10 @@ export interface DeviceCapabilities {
   deviceMemory?: number;
   hardwareConcurrency?: number;
 }
-/** Choose the first tier for a device. The same input always gives the same tier. */
+/** Returns a deterministic initial tier for the device. */
 export function pickTier(capabilities?: DeviceCapabilities): TierName;
 /** Times over the same recent frames, in milliseconds. */
 export interface TierFrameStats {
-  /** Number of measured frames. */
   samples: number;
   /** Work per frame on the main thread. */
   cpu?: { mean: number; p95?: number };
@@ -1546,10 +1686,8 @@ export interface TierAdvice {
   /** The current tier for `hold`. */
   readonly targetTier: TierName;
   /**
-   * `gpu`, `cpu` and `interval` name what is over its limit, `headroom` allows an upgrade.
-   * `steady`, `samples`, `cooldown` and `unmeasured` explain a hold, and `elsewhere` is
-   * a low frame rate that the measured work does not explain. `range` comes from
-   * `minTier` and `maxTier`.
+   * Identifies the limiting metric, headroom for an upgrade or the reason for holding.
+   * `elsewhere` means measured work does not explain the low frame rate.
    */
   readonly reason:
     | 'gpu'
@@ -1567,7 +1705,7 @@ export interface TierAdvice {
   /** Remaining cooldown in milliseconds, otherwise 0. */
   readonly waitMs: number;
 }
-/** Advise on a change of tier. Keeps no state and changes nothing. */
+/** Returns advice without changing tier or retaining state. */
 export function recommendTierShift(
   currentTier: TierName | QualityTier,
   frameStats: TierFrameStats,
@@ -1583,11 +1721,9 @@ export interface TierRendererOptions {
   vertexLimit: number;
   uploadBudgetMs: number;
 }
-/** Options for `createRenderer`. */
 export function tierRendererOptions(
   tier: TierName | QualityTier
 ): TierRendererOptions;
-/** Options for `createTileStreamer`. */
 export function tierStreamerOptions(
   tier: TierName | QualityTier
 ): Required<
@@ -1605,10 +1741,23 @@ export function tierCanvasSize(
 ): { width: number; height: number; ratio: number };
 /** Limit effects and lights and select the V2 weather path without mutating the input. */
 export function limitFrame(tier: TierName | QualityTier, frame: Frame): Frame;
+/** Returns a new frame after applying outdoor defaults, disabled effects and tier limits. */
+export function applyLook(look: 'outdoor-v1', frame: Frame, options?: LookOptions): Frame;
 /** Scale camera.blur and depthOfField.radius by the drawing-buffer ratio. */
 export function scaleLens(frame: Frame, ratio: number): Frame;
 
 export type CaptureSamples = 16 | 32 | 64;
+/** Capture and offer a PNG. Returns the renderer's capture result, including statistics. */
+export function savePicture(filename: string, options: Omit<CaptureOptions, 'format'> & {
+  renderer: Pick<StreamingRenderer, 'capture'>;
+  frame: Frame;
+}): Promise<CaptureResult & { png: Blob }>;
+/** Encode the current drawing buffer at its own size. Call immediately after draw. */
+export function savePicture(filename: string, options: {
+  canvas: HTMLCanvasElement;
+  signal?: AbortSignal;
+  onProgress?: (progress: { stage: 'developing' | 'ready' | 'cancelled' | 'failed'; completed: number; total: 1 }) => void;
+}): Promise<{ png: Blob }>;
 export interface CaptureProgress {
   stage: 'preparing' | 'accumulating' | 'developing' | 'ready' | 'cancelled' | 'failed';
   completed: number;

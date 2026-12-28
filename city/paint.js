@@ -17,7 +17,6 @@ function need(condition, what) {
   if (!condition) throw new TypeError('Streets: invalid ' + what);
 }
 
-/** Check references before visiting any cells. No periodic loop may have a zero or non-finite pitch. */
 export function checkPaint(city, { markings: patterns }) {
   if (patterns !== undefined) {
     need(record(patterns), 'markings');
@@ -127,7 +126,6 @@ const station = (s, [x, y]) => (x - s.a[0]) * s.ux + (y - s.a[1]) * s.uy;
 const offset = (s, [x, y]) => (y - s.a[1]) * s.ux - (x - s.a[0]) * s.uy;
 const south = ([x, y]) => [x, -y];
 
-/** Only the shoulders of a parallel road interrupt the corresponding outer lanes. */
 export function laneGaps(s, gaps, lo, hi, clearance) {
   const result = [];
   const side = p => offset(s, p);
@@ -146,8 +144,17 @@ export function laneGaps(s, gaps, lo, hi, clearance) {
   return result;
 }
 
-// Centres of repeats in original way coordinates, even on a reversed piece. Bound the
-// number of events before enumeration. Never march a floating point value up to infinity.
+function shortStroke(s, joins, a, b, width) {
+  return b - a < width && (a > EPS || (!s.beyond?.[0] && joins?.get(s.start)?.length === 1)) &&
+    (b < s.length - EPS || (!s.beyond?.[1] && joins?.get(s.end)?.length === 1));
+}
+
+function avoidBikeCuts(s, item, lo, hi, blocked) {
+  if (!item.derived || !s.bikeCuts) return;
+  for (const [from, to, low, high] of s.bikeCuts)
+    if (lo < high && hi > low) blocked.push([from, to]);
+}
+
 function repeats(s, shown, period, phase, radius) {
   const base = s.station ?? s.sign * (s.a[0] * s.ux + s.a[1] * s.uy);
   const a = (phase - base) * s.sign;
@@ -205,9 +212,6 @@ function continuation(s, line, node, arms) {
   return match;
 }
 
-/** A surveyed layout may also continue across a vertex on a bend. It must
- * agree in travel direction, lane count, movements and lateral position.
- * The protected gaps at crossing sites and stop rows always remain blocked. */
 function guidance(s, line, gaps, joins, clearance) {
   if (!line.guide || !joins) return;
   let left = 0, right = s.length;
@@ -218,8 +222,6 @@ function guidance(s, line, gaps, joins, clearance) {
     const start = node === s.start;
     const match = continuation(s, line, node, arms);
     if (!match || (line.connection && continuation(match.road, match.line, node, arms)?.road !== s)) {
-      // An overlap can span the *entire* preceding sample. Keep the
-      // unmatched end open even when its opposite end is confirmed.
       if (line.connection) protectedGaps.push(start ? [0, clearance] : [s.length - clearance, s.length]);
       continue;
     }
@@ -234,16 +236,12 @@ function guidance(s, line, gaps, joins, clearance) {
   return protectedGaps;
 }
 
-// Only an inferred separator follows a shifting panel. A surveyed line
-// keeps its own position even if a lane changes width at the same node.
 function border(s, line) {
   if (!line.derived || !s.tapers) return;
   for (const [variant, { centre, width }] of s.tapers)
     if (Math.abs(Math.abs(line.offset * s.sign - centre) - width / 2) < EPS) return variant;
 }
 
-/** Parallel strokes, patterned gaps and complete legends. No symbol is sheared, cut by
- * a road junction, or reset at a tile edge. The final surface cutter owns tile clipping. */
 export function paintWay(plan, s, shown, gaps, { markings, junctionClearance }, grid, joins) {
   const { lines = [], symbols = [], bands = [] } = s.paint;
   for (const [variant, { offset, width, material }] of bands.entries()) {
@@ -276,19 +274,20 @@ export function paintWay(plan, s, shown, gaps, { markings, junctionClearance }, 
       const joining = line.connection && index >= strokes.length;
       const blocked = index < strokes.length ? laneGaps(s, gaps, lo, hi, junctionClearance) : guide.slice();
       if (joining) {
-        // A parallel entry may mask only some of the circulating lanes.
-        // Fill just the missing length, never double an existing stroke.
         between(laneGaps(s, gaps, lo, hi, junctionClearance), s.length, (a, b) => blocked.push([a, b]));
       }
+      avoidBikeCuts(s, line, lo, hi, blocked);
       between(blocked, s.length, (from, to) => {
         if (interval) {
           from = Math.max(from, interval[0]);
           to = Math.min(to, interval[1]);
         }
         if (to <= from + EPS || from > shown[1] || to < shown[0]) return;
+        const clipped = (a, b) => line.derived && !interval &&
+          ((a === from && from > 0) || (b === to && to < s.length)) && shortStroke(s, joins, a, b, width);
         if (!dash) {
-          // Avoid a short, isolated dash between a stop row and a crossing.
           if (line.derived && from > 0 && to < s.length && to - from < junctionClearance) return;
+          if (clipped(from, to)) return;
           plan(s, role, 1, () => panel(s, variant, lo, hi, from, to));
           return;
         }
@@ -298,9 +297,8 @@ export function paintWay(plan, s, shown, gaps, { markings, junctionClearance }, 
         plan(s, role, count, i => {
           const t = start + i * period;
           const a = Math.max(from, t - dash / 2), b = Math.min(to, t + dash / 2);
-          // A guide clipped shorter than its width looks like a transverse
-          // mark. Keep both ends of a sample where the dash may continue.
           if (joining && b - a < width && a > EPS && b < s.length - EPS) return;
+          if (b - a < dash - EPS && clipped(a, b)) return;
           if (line.derived && !line.edge && b - a < dash - EPS &&
             s.rowGaps?.some(([u, v]) => Math.abs(b - u) < EPS || Math.abs(a - v) < EPS)) return;
           if (b > a + EPS) return panel(s, variant, lo, hi, a, b);
@@ -332,6 +330,7 @@ function describe(s, gaps, markings, junctionClearance) {
     const role = roleOf(s, centre, kind === 'turn' ? 'turn' : 'symbol');
     const side = shape.width * scale / 2;
     const blocked = laneGaps(s, gaps, centre - side, centre + side, junctionClearance);
+    avoidBikeCuts(s, item, centre - side, centre + side, blocked);
     if (!item.at) for (const mapped of symbols) {
       if (!mapped.at) continue;
       const mark = markings.glyphs[mapped.code];
@@ -351,8 +350,6 @@ function describe(s, gaps, markings, junctionClearance) {
   });
 }
 
-// Travel through unbranched samples, even if they change way or canonical
-// direction. Neither a clipped end nor an oncoming one-way arm is a turn.
 function nextJunction(s, dir, joins, reach) {
   if (!joins) return Infinity;
   let distance = 0;
@@ -373,9 +370,6 @@ function nextJunction(s, dir, joins, reach) {
 
 const groupOf = (legends, item) => item.group === undefined ? [item] : legends.filter(l => l.group === item.group);
 
-/** Follow a designated lane through two-arm samples. Select anchors in
- * continuous travel coordinates, so a curve vertex never restarts a legend.
- * The lane run is temporary. The caller's street descriptions are immutable. */
 export function anchorLegends(roads, joins, obstacles, { markings, junctionClearance }) {
   const lanes = new Map();
   for (const s of roads) {
@@ -476,8 +470,6 @@ function drawLegends(plan, s, shown, legends, joins) {
     const low = Math.min(...pair.map(l => shift(l) - l.half));
     const high = Math.max(...pair.map(l => shift(l) + l.half));
     const radius = Math.max(...pair.map(l => Math.abs(shift(l)) + l.half + l.side));
-    // A turn and a lane legend may have different periods. Check the
-    // legend's station even when its centre lies beyond this cell.
     const conflicts = (l, t) => kind === 'turn' && labels.some(({ label, parts }) => {
       if (pair.includes(label)) return false;
       const delta = part => (part.phase - label.phase) * s.sign;
@@ -515,12 +507,10 @@ function drawLegends(plan, s, shown, legends, joins) {
       const t = first + i * repeat;
       if (allowed(legend, t) && place(t)) placed = true;
     }
-    // A turn-only pocket can be shorter than a single period.
     if (!placed && kind === 'turn' && s.length < repeat) place((s.length - low - high) / 2);
   }
 }
 
-/** The reference is the edge nearest the conflict, not the centre of a triangle or bar. */
 export function paintRow(plan, s, row, edge, [dir, lo, hi], gaps, grid) {
   const { depth, width, gap, triangle } = row;
   const tail = edge - dir * depth;
@@ -562,8 +552,6 @@ export function mappedRows(plan, s, spans, gaps, patterns, grid) {
   return occupied;
 }
 
-/** An interior lane moves sideways when a turn lane begins or ends. Approach the
- * shared section from each side, without leaving the paved width of either arm. */
 export function panel(s, variant, lo, hi, from = 0, to = s.length) {
   const taper = s.tapers?.get(variant);
   if (!taper) return band(s, from, to, lo, hi);
@@ -595,8 +583,6 @@ function tip({ s, d, end, item, variant }, target = d) {
   return [at(s, t, target - item.width / 2), at(s, t, target + item.width / 2)];
 }
 
-/** Fill the outside of bends only between mutual continuations. A pavement cap
- * cannot bridge a road, since every carriageway and kerb cuts this band first. */
 export function joinBands(plan, strips) {
   const edges = new Map();
   for (const s of strips) {
@@ -611,8 +597,6 @@ export function joinBands(plan, strips) {
         const role = s.path ? 'pathPanel' : Math.abs(d) < s.half ? 'bikeLane' : 'sidePanel';
         others.push({ s, d, end, item, variant, role });
       }
-      // The lane that ran between two motor lanes may continue by the
-      // kerb beyond the turn. Negative variants denote the two outer lanes.
       for (const side of [0, 1]) {
         const width = s.bikes?.[side];
         const label = (s.sign === -1 ? !side : side) ? 'right' : 'left';
@@ -690,8 +674,6 @@ function ribs(ring, axis, style, item) {
   for (let i = 0; i < count; i++) {
     const t = from - half + i * pitch;
     const side = (d, w) => at(axis, t + w + (item.chevron ? Math.abs(d - mid) : d - mid) * slope, d);
-    // Trace the near edge and then come back along the far edge. The two
-    // chevron tips must lie between the endpoints of their own edge.
     const edge = w => item.chevron
       ? [side(low, w), side(mid, w), side(high, w)]
       : [side(low, w), side(high, w)];
@@ -700,8 +682,6 @@ function ribs(ring, axis, style, item) {
   return sweep(clip.intersection, [ring], sweep(clip.union, masks));
 }
 
-/** Clip both paint and the unpainted gaps to paved carriageways. Never extend the
- * street footprint, even if the surveyed outline lies partly outside the road. */
 export function paintHatches(plan, roads, items, patterns, grid) {
   const touches = (a, b) => a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
   for (const item of items ?? []) {

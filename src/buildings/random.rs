@@ -1,4 +1,3 @@
-//! Independent, length-framed domains. Never hash display names, a local origin or a tile.
 pub(super) fn draw(seed: u32, preset: u32, subject: &str, domain: &str, slot: u32) -> u32 {
     let mut h = 2166136261u32;
     let mut add = |b| h = (h ^ u32::from(b)).wrapping_mul(16777619);
@@ -25,7 +24,6 @@ pub(super) fn choose<T>(items: &[T], hash: u32, weight: impl Fn(&T) -> u32) -> &
     }).expect("validated nonempty weights")
 }
 
-/// A continuous, globally anchored palette bias. The 10-bit result changes weights, never geometry.
 pub(super) fn field(seed: u32, preset: u32, at: [i64; 2], size: u32) -> i32 {
     let size = i64::from(size);
     let [x, y] = at.map(|a| a.div_euclid(size));

@@ -6,6 +6,8 @@ import {
 } from './streaming.js';
 import { createFrameLog } from './timing.js';
 import { photoMode } from './capture.js';
+import { startPage } from './page.js';
+import { frameWarnings, sceneFacts } from './options.js';
 import { canvasLimiter, scaleLens } from './tiers.js';
 import { makeBuilder } from './building-builder.js';
 import { openStream } from './building-stream.js';
@@ -15,21 +17,22 @@ export { buildingSite, buildingEntries } from './site.js';
 export { buildingBudget, BuildingBudgetError } from './building-builder.js';
 export { buildingDetail, buildingOverview, buildingRelease, buildingCutaway, pickBuilding, pickBuildingRay } from './building-view.js';
 export { createFrameTimer } from './timing.js';
+export { savePicture } from './capture.js';
 export {
   QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
-  tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame, scaleLens,
+  tierRendererOptions, tierStreamerOptions, tierCanvasSize, limitFrame, applyLook, scaleLens,
 } from './tiers.js';
 
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
 
-/** What this engine can do beyond its first format. Ask before relying on it. */
+/** Check for optional engine features before using them. */
 export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1', 'oceanV1']);
 
 let ready;
 const canvases = new WeakSet();
-const TILE = new Set(['id', 'meshes', 'instances', 'light']);
+const TILE = new Set(['id', 'meshes', 'instances', 'light', 'lamps']);
 const LIGHT = new Set(['at', 'columns', 'rows', 'ground', 'walls', 'sky']);
-const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend', 'creases']);
+const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend', 'creases', 'ageing']);
 const BLEND = new Set(['material', 'weights']);
 const FRAME = new Set(['tick', 'seconds', 'camera', 'actors', 'dynamics']);
 const CAMERA = new Set(['eye', 'target', 'up', 'fovY', 'near', 'far', 'focus', 'blur', 'cutaway']);
@@ -86,20 +89,18 @@ function encodePoses(frame, data) {
   return { header, data, count };
 }
 
-// WASM would replace an unpaired surrogate with U+FFFD, aliasing another tile.
+// Unpaired surrogates become U+FFFD in UTF-8 and can alias another tile ID.
 function checkTileId(id) {
   if (typeof id !== 'string' || /[\uD800-\uDFFF]/u.test(id)) {
     throw new TypeError('Expected a valid tile ID');
   }
 }
 
-// Only the small descriptor and instances go through JSON. DataView also
-// fixes the byte order on platforms with big-endian typed arrays.
+// Packed numeric fields use little-endian byte order on every host.
 export function packTile(tile) {
   return encodeTile(tile, false);
 }
 
-/** Values to a cell of light: walls, then the sky at four heights. */
 const LIGHT_BYTES = [3, 12];
 
 function lightCells({ columns, rows, ground, walls, sky }) {
@@ -130,12 +131,13 @@ function packLight(light, id) {
   return { at, columns, rows, bytes };
 }
 
-function encodeTile({ id, meshes, instances, light }, plain, packedLight) {
+function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight) {
   checkTileId(id);
   const cells = packedLight ? packedLight.columns * packedLight.rows : light ? lightCells(light) : 0;
   if (packedLight) light = packedLight;
   let points = 0, count = 0, weights = 0, edges = 0;
-  const entries = meshes.map(({ id, material, vertices, indices, blend, creases }) => {
+  const entries = meshes.map(({ id, material, vertices, indices, blend, creases, ageing = 0 }) => {
+    if (!Number.isFinite(ageing) || ageing < 0 || ageing > 1) throw new RangeError('Invalid ageing in ' + id);
     points += vertices.length;
     count += indices.length;
     if (blend) {
@@ -146,10 +148,11 @@ function encodeTile({ id, meshes, instances, light }, plain, packedLight) {
       if (creases.length !== vertices.length) throw new TypeError('Expected one crease per vertex in ' + id);
       edges += vertices.length;
     }
-    return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material, creases: creases ? true : undefined };
+    return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material,
+      creases: creases ? true : undefined, ageing: ageing || undefined };
   });
   const header = new TextEncoder().encode(JSON.stringify({
-    id, meshes: entries, instances, light: light && { at: light.at, columns: light.columns, rows: light.rows },
+    id, meshes: entries, instances, lamps, light: light && { at: light.at, columns: light.columns, rows: light.rows },
   }));
   const length = Math.ceil(header.length / 4) * 4;
   if (length > 0xffffffff) throw new RangeError('Packed tile header too large');
@@ -165,7 +168,7 @@ function encodeTile({ id, meshes, instances, light }, plain, packedLight) {
     for (let j = 0; j < mesh.vertices.length; j++) {
       let point = mesh.vertices[j];
       if (plain && !array(point)) {
-        // Preserve the array index passed to toJSON without reading the whole tile again.
+        // JSON.stringify passes the array index as a string to toJSON.
         point = JSON.parse(JSON.stringify({ [j]: point }))[j];
         if (!Array.isArray(point)) throw new TypeError('Expected three coordinates');
       }
@@ -204,7 +207,6 @@ function encodeTile({ id, meshes, instances, light }, plain, packedLight) {
   return buffer;
 }
 
-/** A tile with plants as its ordinary part and the bytes of `compileFoliage`. */
 function vegetated(id, value) {
   if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'foliageV1')) return [value];
   const { base, foliageV1 } = value;
@@ -217,7 +219,7 @@ function tileData(id, value) {
   const binary = value && Object.hasOwn(value, 'packed');
   const text = value && Object.hasOwn(value, 'json');
   if (binary || text) {
-    if ((binary && text) || ['meshes', 'instances', 'light'].some(name => Object.hasOwn(value, name)))
+    if ((binary && text) || ['meshes', 'instances', 'light', 'lamps'].some(name => Object.hasOwn(value, name)))
       throw new TypeError('Expected one tile representation');
     if (value.id !== id) throw new Error('Tile ID changed during serialization');
     if (binary) {
@@ -237,7 +239,7 @@ function tileData(id, value) {
     if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices)
         && (m.blend === undefined || (record(m.blend, BLEND) && array(m.blend.weights)))
         && (m.creases === undefined || array(m.creases)))) {
-      return new Uint8Array(encodeTile({ id, meshes, instances: value.instances, light: value.light }, true));
+      return new Uint8Array(encodeTile({ id, meshes, instances: value.instances, light: value.light, lamps: value.lamps }, true));
     }
   }
   const json = JSON.stringify(value);
@@ -245,7 +247,7 @@ function tileData(id, value) {
   return json;
 }
 
-// A hidden tab may stop requesting frames altogether.
+// Browsers can suspend animation frames in hidden tabs.
 function nextFrame() {
   return new Promise(resolve => {
     const handle = globalThis.requestAnimationFrame?.(finish);
@@ -267,9 +269,7 @@ function checkSamples(samples) {
   if (samples !== 1 && samples !== 4) throw new RangeError('Expected 1 or 4 samples');
 }
 
-// wgpu restores standard mapping on configuration, including after a resize.
-// Ask the browser for extended sRGB only on a floating point surface and
-// require it to report the mode back before sending any values above white.
+// wgpu resets tone mapping to standard when it configures the canvas, including on resize.
 function enableHeadroom(context) {
   try {
     const config = context.getConfiguration();
@@ -292,7 +292,7 @@ function checkLutSize(size) {
   if (!Number.isInteger(size) || size < 2 || size > 64) throw new RangeError('Expected a colour table size in 2..64');
 }
 
-/** Build a colour table for `setLut`. `map` receives and returns sRGB values from 0 to 1. */
+/** The mapping function takes and returns sRGB values from 0 to 1. */
 export function createLut(size = 16, map = color => color) {
   checkLutSize(size);
   if (typeof map !== 'function') throw new TypeError('Expected a colour function');
@@ -319,16 +319,20 @@ function writeLut(renderer, lut) {
   else renderer.set_float_table(size, data);
 }
 
-// A custom renderer may not support verification during upload. In that case
-// the building stream keeps its own meter to verify the transferred bytes.
 const verifiedExchanges = new WeakMap();
 
+/** Call `request()` to refresh a still or `dispose()` to stop early. */
+export function runPage(canvas, options) {
+  return startPage(canvas, options, createRenderer);
+}
+
 export async function createRenderer(canvas, {
-  onDeviceLost, samples = 1, indirectLight = false, displayPeak = 1,
+  onDeviceLost, onWarning, samples = 1, indirectLight = false, displayPeak = 1,
   tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
   nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
   vertexLimit = 6_000_000, timings = false, clamp1080p = false, drawTilePrefix = '',
 } = {}) {
+  const warn = frameWarnings(onWarning), facts = sceneFacts();
   if (typeof clamp1080p !== 'boolean') throw new TypeError('Expected clamp1080p to be true or false');
   checkPeak(displayPeak);
   checkSamples(samples);
@@ -390,7 +394,7 @@ export async function createRenderer(canvas, {
     return renderer;
   }
   const log = timings ? createFrameLog(PARTS, { span: true }) : undefined;
-  const photos = photoMode(live, canvas, PARTS);
+  const photos = photoMode(live, canvas, PARTS, frame => warn?.(frame, facts.current, true));
   const pending = new Map();
   let loads = 0;
   let poseBuffer = new Float32Array(14);
@@ -401,6 +405,7 @@ export async function createRenderer(canvas, {
     const budget = Math.min(uploadBudgetMs, sliceMs ?? uploadBudgetMs);
     if (signal?.aborted) throw new DOMException('Tile edit cancelled', 'AbortError');
     const ids = [...labels];
+    const stagedFacts = [];
     for (const id of ids) checkTileId(id);
     if (add !== undefined) {
       if (!Array.isArray(add)) throw new TypeError('Expected an array of new tile IDs');
@@ -459,6 +464,7 @@ export async function createRenderer(canvas, {
             current.prepare_packed_tile(upload, id, data, expected);
           }
           if (plants) current.prepare_plants(upload, plants);
+          stagedFacts.push([id, facts.inspect(data)]);
         });
 
         let baked = false;
@@ -486,6 +492,7 @@ export async function createRenderer(canvas, {
         const start = performance.now();
         photos.cancelCapture();
         current.commit_tile(ready);
+        facts.commit(stagedFacts);
         log?.tiles('commit', ids, start);
       });
     } finally {
@@ -500,6 +507,7 @@ export async function createRenderer(canvas, {
   observe();
   const api = {
     ...photos,
+    get facts() { return facts.current; },
     get samples() { return activeSamples; },
     setSamples(count) {
       live();
@@ -514,7 +522,7 @@ export async function createRenderer(canvas, {
       photos.cancelCapture();
       displayPeak = peak;
     },
-    setLut(lut) { photos.cancelCapture(); writeLut(live(), lut); },
+    setLut(lut) { photos.cancelCapture(); writeLut(live(), lut); facts.setLut(lut); },
     timings() {
       const times = live().timings();
       if (times && times.length !== PARTS.length) throw new Error('Incompatible renderer timing data');
@@ -563,6 +571,7 @@ export async function createRenderer(canvas, {
       photos.cancelCapture();
       const start = performance.now();
       current.load(JSON.stringify(scene));
+      facts.load(scene);
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
       pending.clear();
       loads++;
@@ -588,6 +597,7 @@ export async function createRenderer(canvas, {
       photos.cancelCapture();
       const start = performance.now();
       current.load_with_foliage(JSON.stringify(scene), JSON.stringify(manifest), ...assets);
+      facts.load(scene);
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
       pending.clear();
     },
@@ -607,13 +617,13 @@ export async function createRenderer(canvas, {
       photos.cancelCapture();
       const start = performance.now();
       const removed = current.remove_tile(id);
+      if (removed) facts.commit([[id, null]]);
       if (removed) log?.tiles('remove', [id], start);
       return removed;
     },
     draw(frame) {
       const current = live();
-      // The WebGPU backend unwraps getCurrentTexture, so restore an unconfigured
-      // canvas before entering wgpu. Do not take a different renderer's device.
+      // wgpu expects a configured canvas when it acquires the current texture.
       const config = context.getConfiguration?.();
       if (config && config.device !== device) throw new Error('GPU canvas in use');
       const began = performance.now();
@@ -621,6 +631,7 @@ export async function createRenderer(canvas, {
       poseBuffer = undefined;
       let packed;
       try {
+        const requested = frame;
         if (limitCanvas) frame = scaleLens(frame, limitCanvas());
         packed = storage && encodePoses(frame, storage);
         const json = packed ? packed.header : JSON.stringify(frame);
@@ -639,6 +650,7 @@ export async function createRenderer(canvas, {
           ? current.draw_packed(json, packed.data.subarray(0, packed.count), activePeak)
           : current.draw(json, activePeak);
         if (drawn) log?.frame(began, performance.now() - entered);
+        if (drawn) warn?.(requested, facts.current);
         return drawn;
       } finally {
         if (storage) poseBuffer = packed?.data ?? storage;
@@ -669,6 +681,58 @@ export async function packSource(text, priority = 0) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
   return { text, priority, sha256 };
+}
+
+/**
+ * Installs the header first.
+ * Nested tile arrays are atomic edits with the same upload budget as `replaceTiles`.
+ */
+export async function loadScene(renderer, {
+  pack, packs, seed = 0, materials = {}, models = {}, seaFloor, tiles = [], mode = 'load', signal, onProgress,
+}) {
+  function check() {
+    if (signal?.aborted) throw new DOMException('Scene cancelled', 'AbortError');
+  }
+  check();
+  if (mode === 'load') {
+    if (pack !== undefined && packs !== undefined) throw new TypeError('Supply either pack or packs');
+    const sources = [];
+    for (const value of packs ?? (pack === undefined ? [] : [pack])) {
+      sources.push(typeof value.text === 'string' ? value : await packSource(JSON.stringify(value)));
+      check();
+    }
+    renderer.load({ format: 1, generator: 1, seed, packs: sources, materials, models, seaFloor, tiles: [] });
+  } else if (mode !== 'add' && mode !== 'replace') {
+    throw new RangeError('Expected load, add or replace');
+  }
+
+  const total = Array.isArray(tiles) ? tiles.reduce((n, item) => n + (Array.isArray(item) ? item.length : 1), 0) : undefined;
+  const packed = tile => ({ id: tile.id, packed: packTile(tile) });
+  const replace = mode === 'replace';
+  let completed = 0;
+  function report() {
+    check();
+    onProgress?.({ completed, total });
+    check();
+  }
+  report();
+  for await (const item of tiles) {
+    check();
+    if (Array.isArray(item)) {
+      if (!item.length) continue;
+      const byId = new Map(item.map(tile => [tile.id, tile]));
+      if (byId.size !== item.length) throw new Error('Duplicate tile ID in group');
+      const ids = [...byId.keys()];
+      await renderer.replaceTiles(ids, id => packed(byId.get(id)), { add: replace ? [] : ids, signal });
+      completed += ids.length;
+    } else {
+      if (replace) await renderer.replaceTile(packed(item), { signal });
+      else await renderer.addTile(packed(item), { signal });
+      completed++;
+    }
+    report();
+  }
+  check();
 }
 
 export async function readPack(source) {
@@ -727,7 +791,7 @@ export async function bake(scene) {
   return compileScene(JSON.stringify(scene));
 }
 
-/** Reuse the validated library and the actual GPU geometry path, without a GPU. */
+/** Measures renderer geometry against a validated library without requiring a GPU. */
 export async function createGeometryMeter(scene) {
   await initialize();
   let meter = new GeometryMeter(JSON.stringify({ ...scene, tiles: [] }));
@@ -752,7 +816,7 @@ export async function createGeometryMeter(scene) {
   };
 }
 
-/** Use this once inside a worker. Transfer result.packed to the renderer thread. */
+/** Create once per worker. Transfer `result.packed` to the renderer thread. */
 export async function createBuildingBuilder({ scene, Buildings }) {
   const meter = await createGeometryMeter(scene);
   try { return makeBuilder({ Buildings, scene, meter, encodeTile, packLight }); }
@@ -763,8 +827,6 @@ export async function createBuildingStream(renderer, options) {
   const { scene, Buildings, build } = options;
   const native = verifiedExchanges.has(renderer) && verifiedExchanges.get(renderer) === renderer.replaceTiles;
   const base = { corners: 0, bytes: 0 };
-  // A loaded renderer already counts the decoded scene. It also checks
-  // worker costs while staging the replacement, before allocation.
   if (native && build) return openStream(renderer, options, undefined, undefined, base);
   const meter = await createGeometryMeter(scene);
   try {
@@ -831,7 +893,7 @@ export function createTileStreamer(options = {}) {
   return createStreamer(options);
 }
 
-// Browsers resolve the sibling WASM automatically. Offline tools can supply its bytes.
+// Browsers resolve the adjacent WebAssembly module. Offline callers can pass its bytes.
 export async function initialize(bytes) {
   ready ??= (bytes ? init({ module_or_path: bytes }) : init()).catch(error => {
     ready = undefined;

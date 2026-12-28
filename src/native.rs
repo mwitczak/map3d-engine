@@ -2,8 +2,7 @@ use crate::{foliage::Foliage, gpu, Frame, FrameDynamics, Result, Scene};
 use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
-// wgpu 24 may panic on a failed mapping or poll.
-// The one-shot device is discarded on any failure. The writer stays outside.
+// wgpu 24 can panic on a failed map or poll.
 fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).map_err(|error| {
         let detail = error.downcast_ref::<String>().map(String::as_str)
@@ -63,9 +62,7 @@ fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: 
     Ok(buffer)
 }
 
-// On a slow adapter, one submission can outlast the 60 s wait in wgpu 24.
-// Poll the actual fence and let the mapping callback confirm completion before
-// accessing or recycling either the staging buffer or the command encoder.
+// A submission can exceed the 60 s wait in wgpu 24.
 pub(crate) fn map_read(device: &Device, slice: &BufferSlice<'_>, check: impl Fn() -> Result<()>) -> Result<()> {
     use std::{sync::mpsc, time::Duration};
     let (tx, rx) = mpsc::channel();
@@ -81,12 +78,11 @@ pub(crate) fn map_read(device: &Device, slice: &BufferSlice<'_>, check: impl Fn(
     }
 }
 
-/// Render without creating a window. A native GPU backend is required.
+/// Headless rendering requires a native GPU backend.
 pub fn save_png(scene: Scene, frame: &Frame, width: u32, height: u32, file: impl Write) -> Result<()> {
     save_png_with_dynamics(scene, frame, None, width, height, file)
 }
 
-/// Accept the same optional per-frame state as the browser.
 pub fn save_png_with_dynamics(
     scene: Scene, frame: &Frame, dynamics: Option<&FrameDynamics>,
     width: u32, height: u32, file: impl Write,
@@ -94,7 +90,6 @@ pub fn save_png_with_dynamics(
     save_image(scene, frame, dynamics, ImageOptions { width, height, indirect_light: false }, file)
 }
 
-/// Size and optional light passes of a native image.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageOptions {
     pub width: u32,
@@ -108,17 +103,16 @@ pub fn save_image(
     options: ImageOptions, file: impl Write,
 ) -> Result<()> { save_planted_image(scene, None, frame, dynamics, options, 1, file) }
 
-/// Plants for the tiles of a scene.
 #[derive(Clone, Copy)]
 pub struct Planting<'a> {
     pub foliage: &'a Foliage,
     /// The bytes of the assets `A` to `D`.
     pub assets: [&'a [u8]; 4],
-    /// The ID of each planted tile and its plants as `pack_foliage` writes them.
+    /// Tile IDs paired with bytes from `pack_foliage`.
     pub tiles: &'a [(String, Vec<u8>)],
 }
 
-/// The same with plants and with one or four samples.
+/// Rendering with plants supports one or four samples.
 pub fn save_planted_image(
     scene: Scene, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
     ImageOptions { width, height, indirect_light }: ImageOptions, samples: u32, file: impl Write,

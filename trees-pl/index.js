@@ -11,16 +11,14 @@ const pick = (from, name, what) => {
 export const PROFILES = Object.freeze(Object.keys(profiles));
 export const PRESETS = Object.freeze(Object.keys(presets));
 
-/** The pack for `scene.packs`. */
 export const source = (profile = 'medium') => ({ ...pick(profiles, profile, 'profile').source });
-/** The manifest for `loadWithFoliage` and `compileFoliage`. The hash of the rules is part of the data. */
+/** Use the same foliage profile as the scene source. */
 export function manifest(preset = 'lowlandVillage', profile = 'medium') {
   const { rules, rulesHash } = pick(presets, preset, 'preset');
   return { ...structuredClone(pick(profiles, profile, 'profile').manifest), preset, rules, rulesHash };
 }
-/** Weather, seasons and shading that suit a preset. */
 export const look = (preset = 'lowlandVillage') => structuredClone(pick(presets, preset, 'preset').look);
-/** Where the bytes of an asset lie. The application opens them. */
+/** Returns a URL. The caller loads the asset. */
 export const assetUrl = (role, profile = 'medium') => {
   pick(profiles, profile, 'profile');
   if (!['A', 'B', 'C', 'D'].includes(role)) throw new RangeError(`Unknown asset ${role}`);

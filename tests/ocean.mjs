@@ -1,20 +1,16 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { bake, CAPABILITIES, initialize, validateFrame } from '../sdk/index.js';
-import { seaState, shelf } from '../examples/jastarnia/sea.js';
-import { coast, ground, place } from '../examples/jastarnia/peninsula.js';
+import { bake, CAPABILITIES, validateFrame } from '../sdk/index.js';
+import { oceanState, windVelocity } from '../kit/index.js';
+import '../scripts/buildings/examples.mjs';
 
-const sources = new Map(['city', 'kit'].map(pkg => ['@map3d/' + pkg, new URL('../' + pkg + '/index.js', import.meta.url).href]));
-registerHooks({
-  resolve: (name, context, next) => sources.has(name) ? { url: sources.get(name), shortCircuit: true } : next(name, context),
-});
-const { views, frameAt } = await import('../examples/jastarnia/scene.js');
-const { compare, readView, point, link, aim, zoom, scenes } = await import('../examples/jastarnia/controls.js');
+const { seaState, shelf } = await import('../examples/sea/sea.js');
+const { coast, ground, place } = await import('../examples/sea/peninsula.js');
+const { views, frameAt } = await import('../examples/sea/scene.js');
+const { compare, readView, point, link, lookAround, scenes } = await import('../examples/sea/controls.js');
 const view = params => readView(new URLSearchParams(params));
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
+await import('./support/wasm.mjs');
 
 test('four-corner shelf accepts signed depths and enforces a valid grid and exposure', async () => {
   const scene = { format: 1, generator: 1, seed: 1, materials: {}, models: {}, tiles: [], packs: [] };
@@ -23,9 +19,12 @@ test('four-corner shelf accepts signed depths and enforces a valid grid and expo
   for (const exposure of [undefined, [0, 0.1, 0.8, 1]]) {
     assert.deepEqual(await bake({ ...scene, seaFloor: { ...floor, exposure } }), empty);
   }
+  for (const bounded of [false, true]) {
+    assert.deepEqual(await bake({ ...scene, seaFloor: { ...floor, bounded } }), empty);
+  }
   for (const patch of [{ origin: [0, Infinity] }, { columnStep: [0, 0] }, { columns: 1 }, { rows: 2.5 },
     { rows: 2049 }, { depth: [0, 1] }, { depth: [0, 1, 2, 1e5] }, { exposure: [1, 0] }, { exposure: [0, 0, 1, 2] },
-    { exposure: null }, { step: 4 }]) {
+    { exposure: null }, { bounded: 1 }, { bounded: null }, { step: 4 }]) {
     await assert.rejects(bake({ ...scene, seaFloor: { ...floor, ...patch } }));
   }
   await assert.rejects(bake({ ...scene, seaFloor: null }));
@@ -52,12 +51,49 @@ test('ocean settings validate in both frame formats and preserve the original ma
   }
 });
 
+test('wind drives both wave fields between presets and saturates at the limits', async () => {
+  const fromRadians = 1.2;
+  const waves = (kind, speedMps) => oceanState({ kind, speedMps, fromRadians });
+  const sea = waves('sea', 3.4);
+  assert.ok(Math.abs(sea.open.significantHeight - 0.26) < 1e-12);
+  assert.ok(Math.abs(sea.open.peakPeriod - 2.295) < 1e-12);
+  assert.deepEqual(sea.open.windEN, windVelocity(3.4, fromRadians));
+  assert.deepEqual(waves('sea', 50), waves('sea', 35));
+  const lake = waves('lake', 6);
+  assert.deepEqual(lake, {
+    open: { windEN: windVelocity(6, fromRadians), significantHeight: 0.035, peakPeriod: 1.25 },
+    sheltered: { windEN: windVelocity(1.5, fromRadians), significantHeight: 0.01, peakPeriod: 0.8 },
+  });
+  assert.deepEqual(waves('lake', 20), waves('lake', 12));
+  const frame = frameAt(view(), 16 / 9);
+  for (const ocean of [sea, waves('lake', 0), lake, waves('lake', 12)]) {
+    frame.dynamics.effects.ocean = ocean;
+    await validateFrame(frame);
+  }
+  for (const speed of [-1, NaN, Infinity]) assert.throws(() => waves('lake', speed), RangeError);
+  assert.throws(() => waves('river', 1), RangeError);
+  assert.throws(() => oceanState({ kind: 'sea', speedMps: 1, fromRadians: NaN }), RangeError);
+});
+
 test('each Beaufort preset has a valid spectrum and a quieter lee', async () => {
   const state = view('t=2.3');
+  const presets = [
+    [0, 0, 1], [0.9, 0.034, 1.07], [2.4, 0.14, 1.75], [4.4, 0.38, 2.84], [6.7, 0.91, 4.06],
+    [9.8, 1.72, 5.24], [12.3, 2.55, 6.15], [15.5, 3.55, 7.06], [18.9, 4.48, 7.86],
+    [22.6, 5.67, 8.67], [26.4, 6.75, 9.42], [30.5, 7.84, 10.1], [35, 9.1, 10.8],
+  ];
+  const wind = (speed, from) => [-speed * Math.sin(from), -speed * Math.cos(from)];
   let last = -1;
   for (let bft = 0; bft <= 12; bft++) {
     const frame = frameAt({ ...state, bft }, 16 / 9);
     const { open, sheltered } = frame.dynamics.effects.ocean;
+    const [speed, height, period] = presets[bft], strong = Math.max(0, bft - 5);
+    assert.deepEqual(frame.dynamics.effects.ocean, {
+      planetRadius: 6371000, fine: false, color: [0.009, 0.036, 0.047], attenuation: [0.57, 0.31, 0.39],
+      open: { windEN: wind(speed, Math.PI / 4), significantHeight: height, peakPeriod: period },
+      sheltered: { windEN: wind(speed * (0.22 + 0.15 * strong / 7), Math.PI / 6),
+        significantHeight: height * (0.056 + strong * 0.008), peakPeriod: Math.max(0.65, 0.31 * period) },
+    });
     assert.ok(open.significantHeight > last);
     assert.ok(bft ? open.significantHeight > sheltered.significantHeight : open.significantHeight === 0);
     if (bft === 5) {
@@ -69,31 +105,47 @@ test('each Beaufort preset has a valid spectrum and a quieter lee', async () => 
   }
 });
 
-test('shelf follows both mapped banks, with deeper water in the basin', () => {
-  const { columns, depth, exposure } = shelf();
-  const index = (s, t) => Math.round((s + 3000) / 6) + columns * Math.round((t + 1440) / 6);
-  for (const s of [-1020, -630, 780, 1302]) {
+test('shelf follows both banks along the peninsula, with deeper water in the basin', () => {
+  const { origin, columnStep: [u, v], columns, rows, depth, exposure, bounded } = shelf();
+  assert.equal(bounded, undefined, 'the Baltic extends beyond the shelf');
+  assert.ok(columns <= 2048 && rows <= 2048);
+  assert.ok(depth.every(Number.isFinite) && exposure.every(Number.isFinite));
+  const sample = (data, s, t) => {
+    const [x, y] = place(s, t).map((value, i) => value - origin[i]);
+    const a = (x * u + y * v) / (u * u + v * v);
+    const b = (y * u - x * v) / (u * u + v * v);
+    assert.ok(a >= 0 && b >= 0 && a < columns - 1 && b < rows - 1);
+    const i = Math.floor(a) + columns * Math.floor(b);
+    const line = j => data[j] + (data[j + 1] - data[j]) * (a % 1);
+    return line(i) + (line(i + columns) - line(i)) * (b % 1);
+  };
+  for (const s of [-16000, -9008, -1020, -630, 780, 1302, 5008, 10000]) {
     const { bay, baltic } = coast(s);
     for (const [t, direction, expected] of [[bay, -1, 0], [baltic, 1, 1]]) {
-      assert.ok(Math.abs(depth[index(s, t)]) < 0.15);
-      assert.ok(depth[index(s, t - direction * 24)] < 0);
-      assert.ok(depth[index(s, t + direction * 24)] > 0);
-      assert.equal(exposure[index(s, t)], expected);
+      assert.ok(Math.abs(sample(depth, s, t)) < 0.15);
+      assert.ok(sample(depth, s, t - direction * 24) < 0);
+      assert.ok(sample(depth, s, t + direction * 24) > 0);
+      assert.equal(sample(exposure, s, t), expected);
       assert.ok(ground(...place(s, t + direction * 24)) < 0);
     }
   }
-  assert.ok(depth[index(70, -565)] >= 3);
-  assert.equal(exposure[index(70, -565)], 0);
+  assert.ok(sample(depth, 70, -565) >= 3);
+  assert.equal(sample(exposure, 70, -565), 0);
 });
 
-test('cameras stay over water, including sea level, straight down and at 200 metres', async () => {
-  const state = view('quality=ultra&t=14.75');
+test('cameras stay over water from sea level to 300 metres', async () => {
+  const state = view('quality=ultra&t=14.75&height=300');
+  assert.equal(view(link(state)).height, 300);
   for (const id of Object.keys(views)) {
     point(state, id);
     assert.ok(ground(...views[id].xy) < 0, id);
-    for (const [height, hour, tilt] of [[0, 4.5, state.tilt], [200, 23, 90]]) {
+    for (const [height, hour, tilt] of [[0, 4.5, state.tilt], [2, 12, 4], [134, 5.95, 18], [300, 23, 90]]) {
       const frame = frameAt({ ...state, height, hour, tilt }, 1.5);
-      const { eye, target, up } = frame.camera;
+      const { eye, target, up, near, fovY } = frame.camera;
+      if (height >= 134) {
+        assert.ok(near > 0.4 * height);
+        assert.ok(near / Math.cos(fovY / 2) <= height - 44.99);
+      }
       const altitude = eye[2] + (eye[0] ** 2 + eye[1] ** 2) / (2 * 6371000);
       assert.equal(altitude, height);
       assert.ok(Math.abs(up.reduce((sum, u, i) => sum + u * (target[i] - eye[i]), 0)) < 1e-6);
@@ -111,8 +163,13 @@ test('a still link reproduces camera, wind, sunlight and wave phase after crossi
   assert.deepEqual(frameAt(state, 1.3).dynamics, snapshot.dynamics);
   compare(state);
   assert.deepEqual(frameAt(view(link(state)), 1.3), snapshot);
-  aim(state, 0, -999, 300);
-  zoom(state, 50);
+  const canvas = Object.assign(new EventTarget(), { clientHeight: 300 });
+  const detach = lookAround(canvas, state, () => {});
+  const send = (type, fields) => canvas.dispatchEvent(Object.assign(new Event(type), fields));
+  send('pointerdown', { pointerId: 1, clientX: 0, clientY: 0 });
+  send('pointermove', { pointerId: 1, clientX: 0, clientY: -999 });
+  send('wheel', { deltaY: 3000, deltaMode: 0 });
+  detach();
   assert.equal(state.tilt, 90);
   assert.equal(state.fov, 88);
   assert.equal(view('view=constructor&hour=bad&t=-4&height=-1&bft=99').view, 'beach');

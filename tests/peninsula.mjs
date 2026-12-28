@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { cross, triangles } from './support/triangles.mjs';
 import * as kit from '../kit/index.js';
-import { ways, nodes } from '../examples/jastarnia/map.js';
-import { along, coast, ground, peninsula, place, seam } from '../examples/jastarnia/peninsula.js';
-import { canopy, survey, terrain } from '../examples/jastarnia/survey.js';
+import { ways, nodes } from '../examples/sea/map.js';
+import '../scripts/buildings/examples.mjs';
 
+const { along, coast, ground, peninsula, place, seam } = await import('../examples/sea/peninsula.js');
+const { canopy, survey, terrain } = await import('../examples/sea/survey.js');
 const { materials, models, tiles } = peninsula(kit);
 const meshes = tiles.flatMap(t => t.meshes), poses = tiles.flatMap(t => t.instances);
 const land = new Set(['localYard', 'localSand', 'localStraw', 'localFloor', 'localMarsh', 'localGrass']);
 const station = ([x, y]) => along[0] * x + along[1] * y;
 const spit = ways.find(w => w.tags.natural === 'isthmus').line;
 const elevation = ([x, y, z = ground(x, y)]) => z + (x * x + y * y) / (2 * 6_371_000);
-const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
 
 test('the terrain fills the OSM isthmus up to the mainland without closing the fishing harbour', () => {
   const [ring] = kit.cut(spit, p => station(p) - seam);
@@ -124,8 +125,7 @@ test('land uses valid indexed meshes and has no collapsed triangles at GPU preci
       positions += vertices.length;
     }
     const points = vertices.map(p => p.map(Math.fround));
-    for (let i = 0; i < indices.length; i += 3) {
-      const a = points[indices[i]], b = points[indices[i + 1]], c = points[indices[i + 2]];
+    for (const [a, b, c] of triangles({ vertices: points, indices })) {
       const z = cross(a, b, c);
       if (land.has(material)) assert.ok(z > 0, id);
       else {

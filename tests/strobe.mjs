@@ -3,7 +3,6 @@ import test from 'node:test';
 import * as kit from '../kit/index.js';
 
 const NAMES = Object.keys(kit.STROBES);
-/** Counts the flashes of one channel within one period. */
 function flashes(pattern, channel) {
   const { period } = kit.STROBES[pattern], n = 4000;
   let count = 0;

@@ -13,7 +13,6 @@ pub(crate) struct Pose {
     flags: u16,
 }
 
-/// Where a part of a model meets the ground: a box with half its sides, or a round shape without sides.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct Foot {
@@ -21,22 +20,18 @@ pub(crate) struct Foot {
     half: [f32; 2],
     radius: f32,
     turn: [f32; 2],
-    /// How much of the sky it hides, from 0 to 1.
     strength: f32,
 }
 
 impl Foot {
-    /// The foot of a wall from one of its triangles: a strip behind the edge that ends at or below the ground.
     pub(super) fn of_wall(corners: [Point; 3], away: [[f32; 4]; 3]) -> Option<Self> {
         let i = (0..3).find(|&i| away[i][0] <= 0. && away[(i + 1) % 3][0] <= 0.)?;
         let [a, b, c] = [0, 1, 2].map(|j| Vec3::from(corners[(i + j) % 3]));
         let along = (b - a).truncate();
         let long = along.length();
-        // Floors and slopes are not walls.
         let steep = (b - a).cross(c - a).try_normalize()?.z.abs() < 0.3;
         if !steep || long < 0.2 { return None; }
         let (x, y) = (along.x / long, along.y / long);
-        // Outside is to the right of the way from the first corner to the second.
         let middle = 0.5 * (a + b) - WALL * Vec3::new(y, -x, 0.);
         Some(Self {
             at: [middle.x, middle.y, middle.z - 0.5 * (away[i][0] + away[(i + 1) % 3][0])],
@@ -57,21 +52,14 @@ impl Foot {
     }
 }
 
-/// Half the depth of the strip behind a wall that stands for its building.
 const WALL: f32 = 0.5;
-/// A wall hides half of the sky from the ground right below it, and more where two of them meet.
 const WALL_STRENGTH: f32 = 0.85;
 
-/// Solid parts leave a foot where they cross this height above the origin of their model.
 const FOOT: f32 = 0.2;
-/// Leaves that start below this height hide some of the sky from the ground below them.
 const LOW: f32 = 0.5;
-/// Grass hides this much of the sky from the ground between its blades.
 const SWARD: f32 = 0.2;
-/// A model with many legs keeps its widest ones.
 const FEET: usize = 8;
 
-/// The feet of a model.
 fn feet(lib: &Library, name: &str) -> Vec<Foot> {
     let mut feet = Vec::<Foot>::new();
     let (mut leaves, mut sward) = (Bounds::EMPTY, Bounds::EMPTY);
@@ -93,7 +81,6 @@ fn feet(lib: &Library, name: &str) -> Vec<Foot> {
             }
             return Ok(());
         }
-        // Tilting keeps the Y axis of a part level, so it tells which way the part looks.
         let y = transform.transform_vector3(Vec3::Y).normalize_or_zero();
         let turn = [y.y, -y.x];
         let mut section = Bounds::EMPTY;
@@ -140,14 +127,11 @@ pub(super) struct Prototype {
     levels: Arc<[Level]>,
 }
 
-/// The vertices to draw from a distance.
 #[derive(Clone, Debug)]
 struct Level {
     from: f32,
-    /// Everything except leaf cards, then the leaf cards. One of them may be empty.
     range: Range<u32>,
     cards: Range<u32>,
-    /// How far blades reach. Everything else has no end.
     reach: Option<f32>,
 }
 
@@ -158,12 +142,8 @@ impl Models {
     pub fn build(lib: &Library) -> (Self, Vec<GpuVertex>) {
         let mut models = Self::default();
         let mut vertices = Vec::<GpuVertex>::new();
-        // Keep the shared library bounded even if a pack declares unused models.
-        // Outliers keep the ordinary per-feature expansion and validation path.
         let mut remaining = (8 << 20) / std::mem::size_of::<GpuVertex>();
         for (name, parts) in &lib.models {
-            // Window corners are assigned in world space, after actor tilt. Upright
-            // copies keep them, which lets a building use a lighter stand-in.
             let windows = parts.iter().any(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == 128));
             if windows && !lib.has_stand_in(name) { continue; }
             let corners = lib.corners(name);
@@ -182,14 +162,12 @@ impl Models {
                     for (i, value) in e.radiance.into_iter().enumerate() {
                         let full = value * (255. / 8.);
                         effect[i] = full.round() as u8;
-                        // Preserve the rounding of dim lamps without another RGB attribute.
                         let dim = (full * 0.25).round() as u8;
                         code |= (dim - effect[i] / 4) << (4 + i);
                     }
                 }
                 let begin = vertices.len();
                 let (mat, bark) = (&lib.materials[&p.material], lib.is_bark(&p.material));
-                // The highest bit is free, since three bits each hold the channel and the rounding.
                 code |= u8::from(bark) << 7;
                 for (index, &face) in triangles.iter().enumerate() {
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
@@ -198,13 +176,11 @@ impl Models {
                     let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
                     let height = (b-a).cross(c-a).length() / longest;
                     if !height.is_finite() || height == 0. { return Err("degenerate model".into()); }
-                    // Whether single blades keep their exact shape far from the origin does not matter.
                     if reach.is_none() { min_height = min_height.min(height); }
                     face.add(&mut vertices, mat, Vec3::ONE, effect)?;
                 }
                 for v in &mut vertices[begin..] { v.color[3] = code; }
                 let solid = vertices.len() > begin;
-                // Cards have shaders of their own, so they come after all other parts.
                 if vertices.last().is_some_and(|v| v.effect[3] & CUTOUT == CUTOUT) { cards.extend(vertices.drain(begin..)); }
                 if let Some(e) = emitter {
                     if e.reach > 0. && e.radiance != [0.; 3] && solid {
@@ -238,7 +214,6 @@ impl Models {
         (models, vertices)
     }
 
-    /// Give each model its lighter stand-ins and bounds that hold all of them.
     fn link(&mut self, lib: &Library) {
         let linked: Vec<_> = self.0.keys().filter(|name| lib.distant.contains_key(*name)).map(|name| {
             let mut levels = self.0[name].levels.to_vec();
@@ -261,10 +236,8 @@ impl Models {
 
     pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| !l.cards.is_empty())) }
 
-    /// The wood and the leaf cards of a model.
     pub fn parts(&self, name: &str) -> Option<[Range<u32>; 2]> { self.0.get(name).map(|m| [m.levels[0].range.clone(), m.levels[0].cards.clone()]) }
 
-    /// Add the feet of a model that stands somewhere.
     pub fn stand(&self, name: &str, at: Point, yaw: f32, scale: Point, feet: &mut Vec<Foot>) {
         let Some(model) = self.0.get(name) else { return };
         let state = InstanceState { model: name, at, yaw, tilt: None, scale, tint: [1.; 3] };
@@ -274,10 +247,7 @@ impl Models {
     pub(super) fn for_pose(&self, state: &InstanceState) -> Option<&Prototype> {
         let model = self.0.get(state.model)?;
         if model.windows && state.tilt.is_some_and(|t| t != [0.; 2]) { return None; }
-        // Use the canonical triangle path when the world transform could
-        // overflow a normal or collapse a small feature at a large offset.
         let scale = Vec3::from(state.scale);
-        // Inverse scaling also magnifies the error of packed local normals.
         if scale.max_element() > scale.min_element() * 64. { return None; }
         let b = model.bounds;
         let extent = b.min.abs().max(b.max.abs()).max_element() * scale.max_element();
@@ -287,8 +257,6 @@ impl Models {
     }
 }
 
-/// Sprays and branches carry the crown they belong to: the height of its middle,
-/// its radius and half its height. The renderer shades the crown as a volume.
 fn crown(vertices: &mut [GpuVertex], styles: &[crate::cards::Style]) {
     let leafy = |v: &GpuVertex| (v.effect[3] >> 3).checked_sub(crate::cards::FIRST)
         .and_then(|i| styles.get(usize::from(i))).is_some_and(crate::cards::Style::has_crown);
@@ -297,7 +265,6 @@ fn crown(vertices: &mut [GpuVertex], styles: &[crate::cards::Style]) {
     if bounds.min.x > bounds.max.x { return; }
     let wide = bounds.min.abs().max(bounds.max.abs());
     let size = [0.5 * (bounds.min.z + bounds.max.z), wide.x.max(wide.y), 0.5 * (bounds.max.z - bounds.min.z)];
-    // A square root keeps shrubs precise and still reaches 64 metres.
     let size = size.map(|v| ((v.max(0.) / 64.).sqrt() * 255.).round().clamp(1., 255.) as u8);
     for v in vertices.iter_mut().filter(|v| leafy(v)) { v.effect[..3].copy_from_slice(&size); }
 }
@@ -317,9 +284,7 @@ pub(crate) struct Instances {
     batches: Vec<Batch>,
     pub corners: usize,
     pub bounds: Bounds,
-    /// Where what stands still meets the ground.
     pub feet: Vec<Foot>,
-    /// Where the shaders of mesh vertices change: the end of each stretch and whether it holds walls.
     pub stretches: Vec<(u32, bool)>,
 }
 
@@ -329,20 +294,14 @@ impl Default for Bounds {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Draw {
-    /// Buildings: walls that know their creases, window panels and rooms, and whatever small lies between them.
     Mesh(Range<u32>),
-    /// Land: ground, blends, water and rock.
     Ground(Range<u32>),
     Model(Range<u32>, Range<u32>),
-    /// The wood of a model with leaf cards.
     Wood(Range<u32>, Range<u32>),
-    /// Leaf cards, whose shape is cut out by the shader.
     Cutout(Range<u32>, Range<u32>),
-    /// Blades of grass, which the shader sinks into the ground far from the camera.
     Blades(Range<u32>, Range<u32>),
 }
 
-/// Blades show only close to the camera, so they are drawn in patches of about this many metres.
 const PATCH: f32 = 14.;
 
 impl Instances {
@@ -384,8 +343,6 @@ impl Instances {
         }
         self.bounds.include(bounds);
         let index = self.poses.len() as u32;
-        // Seven light channels occupy bits 0..13. Mark the entire fixture so
-        // extending a cutaway never detaches a light from its support.
         let extent = (b.max - b.min) * Vec3::from(state.scale);
         let fixture = !model.lamps.is_empty() && extent.x.min(extent.y) < 1.;
         let flags = modes(signals, seconds) | (u16::from(fixture) << 15);
@@ -407,11 +364,6 @@ impl Instances {
         Ok(bounds)
     }
 
-    // Tile ownership and culling use expanded vertex offsets. Every block
-    // touched by an instance contains its entire box. Draw it at its first
-    // logical vertex, including when a visible span ends inside the model.
-    // Blades keep the share `cover` of their reach.
-    // `near` picks out models. The second value tells what it said, and is never true for meshes.
     pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
                      near: impl Fn(&Bounds) -> bool + 'a, eye: Option<Vec3>, cover: f32)
         -> impl Iterator<Item = (Draw, bool)> + 'a {
@@ -460,7 +412,6 @@ impl Instances {
         })
     }
 
-    /// Cut a range of mesh vertices where the shaders change.
     fn stretch(&self, range: Range<u32>) -> impl Iterator<Item = Draw> + '_ {
         let mut at = range.start;
         let mut i = self.stretches.partition_point(|(end, _)| *end <= at);
@@ -475,16 +426,13 @@ impl Instances {
     }
 }
 
-/// What the shaders of a mesh vertex have to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Need { Walls, Land, Neither }
 
-/// Finds the stretches of mesh vertices that share a pipeline.
 #[derive(Default)]
 pub(super) struct Stretches(Vec<(u32, Need)>);
 
 impl Stretches {
-    /// Add vertices up to `end`, all with the same need.
     pub fn push(&mut self, end: usize, need: Need) {
         match self.0.last_mut() {
             Some(last) if last.1 == need => last.0 = end as u32,
@@ -492,10 +440,6 @@ impl Stretches {
         }
     }
 
-    /// An opt-in facade tile with more than four visibility blocks can
-    /// already split into three draws on clipping alone. Draw its neutral
-    /// surfaces with the walls to avoid another split at roofs and fittings.
-    /// Real terrain must retain its own pipeline.
     pub fn dense_facades(self) -> Vec<(u32, bool)> {
         if self.0.iter().any(|&(_, need)| need == Need::Land) || !self.0.iter().any(|&(_, need)| need == Need::Walls) {
             return self.finish();
@@ -503,8 +447,6 @@ impl Stretches {
         vec![(self.0.last().unwrap().0, true)]
     }
 
-    /// Both pipelines draw plain surfaces. A long stretch of them goes to the ground, whose shader is the shorter
-    /// one, and a short one stays with what comes before it, since every change of the pipeline takes time.
     pub fn finish(self) -> Vec<(u32, bool)> {
         let mut out = Vec::<(u32, bool)>::new();
         let mut from = 0;
@@ -628,7 +570,6 @@ mod tests {
         let wood = scene.models["tower"].parts[0].clone();
         scene.materials.insert("leaf".into(), scene.materials[&wood.material].clone());
         let card = Part { shape: Shape::Card, material: "leaf".into(), ..wood.clone() };
-        // Leaves between two pieces of wood still end up behind both.
         scene.models.insert("tree".into(), Model { parts: vec![wood.clone(), card.clone(), wood], distant: None, reach: None });
         scene.models.insert("weed".into(), Model { parts: vec![card], distant: None, reach: None });
         let one = scene.tiles[0].instances[0].clone();
@@ -665,7 +606,6 @@ mod tests {
             Draw::Blades(_, poses) => poses.len(),
             other => panic!("{other:?}"),
         }).sum::<usize>();
-        // All blades within reach are there, and of the others only the rest of a patch.
         let near = drawn(Vec3::ZERO, 1.);
         assert!((20..=20 + 2 * PATCH as usize).contains(&near), "{near}");
         assert!(drawn(Vec3::ZERO, 0.5) < near);

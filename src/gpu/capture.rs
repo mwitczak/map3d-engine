@@ -1,6 +1,3 @@
-//! An exclusive exposure on the live renderer. Geometry and immutable material
-//! tables stay resident. The view, optical history, probe solve and timer belong
-//! to the job until its last submission or cancellation.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use super::*;
@@ -20,8 +17,6 @@ pub(crate) struct Options {
     f_number: f32,
 }
 
-// A seeded rotation in each Halton dimension. Domain changes elsewhere never
-// consume random numbers from the pixel, aperture or solar sequences.
 fn halton(mut n: u32, base: u32, seed: u32) -> f32 {
     let mut bits = seed ^ base.wrapping_mul(0x9e37_79b9);
     bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb_352d);
@@ -67,15 +62,12 @@ impl Options {
         let focal = self.sensor_height_m / (2. * tangent);
         let aperture = disc(self.pair(index, 5, 7)) * (focal / (2. * self.f_number));
         let shifted = eye + right * aperture.x + up * aperture.y;
-        // Correct for the actual representable translation in large worlds.
         let moved = shifted - eye;
         let plane = dimensions * (c.focus * tangent / dimensions.y);
         (shifted, pixel - Vec2::new(moved.dot(right), moved.dot(up)) / plane)
     }
 }
 
-/// GPU resources reused by the entire sequence. Only one submission is ever
-/// outstanding, so the counter is safe to overwrite after its completion.
 pub(crate) struct Shot {
     pub index: u32,
     pub samples: u32,
@@ -193,7 +185,6 @@ impl Shot {
             ],
         });
         let last = self.index == self.samples;
-        // The exposure is fixed, so the shot's private timer can use its slot.
         {
             let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("accumulate"),
@@ -236,7 +227,6 @@ impl Shot {
                 self.output.size(),
             );
         } else {
-            // A four-byte fence. No sample image crosses the device boundary.
             encoder.copy_buffer_to_buffer(&self.moments, 0, &self.readback, 0, 4);
         }
     }
@@ -332,7 +322,6 @@ mod tests {
             let bytes = slice.get_mapped_range();
             let moments: &[f32] = bytemuck::cast_slice(&bytes[..16]);
             assert!(moments.iter().all(|v| (v - 2.).abs() < 1e-5), "{moments:?}");
-            // Half-float 2.0 in all colour channels, opaque alpha.
             assert_eq!(bytemuck::cast_slice::<u8, u16>(&bytes[16..]), &[0x4000, 0x4000, 0x4000, 0x3c00]);
         }
         shot.readback.unmap();

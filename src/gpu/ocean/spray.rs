@@ -1,20 +1,19 @@
 use super::{buffer, image, sampler, Optics, HDR};
 use wgpu::*;
 
-/// A plume is lit once per vertex. Soft intersection with the resolved
-/// sea needs depth but leaves it intact for haze, focus and silhouettes.
 pub(super) struct Spray {
     shader: ShaderModule,
     textures: [TextureView; 3],
     repeat: Sampler,
+    bounded: bool,
     pipeline: Option<RenderPipeline>,
     bindings: Option<(TextureView, [BindGroup; 2])>,
     pub count: u32,
 }
 
 impl Spray {
-    pub fn new(shader: ShaderModule, textures: [TextureView; 3], repeat: Sampler) -> Self {
-        Self { shader, textures, repeat, pipeline: None, bindings: None, count: 0 }
+    pub fn new(shader: ShaderModule, textures: [TextureView; 3], repeat: Sampler, bounded: bool) -> Self {
+        Self { shader, textures, repeat, bounded, pipeline: None, bindings: None, count: 0 }
     }
 
     pub fn unbind(&mut self) {
@@ -41,7 +40,10 @@ impl Spray {
                     module: &self.shader,
                     entry_point: Some("sprayVertex"),
                     buffers: &[],
-                    compilation_options: Default::default(),
+                    compilation_options: PipelineCompilationOptions {
+                        constants: &[("boundedWater".into(), f64::from(self.bounded))].into(),
+                        ..Default::default()
+                    },
                 },
                 fragment: Some(FragmentState {
                     module: &self.shader,

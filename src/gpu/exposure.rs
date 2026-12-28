@@ -2,13 +2,9 @@ use super::HDR;
 use crate::AutoExposure;
 use wgpu::*;
 
-/// Measured brightness in stops around the linear value one. Darker and brighter pixels count as the ends.
 const RANGE: [f32; 2] = [-10., 6.];
-/// The brightness that a picture is corrected towards, as a linear value.
 const KEY: f32 = 0.18;
-/// After a longer gap the picture is a new one, in seconds.
 const GAP: f32 = 2.;
-/// Pixels between two measured ones, and those that one workgroup covers.
 const STRIDE: u32 = 4;
 const GROUP: u32 = 8 * STRIDE;
 
@@ -19,11 +15,8 @@ struct Settings {
     aim: [f32; 4],
 }
 
-/// The share of the way to go in one frame. A first frame, a step back in time and
-/// a long gap start afresh. A repeated frame changes nothing.
 fn step(last: Option<f32>, seconds: f32, speed: f32) -> f32 {
     match last.map(|last| seconds - last) {
-        // Two followers in a row, each twice as fast, lag as much as one.
         Some(passed) if (0.0..=GAP).contains(&passed) => (1. - (-2. * speed * passed).exp()).min(0.999),
         _ => 1.,
     }
@@ -36,7 +29,6 @@ fn settings(options: &AutoExposure, step: f32) -> Settings {
     }
 }
 
-/// Measures the picture and follows its brightness from frame to frame.
 pub(super) struct Meter {
     measure: ComputePipeline,
     adapt: ComputePipeline,
@@ -71,7 +63,6 @@ impl Meter {
         Self { measure, adapt, settings, bins, correction, adapting, last: None }
     }
 
-    /// Forget the earlier frames.
     pub fn restart(&mut self) { self.last = None; }
 
     pub fn source(&self, device: &Device, color: &TextureView) -> BindGroup {
@@ -103,7 +94,6 @@ impl Meter {
     }
 }
 
-/// Holds the correction in stops. It starts at zero, which changes nothing.
 pub(super) fn correction(device: &Device) -> Buffer {
     device.create_buffer(&BufferDescriptor {
         label: Some("exposure"), size: 16, usage: BufferUsages::STORAGE, mapped_at_creation: false,
@@ -126,7 +116,6 @@ mod tests {
         assert!(step(Some(0.), 2., 20.) < 1.);
     }
 
-    /// The followers of `exposure.wgsl` on a brightness over time, which gives the correction in use.
     fn followed(rate: f32, speed: f32, seconds: f32, wanted: impl Fn(f32) -> f32) -> Vec<f32> {
         let (mut first, mut shown) = (0f32, 0f32);
         (1..=(seconds * rate) as u32).map(|i| {

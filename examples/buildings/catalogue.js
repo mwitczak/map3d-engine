@@ -1,4 +1,4 @@
-/** A small, authored identification key. Dimensions are metres. No class overrides. */
+/** Catalogue dimensions are in metres. */
 export const catalogue = [
   ['historic.main', 'apartments', 21, 14, 4, 'mansard', { shop: 'bakery', start_date: '1906' }],
   ['historic.rear', 'apartments', 19, 7, 3, 'skillion', { start_date: '1908' }, { rear: true }],

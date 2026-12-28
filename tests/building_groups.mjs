@@ -1,16 +1,13 @@
 import { test, after } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { buildingSite, buildingEntries, initialize, compileBuildings, readBuildingProgram } from '../sdk/index.js';
+import { wasm, buildingSite, buildingEntries, compileBuildings, readBuildingProgram } from './support/wasm.mjs';
 import { Buildings } from '../city/index.js';
 import { mapBuildingEvidence as map, buildingRegister } from '../osm/index.js';
 import { source, manifest } from '../buildings-pl/index.js';
 import { rectangle, specimen } from '../examples/buildings/catalogue.js';
 
-const wasm = readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url));
-await initialize(wasm);
 const program = await readBuildingProgram(manifest(), [source()]);
 after(() => program.dispose());
 const seed = 8723;
@@ -138,7 +135,6 @@ test('entrance ranking uses one contiguous exposed interval and respects explici
   const site = measure([house(3, 0, 0)]);
   const [front, side, rear] = site.buildings[0].faces;
   assert.equal(front.lengthCm, 5600);
-  // Three metres are free overall, but each gap is narrower than one bay.
   front.sharedIntervalsCm = [[3000, 5500], [100, 1600], [1500, 2900]];
   Object.assign(front, { streetDistanceCm: 100, facing1000: 1000 });
   Object.assign(side, { streetDistanceCm: 1400, facing1000: 1000 });
@@ -252,8 +248,6 @@ test('a garage cluster cannot turn a low shed into its dwelling or an urban anch
 });
 
 test('verified parcel outlines resolve ambiguous auxiliaries on a separate authored rural transect', async t => {
-  // The homes are offset toward the eastern boundary of each lot. Alternate lots have
-  // sheds close to the upstream home. No parcel key is supplied on a feature.
   const buildings = [], parcels = [], expected = [];
   for (let i = 0; i < 12; ++i) {
     const x = 33 * i, anchor = 'home/' + i;
@@ -383,8 +377,6 @@ test('a measured pitch survives wing decomposition and the final shared ridge di
     return compiled.plans;
   };
   const angle = { value: 370, origin: 'measured' };
-  // The long side of the bounding rectangle is horizontal, but both
-  // 16 m outside walls facing east and west are longer than any other edge.
   const outline = [[0, 0], [13, 1], [24, 0], [24, 16], [13, 15], [0, 16]];
   for (const [value, run] of [['along', 12], ['across', 8]]) {
     const b = { ...house(12, 0, 0), outer: outline };

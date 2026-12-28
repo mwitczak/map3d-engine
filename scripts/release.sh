@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -eu
 root=$PWD
+node_suites=(
+  tests/building_{calibration,equipment,examples,groups,layout,metrics,program,roofs,site,spills,stream}.mjs
+  tests/buildings-pl.mjs tests/buildings_relief.mjs tests/camera.mjs tests/capture_sdk.mjs tests/city.mjs tests/city-demo.mjs
+  tests/cutaway.mjs tests/decals.mjs tests/deck.mjs tests/film.mjs tests/foliage.mjs tests/furniture.mjs
+  tests/gi_probes.mjs tests/ground.mjs tests/horizon.mjs tests/kit.mjs
+  tests/labels.mjs tests/land.mjs tests/light.mjs tests/lights.mjs tests/mainland.mjs tests/meadow.mjs
+  tests/models.mjs tests/ocean.mjs tests/options.mjs tests/osm-live-heights.mjs tests/osm-live.mjs
+  tests/osm.mjs tests/page.mjs tests/particles.mjs tests/peninsula.mjs tests/physical-weather.mjs
+  tests/polyline.mjs tests/postfx.mjs tests/road-markings.mjs tests/road-signs.mjs
+  tests/sea-heights.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs
+  tests/tiers.mjs tests/timing.mjs tests/town.mjs tests/tracks.mjs tests/vegetation.mjs tests/village.mjs
+  tests/volumetrics.mjs tests/weather.mjs tests/weather_spills.mjs tests/wet.mjs tests/wire_aa.mjs
+)
+browser_suites=(tests/{renderer,building_renderer,foliage_renderer,meadow_renderer,weather_renderer,building_record,capture}.mjs)
+diff -u <(printf '%s\n' tests/*.mjs | LC_ALL=C sort) \
+  <(printf '%s\n' "${node_suites[@]}" "${browser_suites[@]}" | LC_ALL=C sort)
 trial=$(mktemp -d)
 echo "Trial directory $trial"
 cargo test
@@ -12,22 +28,12 @@ if LC_ALL=C grep -laE '/(home|Users|tmp)/' sdk/wasm/*; then
   exit 1
 fi
 node scripts/buildings/bake.mjs buildings-pl --check
-# The pictures of plants are not part of the repository. Their hashes are, and have to come out the same.
 node scripts/foliage/bake.mjs trees-pl
 git diff --exit-code trees-pl
-# Several of these load the WASM that was just built.
 export BUILDING_DECISIONS="$root/target/release/examples/building_decisions"
-node --test tests/building_{calibration,equipment,examples,groups,layout,metrics,program,roofs,site,spills,stream}.mjs \
-  tests/buildings-pl.mjs tests/buildings_relief.mjs tests/camera.mjs tests/capture_sdk.mjs tests/city.mjs tests/decals.mjs tests/deck.mjs \
-  tests/foliage.mjs tests/furniture.mjs tests/gi_probes.mjs tests/ground.mjs tests/horizon.mjs tests/kit.mjs tests/labels.mjs tests/land.mjs \
-  tests/light.mjs tests/lights.mjs tests/meadow.mjs tests/models.mjs tests/osm.mjs tests/particles.mjs tests/physical-weather.mjs tests/polyline.mjs tests/postfx.mjs \
-  tests/poznan.mjs tests/road-markings.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs tests/tiers.mjs \
-  tests/timing.mjs tests/tracks.mjs tests/vegetation.mjs tests/village.mjs tests/volumetrics.mjs tests/weather_spills.mjs \
-  tests/weather.mjs tests/wet.mjs tests/wire_aa.mjs
-# The browser fixtures use repository-relative imports. Check their sources
-# here before switching to the standalone package trial.
-for module in tests/renderer.mjs tests/*_renderer.mjs tests/building_record.mjs tests/capture.mjs \
-  scripts/weather-chromium.mjs scripts/buildings/*.mjs examples/weather/site.js examples/buildings/*.js; do
+node --test "${node_suites[@]}"
+for module in "${browser_suites[@]}" \
+  scripts/{browser,local-imports,weather-chromium}.mjs scripts/buildings/*.mjs tests/scenes/*.js examples/{buildings,city,viewer,village}/*.js; do
   node --check "$module"
 done
 if [[ -n "${PLAYWRIGHT_MODULE:-}" ]]; then
@@ -42,10 +48,13 @@ osm=$(npm pack ./osm --pack-destination "$trial" --silent)
 buildings=$(npm pack ./buildings-pl --pack-destination "$trial" --silent)
 roads=$(npm pack ./roads-pl --pack-destination "$trial" --silent)
 trees=$(npm pack ./trees-pl --pack-destination "$trial" --silent)
-cp examples/web/index.html fixtures/{hello,frame,dynamic}.json examples/desert/* examples/meadow/site.js scripts/consumer.{ts,mjs} tests/{renderer,capture,meadow_renderer,foliage_renderer}.mjs "$trial/"
+cp tests/scenes/lamp.html "$trial/index.html"
+cp fixtures/{hello,frame,dynamic}.json tests/desert/* scripts/consumer.{ts,mjs} tests/{renderer,capture,meadow_renderer,foliage_renderer}.mjs "$trial/"
 cp examples/web/first.ts fixtures/harbour.json examples/buildings/author.js "$trial/"
 cp scripts/buildings/consumer.ts "$trial/buildings-consumer.ts"
 cp scripts/buildings/consumer.mjs "$trial/buildings-consumer.mjs"
+mkdir "$trial/scenes"
+cp tests/scenes/{meadow,weather,timers,browser}.js "$trial/scenes/"
 cp -r tests/outback "$trial/"
 node scripts/foliage/bake.mjs "$trial/outback" medium
 cd "$trial"

@@ -1,4 +1,3 @@
-// Synthetic compiler output exercises the evidence reader only.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';

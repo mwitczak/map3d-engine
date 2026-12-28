@@ -88,7 +88,6 @@ pub(super) fn facts(b: &BuildingEvidence, r: &BuildingProgram) -> Facts {
             }
         }
     }
-    // A field is the first matching value in declaration order. There is no recursive expansion.
     for field in &r.fields {
         if let Some(d) = field.choices.iter().find(|d| matches(&d.when, &f)) {
             f.insert(field.id.clone(), d.value.clone());

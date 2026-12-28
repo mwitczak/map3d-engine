@@ -1,4 +1,4 @@
-//! Portable SI weather snapshots. The host integrates wind and owns the clock.
+//! Weather uses SI units. The host tracks time and integrates wind.
 use crate::contract::{named_record, present};
 use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -139,8 +139,6 @@ impl Default for ClearAir {
 const MAX_MIST: usize = 2;
 const MAX_CLOUDS: usize = 3;
 
-// Do not reserve an input-provided size or decode an extra element to find
-// the end. The same visitor rejects the first excess item before reading it.
 struct Layers<T, const MAX: usize>(PhantomData<T>);
 
 impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for Layers<T, MAX> {
@@ -243,8 +241,6 @@ impl Medium {
         }
         for (index, l) in self.layers.iter().enumerate() {
             if !(l.base_z >= bottom
-                // Add before comparing so a decimal top such as 650.1 m
-                // survives conversion of both elevations to float32.
                 && l.top_z >= l.base_z + 0.1
                 && l.top_z <= 100_000.
                 && fraction(l.cover)
@@ -285,8 +281,6 @@ impl Medium {
             && fraction(self.snow_cover)
     }
 
-    /// Keep the established particle and surface response. The medium alone supplies
-    /// optical extinction and light, so neither is applied through the V1 atmosphere.
     fn response(&self) -> (f32, f32, f32) {
         let rate = |metres_per_second: f32, scale_per_second: f32| -(-metres_per_second / scale_per_second).exp_m1();
         (

@@ -9,9 +9,6 @@ enum Kind {
     Drop,
 }
 
-/// Render the late layers only when present, preserving the premultiplied
-/// blend of additive and non-additive particles. The depth test in the
-/// fragment reads every MSAA sample of the original depth target.
 pub(super) struct Overlays {
     module: ShaderModule,
     still: bool,
@@ -117,8 +114,6 @@ fn make(device: &Device, module: &ShaderModule, still: bool, kind: Kind, mirror:
     };
     let color = ColorTargetState {
         format: HDR,
-        // Wires and droplets attenuate the disc, additive sparks leave it alone.
-        // A reflected photograph keeps range in alpha instead.
         blend: Some(BlendState {
             color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
             alpha: BlendComponent {

@@ -23,13 +23,13 @@ contract!(Part {
     yaw: f32, tilt: f32, repeat: u32, taper: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     fixed_color: bool,
-    /// Sides of a stem, eight if not given.
+    /// Stem sides default to eight.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     sides: Option<u32>,
-    /// How much wider the foot of a stem is, as a share of its size.
+    /// Extra width at the foot of the stem as a fraction of its size.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     flare: Option<f32>,
-    /// Local triangles of a faceted part. All copies share the same geometry.
+    /// Local triangles shared by all copies of a faceted part.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     triangles: Option<Vec<[Point; 3]>>,
 });
@@ -38,7 +38,7 @@ contract!(Model {
     parts: Vec<Part>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     distant: Option<Distant>,
-    /// How far from the camera blades stand, in metres. Before that they sink into the ground one by one.
+    /// Maximum blade distance from the camera in metres. Blades sink into the ground as they approach it.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     reach: Option<f32>,
 });
@@ -52,37 +52,39 @@ contract!(SourceRef { sha256: String, priority: i32 });
 impl From<&Source> for SourceRef {
     fn from(s: &Source) -> Self { Self { sha256: s.sha256.clone(), priority: s.priority } }
 }
-// A second material that shows through a mesh, more of it the higher the weight of a vertex is.
+// Higher vertex weights reveal more of the second material.
 contract!(MeshBlend { material: String, weights: Vec<f32> });
 contract!(Mesh {
     id: String, material: String, vertices: Vec<Point>, indices: Vec<u32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     blend: Option<MeshBlend>,
-    /// Metres from each vertex down to the ground, up to an overhang and to walls that meet this one on its left and
-    /// on its right, as seen from outside. `NO_CREASE` or more stands for none.
+    /// Metres to ground, overhang, left and right walls as seen from outside.
+    /// Values at least `NO_CREASE` mean no obstacle.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     creases: Option<Vec<[f32; 4]>>,
+    /// Persistent runoff and growth on masonry and tile roofs with surface detail.
+    #[serde(default, skip_serializing_if = "zero_strength")]
+    ageing: f32,
 });
 contract!(Instance {
     id: String, model: String, at: Point, yaw: f32, scale: Point,
     variation: f32,
-    /// Angles about X and then Y before the yaw, for a model that leans with the ground.
+    /// Rotations in radians about X then Y, before yaw.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     tilt: Option<[f32; 2]>,
 });
-/// Heights above the ground that hold the light of a cell.
 pub(crate) const LIGHT_LAYERS: usize = 4;
-// What buildings do to the light around them, in cells of 2.5 metres that count from the origin of the scene.
+// Building light uses 2.5 m cells measured from the scene origin.
 contract!(TileLight {
-    /// The south-western cell, as the number of cells to the east and to the north of the origin.
+    /// East and north offsets of the southwest cell in grid cells.
     at: [i32; 2],
     columns: u32, rows: u32,
-    /// Height of the ground in each cell, row by row from the south. Nothing where no building is near.
+    /// Ground heights in rows from the south. Cells without nearby buildings have no height.
     ground: Vec<Option<f32>>,
-    /// Colour of the walls around each cell, 0 to 255 for each channel.
+    /// Wall colour in bytes per channel.
     walls: Vec<u8>,
-    /// For each cell and each of the heights 0.5, 3.5, 9.5 and 21.5 metres: the open share of the sky from 0 to 255, then
-    /// how much more of it is open towards east and north, with 128 for zero and 1 and 255 for -1 and 1.
+    /// At 0.5, 3.5, 9.5 and 21.5 m per cell, store sky openness (0–255)
+    /// and east and north biases (1–255, neutral 128).
     sky: Vec<u8>,
 });
 
@@ -99,6 +101,9 @@ impl TileLight {
 
 contract!(Tile {
     id: String, meshes: Vec<Mesh>, instances: Vec<Instance>,
+    /// Distant downlights and windows require `cityLights`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lamps: Vec<TileLamp>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     light: Option<TileLight>,
 });
@@ -113,7 +118,7 @@ contract!(Scene {
 });
 contract!(Cutaway {
     center: Point, radius: f32,
-    /// Up to eight further subject positions, joined in order from the center.
+    /// Up to eight more positions joined in order from the centre.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     path: Option<Vec<Point>>,
     /// Radius of the swept opening, independent of the subject cylinder.
@@ -129,8 +134,7 @@ contract!(Camera {
 contract!(Actor { id: String, model: String, at: Point, yaw: f32, scale: Point, tint: Point });
 contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> });
 
-// Derived struct readers also accept positional arrays. Wire extensions
-// require named fields so that a reordered wire schema can never rebind data.
+// Serde's derived struct readers also accept positional arrays. Wire extensions require named fields.
 macro_rules! named_record {
     ($(#[$attr_struct:meta])* $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
         $(#[$attr_struct])*
@@ -165,16 +169,19 @@ macro_rules! named_record {
 pub(crate) use named_record;
 
 named_record!(SeaFloor {
-    /// First sample in scene metres. The row axis is a quarter turn left from the column axis.
+    /// First sample in scene metres. Rows run 90° left of columns.
     origin: [f32; 2],
     column_step: [f32; 2],
     columns: u32,
     rows: u32,
     /// Metres below mean water level, negative inland. Row major.
     depth: Vec<f32>,
-    /// Blend from sheltered to open water, in the same order. Absent means open.
+    /// Exposure from sheltered to open in depth order. Defaults to open water.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exposure: Vec<f32>,
+    /// End the water at the outermost grid samples. By default it reaches the far plane.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bounded: bool,
 });
 
 impl SeaFloor {
@@ -212,7 +219,7 @@ impl SeaState {
 }
 
 named_record!(Ocean {
-    /// Mean water level at the scene origin. Omit the radius for a flat world.
+    /// Mean water level at the scene origin. Omit `planet_radius` for a flat world.
     #[serde(default)] level: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     planet_radius: Option<f32>,
@@ -278,7 +285,7 @@ named_record!(InferredRoof { max_rise: f32, flat_from_level: u32, palette: Vec<S
 
 named_record!(OccupiedWindows { glazing: String, fraction: f32 });
 
-// The glass in the panes of a window grid. A share of the panes can use a second one.
+// A fraction of panes can use the occupied glazing.
 named_record!(WindowGrid {
     glazing: String,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -320,13 +327,18 @@ pub enum Trigger { Night, Downlight, Headlights, Taillights, Brake, Reverse, Lef
 
 named_record!(Emitter { trigger: Trigger, radiance: Point, reach: f32 });
 
+named_record!(TileLamp {
+    material: String, at: Point,
+    /// Outward angle in radians from +X for a single window on a distant wall.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    facing: Option<f32>,
+});
+
 named_record!(WeatherStyle {
     wet: Vec<String>,
     snow: Vec<String>,
 });
 
-/// Optional procedural detail. Below 32 the discriminants are the tags that vertices hold. Finishes from 65 on are
-/// variants: their vertices hold the tag of a related finish and the number of the variant, which starts at 1.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
@@ -337,7 +349,6 @@ pub enum Finish {
     Rock = 14, Sea = 15,
     Window = 16, ArchedWindow = 20,
     Wire = 32,
-    /// Shares the tag of timber. A mark on the vertices tells them apart.
     Bark = 33,
     Meadow = 65, Lawn = 66, Crops = 67, Wetland = 68, Stubble = 69, ForestFloor = 70, Soil = 71,
     Gravel = 72, Dirt = 73, WornAsphalt = 74, Cobblestone = 75, PavingBlocks = 76,
@@ -348,7 +359,6 @@ pub enum Finish {
 }
 
 impl Finish {
-    /// The tag that vertices hold: that of the finish, or of the one that it falls back to without surface detail.
     pub(crate) fn tag(self) -> u8 {
         match self {
             Self::Retroreflective => 0,
@@ -365,16 +375,13 @@ impl Finish {
         }
     }
 
-    /// The number of a variant, or 0 for a finish with a tag of its own.
     pub(crate) fn variant(self) -> u8 { (self as u8).saturating_sub(64) }
 
-    /// Whether the pattern has rows that can be turned.
     pub(crate) fn has_rows(self) -> bool {
         matches!(self, Self::Crops | Self::Stubble | Self::Cobblestone | Self::PavingBlocks | Self::Planks)
     }
 }
 
-/// How a card is cut into leaves. The discriminants match the shader.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[repr(u8)]
@@ -382,7 +389,6 @@ pub enum CardShape { Spray, Branch, Blades }
 
 named_record!(SeasonTints { spring: Point, summer: Point, autumn: Point, winter: Point });
 
-// The leaves on the cards of one material and their course through the year.
 named_record!(CardStyle {
     shape: CardShape,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -425,7 +431,7 @@ named_record!(RegionalPreset {
     climate: Option<Atmosphere>,
 });
 
-/// Authoring profiles for a selected region. Keep the original Source for the scene.
+/// Keep the original source for the scene when using these authoring profiles.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Region {
@@ -458,8 +464,8 @@ contract!(PackInput {
     weather: Option<WeatherStyle>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     finishes: BTreeMap<String, Finish>,
-    /// The way of the rows of a finish, in degrees to the left of east on the ground and of level on a wall.
-    /// The renderer rounds it to an eighth of half a turn.
+    /// Row direction in degrees left of east on the ground or
+    /// left of horizontal on a wall, rounded to 22.5° steps.
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     rows: BTreeMap<String, f32>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -489,16 +495,16 @@ impl Atmosphere {
 
 named_record!(HeightFog { base: f32, scale: f32, #[serde(default = "haze")] haze: f32 });
 named_record!(CloudDeck {
-    /// From a few clouds to a closed cover.
+    /// Cloud cover from sparse (0) to overcast (1).
     #[serde(default = "cloud_cover")] cover: f32,
-    /// From fair weather clouds to dark towers.
+    /// Cloud development from fair weather (0) to storm (1).
     #[serde(default)] storm: f32,
-    /// How far the wind has carried the clouds, in metres. They follow the frame time without a value.
+    /// Wind displacement in metres. Defaults to motion based on frame time.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     drift: Option<f32>,
-    /// Brightness of the lightning in this frame.
+    /// Lightning brightness for this frame, from 0 to 1.
     #[serde(default)] flash: f32,
-    /// Place of the lightning. Above the camera target without a value.
+    /// Lightning position defaults to above the camera target.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     flash_at: Option<[f32; 2]>,
 });
@@ -517,9 +523,9 @@ named_record!(SeasonWeights { spring: f32, summer: f32, autumn: f32, winter: f32
 named_record!(Environment {
     sun_azimuth: f32, sun_elevation: f32, daylight: f32, night: f32,
     wetness: f32, rain: f32, snow: f32,
-    /// Standing water on level wet surfaces, from none to most of the ground.
+    /// Standing water on level wet ground, from none to nearly full coverage.
     #[serde(default)] puddles: f32,
-    /// Ice in the same hollows, and frost on all open ground that takes snow or water.
+    /// Ice in puddles and frost on exposed surfaces that accept water or snow.
     #[serde(default)] ice_cover: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     moon: Option<Moon>,
@@ -529,7 +535,7 @@ named_record!(Environment {
     height_fog: Option<HeightFog>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     seasons: Option<SeasonWeights>,
-    /// Clouds with a volume, in place of the `clouds` effect.
+    /// Volumetric clouds replace the `clouds` effect.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     clouds: Option<CloudDeck>,
 });
@@ -540,16 +546,15 @@ fn lens_tilt() -> f32 { 0.28 }
 fn focus_band() -> f32 { 0.07 }
 fn neutral() -> f32 { 1. }
 fn enabled() -> bool { true }
-/// The share of fog that stays above its layer.
 fn haze() -> f32 { 0.25 }
 
 named_record!(DepthOfField {
-    /// Metres from the camera. The focus of the camera without a value.
+    /// Focus distance in metres. Defaults to the camera's focus.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     focus: Option<f32>,
     /// Largest blur radius in output pixels.
     #[serde(default = "blur_radius")] radius: f32,
-    /// Relative depth error beyond the focus band at which the blur in front of the focus is complete.
+    /// Relative depth error beyond the focus band at which foreground blur reaches its maximum.
     #[serde(default = "falloff")] near_falloff: f32,
     #[serde(default = "falloff")] far_falloff: f32,
 });
@@ -565,14 +570,14 @@ impl DepthOfField {
 }
 
 named_record!(AutoExposure {
-    /// How fast the picture adapts. One over the lag in seconds.
+    /// Adaptation rate in inverse seconds.
     #[serde(default = "adaptation_speed")] speed: f32,
     /// Limits of the correction in stops.
     #[serde(default = "lowest_ev")] min_ev: f32,
     #[serde(default = "highest_ev")] max_ev: f32,
-    /// Stops added to the wanted brightness, within the limits.
+    /// Exposure offset in stops, subject to the correction limits.
     #[serde(default)] compensation: f32,
-    /// The measured share of the pixels, sorted by brightness.
+    /// Fraction of pixels measured in brightness order.
     #[serde(default = "darkest")] low: f32,
     #[serde(default = "brightest")] high: f32,
 });
@@ -596,9 +601,9 @@ named_record!(Volumetrics {
     #[serde(default = "neutral")] sun: f32,
     /// Strength of lamps, beams and headlights in the air.
     #[serde(default = "neutral")] lights: f32,
-    /// Share of light that a metre of clear air scatters. Fog, rain and snow add to it.
+    /// Fraction scattered per metre in clear air. Fog, rain and snow add to it.
     #[serde(default = "air_density")] density: f32,
-    /// How much of the light keeps its direction.
+    /// Fraction of light that retains its direction.
     #[serde(default = "air_anisotropy")] anisotropy: f32,
     /// Metres from the camera.
     #[serde(default = "air_range")] range: f32,
@@ -617,6 +622,32 @@ impl Volumetrics {
 
 fn probe_radius() -> f32 { 48. }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CityQuality {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+fn city_color() -> Point { [1., 0.53, 0.23] }
+
+named_record!(CityLights {
+    /// Upward luminous exitance in the city beyond the resident lamps, in lm/m².
+    #[serde(default)] outside_lm_per_m2: f32,
+    /// Relative linear RGB of the upward light.
+    #[serde(default = "city_color")] color: Point,
+    #[serde(default)] quality: CityQuality,
+});
+
+impl CityLights {
+    fn valid(&self) -> bool {
+        (0.0..=10.).contains(&self.outside_lm_per_m2)
+            && self.color.iter().all(|v| (0.0..=1.).contains(v)) && self.color != [0.; 3]
+    }
+}
+
 named_record!(GiProbes {
     #[serde(default = "neutral")] intensity: f32,
     #[serde(default = "neutral")] night_boost: f32,
@@ -634,7 +665,6 @@ impl GiProbes {
     }
 }
 
-/// `true` stands for the defaults and `false` for none.
 fn probes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GiProbes>, D::Error> {
     struct Switch;
     impl<'a> serde::de::Visitor<'a> for Switch {
@@ -650,8 +680,6 @@ fn probes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<GiProbes>, D:
     d.deserialize_any(Switch)
 }
 
-// Retain presence on the wire, including explicit zeroes. V2 rejects legacy
-// atmosphere effects even when the value happens to be the V1 default.
 macro_rules! render_effects {
     ($($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)?) => {
         named_record!(RenderEffects {
@@ -696,7 +724,7 @@ macro_rules! render_effects {
     };
 }
 
-fn zero_strength(value: &f32) -> bool { *value == 0. }
+pub(crate) fn zero_strength(value: &f32) -> bool { *value == 0. }
 
 render_effects! {
     #[serde(default = "lens_tilt")] tilt: f32,
@@ -725,15 +753,15 @@ render_effects! {
     #[serde(default)] soft_shadows: f32,
     #[serde(default)] ground_variation: f32,
     #[serde(default)] crown_shading: f32,
-    /// How blue the light of a clear sky makes the shade by day.
+    /// Blue tint of daytime shade under clear skies.
     #[serde(default = "neutral")] shade_tint: f32,
-    /// How dark the ground gets around what stands on it.
+    /// Ground darkening around objects.
     #[serde(default)] ground_contact: f32,
-    /// How dark streets, courtyards and walls get where buildings hide the sky.
+    /// Darkening where buildings block the sky.
     #[serde(default)] wall_shelter: f32,
-    /// How much sunlight walls and ground send on to what stands around them.
+    /// Sunlight reflected from walls and ground.
     #[serde(default)] wall_bounce: f32,
-    /// How much of their reach blades of grass keep.
+    /// Fraction of the grass viewing distance to retain.
     #[serde(default = "neutral")] ground_cover: f32,
     #[serde(default = "neutral")] precipitation: f32,
     #[serde(default = "neutral")] waves: f32,
@@ -741,17 +769,21 @@ render_effects! {
     ocean: Option<Ocean>,
     #[serde(default = "enabled")] wire_aa: bool,
     #[serde(default)] agx: bool,
-    /// Grain, stains and pores from textures, which are made on the first frame that asks for them.
+    /// Surface grain, stains and pores. Textures are generated on first use.
     #[serde(default)] surface_detail: bool,
-    /// Strength of the colour table of the renderer.
+    /// Strength of the renderer's colour lookup table.
     #[serde(default)] lut: f32,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     depth_of_field: Option<DepthOfField>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     auto_exposure: Option<AutoExposure>,
-    /// Light that the air in front of the scene scatters.
+    /// Light scattered between the camera and the scene.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     volumetrics: Option<Volumetrics>,
+    /// Filtered night sources, resident street lighting and scattered upward light.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    city_lights: Option<CityLights>,
+    /// On the wire, `true` selects default probes and `false` disables them.
     #[serde(default, deserialize_with = "probes", skip_serializing_if = "Option::is_none")]
     gi_probes: Option<GiProbes>,
 }
@@ -764,7 +796,7 @@ impl Default for RenderEffects {
             warmth: 0., vignette: 0., bloom: 0., sun_veil: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
             soft_shadows: 0., ground_variation: 0., crown_shading: 0., shade_tint: neutral(), ground_contact: 0., wall_shelter: 0., wall_bounce: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
-            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, gi_probes: None, ocean: None,
+            lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, city_lights: None, gi_probes: None, ocean: None,
         }
     }
 }
@@ -786,6 +818,7 @@ impl RenderEffects {
             && self.depth_of_field.as_ref().is_none_or(DepthOfField::valid)
             && self.auto_exposure.as_ref().is_none_or(AutoExposure::valid)
             && self.volumetrics.as_ref().is_none_or(Volumetrics::valid)
+            && self.city_lights.as_ref().is_none_or(CityLights::valid)
     }
 }
 
@@ -806,7 +839,7 @@ named_record!(LocalLight {
     kind: LightKind,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     direction: Option<Point>,
-    /// Only for spots. The one closest to the camera target gets a shadow map.
+    /// Only the eligible spotlight nearest the camera target casts a shadow.
     #[serde(default)]
     cast_shadow: bool,
 });
@@ -823,7 +856,7 @@ pub enum DecalShape {
 
 fn decal_bias() -> f32 { 0.02 }
 
-// A flat mark on a surface. Its length runs along local Y, which is where an actor faces.
+// Length runs along local Y, the actor's forward axis.
 named_record!(Decal {
     at: Point,
     width: f32,
@@ -852,7 +885,7 @@ pub enum Blend {
     Additive,
 }
 
-// A round billboard. An additive one gives off light instead of receiving it.
+// Additive particles emit light. Other particles receive it.
 named_record!(Particle {
     at: Point,
     size: f32,
@@ -865,20 +898,21 @@ named_record!(Particle {
     blend: Blend,
 });
 
-/// Most decals and particles that one frame can hold.
 pub const MAX_DECALS: usize = 16_384;
 pub const MAX_PARTICLES: usize = 65_536;
 
 fn metres(v: f32) -> bool { v > 0. && v <= 10_000. }
 
+fn valid_direction(direction: Point) -> bool {
+    let squared = glam::Vec3::from(direction).length_squared();
+    squared.is_finite() && squared > 1e-12
+}
+
 impl Decal {
     fn valid(&self) -> bool {
         self.at.iter().all(|v| v.is_finite()) && self.yaw.is_finite()
             && metres(self.width) && metres(self.length)
-            && self.normal.is_none_or(|n| {
-                let n = glam::Vec3::from(n);
-                n.is_finite() && n.length_squared().is_finite() && n.length_squared() > 1e-12
-            })
+            && self.normal.is_none_or(valid_direction)
             && self.color.iter().chain([&self.alpha, &self.softness, &self.bias]).all(|v| (0.0..=1.0).contains(v))
     }
 }
@@ -893,8 +927,6 @@ impl Particle {
     }
 }
 
-// The in-memory environment remains directly usable by all the V1 passes.
-// Keep the original SI inputs separate for replay and for the optical path.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "wire::FrameDynamics", into = "wire::FrameDynamics")]
 pub struct FrameDynamics {
@@ -921,7 +953,7 @@ impl Default for FrameDynamics {
 impl FrameDynamics {
     pub fn medium(&self) -> Option<&crate::Medium> { self.medium.as_deref() }
 
-    /// Switch a native frame to physical weather and synchronize precipitation and surface controls.
+    /// Switch to physical weather and synchronize precipitation and surface controls.
     pub fn set_medium(&mut self, medium: crate::Medium) -> crate::Result<()> {
         if !medium.valid() { return Err("invalid physical medium".into()); }
         let e = self.environment.as_mut().ok_or("physical weather requires an environment")?;
@@ -946,9 +978,7 @@ mod wire {
         snow: Option<f32>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         medium: Option<crate::Medium>,
-        /// Standing water on level wet surfaces, from none to most of the ground.
         #[serde(default)] puddles: f32,
-        /// Ice in the same hollows, and frost on all open ground that takes snow or water.
         #[serde(default)] ice_cover: f32,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         moon: Option<Moon>,
@@ -958,7 +988,6 @@ mod wire {
         height_fog: Option<HeightFog>,
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         seasons: Option<SeasonWeights>,
-        /// Clouds with a volume, in place of the `clouds` effect.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         clouds: Option<CloudDeck>,
     });
@@ -969,7 +998,6 @@ mod wire {
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         effects: Option<EffectInput>,
         #[serde(deserialize_with = "unique")] signals: BTreeMap<String, Signals>,
-        /// Local X and Y rotations in radians, applied after scaling and before yaw.
         #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
         tilts: BTreeMap<String, [f32; 2]>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1042,8 +1070,7 @@ impl FrameInput {
     }
 }
 
-// Absence is allowed. Explicit null, including a nonfinite number stringified
-// by a JavaScript caller, must not silently erase an extension.
+// JSON.stringify converts nonfinite numbers to null. Only omission means absent.
 pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
@@ -1103,15 +1130,11 @@ impl Frame {
                 if !tilt.iter().all(|v| v.is_finite()) { return Err("invalid actor tilt".into()); }
             }
             for light in &data.lights {
-                let valid_dir = |d: Point| {
-                    let v = glam::Vec3::from(d);
-                    v.is_finite() && v.length_squared() > 1e-12
-                };
                 if !light.at.iter().all(|v| v.is_finite())
                     || !light.radiance.iter().all(|v| (0.0..=8.0).contains(v))
                     || !light.reach.is_finite() || light.reach <= 0.
-                    || (light.kind == LightKind::Spot && !light.direction.is_some_and(valid_dir))
-                    || light.direction.is_some_and(|d| !valid_dir(d))
+                    || (light.kind == LightKind::Spot && light.direction.is_none())
+                    || light.direction.is_some_and(|d| !valid_direction(d))
                     || (light.cast_shadow && light.kind != LightKind::Spot) {
                     return Err("invalid local light".into());
                 }
@@ -1125,8 +1148,7 @@ impl Frame {
     }
 }
 
-/// FNV-1a over unambiguous length-prefixed UTF-8 fields, followed by avalanche.
-/// One stateless draw per decision. Never consume a shared stream.
+/// Stateless draw from the seed, feature, domain and draw index. Field lengths count UTF-8 bytes.
 pub fn decision(seed: u32, feature: &str, domain: &str, draw: u32) -> u32 {
     let mut h = 2166136261u32;
     let mut add = |b: u8| h = (h ^ u32::from(b)).wrapping_mul(16777619);

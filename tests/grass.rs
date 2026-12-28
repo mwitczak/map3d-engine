@@ -1,12 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Blades of grass near the camera. Needs a GPU: cargo test --test grass -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
 const SIZE: u32 = 256;
 type Image = Vec<[f32; 3]>;
 
-/// Ground that rises by `slope` metres per metre along Y, with `patches` times `patches` of grass on it around the origin.
 struct Meadow { patches: i32, slope: f32, tilted: bool, wall: bool, ground: &'static str }
 const FLAT: Meadow = Meadow { patches: 8, slope: 0., tilted: false, wall: false, ground: "verge" };
 const EMPTY: Meadow = Meadow { patches: 0, ..FLAT };
@@ -47,7 +46,6 @@ fn scene(meadow: &Meadow) -> Scene {
     })).unwrap()
 }
 
-/// The middle of the meadow from `away` metres, with the same size in the image at every distance.
 fn draw(meadow: &Meadow, away: f32, effects: Value, environment: Value) -> Image { draw_with(meadow, away, effects, environment, false, json!({})) }
 
 fn draw_with(meadow: &Meadow, away: f32, effects: Value, environment: Value, indirect_light: bool, camera: Value) -> Image {
@@ -66,13 +64,9 @@ fn draw_at(seconds: f32, meadow: &Meadow, away: f32, effects: Value, environment
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene(meadow), &frame, Some(&dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
 }
 
-/// Share of the pixels that differ clearly.
 fn changed(a: &Image, b: &Image) -> f32 {
     a.iter().zip(b).filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| (a - b).abs() > 6.)).count() as f32 / a.len() as f32
 }
@@ -120,7 +114,6 @@ fn grass_keeps_the_colour_of_its_ground_in_every_weather() {
 #[test]
 #[ignore = "needs a GPU"]
 fn tilted_grass_covers_a_slope() {
-    // One patch in the middle of the image. Uphill is up, where a level patch lies buried.
     let slope = |tilted, patches| draw(&Meadow { patches, slope: 0.8, tilted, ..FLAT }, 8., json!({}), json!({}));
     let (empty, middle) = (slope(false, 0), (SIZE * SIZE / 2) as usize);
     let [level, leaning] = [false, true].map(|t| {
@@ -136,7 +129,6 @@ fn grass_stands_in_shadows_and_casts_none() {
     let shade = |wall, patches| mean(&draw(&Meadow { wall, patches, ..FLAT }, 8., json!({}), json!({ "sunAzimuth": 1.5707964 })));
     let [[lit, open], [dark, covered]] = [false, true].map(|wall| [8, 0].map(|n| shade(wall, n)[1]));
     assert!(dark < 0.8 * lit && covered < 0.8 * open, "{dark} {lit} {covered} {open}");
-    // Past the reach no shadow may stay either. The picture is that of the bare ground.
     let far = |m: &Meadow| draw(m, 40., json!({}), json!({ "sunElevation": 0.15 }));
     assert_eq!(far(&FLAT), far(&EMPTY));
 }
@@ -155,7 +147,6 @@ fn grass_is_drawn_with_indirect_light_probes_and_a_cutaway() {
 #[test]
 #[ignore = "needs a GPU"]
 fn wind_bends_blades_over_time_and_leaves_their_feet_in_place() {
-    // One patch from the side, 3.2 m high in the image, so that a pixel is about a centimetre.
     let look = |wind: f32, seconds: f32| {
         let camera = json!({ "eye": [0, -12, 0], "target": [0, 0, 0], "fovY": 2. * (1.6f32 / 12.).atan() });
         let air = json!({ "atmosphere": { "fog": 0, "wind": wind, "sunScale": 1, "snowCover": 0 } });
@@ -168,10 +159,8 @@ fn wind_bends_blades_over_time_and_leaves_their_feet_in_place() {
     assert_eq!(look(0., 1.), look(0., 7.));
     assert_eq!(look(0.8, 7.), look(0.8, 7.));
     let moved = |wind: f32, from: f32, to: f32| changed(&rows(&look(wind, 1.), from, to), &rows(&look(wind, 7.), from, to));
-    // Blades start 2 cm below the ground.
     let [foot, tip] = [moved(0.8, -0.025, -0.0125), moved(0.8, 0.15, 0.25)];
     assert!(tip > 0.05 && foot < 0.2 * tip, "{foot} {tip}");
-    // A breeze moves them less than a storm.
     let [breeze, storm] = [0.1, 1.].map(|wind| changed(&look(wind, 1.), &look(0., 1.)));
     assert!(breeze < storm, "{breeze} {storm}");
 }
@@ -179,7 +168,6 @@ fn wind_bends_blades_over_time_and_leaves_their_feet_in_place() {
 #[test]
 #[ignore = "needs a GPU"]
 fn far_meadows_glow_against_a_low_sun_in_dry_weather() {
-    // The ground from 27 m on, seen at a low angle. `scale` moves the camera closer without another angle.
     let glow = |scale: f32, environment: Value| {
         let camera = json!({ "eye": [0, -85. * scale, 6. * scale], "target": [0, 0, 0], "fovY": 0.3 });
         let [grass, bare] = ["verge", "bare"].map(|ground| {
@@ -190,7 +178,6 @@ fn far_meadows_glow_against_a_low_sun_in_dry_weather() {
         assert!(most < 1.6 * mean(&grass)[1], "no sparks: {most} {:?}", mean(&grass));
         mean(&grass)[1] / mean(&bare)[1]
     };
-    // An azimuth of zero lies along Y, where the camera looks.
     let [ahead, behind] = [0., std::f32::consts::PI];
     let sun = |azimuth: f32, elevation: f32, more: Value| {
         let mut all = json!({ "sunAzimuth": azimuth, "sunElevation": elevation });

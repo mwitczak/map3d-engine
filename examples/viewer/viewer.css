@@ -1,19 +1,195 @@
-html, body { margin: 0; height: 100%; overflow: hidden; background: #10181a; color: #f4f2ec; font: 14px/1.4 system-ui, sans-serif }
-canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
-canvas:active { cursor: grabbing }
-#veil { position: fixed; inset: 0; background: #0a0f10; pointer-events: none; opacity: 0 }
-form { position: fixed; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); translate: -50% 0; max-width: calc(100vw - 24px); box-sizing: border-box;
-  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 16px; padding: 8px 12px; border-radius: 12px; background: #10181ad9 }
-fieldset { display: flex; flex-wrap: wrap; margin: 0; padding: 0; border: 0 }
-button { min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; font: inherit; background: none; color: #c9cdc8; cursor: pointer }
-button:hover { color: #fff }
-button[aria-pressed=true] { background: #f4f2ec; color: #10181a }
-label { display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums }
-input { width: 150px; height: 36px; accent-color: #d9b36a }
-:focus-visible { outline: 2px solid #d9b36a; outline-offset: 2px }
-output { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; pointer-events: none }
-output:empty { display: none }
-.timed output { place-items: start; text-align: left; font-variant-numeric: tabular-nums; text-shadow: 0 1px 3px #000 }
-small { position: fixed; right: 10px; top: 8px; color: #f4f2ecb8; text-shadow: 0 1px 2px #000a; font-size: 11px }
-small a { color: inherit }
-.bare form, .bare small { display: none }
+:root {
+  color-scheme: light;
+  --ink: #172f30;
+  --muted: #435c5d;
+  --accent: #006451;
+  --tint: #e0f1eb;
+  --paper: #fcfefbf2;
+  --line: #cddbd6;
+  --radius: 12px;
+  --shadow: 0 2px 14px #102f3940;
+  --hit: 36px;
+  --left: max(16px, env(safe-area-inset-left));
+  --right: max(16px, env(safe-area-inset-right));
+  --top: max(16px, env(safe-area-inset-top));
+  --bottom: calc(26px + env(safe-area-inset-bottom));
+  --space: calc(100vw - var(--left) - var(--right));
+  font: 14px/1.4 system-ui, sans-serif;
+  color: var(--ink);
+  background: #e5eeeb;
+  accent-color: var(--accent);
+}
+* { box-sizing: border-box }
+[hidden], body > nav, :empty:is(output, #building, #notice, #search-state, dl, #current) { display: none !important }
+body { margin: 0 }
+body:not(.catalogue) { height: 100dvh; overflow: hidden; font-variant-numeric: tabular-nums }
+body:not(.catalogue) canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
+body:not(.catalogue) canvas:active { cursor: grabbing }
+canvas.empty { opacity: 0 }
+.wide { position: fixed; left: 50%; top: 50%; translate: -50% -50%; width: max(100vw, 100dvh * 16 / 9); height: max(100dvh, 100vw * 9 / 16) }
+#veil, #peaks { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
+#veil { background: #0a0f10; opacity: 0 }
+button, select, input { margin: 0; border: 0; border-radius: var(--radius); background: transparent; color: inherit; font: inherit }
+button, select, input[type=range], summary { cursor: pointer }
+button, select, dialog a, .catalogue header a { min-height: var(--hit); padding: 0 10px; font-weight: 580 }
+button, .heading, .row, nav a, #dock, #dock label, .actions, #progress { display: flex; align-items: center; gap: 7px }
+button { min-width: var(--hit); justify-content: center; white-space: nowrap }
+button:disabled, select:disabled { opacity: .58; cursor: default }
+a { color: var(--accent); text-underline-offset: .2em }
+svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.surface, .actions button, #building, #notice:not(:empty), .marker, body > output:not(:empty), #progress, #status.map {
+  background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+button:enabled:is(:hover, [aria-pressed=true], [aria-expanded=true]), nav a:hover, summary:hover { background: var(--tint); color: var(--accent) }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: -2px; box-shadow: 0 0 0 2px white }
+canvas:focus-visible { outline-offset: -4px }
+.tools, #building, #status.map { transition: opacity .32s ease }
+.idle:not(:has(dialog[open], :is(button,input,select,a,summary):focus)) :is(.tools,#status.map) { opacity: .2 }
+.bare :is(.tools, #building, #point, #peaks, #notice, #status.map), .bare:not(.loading) #progress,
+.loading :is(.tools, #building, #point, #peaks, #status.map, #notice) { visibility: hidden }
+[data-error] .tools { display: none }
+#title, .actions, #dock, #progress, body > output, #notice, #building, #status.map, .credit { position: fixed }
+#title, .actions { top: var(--top) }
+#title { left: var(--left); max-width: min(300px, var(--space) - 3 * var(--hit) - 24px) }
+#title svg:first-child, #dock svg, dialog svg { color: var(--accent) }
+#title strong, #current { overflow: hidden; text-overflow: ellipsis }
+#title strong { flex-shrink: 0; letter-spacing: -.025em; font-weight: 680 }
+#current { color: var(--muted); font-weight: 500; font-size: 13px }
+.actions { right: var(--right) }
+.actions button { padding: 0; border-radius: 50% }
+#dock, #progress, body > output, #notice { left: 50%; translate: -50% 0; bottom: var(--bottom); max-width: var(--space); width: max-content }
+#dock { padding: 3px; gap: 2px; font-size: 13px }
+#dock label { padding: 0 10px; min-width: 0; font-weight: 600 }
+#dock label + label { border-left: 1px solid var(--line) }
+#dock input { min-width: 0; height: var(--hit); width: clamp(88px, 10vw, 144px); touch-action: none }
+#dock:has(#bft) input { width: 90px }
+#dock span { white-space: nowrap }
+#dock .picker::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg) }
+#dock :is(#play,#drive,#film,.primary), button.primary { background: var(--accent); color: white }
+#dock :is(#play,#drive,#film) svg, button.primary svg { color: inherit }
+#dock :is(#play,#drive,#film):hover, button.primary:hover { background: var(--ink); color: white }
+#dock:has(#film-line) { width: min(632px, var(--space)) }
+#dock:has(#film-line) label, #dock:has(#film-line) input { flex: 1 }
+#scene-steps { display: flex; align-items: center }
+#scene-steps button { width: var(--hit); padding: 0 }
+#scene-count { width: 4.6ch; text-align: center; font-weight: 600 }
+#scene-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+#film-line {
+  position: absolute; inset: auto 0 100%; height: var(--hit); display: flex; overflow: hidden;
+  touch-action: pan-y; overscroll-behavior-x: contain; user-select: none;
+}
+#film-line button { flex: 1 0 var(--hit); position: relative; padding: 0; background: transparent }
+#film-line button::before, #film-line button[aria-current]::after {
+  content: ''; position: absolute; inset: auto 3px 7px; height: 4px; border-radius: var(--radius);
+  background: var(--line); box-shadow: 0 0 0 1px var(--paper), 0 1px 5px #102f3980;
+}
+#film-line button:is(:hover, :focus-visible)::before { background: var(--paper) }
+#film-line button[aria-current]::before {
+  bottom: 6px; height: 6px; background: var(--tint);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 2px var(--paper), 0 1px 5px #102f3980;
+}
+#film-line button[aria-current]::after {
+  bottom: 6px; height: 6px; background: var(--accent); box-shadow: none;
+  transform-origin: left; transform: scaleX(var(--played));
+}
+#scene-card {
+  position: absolute; bottom: calc(100% + var(--hit)); left: clamp(86px, var(--at), 100% - 86px);
+  width: 172px; translate: -50% 0; padding: 6px; text-align: center; font-weight: 580; pointer-events: none;
+}
+#scene-card img { display: block; border-radius: 7px; margin-bottom: 5px }
+.changing:not(.bare) #dock { visibility: visible }
+.changing:not(.bare) #progress, body:has(#film-line) #notice { bottom: calc(var(--bottom) + 2 * var(--hit) + 12px) }
+.changing #scene-card { bottom: calc(100% + var(--hit) + 60px) }
+.credit { right: 0; bottom: 0; padding: 2px max(7px, env(safe-area-inset-right)) calc(2px + env(safe-area-inset-bottom)) 7px;
+  background: var(--paper); font-size: 11px; text-align: right; border-top-left-radius: var(--radius) }
+.credit a { color: inherit }
+dialog.surface { margin: 0; inset: calc(var(--top) + var(--hit) + 8px) var(--right) auto auto;
+  border: 0; color: inherit; padding: 8px; width: min(var(--space), 316px); max-width: none;
+  max-height: calc(100dvh - var(--top) - var(--bottom) - var(--hit) - 16px); overflow: auto; overscroll-behavior: contain }
+dialog::backdrop { background: #13252512 }
+#destinations { right: auto; left: var(--left) }
+dialog[id$="-menu"] { inset: auto auto calc(var(--bottom) + var(--hit) + 14px) 50%; translate: -50% 0; width: min(var(--space), 228px) }
+.heading { justify-content: space-between; padding-left: 10px; margin-bottom: 4px; border-bottom: 1px solid var(--line) }
+.heading button { padding: 0 }
+dialog :is(select, input[type=search]) { display: block; width: 100% }
+dialog :is(select, input[type=search]) { background: white; border: 1px solid var(--line); padding-inline: 8px; height: var(--hit) }
+dialog label, dialog p, dialog details, dialog .row { margin: 8px 6px; width: auto }
+dialog label { display: block }
+dialog p, dialog details, dialog label { font-size: 13px; color: var(--muted) }
+dialog label select { margin-top: 3px; color: var(--ink) }
+dialog :is(ul,ol) { padding-left: 18px }
+dialog :is(summary,nav a,.link) { line-height: var(--hit); border-radius: var(--radius) }
+dialog a { padding: 0; min-height: 0 }
+dialog .link, nav a { display: flex; padding-inline: 10px }
+dialog :is(nav, .choices) button, dialog > button { justify-content: flex-start; text-align: left; width: 100%; white-space: normal }
+dialog button[value][aria-pressed=true]::after { content: '✓'; margin-left: auto }
+.row { gap: 4px }
+.row > * { min-width: 0; flex: 1 }
+.row button { padding-inline: 5px }
+form.row button { flex: 0 0 var(--hit) }
+#needle { display: flex; flex: none }
+#progress, body > output, #notice:not(:empty) { padding: 9px 14px; font-size: 13px; overflow-wrap: anywhere }
+#progress { max-height: 40dvh; overflow: auto; flex-wrap: wrap; justify-content: center }
+#progress:has(output:empty), body:not(.loading, .fetching) progress, [data-error] progress { display: none }
+progress { height: 3px; width: 100%; order: 2 }
+body > output:not(:empty)::after { content: ''; display: block; height: 2px; margin-top: 6px; background: var(--accent) }
+body:not(.loading) #progress, #notice { bottom: calc(var(--bottom) + var(--hit) + 18px) }
+#notice { pointer-events: none }
+.timed:not(.loading) #progress { top: calc(var(--top) + var(--hit) + 8px); left: var(--left); bottom: auto; translate: none; max-width: min(460px, var(--space)); font-size: 11px }
+#building { top: calc(var(--top) + var(--hit) + 8px); right: var(--right); max-width: min(324px, var(--space)); padding: 12px 14px; overflow-wrap: anywhere; max-height: 42dvh; overflow: auto }
+#status.map { left: var(--left); top: calc(var(--top) + var(--hit) + 5px); padding: 3px 9px; color: var(--muted); font-size: 12px }
+#dismiss { float: right; padding: 0; margin: -5px }
+#building h2 { font-size: 16px; margin: 0 30px 0 0 }
+#building a:not([hidden]) { display: block; line-height: var(--hit) }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; border-top: 1px solid var(--line); padding-top: 9px; margin: 6px 0 0 }
+dt { color: var(--muted) }
+dd { margin: 0; text-align: right }
+#point { position: fixed; pointer-events: none; translate: -50% -50%; border-radius: 50%; width: 14px; height: 14px; border: 3px solid white; background: var(--accent); box-shadow: var(--shadow) }
+.marker { position: absolute; text-align: center; transform: translateX(-50%); padding: 5px 9px; font-size: 12px; white-space: nowrap }
+.marker small { display: block; color: var(--accent) }
+.marker::after, .marker::before { position: absolute; content: ''; background: var(--accent); left: var(--axis) }
+.marker::after { width: 1px; top: 100%; height: var(--rise) }
+.marker::before { width: 6px; height: 6px; border-radius: 50%; top: calc(100% + var(--rise)); transform: translate(-50%,-50%); box-shadow: 0 0 0 1px white }
+.marker.below::after { top: auto; bottom: 100% }
+.marker.below::before { top: calc(-1 * var(--rise)) }
+@media (max-width: 700px), (pointer: coarse) {
+  :root { --hit: 44px; --left: max(9px, env(safe-area-inset-left)); --right: max(9px, env(safe-area-inset-right)); --top: max(9px, env(safe-area-inset-top)) }
+  #dock input { width: 88px }
+  input[type=search] { font-size: 16px }
+}
+@media (max-width: 700px), (max-height: 480px) {
+  dialog.surface, #destinations, dialog[id$="-menu"] { inset: auto var(--right) var(--bottom) var(--left); translate: none; width: auto; max-height: min(70dvh, 100dvh - var(--top) - var(--bottom)) }
+  dialog::backdrop { background: #13252530 }
+  #building { top: auto; bottom: calc(var(--bottom) + var(--hit) + 16px) }
+  body:has(#film-line) #building { bottom: calc(var(--bottom) + 2 * var(--hit) + 12px) }
+}
+@media (max-width: 620px) {
+  #dock:has(#film-line) .picker::after, #dock:has(#film-line) label svg { display: none }
+}
+@media (max-width: 540px) {
+  #title { gap: 4px; padding-inline: 8px }
+  #title svg:first-child, #current, #dock .picker::after { display: none }
+  #dock { font-size: 12px }
+  #dock button { gap: 3px; padding: 0 6px }
+  #dock button:has(svg) { flex-direction: column; font-size: 11px; gap: 1px }
+  #dock label { padding: 0 6px; gap: 4px }
+  #dock input, #dock:has(#bft) input { width: 100% }
+  #dock:has(#bft) label { display: grid; grid-template-columns: auto 1fr; gap: 0 4px; padding-top: 3px }
+  #dock:has(#bft) input { grid-column: span 2; grid-row: 2 }
+  #dock:has(#bft) span { text-align: right }
+  #dock:has(#bft) button { align-self: stretch }
+  #dock:has(#film-line) :is(#film, .picker) { width: var(--hit); padding: 0 }
+  #dock:has(#film-line) .picker { width: min(15vw, 56px) }
+  #dock:has(#film-line) label { position: relative; justify-content: center; padding: 0 2px }
+  #dock:has(#film-line) #clock { position: absolute; top: 2px; pointer-events: none; font-size: 11px }
+  #dock:has(#film-line) #hour { padding-top: 16px }
+  .credit { font-size: 10px }
+}
+@media (max-width: 345px) {
+  #dock:has(#film-line) .picker { width: var(--hit) }
+  #dock:has(#film-line) .picker span { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tools, #building, #status.map { transition: none }
+  progress:indeterminate { appearance: none; background: var(--accent) }
+}

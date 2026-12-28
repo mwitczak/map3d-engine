@@ -1,4 +1,3 @@
-//! The bytes of a planted tile and the manifest behind it: exact when they are right, refused with a reason when not.
 mod grove;
 use grove::{foliage, manifest, site, SEED};
 use map3d_engine::{content_hash, foliage::*};
@@ -10,7 +9,6 @@ fn tile() -> FoliageTile {
     compile_foliage(&s, &foliage(), SEED).unwrap().tile
 }
 
-/// The bytes with another header, which keeps everything after it.
 fn edited(bytes: &[u8], edit: impl Fn(&mut Value)) -> Vec<u8> {
     let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
     let mut header: Value = serde_json::from_slice(&bytes[8..8 + length]).unwrap();
@@ -29,7 +27,6 @@ fn plants_survive_their_bytes() {
     let read = unpack_foliage(&bytes, 3).unwrap();
     assert_eq!(read, tile);
     assert_eq!(pack_foliage(&read).unwrap(), bytes);
-    // The records are the last bytes, in the layout that shaders read.
     let last = tile.plants.last().unwrap();
     let record = &bytes[bytes.len() - 32..];
     assert_eq!(record[..4], last.id_index.to_le_bytes());
@@ -37,7 +34,6 @@ fn plants_survive_their_bytes() {
     assert_eq!(record[8..12], last.at[0].to_le_bytes());
     assert_eq!(record[20..22], last.height_cm.to_le_bytes());
     assert_eq!(record[28..], last.seed.to_le_bytes());
-    // An empty tile and one with a canopy are fine as well.
     let empty = FoliageTile { ids: vec![], plants: vec![], ..tile.clone() };
     assert_eq!(unpack_foliage(&pack_foliage(&empty).unwrap(), 1).unwrap(), empty);
     assert!(tile.canopy.is_empty() && tile.overhang.is_empty(), "only tiles of 256 m have a canopy");
@@ -102,7 +98,6 @@ fn a_manifest_pins_its_content() {
     fails(&|m| m.rules.push(' '), "incorrect rules hash");
     fails(&|m| m.registry.push(' '), "incorrect registry hash");
     fails(&|m| m.atlas.assets[0].hash = "0".repeat(64), "incorrect bake hash");
-    // Consistent hashes do not excuse content that makes no sense.
     let rebuilt = |registry: &dyn Fn(&mut Value), rules: &dyn Fn(&mut Value), reason: &str| {
         let (mut a, mut b) = (grove::registry(), grove::rules());
         registry(&mut a);
@@ -127,6 +122,35 @@ fn a_manifest_pins_its_content() {
 }
 
 #[test]
+fn a_higher_priority_pack_cannot_replace_the_models_or_materials_of_a_form() {
+    let mut f = foliage();
+    let pack = grove::pack();
+    let pinned = grove::source(&pack);
+    let extra = |id: &str, models: Value, materials: Value, priority| {
+        let mut source = grove::source(&json!({ "format": 1, "id": id, "version": "1", "materials": materials, "models": models }));
+        source.priority = priority;
+        source
+    };
+    let block = json!({ "parts": [{ "shape": "box", "material": "wall", "center": [0,0,1], "size": [2,2,2], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1 }] });
+    for name in ["lolly/0", "spike/1", "lolly/2", "tuft/3"] {
+        let other = extra("extra", json!({ (name): block }), json!({}), 1);
+        assert_eq!(f.check_sources(&[other, pinned.clone()]).unwrap_err(), "model conflict");
+    }
+    for name in ["puff", "stick"] {
+        let other = extra("extra", json!({}), json!({ (name): pack["materials"]["wall"] }), 1);
+        assert_eq!(f.check_sources(&[pinned.clone(), other]).unwrap_err(), "material conflict");
+    }
+    let unrelated = extra("extra", json!({ "other": block }), json!({ "earth": pack["materials"]["wall"] }), 1);
+    f.check_sources(&[pinned.clone(), unrelated]).unwrap();
+    let mut replacement = extra("extra", json!({ "lolly/0": block }), json!({}), -1);
+    f.check_sources(&[replacement.clone(), pinned.clone()]).unwrap();
+    replacement.priority = 2;
+    f.manifest.sources.push(SourceRef::from(&replacement));
+    let middle = extra("middle", json!({ "lolly/0": block }), json!({}), 1);
+    f.check_sources(&[replacement, middle, pinned]).unwrap();
+}
+
+#[test]
 fn assets_must_match_their_hashes() {
     let (f, atlas) = (foliage(), grove::atlas());
     for (role, bytes) in ["A", "B", "C", "D"].iter().zip(&atlas) {
@@ -137,7 +161,6 @@ fn assets_must_match_their_hashes() {
         assert!(f.manifest.atlas.verify(role, &bytes[1..]).unwrap_err().contains("expected"));
     }
     assert!(f.manifest.atlas.verify("E", &atlas[0]).unwrap_err().contains("unknown asset"));
-    // The hash of a bake is plain text over its parts, which other tools can repeat.
     let m = &f.manifest;
     let lines: String = m.atlas.assets.iter().map(|a| format!("{} {}x{}x{} {}\n", a.role, a.width, a.height, a.layers, a.hash)).collect();
     assert_eq!(m.bake_hash, content_hash(&format!("registry {}\n{lines}", m.registry_hash)));

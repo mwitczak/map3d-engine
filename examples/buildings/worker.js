@@ -21,7 +21,6 @@ self.onmessage = async ({ data }) => {
   }
   const { number, job, owner, geometry } = data;
   try {
-    // Resolve in message order, before waiting for WASM initialization.
     if (geometry) geometry.entries = geometry.entries.map(resolve);
     if (geometry && owner) owners.set(owner, geometry);
     const result = (await builder).build({ ...job, ...(geometry ?? owners.get(owner)) });

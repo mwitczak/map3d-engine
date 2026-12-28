@@ -1,9 +1,7 @@
-import { Shapes, cut, frame, house, inside, random, toSegment } from '@map3d/kit';
+import { Shapes, SpatialIndex, bounds, cut, frame, house, inside, random, toSegment } from '@map3d/kit';
 import { rad } from './geodesy.js';
 import { meadowTone } from './land.js';
 
-// Fit a rectangle to the local axes of the mapped footprint. Use the best
-// edge, not the first edge, since it is often a porch or a bay window.
 function footprint(points) {
   let best=Infinity, rect;
   for (let i=1;i<points.length;i++) {
@@ -24,7 +22,6 @@ function footprint(points) {
   return rect;
 }
 
-// Surfaces of revolution for belfries and the observatory on Śnieżka.
 function turn(out,place,x,y,sides,levels) {
   for (let j=1;j<levels.length;j++) {
     const [bottom,base]=levels[j-1], [top,r,material]=levels[j];
@@ -70,8 +67,6 @@ function building(out,{type,id,points},height) {
 const widths={ path:1.04,track:2.9,road:5.8,stream:1.55 };
 const materials={path:'path',track:'gravel',road:'road',stream:'brook'};
 
-// Clip the actual ground triangles to four half-planes of a strip. This
-// follows steep and concave slopes, even where a way crosses grid levels.
 function drape(out,mesh,a,b,type,width) {
   const dx=b[0]-a[0], dy=b[1]-a[1], len=Math.hypot(dx,dy);
   const c=dx/len, s=dy/len, half=width/2;
@@ -93,8 +88,6 @@ function drape(out,mesh,a,b,type,width) {
     });
 }
 
-// A few windrows of round bales in the driest mapped hay meadows.
-// Leave headlands at the polygon boundary, roads and planted margins.
 function hay(out,land,cleared) {
   let count=0;
   for (const {type,id,points} of land.features) {
@@ -123,21 +116,15 @@ function hay(out,land,cleared) {
 
 export function settlement(land,season) {
   const {mesh,features,site,key}=land;
-  const out=new Shapes(), avoidance=new Map(), avenues=[];
+  const out=new Shapes(), avoidance=new SpatialIndex(20), avenues=[];
   const east=Math.sin(site.azimuth*rad), north=Math.cos(site.azimuth*rad);
-  const cell=(x,y)=>Math.floor(x/20)+1000*Math.floor(y/20);
   let buildings=0, metres=0;
   function keepClear(a,b,r) {
-    const x0=Math.min(a[0],b[0])-r-3, x1=Math.max(a[0],b[0])+r+3;
-    const y0=Math.min(a[1],b[1])-r-3, y1=Math.max(a[1],b[1])+r+3;
-    for (let y=y0;y<y1+20;y+=20) for (let x=x0;x<x1+20;x+=20) {
-      const k=cell(x,y);
-      if (!avoidance.has(k)) avoidance.set(k,[]);
-      avoidance.get(k).push([a,b,r]);
-    }
+    const [x0,y0,x1,y1]=bounds([a,b]);
+    avoidance.add([a,b,r],[x0-r,y0-r,x1+r,y1+r]);
   }
   function cleared(x,y,extra) {
-    return avoidance.get(cell(x,y))?.some(([a,b,r])=>toSegment(x,y,a,b)<r+extra) ?? false;
+    return avoidance.near(x,y,extra).some(([a,b,r])=>toSegment(x,y,a,b)<r+extra);
   }
   for (const feature of features) {
     const {type,points}=feature;

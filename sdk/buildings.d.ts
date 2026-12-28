@@ -68,7 +68,7 @@ export interface BuildingFeature extends Outline {
   facade?: string; kind?: string; levels?: number; height?: number; wallHeight?: number; minHeight?: number;
   roof?: { shape: string; assumed?: boolean; height?: number; slope?: number; direction?: number; orientation?: string; material?: string };
 }
-/** Input rings, streets and parcels use scene metres. The sampler receives absolute metres in the fixed frame. */
+/** Rings, streets and parcels use scene metres. The sampler takes absolute metres in the fixed frame. */
 export function buildingSite(city: {
   buildings: readonly BuildingFeature[];
   streets?: readonly { line: XY[]; onGround?: boolean }[];
@@ -104,8 +104,9 @@ export interface ClassRule {
 export interface GroupRule {
   id: string; randomKey: number; mode: 'components' | 'anchorAssignment' | 'patch';
   member: Predicate; anchor?: Predicate; pair?: Predicate; terms?: ScoreTerm[]; threshold?: number;
-  /** Components count all members. Anchor assignments count auxiliaries,
-   * excluding the anchor. The span always includes every footprint. */
+  /**
+   * Component limits count every member. Anchor limits count auxiliaries only. Span includes every footprint.
+   */
   maxMembers?: number; maxSpanCm?: number; patchSizeCm?: number; shareRoof?: boolean;
   inheritance?: Record<string, number>;
 }
@@ -206,13 +207,16 @@ export interface BuildingEntry extends Required<Outline>, Pick<BuildingPlan, 'pa
   'minHeight' | 'height' | 'wallHeight' | 'eaves'> {
   key: string;
   layout: BuildingLayout;
+  ageing?: number;
 }
 export interface BuildingProjection {
   originCm?: XY;
   /** Terrain in local metres for doorways. No effect on measured heights or elevated floors. */
   ground?(x: number, y: number): number;
+  /** Persistent masonry and tile ageing, 0..1 per plan. Defaults to zero. */
+  ageing?(plan: BuildingPlan): number;
 }
-/** Project the complete immutable release into a city. The returned layouts share immutable plan data. */
+/** Returned layouts share immutable plan data with the release. */
 export function buildingEntries(site: BuildingSite, compiled: CompiledBuildings, options?: BuildingProjection): BuildingEntry[];
 export interface ValidatedBuildingProgram {
   readonly manifest: Readonly<BuildingManifest>;
@@ -279,7 +283,6 @@ export interface BuildingTask {
   bins: (BuildingBin & { limit: number; poseLimit: number; members: (BuildingMember & { rank: number })[] })[];
 }
 export interface BuildingOwner {
-  /** Buffer ID and its canonical render owner. */
   id: string; owner: string; generation: number; revision: BuildingTaskRevision; cost: TileCost;
   accounting: (BuildingBin & BuildingCharge & { limit: number; mandatory: number;
     selection: (BuildingMember & { reduction: number })[] })[];
@@ -296,7 +299,6 @@ export interface BuildingBuilder {
   build(task: BuildingTask): BuildingResult;
   dispose(): void;
 }
-/** Structural interface so the engine has no runtime dependency on a geometry package. */
 export interface BuildingGeometryConstructor {
   new (city: { buildings: BuildingEntry[]; neighbours: BuildingEntry[] }, style: undefined,
     options: { seed: number; profile: 'medium' | 'high' }): {
@@ -321,14 +323,14 @@ export interface BuildingStreamOptions {
   grid?: 600 | 256;
   namespace?: string; instancing?: boolean; concurrency?: number;
   limits?: { binCorners?: number; corners?: number; bytes?: number; peakBytes?: number; sceneCorners?: number; sceneBytes?: number };
-  /** Only grant this if the rest of the scene has verified headroom. Capped at 10%. */
+  /** Requires spare scene capacity and is capped at 10%. */
   overflow?: { corners: number; bytes: number };
 }
 export interface BuildingRequest {
   focus?: XY | Point; owners?: readonly XY[]; radius?: number; lighting?: boolean;
   /** Without 'owners' or 'radius', selects only the distant stream. */
   overview?: { camera: Frustum; aspect: number; ground?: number; maxDistance?: number };
-  /** Minimum reservation for other layers. Live renderer totals are checked again after generation. */
+  /** Reserves space for other layers. Renderer totals are checked again after generation. */
   reserved?: { corners?: number; bytes?: number; pendingBytes?: number };
   signal?: AbortSignal;
 }
@@ -341,8 +343,10 @@ export interface BuildingPresentation {
   readonly other?: { corners: number; bytes: number; pendingBytes: number };
 }
 export interface BuildingStream {
-  /** Cumulative calling-thread milliseconds for planning, dispatch, replies and admission.
-   * Includes synchronous builders. Excludes waiting for workers and renderer uploads. */
+  /**
+   * Cumulative calling-thread milliseconds, including synchronous builders.
+   * Excludes worker waits and renderer uploads.
+   */
   readonly preparationMs: number;
   readonly presented: BuildingPresentation;
   update(release: BuildingRelease, request?: BuildingRequest): Promise<BuildingPresentation>;

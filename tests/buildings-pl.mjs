@@ -2,13 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { initialize, readBuildingProgram, compileBuildings, buildingSite, packSource, readPack } from '../sdk/index.js';
+import { readBuildingProgram, compileBuildings, buildingSite, packSource, readPack } from './support/wasm.mjs';
 import { mapBuildingEvidence } from '../osm/index.js';
 import * as pl from '../buildings-pl/index.js';
 import { catalogueCity, catalogue, rectangle } from '../examples/buildings/catalogue.js';
 import { bake } from '../scripts/buildings/bake.mjs';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const site = buildingSite(catalogueCity(mapBuildingEvidence, 300), { release: 'sample-1', frame: 'metres' });
 
 test('published files are reproducible, self-contained and use six of the eight available styles', async () => {
@@ -64,7 +63,6 @@ test('the 28 families are reachable from ordinary evidence, with the same decisi
         if (profile === 'medium' && process.env.BUILDING_DECISIONS) {
           const input = JSON.stringify({ manifest, sources, site: sample, seed });
           const native = JSON.parse(execFileSync(process.env.BUILDING_DECISIONS, { input }));
-          // Geometry tolerates 2 mm. Choices, including every integer, must be exact.
           const rounded = value => JSON.stringify(value, (_, n) => typeof n === 'number' ? Math.round(n * 1e6) / 1e6 : n);
           assert.deepEqual(JSON.parse(rounded(native)), JSON.parse(rounded(result)));
         }

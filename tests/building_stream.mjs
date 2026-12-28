@@ -1,15 +1,13 @@
 import { test, after } from 'node:test';
-import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
-import * as engine from '../sdk/index.js';
+import { sdk as engine } from './support/wasm.mjs';
 import { Buildings, GeometryLimitError } from '../city/index.js';
 import { mapBuildingEvidence as map } from '../osm/index.js';
 import { specimen, rectangle } from '../examples/buildings/catalogue.js';
 import * as pl from '../buildings-pl/index.js';
 
-await engine.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const scene = { format: 1, generator: 1, seed: 91235, packs: [pl.source()], materials: {}, models: {}, tiles: [] };
 const program = await engine.readBuildingProgram(pl.manifest(), scene.packs);
 const builder = await engine.createBuildingBuilder({ Buildings, scene });
@@ -550,7 +548,6 @@ test('aerial rendering covers every mapped settlement, retains a crossing footpr
   const sites = [];
   for (const x of [-1535, -1310, -510, -82, 6, 290, 752, 1150, 1532])
     for (const y of [-860, -695, -10, 658, 858]) sites.push(block(12, x, y));
-  // The anchor of this whole hall is outside the frustum, but one end is in it.
   sites.push(block(24, 1536, 40, 'edge'));
   sites.push(block(3, 2020, 20, 'offscreen'));
   const a = await release(sites);

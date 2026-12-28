@@ -1,28 +1,40 @@
-import { packSource, packTile } from '@map3d/engine';
+import { loadScene } from '@map3d/engine';
+import { seasonalWorld } from '../viewer/film.js';
 import { run } from '../viewer/viewer.js';
-import { LENGTH, LOOP, frameAt } from './film.js';
+import { LENGTH, LOOP, SCENES, frameAt } from './film.js';
 import { createLand } from './land.js';
 import { pack } from './pack.js';
 
-/** Fields look different in every season, so the ground is replaced with it. */
-async function open(renderer, say, fail) {
-  renderer.load({ format: 1, generator: 1, seed: 5, packs: [await packSource(JSON.stringify(pack))], materials: {}, models: {}, tiles: [] });
-  const world = { season: undefined };
-  let changing = false, first = true;
-  async function change(season) {
-    world.season = undefined;
-    // Let the page go dark before the work starts.
-    await new Promise(done => setTimeout(done, 50));
-    for (const tile of createLand(season).tiles) await (first ? renderer.addTile : renderer.replaceTile)({ id: tile.id, packed: packTile(tile) });
+async function open(renderer, say, fail, { signal }) {
+  await loadScene(renderer, { seed: 5, pack, signal });
+  let first = true;
+  return seasonalWorld(async season => {
+    signal.throwIfAborted();
+    await loadScene(renderer, { mode: first ? 'add' : 'replace', tiles: createLand(season).tiles, signal });
     first = false;
-    world.season = season;
-  }
-  world.show = season => {
-    if (changing || world.season === season) return;
-    changing = true;
-    change(season).then(() => { changing = false; }, fail);
-  };
-  return world;
+  }, fail);
 }
 
-run({ scene: LENGTH, loop: LOOP, reach: 2600, area: 1100, vertexLimit: 32_000_000, waiting: 'Sowing the fields…', frameAt, open });
+const title = 'Village';
+const query = new URLSearchParams(location.search);
+const region = document.querySelector('#region');
+const stops = [...document.querySelectorAll('nav button')];
+const start = stops.find(stop => stop.value === query.get('view'));
+region.value = query.get('region') === 'foothills' ? 'foothills' : 'lowlands';
+
+function choose(view) {
+  const next = new URLSearchParams(location.search);
+  next.delete('scene');
+  next.set('view', view);
+  next.set('region', region.value);
+  location.search = next;
+}
+region.onchange = () => choose(query.get('view') ?? 'farm');
+if (start || (query.has('region') && !query.has('scene'))) {
+  const { drive } = await import('./drive.js');
+  drive(title, stops, start ?? stops[0], region.value, query);
+} else {
+  for (const stop of stops) stop.onclick = () => choose(stop.value);
+  run({ title, scenes: SCENES, scene: LENGTH, loop: LOOP, reach: 2600, area: 1100,
+    vertexLimit: 32_000_000, waiting: 'Sowing the fields…', frameAt, open });
+}

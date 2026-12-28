@@ -1,21 +1,15 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Contrast of all detailed finishes at three distances. Needs a GPU: cargo test --test materials -- --include-ignored
-//! With MATERIAL_SHEETS set to a folder, the pictures and a table are saved there.
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
-/// Pixels along a patch, and the border of it that is not measured.
 const PATCH: usize = 120;
 const BORDER: usize = 8;
 const COLUMNS: usize = 7;
-/// Metres per pixel right in front of the camera, from a car at about 70 m and at about 500 m.
 const SCALES: [(&str, f32); 3] = [("close", 0.012), ("driving", 0.047), ("far", 0.34)];
 
 type Limits = [std::ops::RangeInclusive<f32>; 3];
 
-/// Finishes with a usual colour and the contrast that they may have at each scale: the standard deviation of the grey
-/// values of a picture over their mean, in percent, as it can be measured in a photo.
-/// Real meadows have 7 to 10 % from a car on and never look like static.
 fn materials() -> Vec<(&'static str, [f32; 3], Limits)> {
     let (green, earth, stone) = ([0.36, 0.42, 0.2], [0.42, 0.34, 0.26], [0.56, 0.55, 0.52]);
     vec![
@@ -49,7 +43,6 @@ fn materials() -> Vec<(&'static str, [f32; 3], Limits)> {
     ]
 }
 
-/// Square patches side by side on level ground, each `side` metres wide.
 fn scene(materials: &[(&str, [f32; 3], Limits)], side: f32) -> Scene {
     let name = |i: usize| format!("m{i}");
     let all = |f: &dyn Fn(usize) -> Value| (0..materials.len()).map(|i| (name(i), f(i))).collect::<serde_json::Map<_, _>>();
@@ -70,7 +63,6 @@ fn scene(materials: &[(&str, [f32; 3], Limits)], side: f32) -> Scene {
     })).unwrap()
 }
 
-/// The patches from straight above, so that a pixel covers `pixel` metres everywhere.
 fn draw(name: &str, materials: &[(&str, [f32; 3], Limits)], pixel: f32) -> Vec<Vec<[f32; 3]>> {
     let (width, height) = (COLUMNS * PATCH, materials.len().div_ceil(COLUMNS) * PATCH);
     let (x, y) = (0.5 * width as f32 * pixel, -0.5 * height as f32 * pixel);
@@ -88,9 +80,7 @@ fn draw(name: &str, materials: &[(&str, [f32; 3], Limits)], pixel: f32) -> Vec<V
     let options = ImageOptions { width: width as u32, height: height as u32, indirect_light: false };
     save_image(scene(materials, PATCH as f32 * pixel), &frame, Some(&dynamics), options, &mut png).unwrap();
     if let Some(folder) = std::env::var_os("MATERIAL_SHEETS") { std::fs::write(std::path::Path::new(&folder).join(format!("{name}.png")), &png).unwrap(); }
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
+    let data = support::rgba8(&png);
     (0..materials.len()).map(|i| {
         let (left, top) = (i % COLUMNS * PATCH, i / COLUMNS * PATCH);
         let inside = PATCH - 2 * BORDER;
@@ -103,13 +93,11 @@ fn draw(name: &str, materials: &[(&str, [f32; 3], Limits)], pixel: f32) -> Vec<V
 
 fn grey([r, g, b]: [f32; 3]) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
 
-/// Mean and standard deviation.
 fn spread(values: &[f32]) -> (f32, f32) {
     let mean = values.iter().sum::<f32>() / values.len() as f32;
     (mean, (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32).sqrt())
 }
 
-/// How much of the contrast lies between neighbours. Static has 1 or more, and smooth patches have next to none.
 fn restless(values: &[f32]) -> f32 {
     let side = PATCH - 2 * BORDER;
     let steps: Vec<f32> = (0..side * (side - 1)).flat_map(|i| {
@@ -130,7 +118,6 @@ fn every_finish_keeps_a_natural_contrast_at_each_distance() {
         let shares: [f32; 3] = std::array::from_fn(|k| {
             let values: Vec<f32> = drawn[k][i].iter().map(|p| grey(*p)).collect();
             let (mean, deviation) = spread(&values);
-            // From a car on, plants show patches and tufts and not single bright pixels.
             let plants = matches!(*finish, "grass" | "meadow" | "lawn" | "crops" | "wetland");
             if plants && k > 0 && restless(&values) > 0.75 { wrong.push(format!("{finish} {}: static {}", SCALES[k].0, restless(&values))); }
             100. * deviation / mean
@@ -147,10 +134,8 @@ fn every_finish_keeps_a_natural_contrast_at_each_distance() {
 #[test]
 #[ignore = "needs a GPU"]
 fn no_two_finishes_look_the_same() {
-    // All in one colour, so that only their patterns differ.
     let grey_ones: Vec<_> = materials().into_iter().map(|(finish, _, limits)| (finish, [0.5; 3], limits)).collect();
     let drawn = draw("grey", &grey_ones, SCALES[0].1);
-    // Mean colour, contrast and how contrast spreads over sizes.
     let looks: Vec<Vec<f32>> = drawn.iter().map(|p| {
         let values: Vec<f32> = p.iter().map(|p| grey(*p)).collect();
         let tint = |a: usize, b: usize| spread(&p.iter().map(|p| p[a] - p[b]).collect::<Vec<_>>()).1;
@@ -162,7 +147,6 @@ fn no_two_finishes_look_the_same() {
     } }
 }
 
-/// Level ground of 6 m from straight above, given as the meshes, models and instances of a tile.
 fn ground(finishes: Value, more: Value, tile: Value) -> Vec<f32> {
     let color = |c: [f32; 3]| json!({ "color": c, "roughness": 0.9, "metallic": 0 });
     let mut pack = json!({ "format": 1, "id": "ground", "version": "1", "models": {}, "finishes": finishes,
@@ -185,10 +169,7 @@ fn ground(finishes: Value, more: Value, tile: Value) -> Vec<f32> {
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene, &frame, Some(&dynamics), ImageOptions { width: 160, height: 160, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| grey([p[0], p[1], p[2]].map(f32::from))).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| grey([p[0], p[1], p[2]].map(f32::from))).collect()
 }
 
 fn floor(material: &str, more: Value) -> Value {
@@ -206,7 +187,6 @@ fn a_finish_looks_the_same_on_meshes_blends_walls_and_models() {
         let kinds = json!({ "a": finish, "b": other });
         let plain = ground(kinds.clone(), json!({}), floor("a", json!({})));
         assert!(apart(&plain, &ground(json!({ "a": other }), json!({}), floor("a", json!({})))) > 2., "{finish} {other}");
-        // Fully covered by it, and nearly free of the other one.
         let blend = |from: &str, to: &str, weight: f32| ground(kinds.clone(), json!({}), floor(from, json!({ "blend": { "material": to, "weights": vec![weight; 4] } })));
         assert!(apart(&plain, &blend("b", "a", 1.)) < 0.6, "{finish}: {}", apart(&plain, &blend("b", "a", 1.)));
         assert!(apart(&plain, &blend("a", "b", 0.004)) < 0.9, "{finish}: {}", apart(&plain, &blend("a", "b", 0.004)));
@@ -221,7 +201,6 @@ fn a_finish_looks_the_same_on_meshes_blends_walls_and_models() {
 #[test]
 #[ignore = "needs a GPU"]
 fn rows_turn_on_plain_ground_and_on_both_sides_of_a_blend() {
-    // How much rougher the picture is upwards than sideways.
     let lie = |image: &[f32]| {
         let steps = |next: usize| (0..image.len() - next).filter(|i| next > 1 || i % 160 < 159).map(|i| (image[i] - image[i + next]).powi(2)).sum::<f32>();
         steps(160) / steps(1)
@@ -230,9 +209,7 @@ fn rows_turn_on_plain_ground_and_on_both_sides_of_a_blend() {
     let turned = |a: f32, b: f32, tile: Value| ground(kinds.clone(), json!({ "rows": { "a": a, "b": b } }), tile);
     let level = turned(0., 0., floor("a", json!({})));
     let upright = turned(90., 0., floor("a", json!({})));
-    // The sun shades rows more from one side, so only the two pictures together tell.
     assert!(lie(&level) > 2. * lie(&upright), "{} {}", lie(&level), lie(&upright));
-    // The other way round, and to the nearest step.
     assert_eq!(upright, turned(-90., 0., floor("a", json!({}))));
     assert_eq!(upright, turned(95., 0., floor("a", json!({}))));
     let other = turned(0., 90., floor("b", json!({})));

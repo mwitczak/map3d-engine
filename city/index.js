@@ -7,4 +7,5 @@ export { Land } from './land.js';
 export { GeometryLimitError } from './shape.js';
 export { panelText, signModels } from './signs.js';
 export { Streets } from './streets.js';
+export { streetWear, streetDecals } from './wear.js';
 export { Tracks } from './tracks.js';

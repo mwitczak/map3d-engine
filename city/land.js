@@ -3,7 +3,7 @@ import { sweep } from './cut.js';
 import { Ground } from './ground.js';
 import { at, bounds, contains } from './plan.js';
 import clip from './polygons.js';
-import { MAX_INDICES, hash, split, surface } from './shape.js';
+import { GeometryLimitError, MAX_INDICES, hash, stationSpan, surface } from './shape.js';
 
 const COVER_ORDER = [
   'water',
@@ -36,9 +36,8 @@ function closeRing(ring, grid) {
   return closed;
 }
 
-function resolveMaterial(kind, style, cropKey) {
+function resolveMaterial(kind, style) {
   const cover = style.cover ?? {};
-  if (cropKey) return cover[cropKey];
   if (cover[kind]) return cover[kind];
   if (kind === 'forest' || kind === 'orchard') return cover.park;
   if (kind === 'meadow' || kind === 'scrub') return cover.grass;
@@ -88,7 +87,6 @@ function addSplitTriangle(mesh, ring, grid, charged) {
   }
 }
 
-/** Divide draped field triangles into alternating crop bands on the same terrain surface. */
 function cropBands(mesh, pattern, grid) {
   const rows = pattern.rows;
   if (!rows || !mesh.indices.length) return [mesh];
@@ -101,14 +99,19 @@ function cropBands(mesh, pattern, grid) {
     let ring = [0, 1, 2].map(j => mesh.vertices[mesh.indices[i + j]]);
     const vals = ring.map(across);
     const low = Math.min(...vals), high = Math.max(...vals);
-    const start = Math.floor(low / pitch) * pitch;
+    const firstRow = Math.floor(low / pitch);
+    if (stationSpan(firstRow, Math.floor(high / pitch)) > MAX_INDICES / 6)
+      throw new GeometryLimitError('Land: more indices than the limit');
+    const start = firstRow * pitch;
     let stripe = low - start < width;
     for (let cutAt = start + (stripe ? width : pitch); cutAt < high;) {
       const [first, second] = split3D(ring, across, cutAt);
       addSplitTriangle(stripe ? band : base, first, grid, charged);
       ring = second;
       stripe = !stripe;
-      cutAt += stripe ? width : pitch - width;
+      const next = cutAt + (stripe ? width : pitch - width);
+      if (!(next > cutAt)) throw new GeometryLimitError('Land: more indices than the limit');
+      cutAt = next;
     }
     addSplitTriangle(stripe ? band : base, ring, grid, charged);
   }
@@ -134,7 +137,6 @@ function split3D(ring, value, cutAt) {
   return [low, high];
 }
 
-/** Build rounded-cap water or bank polygons from linear waterways clipped against lake areas. */
 function waterwayPolygons(ways, grid, lakePolys, extraVerge) {
   const result = [];
   const lakes = lakePolys.map(poly => ({ poly, ...bounds(poly[0]) }));
@@ -235,7 +237,6 @@ function separateSteep(mesh, rockMesh, minGrade) {
   return [keep];
 }
 
-/** Ground landcover, water areas, linear waterways, crop rows and steep slopes draped over a Ground grid. */
 export class Land {
   #city;
   #style;
@@ -264,19 +265,29 @@ export class Land {
       .sort();
     const order = [...baseOrder, ...extraKinds];
     const grouped = new Map(order.map(k => [k, new Map()]));
+    const names = new Set();
+    const meshFor = (key, material, rows) => {
+      const base = `${name}/${key}`;
+      let id = base;
+      for (let n = 1; names.has(id) || (rows && names.has(id + '/rows')); n++) id = `${base}/${n}`;
+      names.add(id);
+      if (rows) names.add(id + '/rows');
+      return surface(id, material);
+    };
 
     for (const area of this.#city.areas ?? []) {
       const group = grouped.get(area.kind);
       const pattern = fieldPattern(area, area.kind, this.#style, frame, this.#seed);
       const key = pattern ? `${area.kind}/${area.key ?? ''}` : area.kind;
-      let layer = group.get(key);
+      const groupKey = pattern?.rows && area.key === undefined ? area.axis : key;
+      let layer = group.get(groupKey);
       if (!layer) {
         const material = pattern?.material ?? resolveMaterial(area.kind, this.#style);
         if (!material && area.kind !== 'water') continue;
         layer = { kind: area.kind, shapes: [] };
         if (pattern) layer.pattern = pattern;
-        if (material) layer.mesh = surface(`${name}/${key}`, material);
-        group.set(key, layer);
+        if (material) layer.mesh = meshFor(key, material, pattern?.rows);
+        group.set(groupKey, layer);
       }
       const rings = [area.outer, ...(area.holes ?? [])].map(r => closeRing(r, grid)).filter(r => r.length >= 4);
       if (!rings.length) continue;
@@ -289,7 +300,7 @@ export class Land {
     if (waterways.length && grouped.has('water')) {
       const waterGroup = grouped.get('water');
       const waterMat = resolveMaterial('water', this.#style);
-      const waterLayer = waterGroup.get('water') ?? (waterMat ? { kind: 'water', mesh: surface(`${name}/water`, waterMat), shapes: [] } : null);
+      const waterLayer = waterGroup.get('water') ?? (waterMat ? { kind: 'water', mesh: meshFor('water', waterMat), shapes: [] } : null);
       if (waterLayer) {
         waterGroup.set('water', waterLayer);
         const lakes = waterLayer.shapes.map(s => s.polygon);
@@ -299,7 +310,7 @@ export class Land {
           const banks = waterwayPolygons(waterways, grid, lakes, w => w.bank ?? bankDefault);
           if (banks.length) {
             const bankGroup = grouped.get('bank');
-            const bankLayer = bankGroup.get('bank') ?? { kind: 'bank', mesh: surface(`${name}/bank`, bankMat), shapes: [] };
+            const bankLayer = bankGroup.get('bank') ?? { kind: 'bank', mesh: meshFor('bank', bankMat), shapes: [] };
             bankGroup.set('bank', bankLayer);
             for (const polygon of banks) bankLayer.shapes.push({ polygon, box: bounds(polygon[0]) });
           }
@@ -311,7 +322,8 @@ export class Land {
     }
 
     const layers = [...grouped.values()].flatMap(g => [...g.values()]).filter(l => l.shapes.length);
-    const terrain = surface(`${name}/${this.#style.terrain}`, this.#style.terrain);
+    const base = this.#style.terrain;
+    const terrain = meshFor(names.has(`${name}/${base}`) ? 'terrain' : base, base);
     const blockCols = Math.ceil(grid.columns / BLOCK);
     const blockRows = Math.ceil(grid.rows / BLOCK);
     const xAt = i => grid.left + ((grid.right - grid.left) * i) / grid.columns;
@@ -370,7 +382,7 @@ export class Land {
     const out = [];
     const rock = this.#style.rock;
     const minGrade = this.#style.rockGrade ?? 0.65;
-    const rockMesh = rock ? surface(`${name}/${rock}`, rock) : null;
+    const rockMesh = rock ? meshFor(rock, rock) : null;
     const emit = (mesh, natural) => {
       if (!mesh?.indices.length) return;
       if (rockMesh && natural) out.push(...separateSteep(mesh, rockMesh, minGrade));

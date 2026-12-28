@@ -1,8 +1,7 @@
 const RADIANS = Math.PI / 180;
-// GRS 80, which differs from WGS 84 by a tenth of a millimetre.
+// EPSG:2180 uses the GRS 80 ellipsoid.
 const A = 6378137, F = 1 / 298.257222101, E = F * (2 - F), Q = E / (1 - E);
 
-/** Transverse Mercator without scale or offset: metres east of a meridian and north of the equator. */
 function mercator(lat, lon, meridian) {
   let turn = lon - meridian;
   if (turn > 180) turn -= 360;
@@ -20,7 +19,6 @@ function mercator(lat, lon, meridian) {
   ];
 }
 
-/** The place that `mercator` puts at `x` and `y`, found by stepping towards it. */
 function unproject(x, y, meridian) {
   let lat = y / A / RADIANS, lon = meridian;
   for (let i = 0; i < 40; i++) {
@@ -37,17 +35,18 @@ function unproject(x, y, meridian) {
 
 const SCALE = 0.9993, MERIDIAN = 19, EAST = 500000, NORTH = -5300000;
 
-export function wgs84ToEpsg2180(lon, lat) {
+export function lonLatToEpsg2180(lon, lat) {
   const [x, y] = mercator(lat, lon, MERIDIAN);
   return [EAST + SCALE * x, NORTH + SCALE * y];
 }
 
-export { wgs84ToEpsg2180 as toGrid };
+export { lonLatToEpsg2180 as wgs84ToEpsg2180, lonLatToEpsg2180 as toGrid };
 
-export function epsg2180ToWgs84(easting, northing) {
+export function epsg2180ToLonLat(easting, northing) {
   const { lat, lon } = unproject((easting - EAST) / SCALE, (northing - NORTH) / SCALE, MERIDIAN);
   return [lon, lat];
 }
+export { epsg2180ToLonLat as epsg2180ToWgs84 };
 
 export function latLonToMeters(lat, lon, origin) {
   const [x, y] = mercator(lat, lon, origin.lon);
@@ -69,15 +68,15 @@ export function createProjection({ lat, lon, system = 'local' }) {
       toLatLon: ([x, y]) => metersToLatLon(x, y, origin),
     };
   }
-  const gridOrigin = wgs84ToEpsg2180(lon, lat);
+  const gridOrigin = lonLatToEpsg2180(lon, lat);
   return {
     system, origin, gridOrigin,
     toMeters(p) {
-      const [x, y] = wgs84ToEpsg2180(p.lon, p.lat);
+      const [x, y] = lonLatToEpsg2180(p.lon, p.lat);
       return [x - gridOrigin[0], y - gridOrigin[1]];
     },
     toLatLon([x, y]) {
-      const place = epsg2180ToWgs84(x + gridOrigin[0], y + gridOrigin[1]);
+      const place = epsg2180ToLonLat(x + gridOrigin[0], y + gridOrigin[1]);
       return { lon: place[0], lat: place[1] };
     },
   };

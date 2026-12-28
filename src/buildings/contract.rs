@@ -1,4 +1,4 @@
-//! Version one. Records require named keys. An optional field can only be omitted.
+//! Records require named keys. Omit optional fields to leave them unset. Null is invalid.
 use crate::contract::{named_record, present, unique};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,7 +19,6 @@ macro_rules! names {
     };
 }
 
-// Keep the wire rule for optional fields in one place.
 macro_rules! record {
     ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty,)* $(; $($opt:ident: $value:ty),* $(,)?)? }) => {
         named_record!($name {
@@ -174,7 +173,7 @@ record!(BuildingProgram {
     ; fallback: String, flat_set: String, pitched_set: String, patch_size_cm: u32
 });
 
-// Resolved dimensions are in metres, angles in radians, in the same fixed frame as the site.
+// Resolved dimensions use metres and angles use radians in the site's coordinate frame.
 macro_rules! output {
     ($name:ident { $($field:ident: $ty:ty,)* $(; $($opt:ident: $value:ty),* $(,)?)? }) => {
         #[derive(Clone, Debug, Serialize)]

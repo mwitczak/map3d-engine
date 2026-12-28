@@ -1,5 +1,3 @@
-//! A bare-earth grid supplied independently of the visible meshes. No rooftop,
-//! canopy or bridge can lift the ground component of the mist.
 use super::wall_light::half;
 use crate::Result;
 use wgpu::*;
@@ -9,7 +7,6 @@ const CELLS: usize = SIDE * SIDE;
 
 #[derive(Default)]
 pub(super) struct Terrain {
-    /// Centre EN, height datum, span in metres. Zero span selects flat ground.
     pub transform: [f32; 4],
     field: Vec<[u16; 4]>,
     coarse: Vec<[u8; 4]>,
@@ -31,8 +28,6 @@ impl Terrain {
             return Err("invalid bare-earth transform or raster".into());
         }
         let present = |i: usize| valid.is_empty() || valid[i] == 1;
-        // An integral image of valid ground alone gives a broad mean even
-        // beside missing data. Work on relative heights for precision.
         const STRIDE: usize = SIDE + 1;
         let mut sums = vec![(0_f64, 0_i32); STRIDE * STRIDE];
         for y in 0..SIDE {
@@ -68,7 +63,6 @@ impl Terrain {
                     let [a, b, c, d] = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| sums[y * STRIDE + x]);
                     let mean = ((a.0 - b.0 - c.0 + d.0) / f64::from(a.1 - b.1 - c.1 + d.1)) as f32;
                     let h = z[i] - datum;
-                    // Flat ground has unit weight. Ridges shed mist, hollows collect it.
                     let valley = (1. + (mean - h) / 8.).clamp(0.05, 2.);
                     let wet = moisture.get(i).copied().unwrap_or(1.);
                     field[i] = [half(h), half(valley), half(wet), half(1.)];
@@ -77,9 +71,6 @@ impl Terrain {
                     samples += 1.;
                 }
                 if samples > 0. {
-                    // Store the two-byte level premultiplied by the exact
-                    // quantized coverage, just like the volume field. A
-                    // filtered hole must fade the bank without lowering it.
                     let coverage = (63.75_f32 * samples).round();
                     let level = ((height / samples + 2048.) * 16. * (coverage / 255.)).round() as u16;
                     let [hi, lo] = level.to_be_bytes();
@@ -90,8 +81,6 @@ impl Terrain {
         Ok(Self { transform, field, coarse })
     }
 
-    /// Estimate a receiver elevation for centring both projected maps.
-    /// The height datum describes packing and can be far below the ground.
     pub fn receiver_z(&self, eye: [f32; 4]) -> Option<f32> {
         let [east, north, datum, span] = self.transform;
         if span == 0. {
@@ -111,7 +100,6 @@ impl Terrain {
         Some(datum + (level - 2048.))
     }
 
-    /// The fast path shares a texture with the projected columns.
     pub fn upload(&self, queue: &Queue, texture: &Texture, layer: u32) {
         if self.field.is_empty() {
             return;
@@ -153,7 +141,6 @@ mod tests {
         assert!((height - expected).abs() < 0.05);
         assert!(t.receiver_z([5000., 0., 0., 1.]).is_none());
         for v in [0.125, 0.5, 1.] {
-            // Bilinear interpolation toward a fully missing texel.
             let weighted = v * (hi as f32 * 16. + lo as f32 / 16.);
             let z = 3. + weighted / (v * a as f32 / 255.) - 2048.;
             assert!((z - expected).abs() < 0.05);

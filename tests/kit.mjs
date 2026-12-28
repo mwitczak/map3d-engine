@@ -19,7 +19,6 @@ test('trees keep to their height', () => {
 });
 
 test('branches lead into the crown and twigs grow away from the trunk', () => {
-  // The middle of a part, and one end of its X or Z axis.
   const place = ({ center: [x, y, z], yaw, tilt }, along, up) => {
     const out = x + Math.cos(tilt) * along + Math.sin(tilt) * up;
     return [out * Math.cos(yaw) - y * Math.sin(yaw), out * Math.sin(yaw) + y * Math.cos(yaw), z - Math.sin(tilt) * along + Math.cos(tilt) * up];
@@ -36,7 +35,6 @@ test('branches lead into the crown and twigs grow away from the trunk', () => {
       assert.ok(off(foot) < 1e-9 && off(tip) > 1 && off(tip) < 6 && foot[2] > 1 && tip[2] > foot[2] && tip[2] < 20, `${foot} to ${tip}`);
     }
     const sprays = parts.filter(p => p.shape === 'card');
-    // Without leaves a spray that starts beside the wood would hang in the air.
     const lines = [[[0, 0, 0], [0, 0, 0.72 * 20]], ...limbs.map(p => [-0.5, 0.5].map(k => place(p, 0, k * p.size[2])))];
     const gap = ([a, b], at) => {
       const along = b.map((v, i) => v - a[i]), t = along.reduce((s, v, i) => s + v * (at[i] - a[i]), 0) / along.reduce((s, v) => s + v * v, 0);
@@ -56,7 +54,6 @@ test('stand-ins get lighter and link to each other', () => {
   assert.deepEqual(Object.keys(trees), ['oak', 'oak/1', 'oak/2']);
   assert.deepEqual([trees.oak.distant, trees['oak/1'].distant, trees['oak/2'].distant],
     [{ model: 'oak/1', from: 100 }, { model: 'oak/2', from: 400 }, undefined]);
-  // Thin trunks need fewer sides, and only stems may name them.
   assert.deepEqual([trees.oak, trees['oak/1']].map(t => [t.parts[0].shape, t.parts[0].sides]), [['stem', 12], ['stem', 6]]);
   assert.ok(trees.oak.parts.length > trees['oak/1'].parts.length && trees['oak/1'].parts.length > trees['oak/2'].parts.length);
 });
@@ -70,6 +67,13 @@ test('a field is exact on its points and straight between them', () => {
 test('levelled ground has no gaps between cells of different sizes', () => {
   const at = kit.levelled((x, y) => Math.sin(x) * y, 5);
   assert.ok(Math.abs(at(12.5, 5) - (at(10, 5) + at(15, 5)) / 2) < 1e-9);
+});
+
+test('levelled ground caches each pair of grid coordinates separately', () => {
+  const reads = [];
+  const at = kit.levelled((x, y) => { reads.push([x, y]); return x; }, 1);
+  assert.deepEqual([at(0, 100003), at(1, 0), at(0, 100003), at(1, 0)], [0, 1, 0, 1]);
+  assert.deepEqual(reads, [[0, 100003], [1, 0]]);
 });
 
 test('shore distance is negative in the lake and positive on an island and outside', () => {
@@ -158,6 +162,14 @@ test('slopeMeshes splits only steep triangles into rock with unchanged winding',
   assert.equal(kit.slopeMeshes(split[1], 'rock', 0.65)[0].material, 'rock');
 });
 
+test('mixed slopes keep the creases of each remapped vertex on both sides', () => {
+  const vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 5]];
+  const creases = vertices.map((_, i) => [i, 5 - i, 99, 99]);
+  const [flat, steep] = kit.slopeMeshes({ id: 'm', material: 'soil', vertices, creases, indices: [1, 2, 0, 0, 1, 3] }, 'rock');
+  assert.deepEqual(flat.creases, [creases[1], creases[2], creases[0]]);
+  assert.deepEqual(steep.creases, [creases[0], creases[1], creases[3]]);
+});
+
 test('refine subdivides boundary cells and cutLayers cuts convex polygons in order', () => {
   const sizes = new Set();
   kit.refine({ minX: 0, minY: 0, maxX: 20, maxY: 20, step: 10 },
@@ -187,7 +199,6 @@ test('layers and cells fade into their neighbours and rock does not', () => {
   assert.equal(edge.blend.weights.length, edge.vertices.length);
   edge.vertices.forEach((p, i) => assert.ok(Math.abs(edge.blend.weights[i] - (p[0] - 2.5) / 0.5) < 1e-9, `${p}`));
 
-  // Two cells with different kinds show the same mix at their shared corners.
   const cells = new kit.Shapes(), kind = x => x < 0 ? 'grass' : x < 20 ? 'soil' : 'water';
   for (const x of [-10, 0, 10, 20]) kit.layCell(cells, [[x, 0, 0], [x + 10, 0, 0], [x + 10, 10, 0], [x, 10, 0]], kind, ['water']);
   const share = new Map();
@@ -199,7 +210,6 @@ test('layers and cells fade into their neighbours and rock does not', () => {
   });
   assert.deepEqual([...share].sort((a, b) => a[0] - b[0]), [[-10, 0], [0, 1], [10, 1], [20, 1]]);
 
-  // Among several other kinds the one at most corners shows.
   const three = new kit.Shapes();
   kit.layCell(three, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], (x, y) => x === 0.5 ? 'grass' : x === 0 && y === 0 ? 'sand' : 'soil');
   assert.deepEqual(three.meshes('c').map(m => [m.material, m.blend.material]), [['grass', 'soil']]);

@@ -1,6 +1,6 @@
-import { bench, bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, grove, part, shrub, tallGrass, turf, weeds, withDistance, year } from '@map3d/kit';
+import { bench, bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, finish, grove, part, shrub, tallGrass, turf, weeds, withDistance, year } from '@map3d/kit';
 
-/** Tree models are this tall in metres. */
+/** Reference height of tree models in metres. */
 export const TREE = 20;
 
 const colors = {
@@ -13,7 +13,6 @@ const colors = {
 };
 const shade = (c, k) => c.map(v => Math.min(1, v * k));
 const snowy = [], materials = {};
-/** Two close shades of a colour, which show the sown rows. */
 function sown(name, color, spread = 0.015) {
   colors[name + 1] = shade(color, 1 + spread); colors[name + 2] = shade(color, 1 - spread); colors[name + 'Side'] = shade(color, 0.6);
   snowy.push(name + 1, name + 2, name + 'Side');
@@ -45,7 +44,7 @@ const autumn = {
   meadow: { ...sown('meadowLate', [0.42, 0.49, 0.25], 0.01), wide: 6, tall: 0.12 },
 };
 for (const [crops, edge] of [[spring, 'meadowSpring'], [summer, 'meadowSummer']]) for (const id of Object.keys(crops)) crops[id] = { ...crops[id], edge };
-/** What grows on every strip in each season. `order` sets how often a crop is picked. */
+/** `order` sets the relative frequency of each crop. */
 export const CROPS = {
   order: ['wheat', 'rape', 'barley', 'wheat', 'meadow', 'beet', 'rape', 'wheat', 'corn', 'barley'],
   spring, summer, autumn, winter: autumn,
@@ -56,7 +55,6 @@ export const FAR_CROPS = {
   autumn: wide(autumn, 'wheat', 'rape', 'barley', 'beet', 'meadow', 'corn', 'meadow'), winter: wide(autumn, 'wheat', 'rape', 'barley', 'wheat', 'meadow', 'corn', 'meadow'),
 };
 
-/** Stalks that stand on a field close to the camera, with their share of flowers. */
 const stalks = { wheat: ['wheatStalk', 1.02], barley: ['barleyStalk', 0.86], wheatYoung: ['youngStalk', 0.62], corn: ['cornStalk', 2.7], beet: ['beetLeaf', 0.6], rape: ['rapeStalk', 1.4], meadowSpring: ['springGrass', 0.42], meadowSummer: ['poppyGrass', 0.6] };
 Object.assign(colors, { wheatStalk: [0.82, 0.62, 0.3], barleyStalk: [0.80, 0.70, 0.45], youngStalk: [0.35, 0.47, 0.2], cornStalk: [0.33, 0.43, 0.19], beetLeaf: [0.3, 0.42, 0.19], rapeStalk: [0.45, 0.52, 0.17], springGrass: [0.40, 0.5, 0.22], poppyGrass: [0.5, 0.54, 0.27] });
 
@@ -90,22 +88,25 @@ const models = {
 };
 
 for (const [id, color] of Object.entries(colors)) materials[id] = { color, roughness: { water: 0.15, window: 0.12, arch: 0.12, gold: 0.35 }[id] ?? 0.9, metallic: id === 'gold' ? 0.8 : 0 };
-const finish = (kind, ids) => ids.map(id => [id, kind]);
-/** Rows of bare earth and rows of green. The ripe crops keep a fine grain. */
-const earth = /^(soil|ploughed)/, green = /^(meadow\w+|sprouting|beet|corn|wheatGreen|barleyGreen)[12S]/;
+function fieldFinish(id) {
+  if (/^(soil|ploughed)/.test(id)) return 'soil';
+  if (id.startsWith('stubble')) return 'stubble';
+  if (id.startsWith('meadow')) return 'meadow';
+  if (/^(sprouting|beet|corn|wheatGreen|barleyGreen)/.test(id)) return 'crops';
+  return 'grain';
+}
 const roofs = ['tiles', 'slate', 'copper'], ground = ['verge', 'yard', 'bank', 'forestFloor'], crowns = ['linden', 'maple', 'birch', 'willow', 'fruit', 'pine', 'spruce'];
 const herbs = ['weed', 'fern', 'bramble', 'ears'];
 const blades = accent => ({ shape: 'blades', accent, even: 1, variation: 0.6 });
 const gold = [[0.70, 0.52, 0.09], [0.62, 0.42, 0.07], [0.46, 0.3, 0.07]];
-/** Fruit trees turn white in spring. In autumn a tint makes their green orange. */
 const blossom = { shape: 'spray', staggered: 0.4, variation: 0.6, accent: [0.13, 0.105, 0.085], turned: [[0.86, 0.8, 0.78], [0.88, 0.68, 0.7]],
   turning: year(1, 0, 0, 0), bare: year(0, 0, 0.35, 1), tint: year([1, 1, 1], [1, 1, 1], [4, 1.7, 1.2], [1, 1, 1]) };
 
 export const pack = {
   id: 'example.village', version: '1.0.0', format: 1, minEngine: '0.4.0', materials, models,
   finishes: Object.fromEntries([
-    ...finish('grass', ['verge', 'yard', 'bank', ...herbs]), ...finish('asphalt', ['road', 'worn']), ...finish('grain', ['shoulder', 'forestFloor', ...snowy.filter(id => !earth.test(id) && !green.test(id))]),
-    ...finish('soil', ['tracks', ...snowy.filter(id => earth.test(id))]), ...finish('grass', snowy.filter(id => green.test(id))), ...finish('sea', ['water']),
+    ...finish('grass', ['verge', 'yard', 'bank', ...herbs]), ['road', 'asphalt'], ['worn', 'wornAsphalt'],
+    ['shoulder', 'dirt'], ['forestFloor', 'forestFloor'], ['tracks', 'soil'], ...snowy.map(id => [id, fieldFinish(id)]), ['water', 'sea'],
     ...finish('tiles', ['tiles', 'slate']), ...finish('plaster', ['white', 'cream', 'ochre']), ...finish('brick', ['brick']), ...finish('timber', ['timber', 'trim']),
     ...finish('bark', ['bark', 'birchBark', 'pineBark']),
     ...finish('window', ['window']), ...finish('archedWindow', ['arch']),

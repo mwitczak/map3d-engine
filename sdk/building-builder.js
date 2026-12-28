@@ -1,8 +1,5 @@
 const MIB = 1024 * 1024;
 const MAX_SHELL_CORNERS = 6000000;
-// Hash and priority together determine the winning materials and model
-// parts. Snapshot them once so a later mutation of the caller's scene
-// cannot change what the validated library claims to contain.
 export function sceneCheck({ seed, packs }) {
   const resources = packs.map(({ sha256, priority }) => ({ sha256, priority }))
     .sort((a, b) => a.priority - b.priority || (a.sha256 < b.sha256 ? -1 : a.sha256 > b.sha256 ? 1 : 0));
@@ -60,8 +57,6 @@ function fragment(owner, job, bin, poseLimit) {
   const all = (detail, reduction) => new Map(bin.members.map(m => [m.key, { detail: detail ?? m.detail, reduction }]));
   const shell = all('far', 10);
   if (overview) {
-    // Spend on the outline before landmarks. Every pass is a complete
-    // replacement, retaining all parents and their original pick records.
     let best;
     for (const tolerance of [0, 0.75, 1.5, 2.5, 4, 6]) {
       const geometry = city.geometry(job.namespace, { members: shell, overview, limit: MAX_SHELL_CORNERS,
@@ -84,8 +79,6 @@ function fragment(owner, job, bin, poseLimit) {
   if (!mandatory.has(key)) mandatory.set(key, shells().corners);
   const corners = mandatory.get(key);
   const ready = (members, geometry) => ({ members, geometry, mandatory: corners });
-  // Fragments share a single absolute bin ceiling. A large mandatory piece
-  // can borrow an unused share from a second owner during final admission.
   if (corners >= bin.limit) return ready(shell, shells());
   function tryBuild(members) {
     try { return ready(members, make(members, bin.limit, poseLimit)); }
@@ -94,21 +87,16 @@ function fragment(owner, job, bin, poseLimit) {
       return undefined;
     }
   }
-  // An admission failure may only remove optional work. Invalid references,
-  // malformed geometry or other errors must reach the caller unmodified.
   const optional = bin.members.some(m => m.detail === 'near') ? [0, 1, 2, 3, 5, 6, 7, 8, 9] : [0, 3, 7, 8, 9];
   for (const stage of optional) {
     const result = tryBuild(all(undefined, stage));
     if (result) return result;
   }
-  // A complete lower representation is preferable to a truncated roof or tile.
-  // Lower the most distant group first. Keep all the parts of a parent together.
   for (const level of ['middle', 'far']) {
     const members = new Map(bin.members.map(m => [m.key, { detail: m.detail === 'far' ? 'far' : level, reduction: 9 }]));
     const result = tryBuild(members);
     if (result) return result;
   }
-  // Fit as many street-facing grids as possible in deterministic priority order.
   const ordered = [...bin.members].sort((a, b) => a.rank - b.rank);
   let lo = 0, hi = ordered.length, best = ready(shell, shells());
   while (lo + 1 < hi) {
@@ -129,9 +117,6 @@ function assemble(id, pieces) {
   return { id, meshes, instances };
 }
 
-// Each worker has a single immutable material library. Cache just the packed
-// light bytes and their exact structural inputs, independent of decorative
-// detail, transfer ownership and the order in which requests arrive.
 function lightCache(materials, pack) {
   const cache = new Map();
   let bytes = 0;
@@ -163,15 +148,11 @@ function lightCache(materials, pack) {
   };
 }
 
-/** A synchronous builder for either a worker or the application thread.
- * It knows the scene's final material bank but never needs the classification program. */
 export function makeBuilder({ Buildings, scene, meter, encodeTile, packLight }) {
   if (typeof Buildings !== 'function') throw new TypeError('Expected a building geometry constructor');
   const checkScene = sceneCheck(scene);
   const lighting = lightCache(meter.materials, packLight);
   const seed = scene.seed;
-  // Keep just the last detail for each part. Several small neighbours may
-  // alternate on the same worker, so retain recent owners under shared caps.
   const recent = new Map();
   let retained = 0, characters = 0;
   function take(id) {
@@ -209,7 +190,6 @@ export function makeBuilder({ Buildings, scene, meter, encodeTile, packLight }) 
       checkScene(revision);
       const start = performance.now();
       const previous = !job.overview && take(id);
-      // Exact content covers structured clones and changed data within a release.
       const key = job.overview ? '' : JSON.stringify([job.namespace, revision.profile, job.entries, job.neighbours]);
       const owner = previous && previous.key === key ? previous : {
         key, mandatory: new Map(),
@@ -233,8 +213,6 @@ export function makeBuilder({ Buildings, scene, meter, encodeTile, packLight }) 
         const expanded = pieces.map((p, i) => p.geometry.instances.length ? fragment(owner, job, bins[i], 0) : p);
         const plain = measure(expanded);
         cacheCharge = Math.max(cacheCharge, plain.cost.logicalCorners);
-        // Verify suitability in the actual library. Another pack may have
-        // consumed the shared model allowance or changed a specialization.
         if (tile.cost.poses !== pieces.reduce((n, p) => n + p.geometry.instances.length, 0) ||
             totalRanges(tile.cost) > totalRanges(plain.cost) || tile.cost.gpuBytes >= plain.cost.gpuBytes) {
           tile = plain;

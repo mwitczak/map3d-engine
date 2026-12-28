@@ -11,7 +11,6 @@ const {
 const NAMES = ['low', 'medium', 'high', 'ultra'];
 const pairs = NAMES.slice(1).map((name, i) => [getTier(NAMES[i]), getTier(name)]);
 const read = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'));
-const initialize = () => sdk.initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 
 function frozen(value, path) {
   assert.ok(Object.isFrozen(value), `${path} is frozen`);
@@ -43,6 +42,7 @@ test('only the ultra output cap falls, while sampling and scene costs rise', () 
     for (const section of ['renderer', 'effects'])
       for (const key of Object.keys(lower[section])) {
         if (higher.name === 'ultra' && key === 'maxPixels') assert.equal(higher.renderer.maxPixels, 1920 * 1080);
+        else if (key === 'cityLights') compare(NAMES.indexOf(lower.effects.cityLights), NAMES.indexOf(higher.effects.cityLights), key);
         else compare(lower[section][key], higher[section][key], key);
       }
     for (const key of ['radius', 'memoryBudgetBytes', 'vertexLimit', 'maxConcurrent', 'uploadBudgetMs'])
@@ -51,7 +51,6 @@ test('only the ultra output cap falls, while sampling and scene costs rise', () 
       assert.equal(level.name, higher.streaming.levels[i].name);
       compare(level.maxDistance, higher.streaming.levels[i].maxDistance, level.name);
     });
-    // A wider band rebuilds fewer tiles.
     assert.ok(higher.streaming.hysteresis <= lower.streaming.hysteresis);
     assert.ok(higher.frameBudget.targetFps >= lower.frameBudget.targetFps);
     assert.ok(raised >= 8, `${raised} costs rise from ${lower.name}`);
@@ -120,6 +119,7 @@ test('resolveTier rejects wrong types, ranges and names', () => {
     ['effects', 'weatherShelter', 0.5, RangeError], ['effects', 'giProbes', {}, TypeError], ['effects', 'surfaceDetail', 1, TypeError],
     ['effects', 'wetMirror', 0, TypeError], ['effects', 'wireAA', true, TypeError],
     ['effects', 'maxLights', 2049, RangeError], ['effects', 'maxLights', null, TypeError],
+    ['effects', 'cityLights', 'ultra', TypeError],
     ['streaming', 'radius', 1.5, RangeError], ['streaming', 'radius', -1, RangeError],
     ['streaming', 'memoryBudgetBytes', -1, RangeError], ['streaming', 'vertexLimit', 48_000_001, RangeError],
     ['streaming', 'maxConcurrent', 0, RangeError], ['streaming', 'uploadBudgetMs', -1, RangeError],
@@ -216,7 +216,6 @@ test('recommendTierShift names the cause of late frames', () => {
   const advice = recommendTierShift('high', stats(6, parts, 22));
   assert.deepEqual(advice, { action: 'downgrade', targetTier: 'medium', reason: 'gpu', load: 1.5, waitMs: 0 });
   assert.ok(Object.isFrozen(advice));
-  // Parts that overlap can add up to more than a frame that is on time.
   assert.equal(shift('high', stats(6, parts, 16.7)), 'hold high steady');
 });
 
@@ -227,7 +226,6 @@ test('recommendTierShift upgrades only with room on both processors', () => {
   assert.equal(shift('medium', stats(3, null, 16.7)), 'hold medium unmeasured');
   assert.equal(shift('medium', stats(undefined, 3, 16.7)), 'hold medium unmeasured');
   assert.equal(shift('ultra', stats(1, 1, 16.7)), 'hold ultra range');
-  // The next tier has half the time per frame.
   assert.equal(shift('low', stats(2, 8, 33.3)), 'hold low steady');
   assert.equal(shift('low', stats(2, 4, 33.3)), 'upgrade medium headroom');
 });
@@ -239,7 +237,6 @@ test('recommendTierShift holds between its limits', () => {
   assert.equal(recommendTierShift('high', stats(6, 14 * 1.1)).action, 'hold');
   assert.equal(recommendTierShift('high', stats(6, 14 * 1.1 + 0.01)).action, 'downgrade');
   for (let gpu = 4.3; gpu <= 15; gpu += 0.1) assert.equal(recommendTierShift('high', stats(3, gpu)).action, 'hold');
-  // A tier that has just been left or entered does not call for the way back.
   for (const [lower, higher] of pairs) {
     const { budgetMs } = higher.frameBudget;
     const after = recommendTierShift(lower.name, stats(1, budgetMs * 1.2 / 3, 1000 / lower.frameBudget.targetFps));
@@ -316,6 +313,24 @@ const everything = () => {
   return frame;
 };
 
+test('city lights stay optional and tiers only lower their sampling budget', () => {
+  const frame = everything();
+  for (const tier of NAMES) assert.ok(!('cityLights' in limitFrame(tier, frame).dynamics.effects));
+  const city = { outsideLmPerM2: 0.3, color: [1, 0.6, 0.2] };
+  frame.dynamics.effects.cityLights = city;
+  const limited = tier => limitFrame(tier, frame).dynamics.effects.cityLights;
+  assert.deepEqual(limited('low'), { ...city, quality: 'low' });
+  assert.deepEqual(limited('medium'), { ...city, quality: 'medium' });
+  assert.deepEqual(limited('high'), city);
+  assert.ok(!('quality' in city));
+  frame.dynamics.effects.cityLights = { ...city, quality: 'low' };
+  assert.equal(limited('ultra').quality, 'low');
+  for (const bad of [false, null, [], { quality: 'wrong' }]) {
+    frame.dynamics.effects.cityLights = bad;
+    assert.throws(() => limited('medium'), TypeError);
+  }
+});
+
 test('limitFrame removes costs and keeps the look', () => {
   const frame = everything(), copy = structuredClone(frame);
   const low = limitFrame('low', frame);
@@ -337,7 +352,7 @@ test('limitFrame removes costs and keeps the look', () => {
   assert.deepEqual(limitFrame('ultra', frame), frame);
 });
 
-test('limitFrame adds nothing and limits close shadows where a frame has them', () => {
+test('limitFrame leaves unrestricted defaults alone and caps close shadows', () => {
   const { dynamics, ...still } = everything();
   assert.deepEqual(limitFrame('high', still), still);
   const bare = { ...still, dynamics: { version: 1, signals: {} } };
@@ -366,22 +381,40 @@ test('limitFrame turns clouds with a volume into flat ones', () => {
   const usual = { ...stormy, dynamics: { ...stormy.dynamics, environment: { ...environment, clouds: {} } } };
   assert.equal(limitFrame('low', usual).dynamics.effects.clouds, 0.6);
   const { effects, ...plain } = stormy.dynamics;
-  assert.equal(limitFrame('low', { ...stormy, dynamics: plain }).dynamics.effects, undefined, 'clouds need a sky from the effects');
+  for (const tier of ['low', 'medium'])
+    assert.equal(limitFrame(tier, { ...stormy, dynamics: plain }).dynamics.effects.clouds, 0.9);
   assert.equal(limitFrame('high', stormy).dynamics.environment, environment);
   assert.deepEqual(stormy, copy);
   assert.equal(effects.clouds, 0.5);
 });
 
+test('implicit wire, grass and distant shadow defaults respect low, even without dynamics', () => {
+  const { dynamics, ...frame } = everything();
+  frame.camera.focus = 300;
+  const bare = { version: 1, signals: {} };
+  for (const tier of NAMES) {
+    const limited = limitFrame(tier, frame);
+    const explicit = limitFrame(tier, { ...frame, dynamics: { ...bare, effects: {} } });
+    const absent = limitFrame(tier, { ...frame, dynamics: bare });
+    assert.deepEqual(limited.dynamics?.effects ?? {}, explicit.dynamics.effects);
+    assert.deepEqual(absent.dynamics.effects ?? {}, explicit.dynamics.effects);
+    assert.deepEqual(limitFrame(tier, limited), limited);
+    if (tier !== 'low') assert.equal(explicit.dynamics.effects.shadowRange, undefined);
+  }
+  assert.deepEqual(limitFrame('low', frame).dynamics, { ...bare, effects: { shadowRange: 120, wireAa: false, groundCover: 0 } });
+  assert.equal(limitFrame('low', { ...frame, dynamics: { ...dynamics, effects: { shadowRange: 31 } } }).dynamics.effects.shadowRange, 31);
+  assert.ok(!frame.dynamics);
+});
+
 test('the engine accepts every limited frame', async () => {
-  await initialize();
+  await import('./support/wasm.mjs');
   const frame = everything(), stormy = structuredClone(frame);
   stormy.dynamics.environment.clouds = { cover: 0.9, storm: 1 };
   for (const tier of listTiers()) for (const f of [frame, stormy]) await sdk.validateFrame(limitFrame(tier, f));
 });
 
 test('createRenderer accepts the options of every tier', async () => {
-  await initialize();
-  // The options are checked before the canvas.
+  await import('./support/wasm.mjs');
   const canvas = { getContext: () => null };
   for (const tier of listTiers()) {
     const options = tierRendererOptions(tier);

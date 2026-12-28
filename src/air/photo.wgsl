@@ -1,12 +1,8 @@
-// Allocate three quarters of the air samples to the first 2048 m. A logarithmic
-// tail covers broad haze and detached high layers. Cuts can split a stratum.
 fn photoAirIndex(d: f32, budget: f32) -> f32 {
     if (d <= FOG_RANGE) { return floor(budget * 0.75 * sqrt(d / FOG_RANGE)); }
     return floor(budget * (0.75 + 0.25 * log2(min(d, aerialRange()) / FOG_RANGE) / log2(aerialRange() / FOG_RANGE)));
 }
 
-// Return premultiplied in-scattering and transmission. A sky endpoint includes
-// the radiance beyond the last interval and has no surface contribution.
 fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
     let sunSteps = select(4u, select(6u, 8u, flight.phase.z >= 64u), flight.phase.z >= 32u);
     let primary = f32(16u * sunSteps);
@@ -16,8 +12,6 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
     var cursor = 0.0;
     var rotation = fract(turn);
 
-    // The contract orders non-overlapping bands by height. Reverse them on
-    // descent. The last iteration closes the ray at the surface or sky join.
     for (var j = 0u; j <= 3u; j++) {
         if (path.a < 0.0001 || cursor >= d) { break; }
         let i = select(2u - min(j,2u), j, ray.z >= 0.0);
@@ -30,11 +24,9 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
             volume = i == 0u && wx.flags.y > 0.0;
             limit = select(0.5 * (hit.x + hit.y), hit.y, volume);
         } else if (sky) {
-            // The spherical sky table supplies clear air past the last medium.
             limit = min(d, max(cursor, aerialRange()));
         }
 
-        // Entering the low volume and reaching each mist cutoff makes at most four pieces.
         for (var piece = 0u; piece < 4u; piece++) {
             if (cursor >= limit || path.a < 0.0001) { break; }
             let inside = volume && cursor >= hit.x;
@@ -88,8 +80,6 @@ fn photoPath(start: vec3f, ray: vec3f, d: f32, sky: bool, turn: f32) -> vec4f {
     }
 
     if (!sky) { return path; }
-    // Remove the already integrated clear foreground before applying local
-    // attenuation. Keep the ratio bounded near an opaque segment.
     let clear = clearSky(ray);
     let remaining = max(vec3f(0), clear.rgb - referenceAir.rgb);
     let transmission = min(1.0, path.a / max(referenceAir.a, 0.00001));
@@ -102,9 +92,6 @@ struct PhotoRay {
     lengthM: f32,
 }
 
-// An oblique near plane replaces the clip z row. Solve clip.z / clip.w
-// along the reflected ray instead of linearizing as a perspective depth.
-// The virtual eye to plane segment is never part of the reflected medium.
 fn photoRay(pixel: vec2f, depth: f32) -> PhotoRay {
     if (view.extra.w == 0.0) {
         let direction = pathRay(pixel / vec2f(flight.size.xy));
@@ -146,7 +133,6 @@ fn photoOverlay(clip: vec4f) -> vec4f {
         if (!mirror) { surface *= airContact(pixel, depth); }
         color += path.a * surface;
     }
-    // Range from the plane in kilometres. -1 is sky and 0 is no usable hit.
     let range = select(segment.lengthM * 0.001, -1.0, sky);
     return vec4f(color, select(select(0.0, path.a, sky), range, mirror));
 }

@@ -20,8 +20,6 @@ function sideOf(face, ring, inner, shelter) {
     left: inner[edge], right: inner[end] };
 }
 
-// The wall, floor colours and bay accents all share the same holes. Preserve
-// one continuous contact along the foot, even under several stacks.
 function strips(holes, start, end, bottom, top, draw) {
   const cuts = holes.filter(h => h.r > start + EPS && h.l < end - EPS &&
     h.top > bottom + EPS && h.low < Math.max(top(start), top(end)) - EPS);
@@ -64,7 +62,6 @@ function frame(d, side, p) {
   const { at } = side;
   const { role, l, r, low, high, depth, surround } = p;
   if (role === 'door') {
-    // Separate leaves and a sill, including garage and loading doors.
     if (d.near) d.panel('jambs', d.trim, at, p.u - 0.033, p.u + 0.033, 0.106, low, high);
     if (d.near && !d.reduction) {
       if (d.high) for (const x of [l - 0.064, r]) d.panel('jambs', d.trim, at, x, x + 0.064, 0.104, low, high);
@@ -89,7 +86,6 @@ function frame(d, side, p) {
   const y0 = Math.max(p.bottom, low - t), y1 = Math.min(p.ceiling, high + t);
   const front = depth + 0.065;
   if (t < 0.09) {
-    // A long, regular row can share one sill between adjacent panes.
     if (d.high) d.panel('trim', d.trim, at, l - t, r + t, front, high, y1);
     if (r - l >= 0.4) p.sillTrim = { l: l - t, r: r + t, front, y0, low };
     return;
@@ -118,8 +114,6 @@ function sills(d, side, row) {
 function seams(d, side, floor, bays, spans, bottom, ceiling) {
   const mat = d.layout.seamMaterial;
   if (!mat || !d.near || d.reduction >= 1) return;
-  // Joints belong to actual panel boundaries. Ground and upper levels share
-  // the entrance axis. Keep the reveals in front of the grid's infill.
   const half = 0.036;
   if (floor) for (const [l, r] of spans)
     d.panel('seams', mat, side.at, l, r, 0.065, bottom - half, bottom + half);
@@ -203,8 +197,6 @@ function arrange(face, length, count) {
     if (!band) { rows.push({ bays: [] }); continue; }
     if (!patterns.has(band)) {
       let bays = fitBays(band, length, count);
-      // A regular upper storey may inherit the ground-floor axes without copying
-      // its doors or shops. Do not bend one structural pattern into another.
       const below = rows[0]?.bays;
       if (below?.length && band.repeat === 'fit' && band.pattern.length === 1 &&
           below.every(b => b.width >= 0.82 * band.nominalBay && b.width <= 1.18 * band.nominalBay))
@@ -216,9 +208,6 @@ function arrange(face, length, count) {
   return rows;
 }
 
-// If the neighbour hides every ground entrance, move the entire rhythm by
-// the shortest distance to a clear bay. The upper stairs must follow the
-// doors. The usual exposure test still clips each storey independently.
 function entranceShift(bays, spans) {
   let shift = Infinity;
   for (const { bay, width, u } of bays) {

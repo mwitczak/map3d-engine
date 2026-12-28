@@ -1,5 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-//! Leaves and twigs on cards. Needs a GPU: cargo test --test foliage -- --include-ignored
+mod support;
 use map3d_engine::{content_hash, save_image, Frame, FrameDynamics, ImageOptions, Scene};
 use serde_json::{json, Value};
 
@@ -10,7 +10,6 @@ fn card(center: [f32; 3], yaw: f32) -> Value {
     json!({ "shape": "card", "material": "leaf", "center": center, "size": [3, 3, 1], "yaw": yaw, "tilt": -1.5707964, "repeat": 1, "taper": 1 })
 }
 
-/// One plant at the origin, and on request a wall far behind it.
 fn scene(parts: &[Value], wall: bool) -> Scene {
     let pack = json!({
         "format": 1, "id": "plants", "version": "1", "models": { "plant": { "parts": parts } },
@@ -30,7 +29,6 @@ fn scene(parts: &[Value], wall: bool) -> Scene {
     })).unwrap()
 }
 
-/// The plant from 14 m or another distance, looking along X with one sample per pixel. The sun stands behind it.
 fn draw(parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_from(14., parts, wall, season, effects) }
 
 fn draw_from(away: f32, parts: &[Value], wall: bool, season: &str, effects: Value) -> Image { draw_under([1.5707964, 0.3], away, parts, wall, season, effects) }
@@ -39,7 +37,6 @@ fn draw_under(sun: [f32; 2], away: f32, parts: &[Value], wall: bool, season: &st
     draw_at([0., 0.], [[-away, 0., 2.], [0., 0., 2.]], sun, parts, wall, season, effects)
 }
 
-/// `[seconds, wind]` and `[eye, target]` of the camera.
 fn draw_at([seconds, wind]: [f32; 2], [eye, target]: [[f32; 3]; 2], [azimuth, elevation]: [f32; 2], parts: &[Value], wall: bool, season: &str, effects: Value) -> Image {
     let frame: Frame = serde_json::from_value(json!({
         "tick": 0, "seconds": seconds, "actors": [],
@@ -56,10 +53,7 @@ fn draw_at([seconds, wind]: [f32; 2], [eye, target]: [[f32; 3]; 2], [azimuth, el
     })).unwrap();
     let mut png = Vec::new();
     save_image(scene(parts, wall), &frame, Some(&dynamics), ImageOptions { width: SIZE, height: SIZE, indirect_light: false }, &mut png).unwrap();
-    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
-    let mut data = vec![0; reader.output_buffer_size()];
-    reader.next_frame(&mut data).unwrap();
-    data.chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
+    support::rgba8(&png).chunks_exact(4).map(|p| [p[0], p[1], p[2]].map(f32::from)).collect()
 }
 
 fn is_leaf([r, g, b]: [f32; 3]) -> bool { g > 1.25 * r && g > 1.25 * b }
@@ -71,7 +65,6 @@ fn share(mask: impl IntoIterator<Item = bool>) -> f32 { mask.into_iter().filter(
 #[test]
 #[ignore = "needs a GPU"]
 fn two_sprays_of_a_plant_have_different_leaves() {
-    // The same card twice. The second picture shows the other one at the same place.
     let [a, b] = [1.7, -1.7].map(|y| leaves(&draw(&[card([0., y, 2.], 0.)], false, "summer", json!({}))));
     let mirrored: Vec<_> = b.chunks_exact(SIZE as usize).flat_map(|row| {
         let shift = (3.4 * SIZE as f32 / (2. * 14. * 0.25f32.tan())).round() as usize;
@@ -94,7 +87,6 @@ fn a_bare_spray_shows_thin_wood_and_no_leaves() {
     assert!(full > 1.3 * half && half > 0.01 && none < 0.001, "{full} {half} {none}");
     let bare = wood(&winter);
     assert!(bare > 0.005 && bare < 0.05, "{bare}");
-    // Straight lines from a stem: every row through the middle of the spray crosses several twigs.
     let dark = |x: usize, y: usize| { let i = y * SIZE as usize + x; winter[i][1] < 0.75 * empty[i][1] };
     for y in [150, 160, 170] {
         let edges = (1..SIZE as usize).filter(|&x| dark(x, y) && !dark(x - 1, y)).count();
@@ -127,9 +119,7 @@ fn surface_detail_makes_a_near_spray_denser() {
 #[test]
 #[ignore = "needs a GPU"]
 fn far_sprays_keep_their_wood_and_lose_their_leaves_bit_by_bit() {
-    // Many plants of one kind, since a single one covers only a few pixels.
     let sprays: Vec<_> = (0..40).map(|i| card([0., 4. * (i % 8) as f32 - 14., 4. * (i / 8) as f32 - 6.], 0.)).collect();
-    // One card is 20 and 8 pixels wide.
     for away in [94., 235.] {
         let empty = draw_from(away, &[card([0., 0., 900.], 0.)], false, "summer", json!({}));
         let changed = |season| share(draw_from(away, &sprays, false, season, json!({})).iter().zip(&empty).map(|(a, b)| a[1] < 0.75 * b[1]));
@@ -151,7 +141,6 @@ fn a_crown_has_bright_edges_and_a_dark_underside_but_bare_trees_keep_their_light
         json!({ "shape": "card", "material": "leaf", "center": [(1. - up * up).sqrt() * out, 0, 3. + up * out], "size": [1.6, 1.6, 1],
             "yaw": turn, "tilt": -1.2 * up, "repeat": 1, "taper": 1 })
     }).collect();
-    // The sun stands high behind the camera.
     let show = |season, shading: f32| {
         let look = |parts: &[Value], effects| draw_under([4.712389, 0.9], 14., parts, false, season, effects);
         let image = look(&crown, json!({ "crownShading": shading, "shadowRange": 40 }));
@@ -175,7 +164,6 @@ fn a_crown_has_bright_edges_and_a_dark_underside_but_bare_trees_keep_their_light
 #[test]
 #[ignore = "needs a GPU"]
 fn wind_swings_the_outer_end_of_a_spray_and_never_its_twig_or_the_trunk() {
-    // An upright spray of 3 m on top of a trunk. Its twig starts at 7.5 m, and wind blows along the image.
     let spray = card([0., 0., 9.], 1.5707964);
     let trunk = json!({ "shape": "stem", "material": "wall", "center": [0, 0, 3.7], "size": [0.4, 0.4, 7.4], "yaw": 0, "tilt": 0, "repeat": 1, "taper": 1, "sides": 8 });
     let parts = [spray, trunk];

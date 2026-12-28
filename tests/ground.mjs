@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { initialize, packTile, validateFrame } from '../sdk/index.js';
+import { packTile, validateFrame } from './support/wasm.mjs';
 import { limitFrame, listTiers } from '../sdk/tiers.js';
 
-await initialize(readFileSync(new URL('../sdk/wasm/map3d_engine_bg.wasm', import.meta.url)));
 const mesh = blend => ({ id: 'a/edge', material: 'grass', vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], indices: [0, 1, 2], ...blend && { blend } });
 const tile = blend => ({ id: 'a', meshes: [mesh(blend), { ...mesh(), id: 'a/plain' }], instances: [] });
 
@@ -14,9 +13,20 @@ test('packTile puts the weights of a blend at the end', () => {
   const header = JSON.parse(new TextDecoder().decode(new Uint8Array(packed, 8, view.getUint32(4, true))));
   assert.equal(header.meshes[0].blend, 'soil');
   assert.ok(!('blend' in header.meshes[1]));
-  // A tile without a blend is as long as the header, its positions and its indices.
   const plain = packTile(tile()), length = new DataView(plain).getUint32(4, true);
   assert.equal(plain.byteLength, 8 + length + 2 * (3 * 12 + 3 * 4));
+});
+
+test('ageing is a bounded mesh header field with a byte-identical neutral default', () => {
+  const withAge = ageing => packTile({ ...tile(), meshes: [{ ...mesh(), ageing }, tile().meshes[1]] });
+  assert.deepEqual(withAge(0), packTile(tile()));
+  const packed = withAge(0.625), length = new DataView(packed).getUint32(4, true);
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(packed, 8, length)));
+  assert.equal(header.meshes[0].ageing, 0.625);
+  assert.ok(!('ageing' in header.meshes[1]));
+  assert.equal(packed.byteLength, 8 + length + 2 * (3 * 12 + 3 * 4));
+  for (const bad of [null, true, '1', NaN, Infinity, -0.1, 1.1])
+    assert.throws(() => withAge(bad), /Invalid ageing in a\/edge/);
 });
 
 test('packTile puts light at the end and checks its cells', () => {

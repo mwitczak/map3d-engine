@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { flatGround, GeometryLimitError, Streets } from '../city/index.js';
+import { cross, triangles } from './support/triangles.mjs';
+import { Buildings, flatGround, GeometryLimitError, Streets } from '../city/index.js';
 import { manifest } from '../roads-pl/index.js';
+import { paintRoads } from '../examples/city/markings.js';
 
 const { patterns, rules } = manifest();
 const style = {
@@ -19,20 +21,63 @@ const row = (code, x, direction = 1) => ({ code, derived: false, at: [x, 0], dir
 const sign = (code, offset = 0, direction = 1, phase = 0) =>
   ({ code, derived: true, offset, direction, phase, kind: 'legend', repeat: 200 });
 const near = (x, y, tolerance = 0.001) => assert.ok(Math.abs(x - y) < tolerance, x + ' != ' + y);
-const cross = ([x, y], [a, b], [c, d]) => (a - x) * (d - y) - (b - y) * (c - x);
 
 function area(meshes, roleName) {
   let total = 0;
-  for (const m of role(meshes, roleName)) {
-    for (let i = 0; i < m.indices.length; i += 3)
-      total += cross(...m.indices.slice(i, i + 3).map(j => m.vertices[j])) / 2;
-  }
+  for (const m of role(meshes, roleName)) for (const face of triangles(m)) total += cross(...face) / 2;
   return total;
 }
 
 function ringArea(ring) {
   return Math.abs(ring.reduce((area, p, i) => area + cross([0, 0], p, ring[(i + 1) % ring.length]), 0)) / 2;
 }
+
+test('the example keeps lane offsets, turn groups and a clipped station in way order', () => {
+  const way = east(undefined, { width: 10, lanes: { forward: 2, backward: 1 } });
+  const tags = { highway: 'primary', 'turn:lanes:forward': 'through;left|right', maxspeed: '80', station: 41 };
+  const make = tags => paintRoads({ streets: [way], paths: [], crossings: [] }, { ways: { way: tags } }, { streets: style, rules });
+  const network = make(tags);
+  const { paint } = network.streets[0];
+  assert.deepEqual(paint.lines.map(l => l.code), ['P-4', 'P-1a']);
+  near(paint.lines[0].offset, -5 / 3);
+  near(paint.lines[1].offset, 5 / 3);
+  assert.equal(paint.station, 41);
+  assert.deepEqual(paint.symbols.map(s => s.code.split('.')[0]), ['P-8e', 'P-8d']);
+  assert(paint.symbols.every(s => s.direction === 1 && s.approach === rules.arrowRows));
+  assert(area(draw(network), 'lane') > 0);
+  assert.equal(way.paint, undefined);
+  const veto = make({ ...tags, lane_markings: 'no' }).streets[0].paint;
+  assert.deepEqual([veto.lines, veto.symbols], [[], []]);
+});
+
+test('the example puts bicycles in tagged lanes and split paths without inventing a crossing', () => {
+  const street = east(undefined, { width: 9, lanes: { forward: 1, backward: 1 } });
+  const path = { key: 'path', kind: 'cycleway', width: 2.2, line: [[0, -31], [0, 31]] };
+  const ways = {
+    way: { highway: 'secondary', width: '9', 'cycleway:right': 'lane', 'cycleway:right:width': '1.5' },
+    path: { highway: 'path', bicycle: 'designated', foot: 'designated', segregated: 'yes' },
+  };
+  const network = paintRoads({ streets: [street], paths: [path], crossings: [] }, { ways }, { streets: style, rules });
+  const { paint, bikes } = network.streets[0];
+  assert.deepEqual(bikes, { right: 1.5 });
+  assert.equal(paint.symbols[0].code, 'P-23');
+  near(paint.symbols[0].offset, 3.75);
+  const split = network.paths[0];
+  assert.equal(split.width, rules.segregated);
+  assert.deepEqual(split.paint.symbols.map(s => s.code), ['P-23', 'P-26', 'P-23', 'P-26']);
+  assert(split.paint.symbols.every(s => s.code === 'P-23' ? s.offset > 0 : s.offset < 0));
+  const meshes = draw(network);
+  assert(area(meshes, 'bike-lane') > 0 && area(meshes, 'symbol') > 0);
+  assert(area(meshes, 'path-mark') > 0 && area(meshes, 'path-panel') > 0);
+  assert.equal(area(meshes, 'bike-crossing'), 0);
+});
+
+test('a marked point crossing can share one city with buildings', () => {
+  const city = { streets: [east()], crossings: [{ at: [0, 0], width: 2 }], buildings: [] };
+  new Streets(city, style);
+  assert.deepEqual(new Buildings(city).meshes('walls'), []);
+  assert.throws(() => new Streets(city, { ...style, markings: undefined }), /width and cycle need a line/);
+});
 
 test('the regional data is independent, metric and transferable', () => {
   const local = manifest();
@@ -119,6 +164,11 @@ test('approach bars have the right footprint, direction and gaps, including one-
   near(area(made, 'stop'), 3.6 * 0.5 + 3 * 0.75 * 0.5);
   near(area(made, 'yield'), 5 * 0.5 * 0.7 / 2);
   assert.ok(vertices(made, 'stop').every(([, y]) => y < 0));
+  const left = draw({ drivingSide: 'left', streets: [east({ rows })] });
+  assert.ok(vertices(left, 'stop').every(([, y]) => y > 0));
+  assert.ok(vertices(left, 'yield').every(([, y]) => y < 0));
+  near(area(left, 'stop'), area(made, 'stop'));
+  near(area(left, 'yield'), area(made, 'yield'));
   const points = vertices(made, 'yield');
   assert.ok(points.every(([, y]) => y > 0));
   near(Math.min(...points.map(([x]) => x)), 0);
@@ -129,6 +179,17 @@ test('approach bars have the right footprint, direction and gaps, including one-
   const none = draw({ streets: [east({}, { line: [[-60, 0], [0, 0], [60, 0]] }),
     { key: 'side', width: 6, line: [[0, 0], [0, 30]] }] });
   assert.equal(area(none, 'yield') + area(none, 'stop'), 0);
+});
+
+test('left-hand cycle approaches respect an explicit bike direction and physical divider', () => {
+  const bars = bikeFlow => vertices(draw({ drivingSide: 'left', crossings: [{ at: [0, 0] }],
+    streets: [east({ divider: 1, bikeFlow }, { width: 12, bikes: { right: 2 } })] }), 'stop');
+  const cycle = points => points.filter(([, y]) => y < -4);
+  const inferred = cycle(bars(undefined));
+  assert.ok(inferred.length && inferred.every(([x]) => x > 0));
+  const explicit = cycle(bars({ right: 1 }));
+  assert.ok(explicit.length && explicit.every(([x]) => x < 0));
+  assert.ok(bars(undefined).some(([x, y]) => x < 0 && y < 0 && y > -1));
 });
 
 test('a zebra, a bike crossing and their shared boundary have distinct paint and two conditional rows', () => {
@@ -226,7 +287,6 @@ test('four neighbouring cells and mixed detail agree with an uncut sheet, even t
 
 test('coincident borders of two bike lanes never cut a hole across the carriageway', () => {
   const ground = flatGround([-200, -200], [200, 200]);
-  // An oblique section with a short bend, two solid borders and six counters.
   const road = {
     key: 'main', width: 8.5, bikes: { left: 1.5, right: 1.5 },
     line: [[2.683585962241252, 40.910100000329805], [-7.176559429002326, -108.61492399976783]],
@@ -298,6 +358,47 @@ test('a short sample on a crossing arm cannot open a gap in the middle of a cont
   assert.ok(run([[0, 0], [0, -30], [20, -30], [20, 2]]) < 90 * 1.5);
 });
 
+test('a contraflow lane leaves neither short panels nor loose bend joins between junctions', () => {
+  const link = east(undefined, { width: 3.5, lanes: { forward: 1 },
+    line: [[-5.9, 0], [-3, 0.5], [-1, 1], [0, 1], [1, 1], [3, 0.5], [5.9, 0]] });
+  const arms = [-5.9, 5.9].map(x => ({ key: 'arm' + x, width: 8, line: [[x, -24], [x, 0], [x, 24]] }));
+  const ways = { way: { highway: 'residential', oneway: 'yes', cycleway: 'opposite_lane' } };
+  const network = streets => paintRoads({ streets }, { ways }, { streets: style, rules });
+  const open = draw(network([link]));
+  assert.ok(area(open, 'bike-lane') > 0 && area(open, 'lane') > 0);
+  const city = network([link, ...arms]);
+  const made = draw(city);
+  for (const name of ['bike-lane', 'lane', 'symbol']) assert.equal(area(made, name), 0);
+  const plain = draw({ streets: city.streets.map(({ bikes, paint, ...street }) => street) });
+  near(area(made, 'asphalt'), area(plain, 'asphalt'));
+});
+
+test('a cycle lane clipped at both ends can still span several short samples', () => {
+  const lane = east({ bikeFlow: { right: 1 } }, { bikes: { right: 1.5 },
+    line: [[-18, 0], [-1, 0], [0, 0], [1, 0], [18, 0]] });
+  const arms = [-6, 6].map(x => ({ key: 'arm' + x, width: 6, line: [[x, -24], [x, 24]] }));
+  const made = draw({ streets: [lane, ...arms] }, { ground: flatGround([-3, -8], [3, 8]) });
+  near(area(made, 'bike-lane'), 4 * 1.5);
+});
+
+test('a clipped dash shorter than the line width disappears only from derived paint', () => {
+  const arm = { key: 'arm', width: 6, line: [[-2.05, -24], [-2.05, 24]] };
+  const way = derived => east({ station: -60, lines: [{ ...line('P-1b'), derived }] });
+  const first = derived => Math.min(...vertices(draw({ streets: [way(derived), arm] }), 'lane')
+    .map(([x]) => x).filter(x => x > 0));
+  near(first(true), 6);
+  near(first(false), 1.95);
+  const split = { ...way(true), line: [[-60, 0], [1.95, 0], [60, 0]] };
+  near(area(draw({ streets: [split] }), 'lane'), 16 * 2 * 0.12);
+});
+
+test('a junction cannot leave a dot of solid divider at an open end', () => {
+  const arm = { key: 'arm', width: 6, line: [[5.95, -24], [5.95, 24]] };
+  const way = east({ lines: [{ ...line('P-2a'), derived: true }] }, { line: [[1.9, 0], [60, 0]] });
+  const made = draw({ streets: [way, arm] });
+  near(Math.min(...vertices(made, 'lane').map(([x]) => x)), 9.95);
+});
+
 test('paired legends cannot leave a lone pedestrian or bicycle at a short end', () => {
   const pair = [sign('P-23', 0, 1, 0), sign('P-26', 0, 1, 3)].map(s => ({ ...s, group: 2 }));
   const drawPair = end => draw({ paths: [{ key: 'shared', kind: 'cycleway', width: 3,
@@ -364,6 +465,39 @@ test('skewed crossing marks follow the mapped axis with the stop line clear of t
   near(Math.min(...vertices(made, 'stop').map(([x]) => Math.abs(x))), half + 1 + 2);
 });
 
+test('a skewed crossing at an island junction must fit from kerb to kerb, including both edges', () => {
+  const streets = [east({}, { line: [[-60, 0], [0, 0], [10, 0], [60, 0]] }),
+    { key: 'branch', width: 6, line: [[10, 0], [10, -24]] }];
+  const island = { key: 'refuge', island: [[1.8, -2.2], [2.7, -2.2], [2.7, -3.7], [1.8, -3.7]] };
+  const walk = { line: [[-3, 12], [3, -12]], width: 3 };
+  const bike = { ...walk, cycle: true };
+  for (const crossing of [walk, bike, { ...bike, combined: true }]) {
+    const accepted = [];
+    const made = draw({ streets, roundabouts: [island], crossings: [crossing] },
+      { onCrossing: site => accepted.push(site) });
+    assert.deepEqual(accepted, []);
+    assert.ok(area(made, 'roundabout-island') > 0);
+    for (const name of ['bike-crossing', 'crossing', 'stop']) assert.equal(area(made, name), 0);
+  }
+  const opposite = { ...island, island: island.island.map(([x, y]) => [x, -y]) };
+  const clear = { streets, roundabouts: [opposite], crossings: [bike] };
+  const halves = [[-48, 0], [0, 48]].flatMap(([a, b]) =>
+    draw(clear, { ground: flatGround([a, -32], [b, 32]) }));
+  near(area(halves, 'bike-crossing'), 8 * 3 * Math.hypot(1, 0.25) - 4);
+  near(area(halves, 'crossing'), 4);
+  const y = vertices(halves, 'bike-crossing').map(p => p[1]);
+  near(Math.min(...y), -4);
+  near(Math.max(...y), 4);
+});
+
+test('a cycle crossing too narrow for a red centre between two block rows is omitted entirely', () => {
+  for (const combined of [false, true]) {
+    const crossings = [{ at: [0, 0], cycle: true, width: 0.8, combined }];
+    const made = draw({ streets: [east({})], crossings }, { onCrossing: () => assert.fail('unpainted site') });
+    for (const name of ['bike-crossing', 'crossing', 'stop']) assert.equal(area(made, name), 0);
+  }
+});
+
 test('one surveyed arrow suppresses just the conflicting repeat, including on reversed roads', () => {
   for (const dir of [-1, 1]) {
     const way = east({
@@ -424,9 +558,7 @@ test('a clipped guide never starts with a dot but can continue across a sample b
     });
     return vertices(draw({ streets: [side, ring] }), 'lane').map(([x]) => x);
   };
-  // The unconfirmed entry clips the first 2 m dash to just 0.1 m.
   near(Math.min(...guide(0.9)), 3.1);
-  // A 0.1 m end at x=10 belongs to the preceding sample's full dash.
   const xs = guide(1.9);
   assert.ok(xs.some(x => Math.abs(x - 10.1) < 0.001));
 });
@@ -505,7 +637,6 @@ test('both dash fragments touching a transverse row disappear without suppressin
     const made = make(true);
     const xs = vertices(made, 'lane').map(([x]) => Math.abs(x));
     near(Math.min(...xs), 4.75);
-    // Two 20 cm edge insets leave room for seven full transverse blocks.
     near(area(made, 'stop'), 7 * 0.75 * 0.5);
     assert.ok(vertices(make(false), 'lane').some(([x]) => Math.abs(x) < 1));
   }

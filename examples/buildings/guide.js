@@ -1,3 +1,4 @@
+import { savePicture } from '@map3d/engine';
 import { attachOrbit, orbitFrom, orbitPose } from '@map3d/kit';
 import { catalogue } from './catalogue.js';
 import { studio } from './studio.js';
@@ -32,12 +33,9 @@ async function start() {
   document.querySelector('#close').onclick = () => modal.close();
   document.querySelector('#save').onclick = () => {
     show(orbit);
-    const link = document.createElement('a');
-    link.download = selected + '.png';
-    link.href = canvas.toDataURL('image/png');
-    link.click();
+    savePicture(selected + '.png', { canvas }).catch(error => { status.textContent = error.message; });
   };
-  // Snapshot each live render before the browser releases its swap-chain image.
+  // Canvas pixels must be copied before the browser releases the presentation texture.
   const cards = document.createDocumentFragment();
   for (const [i, entry] of buildings.entries()) {
     const [family, , width, depth] = catalogue[i], plan = plans[i];

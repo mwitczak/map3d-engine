@@ -4,19 +4,18 @@ import { CHURCH, across, avenue, height } from './land.js';
 
 const PLACE = { latitude: 51.2 * Math.PI / 180, mist: { height: 9, fog: 0.72, haze: 0.035 }, clear: 0.6 };
 
-/** Each scene moves the camera between two places. Heights are above the ground. */
 const from = (eye, target, zoom = 1) => ({ eye, target, zoom });
 const tower = up => [[...CHURCH, up], [...CHURCH, up]];
 export const SCENES = [
-  { season: 'spring', hour: 6.1, weather: 'fog', move: from([[640, -470, 90], [500, -380, 70]], [[30, 130, 12], [60, 150, 14]]) },
-  { season: 'spring', hour: 7.7, weather: 'fair', move: from([[-560, 760, 120], [-420, 700, 90]], [[60, 160, 0], [90, 160, 5]]) },
-  { season: 'spring', hour: 9.2, weather: 'fair', move: from([[...across(64, 345), 3.2], [...across(60, 315), 2.6]], tower(9), 1.25) },
-  { season: 'summer', hour: 18.1, weather: 'fair', move: from([[-700, -500, 210], [-520, -560, 170]], [[80, 200, 0], [120, 220, 0]]) },
-  { season: 'summer', hour: 18.7, weather: 'fair', move: from([[...across(149, 372), 2], [...across(145, 340), 1.7]], tower(8), 1.25) },
-  { season: 'autumn', hour: 8.2, weather: 'fog', move: from([[500, 640, 75], [420, 600, 65]], [[40, 120, 5], [60, 140, 5]]) },
-  { season: 'autumn', hour: 15.4, weather: 'clear', move: from([[avenue(520), 520, 2.4], [avenue(580), 580, 2.4]], [[avenue(700), 700, 6], [avenue(760), 760, 6]]) },
-  { season: 'winter', hour: 9.7, weather: 'clear', move: from([[-560, 620, 110], [-430, 560, 90]], [[70, 140, 0], [90, 150, 0]]) },
-  { season: 'winter', hour: 16.4, weather: 'clear', move: from([[250, -70, 18], [210, -30, 14]], [[60, 140, 9], [70, 150, 10]]) },
+  { name: 'Dawn mist over the fields', season: 'spring', hour: 6.1, weather: 'fog', move: from([[640, -470, 90], [500, -380, 70]], [[30, 130, 12], [60, 150, 14]]) },
+  { name: 'Spring over the valley', season: 'spring', hour: 7.7, weather: 'fair', move: from([[-560, 760, 120], [-420, 700, 90]], [[60, 160, 0], [90, 160, 5]]) },
+  { name: 'Across the fields to church', season: 'spring', hour: 9.2, weather: 'fair', move: from([[...across(64, 345), 3.2], [...across(60, 315), 2.6]], tower(9), 1.25) },
+  { name: 'Summer fields from above', season: 'summer', hour: 18.1, weather: 'fair', move: from([[-700, -500, 210], [-520, -560, 170]], [[80, 200, 0], [120, 220, 0]]) },
+  { name: 'Evening at the church tower', season: 'summer', hour: 18.7, weather: 'fair', move: from([[...across(149, 372), 2], [...across(145, 340), 1.7]], tower(8), 1.25) },
+  { name: 'Autumn fog over the valley', season: 'autumn', hour: 8.2, weather: 'fog', move: from([[500, 640, 75], [420, 600, 65]], [[40, 120, 5], [60, 140, 5]]) },
+  { name: 'Along the tree-lined avenue', season: 'autumn', hour: 15.4, weather: 'clear', move: from([[avenue(520), 520, 2.4], [avenue(580), 580, 2.4]], [[avenue(700), 700, 6], [avenue(760), 760, 6]]) },
+  { name: 'Winter fields from above', season: 'winter', hour: 9.7, weather: 'clear', move: from([[-560, 620, 110], [-430, 560, 90]], [[70, 140, 0], [90, 150, 0]]) },
+  { name: 'Winter light on the village', season: 'winter', hour: 16.4, weather: 'clear', move: from([[250, -70, 18], [210, -30, 14]], [[60, 140, 9], [70, 150, 10]]) },
 ];
 export const LENGTH = 13, LOOP = SCENES.length * LENGTH;
 
@@ -25,7 +24,6 @@ function shot({ eye, target }, t) {
   return { eye: at(eye), target: at(target) };
 }
 
-/** The complete engine frame. The fields of the season may still be growing, then it is not `ready`. */
 export function frameAt(world, time, aspect, choice = {}, free) {
   const { scene, u, fade, chosen } = sceneAt(SCENES, LENGTH, time, choice, free);
   world.show(chosen.season);
@@ -36,6 +34,6 @@ export function frameAt(world, time, aspect, choice = {}, free) {
   return {
     chosen, fade, ready: world.season === chosen.season,
     frame: stageFrame({ time, aspect, eye, target, near: free ? 0.4 : 2.2, zoom: free ? 1 : scene.move.zoom, high: eye[2] - ground > 40, now,
-      actors: flock(time, now, { y: 150, radius: 340, height: 75 }) }),
+      actors: flock(time, now, { y: 150, radius: 340, height: 75 }), effects: { surfaceDetail: true } }),
   };
 }

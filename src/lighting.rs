@@ -52,12 +52,10 @@ pub(crate) fn sky(environment: Option<&Environment>) -> Sky {
     sky
 }
 
-/// What the blue of a clear sky does to light from all sides, and the sun to its own. Both keep the brightness.
 const SKY_BLUE: Vec3 = Vec3::new(0.81, 0.985, 1.38);
 const SUN_GOLD: Vec3 = Vec3::new(1.03, 1.0, 0.92);
 
 impl Sky {
-    /// Tell shade from sunlight by colour. Night, a low sun and clouds have one colour for both.
     pub fn part(&mut self, environment: Option<&Environment>, amount: f32) {
         let Some(e) = environment else { return };
         let up = ((e.sun_elevation.sin() - 0.05) / 0.4).clamp(0., 1.);
@@ -103,10 +101,8 @@ pub(crate) fn emission(source: Option<&Emitter>, signals: Option<&Signals>, seco
     [r, g, b, u8::from(m >= 2)]
 }
 
-/// Cosine of the angle at which a beam ends. The shader holds the same number.
 pub(crate) const SPOT_EDGE: f32 = 0.76;
 
-/// Mark the light with a shadow map in `radiance[3]`: the closest one to the target that asks for it.
 pub(crate) fn mark_caster(sources: &[crate::LocalLight], lights: &mut [Light], target: Vec3) -> Option<Light> {
     let distance = |l: &Light| Vec3::from_slice(&l.position).distance_squared(target);
     let light = sources.iter().zip(lights)
@@ -130,9 +126,27 @@ pub(crate) struct Light {
 }
 
 impl Light {
+    pub fn tile_lamp(source: &Emitter, at: Vec3) -> Self {
+        let mut light = Self::new(source, at, Vec3::NEG_Z);
+        light.forward[3] = 2.;
+        light
+    }
+
+    pub fn tile_window(source: &Emitter, at: Vec3, angle: f32) -> Self {
+        let mut light = Self::new(source, at, Vec3::ZERO);
+        let (s, c) = angle.sin_cos();
+        light.forward = [c, s, 0., 3.];
+        light
+    }
+
+    pub fn city_only(&self) -> bool { self.forward[3] > 1.5 }
+
+    pub fn street(&self) -> bool {
+        self.forward[3] > 0.5 && self.position[3] > 0. && self.position[3] <= 64.
+    }
+
     pub fn new(source: &Emitter, at: Vec3, forward: Vec3) -> Self {
         let beam = match source.trigger {
-            // Same cone as a spot. Only vehicle beams return from retroreflective surfaces.
             Trigger::Headlights => forward.normalize_or_zero().extend(-1.),
             Trigger::Downlight => Vec3::NEG_Z.extend(1.),
             _ => Vec3::ZERO.extend(0.),
@@ -178,14 +192,14 @@ impl Default for LightGrid {
     }
 }
 
-fn for_each_cell(light: &Light, origin_x: f32, origin_y: f32, step: f32, inv_step: f32, mut f: impl FnMut(usize)) {
+fn for_each_cell(light: &Light, origin_x: f32, origin_y: f32, step: f32, inv_step: f32, side: usize, mut f: impl FnMut(usize)) {
     let r = light.position[3];
     let dx = light.position[0] - origin_x;
     let dy = light.position[1] - origin_y;
     let cx0 = ((dx - r) * inv_step).floor().max(0.) as i32;
     let cy0 = ((dy - r) * inv_step).floor().max(0.) as i32;
-    let cx1 = ((dx + r) * inv_step).floor().min((GRID_SIDE - 1) as f32) as i32;
-    let cy1 = ((dy + r) * inv_step).floor().min((GRID_SIDE - 1) as f32) as i32;
+    let cx1 = ((dx + r) * inv_step).floor().min((side - 1) as f32) as i32;
+    let cy1 = ((dy + r) * inv_step).floor().min((side - 1) as f32) as i32;
     let r2 = r * r;
     for cy in cy0..=cy1 {
         let y0 = cy as f32 * step;
@@ -196,7 +210,7 @@ fn for_each_cell(light: &Light, origin_x: f32, origin_y: f32, step: f32, inv_ste
             let x0 = cx as f32 * step;
             let ax = (x0 - dx).max(0.).max(dx - (x0 + step));
             if ax * ax + ay2 <= r2 {
-                f(cy as usize * GRID_SIDE + cx as usize);
+                f(cy as usize * side + cx as usize);
             }
         }
     }
@@ -239,7 +253,7 @@ impl LightGrid {
 
         self.counts.fill(0);
         for l in &self.lights {
-            for_each_cell(l, origin_x, origin_y, step, inv_step, |cell| self.counts[cell] += 1);
+            for_each_cell(l, origin_x, origin_y, step, inv_step, GRID_SIDE, |cell| self.counts[cell] += 1);
         }
         let mut offset = (GRID_CELLS * 2) as u32;
         self.cells.resize(GRID_CELLS * 2, 0);
@@ -253,13 +267,136 @@ impl LightGrid {
         self.cells.resize(offset as usize, 0);
         for (i, l) in self.lights.iter().enumerate() {
             let idx = i as u32;
-            for_each_cell(l, origin_x, origin_y, step, inv_step, |cell| {
+            for_each_cell(l, origin_x, origin_y, step, inv_step, GRID_SIDE, |cell| {
                 let pos = self.cursors[cell] as usize;
                 self.cells[pos] = idx;
                 self.cursors[cell] = (pos + 1) as u32;
             });
         }
         self.lights.len()
+    }
+}
+
+pub(crate) struct StreetGrid {
+    pub quality: crate::CityQuality,
+    pub lights: Vec<Light>,
+    pub windows: Vec<Light>,
+    pub cells: Vec<u32>,
+    pub grid: [f32; 4],
+    pub emission: [f32; 4],
+}
+
+impl StreetGrid {
+    pub fn build<'a>(quality: crate::CityQuality, sources: impl Iterator<Item = &'a Light>) -> Self {
+        use crate::CityQuality::*;
+        let (limit, widest, taps) = match quality {
+            Low => (16_384, 128, 6u32),
+            Medium => (32_768, 256, 10),
+            High => (65_536, 384, 16),
+        };
+        let mut lights = Vec::new();
+        let mut windows = Vec::new();
+        for light in sources {
+            if light.street() && lights.len() < limit {
+                lights.push(*light);
+            } else if light.forward[3] == 3. && windows.len() < limit {
+                windows.push(*light);
+            }
+        }
+        if lights.is_empty() {
+            return Self { quality, lights, windows, grid: [0.; 4], cells: Vec::new(), emission: [0.; 4] };
+        }
+        let mut lo = glam::Vec2::splat(f32::INFINITY);
+        let mut hi = glam::Vec2::splat(f32::NEG_INFINITY);
+        for light in &lights {
+            let [x, y, _, r] = light.position;
+            lo = lo.min(glam::Vec2::new(x, y) - glam::Vec2::splat(r));
+            hi = hi.max(glam::Vec2::new(x, y) + glam::Vec2::splat(r));
+        }
+        let origin = lo.floor() - glam::Vec2::ONE;
+        let span = (hi - origin).max_element() + 2.;
+        let side = ((span / 18.).ceil() as usize).clamp(1, widest);
+        let step = (span / side as f32).ceil().max(18.);
+        let grid = [origin.x, origin.y, 1. / step, side as f32];
+        let visit = |i, callback: &mut dyn FnMut(usize)| {
+            for_each_cell(&lights[i], origin.x, origin.y, step, grid[2], side, callback);
+        };
+        let mut cells = vec![0u32; 2 * side * side];
+        for i in 0..lights.len() {
+            visit(i, &mut |cell| cells[2 * cell + 1] = (cells[2 * cell + 1] + 1).min(taps));
+        }
+        let mut end = cells.len() as u32;
+        for header in cells.chunks_exact_mut(2) {
+            header[0] = end;
+            end += header[1];
+        }
+        cells.resize(end as usize, u32::MAX);
+        for i in 0..lights.len() {
+            visit(i, &mut |cell| {
+                let at = origin + step * glam::Vec2::new((cell % side) as f32 + 0.5, (cell / side) as f32 + 0.5);
+                let start = cells[2 * cell] as usize;
+                let count = cells[2 * cell + 1] as usize;
+                let cost = |id: u32| {
+                    if id == u32::MAX { return f32::INFINITY; }
+                    let [x, y, _, reach] = lights[id as usize - MAX_LIGHTS].position;
+                    at.distance_squared(glam::Vec2::new(x, y)) / (reach * reach)
+                };
+                let id = (MAX_LIGHTS + i) as u32;
+                let score = cost(id);
+                let entries = &mut cells[start..start + count];
+                if let Some(k) = entries.iter().position(|&old| old == u32::MAX || score < cost(old)) {
+                    entries[k..].rotate_right(1);
+                    entries[k] = id;
+                }
+            });
+        }
+        let mut streets = Self { quality, lights, windows, grid, cells, emission: [0.; 4] };
+        streets.upward(32 * (quality as usize + 2));
+        streets
+    }
+
+    fn upward(&mut self, side: usize) {
+        let [x, y, inv, width] = self.grid;
+        let span = width / inv;
+        let pitch = (span / (side - 18) as f32).max(56.);
+        let center = [x + span * 0.5, y + span * 0.5];
+        let height = self.lights.iter().map(|lamp| lamp.position[2]).sum::<f32>() / self.lights.len() as f32;
+        self.emission = [self.cells.len() as f32, side as f32, pitch.recip(), height];
+        self.cells.reserve(side * side * 5 / 4);
+        self.diffuse(center, side, pitch);
+        self.diffuse(center, side / 2, 4. * pitch);
+    }
+
+    fn diffuse(&mut self, center: [f32; 2], side: usize, pitch: f32) {
+        let mut field = vec![Vec3::ZERO; side * side];
+        let middle = 0.5 * (side - 1) as f32;
+        for lamp in &self.lights {
+            let [east, north, _, reach] = lamp.position;
+            let u = (east - center[0]) / pitch + middle;
+            let v = (north - center[1]) / pitch + middle;
+            let offset = v as usize * side + u as usize;
+            let flux = Vec3::from_slice(&lamp.radiance) * (0.25 * (reach / pitch).powi(2));
+            let (a, b) = (u.fract(), v.fract());
+            field[offset] += flux * (1. - a) * (1. - b);
+            field[offset + 1] += flux * a * (1. - b);
+            field[offset + side] += flux * (1. - a) * b;
+            field[offset + side + 1] += flux * a * b;
+        }
+        let mut scratch = vec![Vec3::ZERO; field.len()];
+        for _ in 0..6 {
+            for (y, row) in field.chunks_exact(side).enumerate() {
+                for x in 0..side {
+                    let mut sum = Vec3::ZERO;
+                    for &v in &row[x.saturating_sub(2)..(x + 3).min(side)] { sum += v; }
+                    scratch[x * side + y] = sum * 0.2;
+                }
+            }
+            std::mem::swap(&mut field, &mut scratch);
+        }
+        self.cells.extend(field.into_iter().map(|value| {
+            let [r, g, b] = value.to_array().map(|v| (v.sqrt() * 127.5).round() as u8);
+            u32::from_le_bytes([r, g, b, 0])
+        }));
     }
 }
 
@@ -389,6 +526,75 @@ mod tests {
         assert_eq!(mark(&sources), (Some(9.), vec![1., 0., 0., 0.]));
         assert_eq!(mark(&sources[1..2]), (None, vec![0.]));
         assert!(include_str!("world.wgsl").contains(&format!("smoothstep({SPOT_EDGE}, ")));
+    }
+
+    #[test]
+    fn city_streets_keep_both_ends_of_a_district_and_a_local_upward_field() {
+        let source = Emitter { trigger: Trigger::Downlight, radiance: [4., 2., 1.], reach: 18. };
+        let lamps: Vec<_> = (0..2200).map(|i| Light::tile_lamp(&source,
+            Vec3::new((i % 50) as f32 * 32., (i / 50) as f32 * 32., 7.))).collect();
+        let streets = StreetGrid::build(crate::CityQuality::Low, lamps.iter());
+        assert_eq!(streets.lights.len(), lamps.len());
+        let [x, y, inv, side] = streets.grid;
+        for i in [0, 2199] {
+            let [u, v, ..] = lamps[i].position;
+            let index = 2 * (((v - y) * inv) as usize * side as usize + ((u - x) * inv) as usize);
+            let start = streets.cells[index] as usize;
+            let count = streets.cells[index + 1] as usize;
+            assert!(count <= 6);
+            assert!(streets.cells[start..start + count].contains(&((MAX_LIGHTS + i) as u32)));
+        }
+        let field = &streets.cells[streets.emission[0] as usize..];
+        assert_eq!(field.len(), 64 * 64 + 32 * 32);
+        for (map, size) in [(&field[..64 * 64], 64), (&field[64 * 64..], 32)] {
+            assert!(map.iter().any(|&v| v != 0));
+            for i in 0..size {
+                assert_eq!(map[i] | map[map.len() - 1 - i] | map[i * size] | map[i * size + size - 1], 0);
+            }
+        }
+        let [r, g, b, _] = field.iter().copied().max().unwrap().to_le_bytes();
+        assert!(r > g && g > b && b > 0);
+        assert_eq!(streets.emission[3], 7.);
+        let empty = StreetGrid::build(crate::CityQuality::Low, std::iter::empty());
+        assert!(empty.cells.is_empty());
+        assert_eq!(empty.emission, [0.; 4]);
+    }
+
+    #[test]
+    fn city_window_points_take_no_street_slots_and_emit_no_upward_flux() {
+        let glass = Emitter { trigger: Trigger::Night, radiance: [3., 1., 0.8], reach: 0. };
+        let window = Light::tile_window(&glass, Vec3::new(0., 0., 5.), 0.);
+        assert!(window.city_only() && !window.street());
+        assert_eq!(window.forward, [1., 0., 0., 3.]);
+        let mut sources = vec![window; 16_385];
+        let windows = StreetGrid::build(crate::CityQuality::Low, sources.iter());
+        assert_eq!(windows.windows.len(), 16_384);
+        assert!(windows.cells.is_empty() && windows.lights.is_empty());
+        assert_eq!(windows.emission, [0.; 4]);
+        let head = Emitter { trigger: Trigger::Downlight, reach: 20., ..glass };
+        sources.push(Light::tile_lamp(&head, Vec3::new(0., 0., 8.)));
+        let both = StreetGrid::build(crate::CityQuality::Low, sources.iter());
+        assert_eq!(both.lights.len(), 1);
+        assert_eq!(both.emission[3], 8.);
+    }
+
+    #[test]
+    fn city_street_row_keeps_every_reaching_head_across_cell_boundaries() {
+        let source = Emitter { trigger: Trigger::Downlight, radiance: [5.3, 3.37, 1.78], reach: 36. };
+        let row: Vec<_> = (0..100).map(|i| Light::tile_lamp(&source, Vec3::new(i as f32 * 38., 0., 6.23))).collect();
+        for quality in [crate::CityQuality::Low, crate::CityQuality::Medium] {
+            let g = StreetGrid::build(quality, row.iter());
+            let [x, y, inv, side] = g.grid;
+            for (i, lamp) in row.iter().enumerate() {
+                for d in -35..=35 {
+                    let col = ((lamp.position[0] + d as f32 - x) * inv) as usize;
+                    let cell = 2 * (col + (-y * inv) as usize * side as usize);
+                    let start = g.cells[cell] as usize;
+                    let end = start + g.cells[cell + 1] as usize;
+                    assert!(g.cells[start..end].contains(&((MAX_LIGHTS + i) as u32)));
+                }
+            }
+        }
     }
 
     #[test]

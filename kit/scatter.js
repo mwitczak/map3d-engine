@@ -14,7 +14,6 @@ export function pick(kinds, value) {
   return last;
 }
 
-/** Numbers that depend only on the seed and a place in the grid or row. */
 function local(seed, i, j) {
   let h = Math.imul(i, 0x8da6b343) ^ Math.imul(j, 0xd8163841) ^ Math.imul(seed, 0x9e3779b1);
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
@@ -26,10 +25,8 @@ const positive = (name, value) => {
   if (!(value > 0 && value < Infinity)) throw new RangeError(name + ' must be positive');
 };
 const between = (range, t) => typeof range === 'number' ? range : mix(range[0], range[1], t);
-/** Rise per metre of the ground around a place. */
 const grade = (height, x, y) => Math.hypot(height(x + 0.5, y) - height(x - 0.5, y), height(x, y + 0.5) - height(x, y - 0.5));
 
-/** Decides about one place. It always draws the same count of numbers, so that no choice changes another. */
 function planter({ kinds, density = 1, free, height, steep = Infinity, sink = 0 }) {
   return (x, y, next) => {
     const [chance, choice, size, broad, turn, variation] = Array.from({ length: 6 }, next);
@@ -43,11 +40,7 @@ function planter({ kinds, density = 1, free, height, steep = Infinity, sink = 0 
   };
 }
 
-/**
- * Plants over an area, one for each cell of a grid at most. Every cell has its
- * own numbers and the grid starts at the origin, so boxes side by side give
- * the same plants as one large box.
- */
+/** At most one plant per grid cell. Adjacent boxes yield the same plants as their union. */
 export function scatter(options) {
   const { area, spacing, apart = 0, jitter = 0.8, seed = 0 } = options;
   positive('spacing', spacing);
@@ -59,7 +52,6 @@ export function scatter(options) {
   if (![...low, ...high].every(Number.isFinite)) throw new RangeError('A scatter needs finite bounds');
 
   const plant = planter(options), cells = new Map(), shift = clamp(jitter);
-  /** The plant that a cell would have without its neighbours. */
   const candidate = (i, j) => {
     const k = i + ':' + j;
     if (cells.has(k)) return cells.get(k);
@@ -72,7 +64,6 @@ export function scatter(options) {
   };
   const before = (a, b) => (a.rank - b.rank || a.j - b.j || a.i - b.i) < 0;
   const reach = Math.ceil(apart / spacing);
-  /** Of plants that stand too close, only the one with the lowest rank stays. */
   const crowded = own => {
     for (let j = own.j - reach; j <= own.j + reach; j++) for (let i = own.i - reach; i <= own.i + reach; i++) {
       if (i === own.i && j === own.j) continue;
@@ -102,7 +93,7 @@ export function alley(options) {
   for (let n = 1; n < line.length; n++) {
     const a = line[n - 1], b = line[n], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     if (!length) continue;
-    parts.push({ a, start: total, length, along: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] });
+    parts.push({ a, start: total, along: [(b[0] - a[0]) / length, (b[1] - a[1]) / length] });
     total += length;
   }
   if (!parts.length) return [];
@@ -118,7 +109,6 @@ export function alley(options) {
     while (part < parts.length - 1 && parts[part + 1].start <= s) part++;
     const { a, start, along: [dx, dy] } = parts[part];
     const x = a[0] + dx * (s - start) - dy * across, y = a[1] + dy * (s - start) + dx * across;
-    // On the inner side of a bend the row would run into the other arm.
     if (toLine(x, y, line) < away - 1e-6) continue;
     const found = plant(x, y, next);
     if (found) plants.push(found);

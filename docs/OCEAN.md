@@ -1,27 +1,25 @@
 # Spectral ocean
 
-Set `frame.dynamics.effects.ocean` to draw a moving, opaque sea out to the
-camera's far plane. Check `CAPABILITIES.includes('oceanV1')` in
+Set `frame.dynamics.effects.ocean` to draw a moving, opaque surface. It
+extends to the far plane by default. For a lake, set
+[`scene.seaFloor.bounded`](#coastal-grid) to `true`.
+Check `CAPABILITIES.includes('oceanV1')` in
 `@map3d/engine`. Scene and pack formats remain at version 1. Both versions
 of frame dynamics accept the effect.
 
 ```js
-import { conditions, physicalEnvironment, stageFrame } from '@map3d/kit';
+import { BEAUFORT_MPS, conditions, oceanState, physicalEnvironment, stageFrame } from '@map3d/kit';
 
-const windEN = [-6.93, -6.93];
+const ocean = oceanState({
+  kind: 'sea', speedMps: BEAUFORT_MPS[5], fromRadians: Math.PI / 4, shelteredFromRadians: Math.PI / 6,
+});
 const now = conditions({ season: 'summer', weather: 'fair', hour: 10 },
   { latitude: 54.7 * Math.PI / 180 });
-const environment = physicalEnvironment(now.environment, { windEN });
+const environment = physicalEnvironment(now.environment, { windEN: ocean.open.windEN });
 const frame = stageFrame({
   now, environment, aspect: 16 / 9, time: 11.2, blur: 0,
   eye: [0, 0, 7], target: [83, 44, -18], near: 0.1, far: 40000,
-  effects: {
-    mirror: undefined,
-    ocean: {
-      open: { windEN, significantHeight: 1.72, peakPeriod: 5.24 },
-      sheltered: { windEN: [-1.08, -1.87], significantHeight: 0.096, peakPeriod: 1.62 },
-    },
-  },
+  effects: { mirror: undefined, ocean },
 });
 renderer.draw(frame);
 ```
@@ -29,11 +27,30 @@ renderer.draw(frame);
 This example assumes a loaded renderer. Omit a separate mesh with a
 `water` or `sea` finish over the same area. Both finishes remain available
 for bounded surfaces. Their `effects.waves` and `effects.reflections`
-settings do not drive the spectral ocean. To reflect nearby geometry, set
+settings do not drive the spectral ocean. To reflect geometry, set
 `effects.mirror` to the mean water level. A mirror uses an extra scene view.
-Beyond the local reflection range the sea reflects the environment.
+
+On calm, planar water in V1 or fast V2, the mirror includes the distant
+shore, sky and clouds. The same vertical filter as mesh water softens
+their reflection. The reflected view accounts for haze beyond the water.
+The surface adds fog along the path back to the camera. Between 1 and
+4 cm of local significant wave height this blends into the rough-water
+reflection. Rough water, curved seas and volumetric V2 use the mirror
+locally and reflect the environment at long range.
 
 ## Sea state
+
+The kit's `oceanState` returns both wave fields. Give a nonnegative wind speed
+at 10 m in m/s and the bearing it blows **from**, clockwise from north in
+radians. The sheltered wind follows the same bearing unless you supply
+`shelteredFromRadians`.
+
+- `kind: 'sea'` interpolates one set of heights and periods for limited fetch
+  between `BEAUFORT_MPS` speeds (forces 0–12), capped at 35 m/s.
+- `kind: 'lake'` caps wind at 12 m/s. Significant heights rise with the square
+  of speed to 0.14 m offshore and 0.04 m in shelter. The sheltered wind is a
+  quarter as strong. Fixed periods of 1.25 and 0.8 s preserve phase as speed
+  changes. [Lake island](../examples/lake-island/README.md) shelters the shallows.
 
 Use metres with east, north and up as the three world axes. Supply `open`
 and optionally `sheltered`, each with the following fields.
@@ -83,13 +100,18 @@ scene.seaFloor = {
   the mapped shoreline and negative inland. Its range is ±12000 m.
 - The optional `exposure` runs from 0 for shelter to 1 for open water.
   Without it, or without a sheltered sea state, only the open field runs.
-  For a peninsula, put the transition under the land. Outside the grid
-  the nearest edge supplies exposure while shallow water fades to deep sea.
+  For a peninsula, put the transition under the land.
+- `bounded` defaults to `false`. Outside the grid the nearest edge supplies
+  exposure while shallow water fades to deep sea. Set `bounded: true` to
+  clip the surface and spray sources to the rectangle through the outermost
+  samples, including on a rotated grid. The sky and terrain remain visible
+  beyond that rectangle. Older engines reject unknown grid fields, so omit
+  `bounded` when targeting those versions.
 - The grid controls displacement, run-up, breakers and the optical path to
   the seabed. Provide a terrain mesh above the water to form dry land. Its
   beach should continue below the waterline so a falling wave reveals sand.
 
-[The Jastarnia example](../examples/jastarnia/README.md) constructs this
+[The Sea example](../examples/sea/README.md) constructs this
 grid in metres from cross sections of an OpenStreetMap coastline.
 
 ## Rendering and trade-offs
@@ -109,14 +131,68 @@ moment of the slopes, so light from unresolved ripples broadens the
 reflection lobe. This follows the scale transitions described by
 [Bruneton, Neyret and Holzschuch](https://onlinelibrary.wiley.com/doi/10.1111/j.1467-8659.2009.01618.x).
 
-Compression of horizontal area supplies a breaking signal inspired by
+### Breaking waves
+
+The target mean fraction of deep water covered by whitecaps is
+**W = 3.84 × 10⁻⁶ U₁₀<sup>3.41</sup>**, with wind speed in m/s. This is the robust
+fit of [Monahan and O’Muircheartaigh (1980)](https://journals.ametsoc.org/abstract/journals/phoc/10/12/1520-0485_1980_010_2094_opldoo_2_0_co_2.xml).
+At 12.3 m/s the target is about 2%. The renderer caps the extrapolation
+at 75% and disables breaking on a flat sea. Each sea uses its own wind.
+Depth-limited surf and wash contribute additional foam along the coast.
+
+Horizontal compression supplies a breaking signal inspired by
 [Dupuy and Bruneton](https://liris.cnrs.fr/Documents/Liris-5812.pdf).
-Older crests and wind drift produce residual streaks. Close to the
-surface, short-lived plumes rise above the peaks and intersect the
-resolved depth image. The plume positions come from the wave clock, so
-seeking a still needs no particle warm-up. The optical model includes
-dielectric reflection, directional sun glitter, light transmitted through
-crests and exponential attenuation over the shallow bottom.
+Where the camera resolves a wave, the shader combines the current and
+delayed heights of the two longest bands with local compression before
+applying the breaking threshold. The last mip level estimates how much
+area these fronts could cover, pairing samples from the two independent
+grids and allowing for holes in the foam. The ratio of W to that estimate
+selects sections of each front to break. Older crests leave wisps behind.
+The bubble pattern retains its point response in magnification, including
+openings in fully developed foam. An elongated pixel spanning several
+pockets averages up to three samples of the finished pattern.
+
+As the longest band's texels shrink from one pixel to a third of a pixel,
+the shader blends into prefiltered coverage. The GPU thresholds current
+and delayed crests in each band before averaging them into mip levels.
+Each detector is normalised by its RMS from the seeded spectrum. Assuming
+independent Gaussian bands, each mask admits roughly √W of the surface.
+Multiplying the two fractions at each tap approximates joint coverage.
+Both area estimates are approximate. A separate filtered breaker mask
+follows the shoal. The wash integrates over the pixel's range of bed
+depths, with individual surges following the delayed wave near the beach.
+
+A continuous bend in world space varies the spacing of repeated wave
+trains. Gusts and foam streaks travel downwind. Close to the surface,
+short-lived plumes rise above the peaks and intersect the resolved depth
+image. The wave clock sets their positions, so seeking a still needs no
+particle warm-up. Foam receives the local sky and sunlight. The optical
+model includes dielectric reflection, directional sun glitter, light
+transmitted through crests and exponential attenuation over the shallow
+bottom.
+
+### Sampling cost
+
+Each allocated sea adds two 128 × 128 RGBA16F layers with eight mip levels
+for crest heights, compression and coverage (349,520 bytes per sea or
+699,040 bytes for two, before GPU alignment). The short mask shares a
+slope channel. Differentiation reads two extra displacement texels per
+cell per sea for the heights and five for the estimate of breaking area.
+The existing reductions include both layers. There are no extra passes,
+dispatches or texture bindings.
+
+| Ocean setting | Maximum wave taps | Resolved or blending | Prefiltered only |
+|---|---:|---:|---:|
+| Default (Sea Compact and Balanced) | 3 | 7–17 lookups | 5–11 lookups |
+| Fine (Sea Ultra) | 5 | 7–25 lookups | 5–17 lookups |
+
+Each wave tap reads two slope bands and one or two crest layers. The two
+shortest bands each use one lookup per pixel. Small or round footprints
+and fully averaged tiles use one central tap. Resolved foam adds one
+area lookup and up to two older crest samples. The counts are per active
+sea and exclude up to two capillary lookups, bed depth, shadows and
+reflections. Blending two seas samples both fields, with the older crests
+sampled only from the dominant sea.
 
 For [physical weather](physical-weather.md), `medium.cloudDetail` adds
 lit edges to a low cumulus layer in fast mode. Use `quality: 'volume'` in
@@ -134,4 +210,4 @@ and [Arc Blanc](https://jcgt.org/published/0014/01/05/paper.pdf).
 
 Rust callers constructing full literals can set `Scene::sea_floor` and
 `RenderEffects::ocean` to `None` and `Medium::cloud_detail` to `false` for
-the original rendering path.
+the original rendering path. Set `SeaFloor::bounded` to `false` for open seas.

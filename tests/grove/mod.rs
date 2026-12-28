@@ -1,4 +1,3 @@
-//! A small set of plants that belong to no real country: a lollipop, a spike and a tuft, with pictures made here.
 #![allow(dead_code)]
 use map3d_engine::{content_hash, foliage::*, Scene, Source};
 use serde_json::{json, Value};
@@ -14,7 +13,6 @@ fn part(shape: &str, material: &str, center: [f32; 3], size: [f32; 3], yaw: f32,
     json!({ "shape": shape, "material": material, "center": center, "size": size, "yaw": yaw, "tilt": tilt, "repeat": 1, "taper": 1 })
 }
 
-/// A trunk with `count` cards around a middle at `z`.
 fn tree(leaf: &str, count: usize, z: f32, radius: f32, card: f32) -> Value {
     let mut parts = vec![part("stem", "stick", [0., 0., 0.5 * z], [0.4, 0.4, z], 0., 0.)];
     for i in 0..count {
@@ -78,8 +76,6 @@ pub fn rules() -> Value {
     })
 }
 
-/// Pictures of a ball of leaves over a post, the same from every side, and masks that are leaves in one half.
-/// `fine` ones have 41 views instead of 25.
 pub fn atlas_of(fine: bool) -> [Vec<u8>; 4] {
     let ([side, high], pitch, mask) = if fine { ([896usize, 768usize], 128usize, 256usize) } else { ([480, 480], 96, 128) };
     let (layers, half) = (2usize, 0.5 * pitch as f32);
@@ -132,7 +128,6 @@ pub fn manifest() -> Manifest { manifest_of(&pack(), &registry(), &rules(), &atl
 
 pub fn foliage() -> Foliage { Foliage::new(manifest()).unwrap() }
 
-/// A scene with the pack of the plants and a flat piece of ground.
 pub fn scene(half: f32) -> Scene {
     serde_json::from_value(json!({
         "format": 1, "generator": 1, "seed": 1, "packs": [source(&pack())], "materials": {}, "models": {},

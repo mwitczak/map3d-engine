@@ -5,34 +5,30 @@ const TURN = Math.PI * 2;
 /** One finish or card style for several materials, as entries for `Object.fromEntries`. */
 export const finish = (kind, ids) => ids.map(id => [id, kind]);
 
-/**
- * A model from parts and nested lists of parts. Empty values are left out, so
- * that an optional part can be written as `material && part(...)`.
- */
+/** Accepts nested lists of parts and ignores empty entries. */
 export function model(parts, { distant } = {}) {
   const list = [parts].flat(Infinity).filter(Boolean);
   if (!list.length) throw new RangeError('A model needs at least one part');
   return distant ? { parts: list, distant } : { parts: list };
 }
 
-/** The same parts moved by local metres. Rings of repeated parts are written out when they leave the axis. */
+/** Local translation in metres expands repeated parts moved off axis. */
 export function moved(parts, [x, y, z]) {
   return parts.flatMap(p => Array.from({ length: x || y ? p.repeat : 1 }, (_, i) => {
-    // A part turns around the origin of its model, so its centre lies in the turned frame.
     const yaw = p.yaw + (x || y ? TURN * i / p.repeat : 0), c = Math.cos(yaw), s = Math.sin(yaw);
     return { ...p, yaw, repeat: x || y ? 1 : p.repeat, center: [p.center[0] + x * c + y * s, p.center[1] - x * s + y * c, p.center[2] + z] };
   }));
 }
 
-/** A round part that lies across the model, along X, such as a wheel. */
+/** The axle runs along local X. */
 export const axle = (material, center, diameter, width, extra = {}) =>
   part('frustum', material, center, [diameter, diameter, width], { tilt: Math.PI / 2, ...extra });
 
-/** A round part that lies along the model, along Y, such as a boiler. `size` is width, length and height. */
+/** Local Y is the length axis. Size gives width, length and height. */
 export const barrel = (material, [x, y, z], [w, l, h], extra = {}) =>
   part('frustum', material, [y, -x, z], [h, w, l], { yaw: Math.PI / 2, tilt: Math.PI / 2, ...extra });
 
-/** A bird with spread wings that flies along +Y. Scale the actor in Z to flap them. */
+/** A bird faces +Y. Scaling Z moves its wings. */
 export function bird({ body, wing = body, tip, span = 2.2, length = 0.9 }) {
   const w = span / 2;
   return model([
@@ -44,7 +40,7 @@ export function bird({ body, wing = body, tip, span = 2.2, length = 0.9 }) {
   ]);
 }
 
-/** A slim mast grounded at `z = 0`, with optional arms along `+X`, stays and a lamp on top. */
+/** Base at z = 0 with optional arms along +X. */
 export function mast({ pole, brace = pole, lamp, height = 12, width = 0.24, arm = 0, arms = 1 }) {
   return model([
     part('frustum', pole, [0, 0, height / 2], [width, width, height], { taper: 0.6 }),
@@ -55,10 +51,7 @@ export function mast({ pole, brace = pole, lamp, height = 12, width = 0.24, arm 
   ]);
 }
 
-/**
- * A round tower grounded at `z = 0`. `bands` are wall materials that repeat from
- * the bottom up. A `lamp` puts a lantern room below the roof.
- */
+/** Bands repeat from the base at z = 0. The optional lantern sits below the roof. */
 export function tower({ bands, roof, gallery = roof, lamp, height = 16, width = 4, rows = 5, taper = 0.62 }) {
   const cap = width * 0.36, room = lamp ? width * 0.32 : 0, wall = height - cap - room, row = wall / rows;
   const wide = i => width * (1 - (1 - taper) * i / rows), top = width * taper;
@@ -71,7 +64,7 @@ export function tower({ bands, roof, gallery = roof, lamp, height = 16, width = 
   ]);
 }
 
-/** A small house with a hipped roof, grounded at `z = 0`, with its door facing `-Y`. `height` includes the roof. */
+/** Base at z = 0 with the door facing −Y. Height includes the roof. */
 export function hut({ wall, roof, door, window, chimney, width = 6, depth = 4.6, height = 4.4, pitch = 0.42 }) {
   const rise = height * pitch, tall = height - rise;
   return model([

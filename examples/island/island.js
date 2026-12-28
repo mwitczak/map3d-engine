@@ -1,5 +1,5 @@
 import { SEA } from './pack.js';
-import { Shapes, clamp, cutLayers, frame, mix, noise, random, step, toSegment } from '@map3d/kit';
+import { Shapes, clamp, cutLayers, frame, mix, noise, random, step, toSegment, wrap } from '@map3d/kit';
 
 const TAU = 2 * Math.PI;
 const EXTENT = 92;
@@ -11,7 +11,6 @@ const smallest = (a, b, k) => {
   return mix(b, a, t) - k * t * (1 - t);
 };
 
-/** Decide where everything goes. Heights and distances are metres. */
 function layout(seed) {
   const next = random(seed);
   const flip = next() < 0.5 ? -1 : 1;
@@ -35,7 +34,6 @@ function terrain(plan, seed) {
   const { waves, bay, village, peak, second, spur, mill, light, fjord, around } = plan;
   const mouth = polar(fjord, 88), head = polar(fjord, 27);
 
-  /** Metres inland from the shore, negative at sea. */
   function inland(x, y) {
     const a = Math.atan2(y, x), r = Math.hypot(x, y);
     let turn = Math.abs(a - light) % TAU;
@@ -74,7 +72,6 @@ function terrain(plan, seed) {
     return sum / 15;
   });
   const softTunnel = softened(z => z > RAIL + 4.6 ? 1 : 0);
-  // Ease the bed down to a viaduct, but end it sharply at a tunnel mouth.
   const bed = softened(z => z > RAIL - 2.2 ? 1 : 0)
     .map((v, i) => v * step(0.62, 0.4, softTunnel[i]));
   const index = (x, y) => Math.floor(((Math.atan2(y, x) / TAU + 1) % 1) * samples) % samples;
@@ -98,7 +95,6 @@ function gridded(height) {
   }
   const get = (i, j) => values[clamp(j, 0, side - 1) * side + clamp(i, 0, side - 1)];
   const slope = (i, j) => Math.hypot(get(i + 1, j) - get(i - 1, j), get(i, j + 1) - get(i, j - 1)) / (2 * CELL);
-  /** The drawn surface at any point, so objects stand on it exactly. */
   function sample(x, y) {
     const u = (x + EXTENT) / CELL, v = (y + EXTENT) / CELL;
     const i = Math.floor(u), j = Math.floor(v), s = u - i, t = v - j;
@@ -173,7 +169,6 @@ function paintSea(shapes, land, grid) {
   shapes.polygon(open, [[e, w, 0], [far, w, 0], [far, e, 0], [e, e, 0]]);
 }
 
-/** Railway position after a distance in metres from its start. */
 function railway(line) {
   const total = [0];
   for (let i = 0; i < line.length; i++) {
@@ -182,7 +177,7 @@ function railway(line) {
   }
   const length = total.at(-1);
   function at(distance) {
-    const d = ((distance % length) + length) % length;
+    const d = wrap(distance, length);
     let low = 0, high = line.length;
     while (high - low > 1) {
       const middle = (low + high) >> 1;
@@ -295,7 +290,6 @@ function viaducts(shapes, rail) {
   }
 }
 
-/** Walls, gables, roof, chimney, door and windows for one house. */
 function house(shapes, at, yaw, style, next) {
   const { width: w, depth: d, storeys, wall, roof, pitch } = style;
   const local = frame(at, yaw), h = storeys * 2.15 + 0.35, rise = d / 2 * pitch;
@@ -320,7 +314,7 @@ function house(shapes, at, yaw, style, next) {
     shapes.box('iron', local, [x, y, h + rise * 0.7 + 1.16], [0.4, 0.4, 0.14]);
     style.chimney = local(x, y, h + rise * 0.7 + 1.3);
   }
-  const panel = (material, side, u, z, wide, high, off = 0.035) => {
+  const panel = (material, side, u, z, wide, high, off) => {
     const long = side % 2 === 0, reach = (long ? d : w) / 2 + off;
     const q = (a, b) => {
       const e = u + a * wide / 2;
@@ -383,7 +377,6 @@ function pier(shapes, from, to) {
   for (const y of [-2.8, 2.8]) for (const x of [head - 1, head + 1]) shapes.box('trunk', local, [x, y, -1.1], [0.24, 0.24, 3.2]);
 }
 
-/** Build one island. The result has engine tiles and the routes that the animation follows. */
 export function createIsland(seed) {
   const plan = layout(seed), { next } = plan;
   const land = terrain(plan, seed), grid = gridded(land.height);
@@ -444,8 +437,7 @@ export function createIsland(seed) {
   pier(built, start, outer);
   reserve(start, 2);
 
-  const lamps = [];
-  const lamp = (x, y, z) => { lamps.push([x, y]); put('lamp', x, y, { yaw: 0, z: z ?? stand(x, y) }); reserve([x, y], 0.8); };
+  const lamp = (x, y, z) => { put('lamp', x, y, { yaw: 0, z: z ?? stand(x, y) }); reserve([x, y], 0.8); };
   const aside = polar(plan.south + Math.PI / 2, 0.95);
   lamp(outer[0] + aside[0] * 2.6, outer[1] + aside[1] * 2.6, 1.05);
   for (const [i, r] of [57, 48, 44.5, 36, 32].entries()) {

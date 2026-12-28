@@ -10,8 +10,6 @@ const duration = w => w.geometry + w.lighting + w.packing;
 const passes = ['main', 'nearShadow', 'farShadow', 'spotShadow', 'weatherShelter', 'groundReflection', 'waterReflection'];
 const count = r => r.ground + r.building + r.model + r.foliage;
 
-// Sum the CPU work across sibling buffers, even when generated concurrently.
-// Comparing individual subtasks to a whole-owner target would understate cost.
 function totals({ workers }) {
   const owners = new Map();
   for (const w of workers) {
@@ -80,8 +78,6 @@ export function comparisons(sets) {
   return results;
 }
 
-// Keep the full set of results when a timing misses its target. A null
-// verdict is an absent control or sample, never a successful measurement.
 export function assessment(sets, tier) {
   const ultra = tier === 'ultra', deltas = comparisons(sets);
   const check = (measured, limit) => ({

@@ -95,8 +95,6 @@ test('union coverage, frontage, barriers and known land use the complete release
 test('a shared union sweep clips sloping sides, crossing polygons and islands to each window', () => {
   const diamond = { key: 'a', outer: [[-150, 0], [0, -150], [150, 0], [0, 150]], holes: [rect(-40, -40, 80, 80)] };
   const diagonal = { key: 'b', outer: [[-110, -110], [110, 110], [-110, 110]] };
-  // Four missing right triangles of area 1250 each, two filled by b.
-  // The cut along y=x also fills half the 6400 m² courtyard.
   const buildings = [diamond, diagonal, { ...diagonal, key: 'c' }];
   const sink = Array.from({ length: 19 }, (_, i) => ({ key: 'outside/' + i, outer: rect(500 + i * 6, 0, 6, 6) }));
   const site = buildingSite({ buildings: [...buildings, ...sink] }, options);
@@ -117,6 +115,16 @@ test('multipart keys follow numeric coordinates under translation, input reversa
   for (const ring of rings.reverse()) ring.reverse();
   assert.deepEqual(read(20), a);
   assert.deepEqual(read(-12), a);
+});
+
+test('a low part covering a building around a centred court replaces its parent', () => {
+  const court = rect(4, 4, 2, 2);
+  const polygons = [[rect(0, 0, 10, 10), court].map(ring => polygon(ring)[0])];
+  const { city } = osmToCity([
+    { type: 'relation', id: 1, tags: { building: 'yes' }, polygons },
+    { type: 'way', id: 2, tags: { 'building:part': 'yes', height: '8' }, polygons },
+  ], { projection, evidence: { partCoverage: 1 } });
+  assert.deepEqual(city.buildings.map(b => [b.evidence.key, b.evidence.parent, b.holes]), [['way/2', 'relation/1', [court]]]);
 });
 
 test('replacement measures the union of low parts inside the parent minus courtyards', () => {

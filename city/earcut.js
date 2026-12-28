@@ -1,6 +1,5 @@
 /*
  * Polygon triangulation: Earcut 2.2.4 by Mapbox (https://github.com/mapbox/earcut).
- * The choice of triangles is part of the output of this package.
  *
  * ISC License
  *

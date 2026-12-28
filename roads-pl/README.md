@@ -1,6 +1,6 @@
 # @map3d/roads-pl
 
-Metric marking patterns, outlines and material preferences. This data package is independent of the street generator and the map decoder. See [the source register](sources.json) for the applicable Polish provisions, figures, artwork provenance and assumptions.
+Metric marking patterns, sign panels, lettering and material preferences. This data package is independent of the street generator and the map decoder. See [the source register](sources.json) for the applicable Polish provisions, figures, artwork provenance and assumptions.
 
 ## Use
 
@@ -32,4 +32,8 @@ Each call returns fresh JSON-compatible data. Select `compact` once for a constr
 - A marked crossing takes its own space. The transverse row uses the near edge of the crossing as its reference. A surveyed control uses the edge of its own row nearest the conflict. Hatching requires a surveyed paved outline with the axis of travel.
 - A path can have a base material and adjacent bands, including the walking side of a divided path. A track beyond the kerb uses a sidewalk band. A reserved lane between motor lanes uses a band with its own direction. An outer lane can use the street's bike widths.
 
-The package covers road paint only. It has no signal state, traffic policy, vertical-sign artwork or dependencies on another region.
+## Sign panels
+
+Pass `manifest(detail).signs` to `signModels` from `@map3d/city` once per pack. Merge its materials, finishes and models before hashing the pack. A panel faces local +X. Scale Y to its physical width and Z to its height. Use `panelText` with the supplied alphabet to batch changing street names.
+
+The host selects signs from mapped evidence and places posts. The `Streets` callback `onCrossing` reports accepted crossing geometry before clipping. Resolve clearance in the margin and assign ownership by the post position. The package supplies no signal state or traffic policy.

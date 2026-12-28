@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { difference } from './comparison.mjs';
+import { withTrial } from './browser.mjs';
 
 const decode = png => Buffer.from(png.split(',')[1], 'base64');
 
-// Four silhouettes in identical light, photographed at fixed perpendicular
-// setbacks. Leave the key in the JSON so the reader can identify them blind.
 async function distances() {
   const { studio } = await import('/examples/buildings/studio.js');
   const board = new OffscreenCanvas(1920, 1080), ctx = board.getContext('2d');
@@ -36,18 +35,12 @@ async function distances() {
   } finally { scene.dispose(); }
 }
 
-// A different near plane changes depth quantization without translating the
-// camera. Large clusters of changed pixels indicate nearly coincident layers.
 export async function inspect(page, device, dir) {
   const { board, views } = await page.evaluate(distances);
   await writeFile(join(dir, 'distances.png'), Buffer.from(board, 'base64'));
   const config = { site: 'valley', preset: 'lowlands', tier: 'medium', samples: 4, profile: 'high', focus: [32, -25] };
-  const report = await page.evaluate(async opts => {
-    window.trial = await (await import('/tests/building_renderer.mjs')).setup(opts);
-    return window.trial.report;
-  }, config);
   const rect = [1240, 94, 40, 266], results = [];
-  try {
+  const report = await withTrial(page, config, async () => {
     for (const offset of [-0.2, 0, 0.2]) {
       const camera = { eye: [644 + offset, -35, 19.5], target: [609, 20, 9.3], fovY: 0.64 };
       const picture = async near => {
@@ -61,7 +54,7 @@ export async function inspect(page, device, dir) {
       results.push({ camera, stairs: await difference(page, first, second, rect),
         full: await difference(page, first, second) });
     }
-  } finally { await page.evaluate(() => window.trial.close()); }
+  });
   const result = { device, views, config, samples: report.samples, rect, results };
   await writeFile(join(dir, 'inspection.json'), JSON.stringify(result, null, 2));
   assert.equal(views.length, 12);

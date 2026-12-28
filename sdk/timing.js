@@ -2,10 +2,7 @@ function summary() {
   return { last: 0, mean: 0, p95: 0, max: 0 };
 }
 
-/**
- * Rolling CPU times for named phases of a frame. Every phase keeps one number
- * per frame in a buffer of fixed size, created at the first use of its name.
- */
+/** Stores one rolling CPU time per named phase per frame. */
 export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () => performance.now() } = {}) {
   if (!Number.isFinite(budgetMs) || budgetMs <= 0) throw new RangeError('Expected a positive budgetMs');
   if (!Number.isInteger(window) || window < 1 || window > 100_000)
@@ -13,7 +10,6 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
   if (typeof now !== 'function') throw new TypeError('Expected a now function');
 
   const byName = new Map();
-  // Indexed loops over this list avoid an iterator in every frame.
   const phases = [];
   const cpu = new Float64Array(window);
   const interval = new Float64Array(window);
@@ -26,7 +22,6 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
     let entry = byName.get(name);
     if (!entry) {
       if (typeof name !== 'string' || !name) throw new TypeError('Expected a phase name');
-      // Zeros are the correct times for frames before the first use.
       entry = { name, since: 0, open: false, spent: 0, times: new Float64Array(window) };
       byName.set(name, entry);
       phases.push(entry);
@@ -52,7 +47,7 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
         if (value > max) max = value;
       }
     }
-    // Typed arrays sort numerically and put NaN last.
+    // Typed arrays sort numerically with NaN last.
     sorted.sort();
     const last = samples ? times[(cursor + window - 1) % window] : 0;
     out.last = last === last ? last : 0;
@@ -79,13 +74,11 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
       timer.begin(name);
       const entry = byName.get(name);
       try { return work(); }
-      // The work may have called reset.
       finally { if (entry.open) close(entry); }
     },
     add(name, ms) {
       if (!Number.isFinite(ms) || ms < 0) throw new RangeError('Expected nonnegative milliseconds');
       phase(name).spent += ms;
-      // An open phase already covers this time.
       if (open === 0) busy += ms;
     },
     frame() {
@@ -143,16 +136,11 @@ export function createFrameTimer({ budgetMs = 1000 / 60, window = 240, now = () 
   return timer;
 }
 
-/**
- * What a renderer did for each of its last frames. GPU times arrive a few frames
- * late and join the record of the frame that they belong to.
- */
 export function createFrameLog(parts, { window = 600, span = false, now = () => performance.now() } = {}) {
   const records = [];
   let frame = 0, began = NaN;
   let upload = 0, tiles = [];
   return {
-    /** Note a drawn frame that began at `at` and spent `engine` milliseconds in WASM. */
     frame(at, engine) {
       records.push({
         frame: ++frame, at, interval: at - began || 0,
@@ -163,11 +151,8 @@ export function createFrameLog(parts, { window = 600, span = false, now = () => 
       upload = 0;
       tiles = [];
     },
-    /** Add time that a tile edit took since the last frame. */
     upload(ms) { upload += ms; },
-    /** Note a change of the resident tiles that began at `at`. */
     tiles(type, ids, at) { tiles.push({ type, ids: [...ids], at, ms: now() - at }); },
-    /** Take GPU results: for each frame its number, then the time of every part. */
     measured(values) {
       const header = span ? 2 : 1;
       const stride = header + parts.length;

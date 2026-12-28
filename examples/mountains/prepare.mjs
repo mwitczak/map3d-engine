@@ -1,5 +1,4 @@
-// Run with Node 22+ and a directory outside the site for source rasters.
-// See README for the download policy, registration and data licences.
+// Raster data licences are listed in README.md.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync as read, writeFileSync as write } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -11,6 +10,7 @@ import { tangent, national } from './geodesy.js';
 import { cog, grid, acrossSheets, joinSurface } from './rasters.mjs';
 import { samples, pointCount, terrain } from './terrain.js';
 import { surveyPatch } from './survey.mjs';
+import { decimetres, encodeLine } from '../viewer/lines.js';
 
 const args = process.argv.slice(2);
 const option = key => args.find(v => v.startsWith('--'+key+'='))?.split('=').slice(1).join('=');
@@ -48,8 +48,6 @@ function save(name,bytes,expected) {
   return { file:name, bytes:compressed.length, sha256:sha(compressed), rawSha256 };
 }
 
-// Only the survey recipe and the expected digest are shipped. Rebuild
-// the intermediate grid in memory from the original public sheets.
 async function survey(frame) {
   const sheets=[];
   for (const input of sources.survey.sheets) {
@@ -84,9 +82,6 @@ async function sheet(id) {
   return grid(await source(name));
 }
 
-// Matched 1 m laser surveys, same footprint, date and height datum. A 4 m
-// cell keeps the second-highest of five surface heights above bare earth.
-// This removes isolated high returns. Roofs are excluded when planting.
 async function objects(site,frame,bare) {
   const tops = [];
   for (const id of inputs[site].surface) tops.push(await sheet(id));
@@ -164,8 +159,6 @@ async function relief(site,frame) {
     }
     if (!(z>0 && z<2600)) throw Error('Missing elevation at '+[lat,lon]);
     values[k]=z;
-    // Keep an independent land classification so no map feature has to be
-    // folded into either height dataset. At long range average tree cover.
     const cls = land(lat,lon);
     const u = d*0.36/111200, v = u/Math.cos(lat*Math.PI/180);
     let wood = cls === 10 ? 1 : 0;
@@ -189,8 +182,6 @@ async function relief(site,frame) {
     objects:objectsLayer, uses, overlap };
 }
 
-// Read names, coordinates and heights from a dated public snapshot.
-// Border nodes can have multiple names separated by a slash.
 async function summits() {
   const name='peaks.json';
   const ids=new Set(Object.values(inputs).flatMap(input=>input.summits));
@@ -203,8 +194,6 @@ async function summits() {
   return new Map(records.map(row=>[row[0],row]));
 }
 
-// Retain only the geometry, feature id and class. Discard addresses, names
-// and other unrelated attributes. Buildings use the closed outline.
 async function vectors(site,frame) {
   const name = site+'.json';
   const { elements } = JSON.parse(await source(name));
@@ -220,16 +209,10 @@ async function vectors(site,frame) {
       type = ['path','footway','steps'].includes(t.highway) ? 'path'
         : ['service','track'].includes(t.highway) ? 'track' : 'road';
     } else if (!type || !closed) continue;
-    const p = geometry.map(v => frame.toPlane(v.lat,v.lon).map(x=>Math.round(x*10)));
+    const p = geometry.map(v => decimetres(frame.toPlane(v.lat,v.lon)));
     const range = type==='building' || type==='church' ? 3900 : 5100;
     if (!p.some(([x,y])=>Math.max(Math.abs(x),Math.abs(y))<10*range)) continue;
-    const line = [];
-    let a=0, b=0;
-    for (const [x,y] of p) {
-      if (line.length && x===a && y===b) continue;
-      line.push(x-a,y-b);
-      a=x; b=y;
-    }
+    const line = encodeLine(p);
     if (line.length>=4) result.push([type,id,line]);
   }
   result.sort((a,b)=>a[1]-b[1]);

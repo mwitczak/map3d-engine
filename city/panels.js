@@ -4,8 +4,6 @@ const MAX_PANES = 16;
 const MAX_SECTIONS = 128;
 const same = (a, b) => Math.abs(a - b) < 1e-6;
 
-/** Keep complete sections where possible. If a single section is too wide, shorten
- * it symmetrically around the entrance or stair. Never stretch a bay to fill a gap. */
 export function fitBays(band, length, rows) {
   const available = length - band.margin * 2;
   if (available <= 0) return [];
@@ -51,8 +49,6 @@ function adjacent(a, b) {
     same(a.high, b.high) && same(a.r - a.l, b.r - b.l) && a.r < b.l;
 }
 
-// Subpixel width differences may share a distant panel. Never widen a pane,
-// move its centre, or bridge a door, missing bay or interrupted exposure.
 function distantRow(row) {
   for (let i = 0, j; i < row.length; i = j) {
     const p = row[i];
@@ -99,13 +95,10 @@ function write(drawing, side, p) {
   spend(drawing.budget, 6);
   quad(mesh, a, b, c, e);
   mesh.creases.push(crease(l, low), crease(right, low), crease(right, top), crease(l, top));
-  // The unindexed pair is part of the existing six-vertex window-panel encoding.
   mesh.vertices.push(at(p.r, d, p.high), at(l + p.xStep, d, low + p.step));
   mesh.creases.push([OPEN, OPEN, OPEN, OPEN], [OPEN, OPEN, OPEN, OPEN]);
 }
 
-/** A run ends on a material, spacing, exposure, occupancy or depth change. No large
- * backing panel spans a door, a recess, a hidden interval or an irregular floor. */
 export function emitPanels(drawing, side, rows) {
   const all = [];
   let previous = new Map();

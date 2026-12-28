@@ -1,8 +1,6 @@
 import { createGeometryMeter, createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
-
-function check(value, message) {
-  if (!value) throw new Error(message);
-}
+import { validTimings } from './scenes/timers.js';
+import { check, makeCanvas, readPixels, withRenderer } from './scenes/browser.js';
 
 async function rejects(action, expected) {
   try { await action(); } catch (error) {
@@ -15,15 +13,12 @@ async function rejects(action, expected) {
 const scene = await (await fetch('./hello.json')).json();
 const frame = await (await fetch('./frame.json')).json();
 const dynamic = await (await fetch('./dynamic.json')).json();
-/** A tile of light with walls all around, as deep as a courtyard. */
 const cells = 16 * 16;
 const sheltered = {
   at: [-8, -8], columns: 16, rows: 16, ground: Array(cells).fill(0),
   walls: Array(cells).fill([200, 120, 90]).flat(), sky: Array(4 * cells).fill([60, 128, 128]).flat(),
 };
-const canvas = document.createElement('canvas');
-canvas.width = 0;
-canvas.height = 540;
+const canvas = makeCanvas(0, 540);
 const losses = [];
 const options = { onDeviceLost: error => losses.push(error) };
 await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
@@ -40,10 +35,8 @@ for (const displayPeak of [NaN, 0, 9]) {
 const renderer = await createRenderer(canvas, options);
 let single, smooth;
 const context = canvas.getContext('webgpu');
-// Keep only plain metadata from each renderer, including replacements after loss.
 export const result = { devices: [] };
-function rendererDevice() {
-  const { device } = context.getConfiguration();
+function rendererDevice(device = context.getConfiguration().device) {
   const { vendor, architecture, description, device: id, isFallbackAdapter } = device.adapterInfo ?? {};
   result.devices.push({ vendor, architecture, description, device: id, isFallbackAdapter });
   return device;
@@ -368,9 +361,7 @@ try {
   check(weather({ wetness: 1 }, 1, plain.camera, { reflections: 1 }) !== wet, 'Wet sky reflection');
   const glare = changes => {
     weather({ wetness: 1, ...changes });
-    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
-    copy.drawImage(canvas, 0, 0);
-    const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);
+    const data = readPixels(canvas);
     let bright = 0;
     for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i + 1], data[i + 2]) > 235) bright++;
     return bright;
@@ -417,7 +408,6 @@ try {
   check(puddles({ iceCover: 1 }) !== puddles(), 'Puddles freeze');
   check(puddles({}, 1, { wetMirror: 0 }) !== puddles(), 'Wet ground reflects the scene');
   check(weather({}, 1, plain.camera, { ...flat, wetMirror: 0 }) === control, 'Dry ground reflects nothing');
-  // A slab over the whole scene, above the camera.
   const roofed = structuredClone(outside);
   const ceiling = 60;
   roofed.tiles[0].meshes.push({
@@ -459,7 +449,6 @@ try {
   check(weather(autumn) === weather(), 'Conifers keep their needles in autumn');
   const cards = [0, 1, 2, 3].map(i => ({ shape: 'card', center: [0.6, 0, 2.5], size: [4, 4, 1], yaw: i * 0.8, tilt: 1.3, repeat: 1, taper: 1 }));
   const bush = material => ({ parts: cards.map(p => ({ ...p, material })) });
-  /** A lake with one bush, or with two of different styles. */
   const planted = async (style, other, target = renderer) => {
     const leaf = { color: [0.3, 0.45, 0.2], roughness: 0.9, metallic: 0 };
     const source = await packSource(JSON.stringify({
@@ -485,7 +474,6 @@ try {
   check(lake({}, autumn) !== summer && lake({}, winter) !== lake({}, autumn), 'Leaves turn and fall');
   check(lake({ mirror: 0 }) !== summer && lake() === summer, 'Level water reflects the scene on request');
   check(lake({ mirror: -5 }) === summer, 'Water away from the mirror height reflects the sky');
-  // Both mirrors share one texture. A canvas that changes its size and back with one of them must not spoil the other.
   const bank = { id: 'bank', material: 'path', vertices: [[-40, -40, 0.02], [0, -40, 0.02], [0, 40, 0.02], [-40, 40, 0.02]], indices: [0, 1, 2, 0, 2, 3] };
   await planted(leafy, undefined, { load: shore => {
     shore.tiles[0].meshes.push(bank);
@@ -540,7 +528,6 @@ try {
   check(needles !== summer && lake({}, autumn) === needles, 'Leaf cards without seasons keep their look');
   await plant({ shape: 'branch', bare: season(0, 0, 0, 1) });
   check(lake() === needles && lake({}, winter) !== needles, 'A branch can shed its needles');
-  // Solid blades have a pipeline of their own. They vanish beyond their reach and on request.
   const lawn = async (reach, tilt, target = renderer) => {
     const blade = { shape: 'blade', material: 'turf', center: [0.3, 0, 0], size: [0.3, 0.1, 1.2], yaw: 0, tilt: 0, repeat: 24, taper: 0.7 };
     const source = await packSource(JSON.stringify({
@@ -623,9 +610,11 @@ try {
 }
 await device.lost;
 
-const capped = await createRenderer(canvas, { ...options, tileBudgetBytes: 8 });
-const capDevice = rendererDevice();
-try {
+function exercise(settings, run) {
+  return withRenderer(canvas, { ...options, ...settings }, (target, device) => run(target, rendererDevice(device)));
+}
+
+await exercise({ tileBudgetBytes: 8 }, async capped => {
   const empty = { id: 'a', meshes: [], instances: [] };
   capped.load({ ...scene, tiles: [empty] });
   await capped.addTile({ ...empty, id: 'b' });
@@ -637,25 +626,15 @@ try {
   const memory = capped.tileMemory();
   check(memory.liveBytes === 0 && memory.peakBytes === 8 && memory.budgetRejections === 1,
     'Byte budget includes staged buffers and releases every candidate');
-} finally {
-  capped.dispose();
-}
-await capDevice.lost;
+});
 
-const small = await createRenderer(canvas, { ...options, vertexLimit: 3 });
-const smallDevice = rendererDevice();
-try {
+await exercise({ vertexLimit: 3 }, async small => {
   small.load({ ...scene, tiles: [] });
   const error = await small.addTile(scene.tiles[0]).then(() => null, e => e);
   check(error?.name === 'TileVertexLimitError', 'The host sets the vertex limit');
-} finally {
-  small.dispose();
-}
-await smallDevice.lost;
+});
 
-const timed = await createRenderer(canvas, { ...options, timings: true, drawTilePrefix: 'excluded/' });
-const timedDevice = rendererDevice();
-try {
+await exercise({ timings: true, drawTilePrefix: 'excluded/' }, async (timed, timedDevice) => {
   timed.load(scene);
   const meter = await createGeometryMeter(scene);
   try {
@@ -675,15 +654,16 @@ try {
     check(timed.tileCorners() === cost.logicalCorners, 'Adding a tile updates the committed count');
   } finally { meter.dispose(); }
   check(timed.timings() === null, 'No timings before the first result');
-  for (let i = 0; i < 60 && !timed.timings(); i++) {
-    timed.draw(frame);
+  const timestamps = timedDevice.features.has('timestamp-query');
+  for (let i = 0; i < (timestamps ? 60 : 1) && !timed.timings(); i++) {
+    check(timed.draw(frame), 'The timed frame draws');
     await new Promise(requestAnimationFrame);
   }
   const times = timed.timings();
   check(Object.values(timed.drawRanges().main).every(n => n === 0), 'The prefix affects counters only');
-  check(!timedDevice.features.has('timestamp-query') || (times.scene >= 0 && times.photo >= 0 && times.mirror === 0),
+  check(timestamps ? times && validTimings(times) : times === null, 'Timings match timestamp support');
+  check(!timestamps || (times.scene >= 0 && times.photo >= 0 && times.mirror === 0),
     'Timings arrive for the parts that were drawn');
-  // Two cascades of moonlight and a spot light need three shadow passes in one frame.
   const { dynamics } = dynamic;
   const environment = { ...dynamics.environment, sunElevation: -0.5, daylight: 0, night: 1, moon: { azimuth: 1, elevation: 1, strength: 1 } };
   const lights = [{ at: [-6, 0, 1], radiance: [8, 8, 8], reach: 30, kind: 'spot', direction: [1, 0, 0], castShadow: true }];
@@ -693,14 +673,16 @@ try {
     await new Promise(requestAnimationFrame);
   }
   check(!await timedDevice.popErrorScope(), 'Timings work with every shadow map and both mirrors');
-  check(times.probes === 0, 'Light probes take no time by default');
+  check(!timestamps || times.probes === 0, 'Light probes take no time by default');
   const probed = { ...dynamic, dynamics: { ...dynamic.dynamics, effects: { giProbes: true } } };
-  for (let i = 0; i < 60 && !timed.timings().probes; i++) {
-    timed.draw(probed);
+  timedDevice.pushErrorScope('validation');
+  for (let i = 0; i < (timestamps ? 60 : 1) && !timed.timings()?.probes; i++) {
+    check(timed.draw(probed), 'Light probes draw');
     await new Promise(requestAnimationFrame);
   }
-  check(!timedDevice.features.has('timestamp-query') || timed.timings().probes > 0, 'Light probes are timed');
-  check(times.rootMap === 0, 'A map that no frame asks for takes no time');
+  check(!await timedDevice.popErrorScope(), 'Light probes pass validation');
+  check(!timestamps || timed.timings()?.probes > 0, 'Light probes are timed');
+  check(!timestamps || times.rootMap === 0, 'A map that no frame asks for takes no time');
   const seen = timed.frameLog().at(-1).frame;
   const enclosed = { ...dynamic, dynamics: { ...dynamic.dynamics, effects: { wallShelter: 1, wallBounce: 1, groundContact: 1 } } };
   timedDevice.pushErrorScope('validation');
@@ -718,28 +700,22 @@ try {
   check(records[20].tiles[0]?.type === 'commit' && records[20].tiles[0].ids[0] === extra.id && records[20].cpu.upload >= records[20].tiles[0].ms,
     'A commit belongs to the frame after it');
   check(records[40].tiles[0]?.type === 'remove', 'So does a removal');
-  check(!timedDevice.features.has('timestamp-query') || (records[0].gpu?.rootMap > 0
+  check(!timestamps || (records[0].gpu?.rootMap > 0
     && records[10].gpu?.rootMap === 0 && records[20].gpu?.rootMap > 0), `The map is timed in the frames that draw it: ${JSON.stringify(records[0].gpu)}`);
-} finally {
-  timed.dispose();
-}
-await timedDevice.lost;
+});
 
 let waits = 0;
 let charged = 0;
 const tails = [];
 const stopSlice = new AbortController();
-const sliced = await createRenderer(canvas, {
-  ...options,
+await exercise({
   onUploadEnd: ms => tails.push(ms),
   scheduleUpload: async (spent, signal) => {
     check(spent >= 0, 'Nonnegative CPU time');
     charged += spent;
     if (++waits === 5 && signal === stopSlice.signal) stopSlice.abort();
   },
-});
-const slicedDevice = rendererDevice();
-try {
+}, async sliced => {
   sliced.load(scene);
   const large = structuredClone(scene.tiles[0]);
   large.instances = [];
@@ -774,13 +750,8 @@ try {
     else delete performance.now;
   }
   check(sliced.draw(frame) && canvas.toDataURL() === single, 'Sliced upload preserves the image');
-} finally {
-  sliced.dispose();
-}
-await slicedDevice.lost;
+});
 
-/** Decals and particles change the image one by one, and empty lists change nothing. */
-/** Light probes change the image, repeat from a fresh start and leave nothing behind. */
 function checkProbes(target, plain) {
   const show = giProbes => {
     check(target.draw({ ...dynamic, dynamics: { ...dynamic.dynamics, effects: { ...dynamic.dynamics.effects, giProbes } } }), 'Draw light probes');
@@ -795,7 +766,6 @@ function checkProbes(target, plain) {
   check(target.draw(dynamic) && canvas.toDataURL() === plain, 'The plain image returns');
 }
 
-/** A floor fades into a second material, and models darken the ground at their feet. */
 async function checkGround(target, tile, frame) {
   const [floor] = tile.meshes;
   const show = async (mesh, effects = {}) => {
@@ -803,16 +773,11 @@ async function checkGround(target, tile, frame) {
     check(target.draw({ ...frame, dynamics: { ...frame.dynamics, effects } }), 'Draw ground');
     return canvas.toDataURL();
   };
-  const pixels = () => {
-    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
-    copy.drawImage(canvas, 0, 0);
-    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
-  };
+  const pixels = () => readPixels(canvas);
   const blend = (...weights) => ({ ...floor, blend: { material: 'clay', weights } });
   const felt = await show(floor), feltPixels = pixels(), clay = await show({ ...floor, material: 'clay' }), alone = pixels();
   check(await show(blend(0, 0, 0, 0)) === felt, 'A blend without weight is its first material');
   await show(blend(1, 1, 1, 1));
-  // A blend keeps its roughness in fewer bits.
   check(pixels().every((v, i) => Math.abs(v - alone[i]) <= 1), 'A blend of full weight is its second material');
   const fading = await show(blend(0, 1, 1, 0));
   check(![felt, clay].includes(fading), 'A blend shows both materials');
@@ -873,12 +838,8 @@ function checkSilhouette(lit) {
   };
   check(lit.draw({ ...frame, camera, actors: [], dynamics: { version: 1, signals: {}, environment } }),
     'Draw the silhouette');
-  const copy = document.createElement('canvas');
-  copy.width = canvas.width;
-  copy.height = canvas.height;
-  const ctx = copy.getContext('2d');
-  ctx.drawImage(canvas, 0, 0);
-  const { data } = ctx.getImageData(0, 0, copy.width, copy.height);
+  const copy = makeCanvas(canvas.width, canvas.height);
+  const data = readPixels(canvas, copy.getContext('2d'));
   const middle = 4 * (copy.height / 2 * copy.width + copy.width / 2);
   check(data[middle + 2] > data[2] + 8, 'The plane and sky must both be visible');
   for (let channel = 0; channel < 3; channel++) {
@@ -889,10 +850,8 @@ function checkSilhouette(lit) {
 }
 
 for (const samples of [1, 4]) {
-  const lit = await createRenderer(canvas, { ...options, samples, indirectLight: true, timings: true });
-  const device = rendererDevice();
-  device.pushErrorScope('validation');
-  try {
+  await exercise({ samples, indirectLight: true, timings: true }, async (lit, device) => {
+    device.pushErrorScope('validation');
     lit.load(scene);
     check(lit.draw(frame), 'Draw indirect light');
     const image = canvas.toDataURL();
@@ -923,12 +882,8 @@ for (const samples of [1, 4]) {
     check(lit.displayPeak === 1, 'Return to SDR');
     if (samples === 4) checkSilhouette(lit);
     check(!await device.popErrorScope(), 'Indirect light passes validation');
-  } finally {
-    lit.dispose();
-  }
-  await device.lost;
+  });
 }
-/** A red or black board in front of a chequered wall. Only the board differs between the two. */
 function boards(color) {
   const wall = [];
   for (let i = 0; i < 12; i++) for (let j = 0; j < 8; j++) {
@@ -947,28 +902,22 @@ function boards(color) {
 
 for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
   const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
-  const finished = await createRenderer(canvas, { ...options, samples, indirectLight, timings: true });
-  const device = rendererDevice();
-  device.pushErrorScope('validation');
-  const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.1, far: 100, focus: 10, blur: 0 };
-  let seconds = 0;
-  const pixels = (effects, more, view = camera) => {
-    const effect = { tilt: 0, ...effects };
-    check(finished.draw({ tick: 0, seconds, camera: view, actors: [], dynamics: { version: 1, signals: {}, effects: effect, ...more } }), 'Draw a finish');
-    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d');
-    copy.drawImage(canvas, 0, 0);
-    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
-  };
-  const furthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
-  const changed = (a, b, by = 3) => {
-    let count = 0;
-    for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(k => Math.abs(a[i + k] - b[i + k]) > by)) count++;
-    return count;
-  };
-  const mean = data => data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (0.75 * data.length);
-  try {
-    // Remove the back wall. The board in front of the camera covers the sun
-    // at 5 degrees and leaves a gap at 12 degrees.
+  await exercise({ samples, indirectLight, timings: true }, async (finished, device) => {
+    device.pushErrorScope('validation');
+    const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.1, far: 100, focus: 10, blur: 0 };
+    let seconds = 0;
+    const pixels = (effects, more, view = camera) => {
+      const effect = { tilt: 0, ...effects };
+      check(finished.draw({ tick: 0, seconds, camera: view, actors: [], dynamics: { version: 1, signals: {}, effects: effect, ...more } }), 'Draw a finish');
+      return readPixels(canvas);
+    };
+    const furthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
+    const changed = (a, b, by = 3) => {
+      let count = 0;
+      for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(k => Math.abs(a[i + k] - b[i + k]) > by)) count++;
+      return count;
+    };
+    const mean = data => data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (0.75 * data.length);
     const screen = boards([0.1, 0.3, 0.1]);
     screen.tiles[0].meshes = screen.tiles[0].meshes.slice(-1);
     finished.load(screen);
@@ -994,7 +943,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     finished.load(boards([0.9, 0.05, 0.05]));
     const plain = pixels();
 
-    // Colour table.
     check(furthest(pixels({ lut: 1 }), plain) === 0, 'Without a table its strength changes nothing at ' + name);
     finished.setLut(createLut(16));
     check(furthest(pixels({ lut: 1 }), plain) <= 2, 'A neutral table keeps the picture at ' + name);
@@ -1017,7 +965,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     finished.setLut(null);
     check(furthest(pixels({ lut: 1 }), plain) === 0, 'Remove a table at ' + name);
 
-    // Exposure.
     check(furthest(pixels({ autoExposure: { minEv: 0, maxEv: 0 } }), plain) === 0, 'A correction of zero stops keeps the picture at ' + name);
     pixels();
     const dim = { exposure: 0, autoExposure: { minEv: -8, maxEv: 8, compensation: -3 } };
@@ -1033,7 +980,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     seconds = 0;
     check(furthest(pixels(brighter), late) <= 2, 'A step back in time starts afresh at ' + name);
 
-    // Focus.
     check(furthest(pixels({ depthOfField: { radius: 0 } }), plain) === 0, 'No radius keeps the picture sharp at ' + name);
     const board = { depthOfField: { focus: 10, radius: 16, farFalloff: 0.3 } };
     const wall = { depthOfField: { focus: 50, radius: 16, nearFalloff: 0.3 } };
@@ -1043,7 +989,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(changed(red[0], red[1]) > 20_000, 'The wall gets blurred at ' + name);
     check(size > 10_000 && Math.abs(onBoard - size) < 0.03 * size, `A sharp board does not colour the blurred wall at ${name}: ${size} to ${onBoard}`);
     check(onWall > 1.15 * size, `A blurred board spreads over the sharp wall at ${name}: ${size} to ${onWall}`);
-    // Far from the board, the wall in focus stays as it was.
     let moved = 0;
     for (let y = 0; y < canvas.height; y++) for (let x = 0; x < 100; x++) {
       const i = 4 * (y * canvas.width + x);
@@ -1051,10 +996,8 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     }
     check(moved <= 1, `The wall in focus stays sharp at ${name}: ${moved}`);
 
-    // Light in the air.
     check(furthest(pixels({ volumetrics: { density: 0 } }), pixels()) === 0, 'Air without haze scatters nothing at ' + name);
     check(furthest(pixels({ volumetrics: { sun: 0, density: 0.05 } }), pixels()) === 0, 'Without light the air stays dark at ' + name);
-    // The wall hides this sun. Without shadows its light fills the air in front of the wall.
     const low = { environment: { ...dynamic.dynamics.environment, sunAzimuth: 0, sunElevation: 0.3, rain: 0, wetness: 0 } };
     const haze = { volumetrics: { density: 0.005 } };
     const hidden = mean(pixels({ shadowRange: 200, ...haze }, low)), shining = mean(pixels({ shadowRange: 1, ...haze }, low));
@@ -1065,7 +1008,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(changed(halo, unlit) > 2000, 'A lamp lights the air around it at ' + name);
     check(furthest(pixels({ volumetrics: { lights: 0, density: 0.05 } }, lamp), unlit) === 0, 'Lamps can stay out of the air at ' + name);
 
-    // A deck of clouds.
     const up = { ...camera, target: [0, 0, 12] };
     const under = (clouds, effects = { sky: 1 }) => pixels(effects, { environment: { ...low.environment, ...clouds && { clouds } } }, up);
     const [clear, fair, storm] = [under(), under({}), under({ cover: 1, storm: 1 })];
@@ -1075,7 +1017,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(changed(under({ drift: 400 }), under({ drift: 0 })) > 2000, 'The wind carries the clouds at ' + name);
     check(furthest(under(), clear) === 0, 'A clear sky returns at ' + name);
 
-    // Everything together, through a resize and a change of samples.
     const all = { bloom: 0.4, lut: 0.7, autoExposure: {}, ...board };
     finished.setLut(createLut(16, ([r, g, b]) => [r, g ** 1.2, b]));
     Object.assign(all, { sky: 1, volumetrics: { density: 0.004 } });
@@ -1086,25 +1027,22 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     everything();
     finished.setSamples(samples);
     canvas.width = 640;
-    for (let i = 0; i < 40 && !finished.timings()?.focus; i++) {
+    const timestamps = device.features.has('timestamp-query');
+    for (let i = 0; i < (timestamps ? 40 : 1) && !finished.timings()?.focus; i++) {
       seconds += 0.02;
       everything();
       await new Promise(requestAnimationFrame);
     }
     const times = finished.timings();
-    check(!device.features.has('timestamp-query') || (times.focus > 0 && times.clouds > 0 && times.volumetrics > 0 && times.exposure >= 0 && times.light > 0 === indirectLight),
+    check(!timestamps || (times && times.focus > 0 && times.clouds > 0 && times.volumetrics > 0 && times.exposure >= 0 && times.light > 0 === indirectLight),
       `Timings of every part at ${name}: ${JSON.stringify(times)}`);
     seconds = 0;
     finished.load(boards([0.9, 0.05, 0.05]));
     check(furthest(pixels(), plain) === 0, 'The plain picture returns at ' + name);
     const error = await device.popErrorScope();
     check(!error, `The finish passes validation at ${name}: ${error?.message}`);
-  } finally {
-    finished.dispose();
-  }
-  await device.lost;
+  });
 }
-// Surface detail: a floor in strips, one for each finish that has it and one without a finish.
 const strips = ['plaster', 'brick', 'tiles', 'standingSeam', 'paving', 'grain', 'soil', 'grass', 'asphalt', 'concrete', 'bare'];
 const paving = await packSource(JSON.stringify({
   format: 1, id: 'strips', version: '1', models: {},
@@ -1124,16 +1062,14 @@ const street = {
 };
 for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
   const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
-  const floor = await createRenderer(canvas, { ...options, samples, indirectLight });
-  const device = rendererDevice();
-  const { createTexture } = device;
-  let made = 0;
-  device.createTexture = function (descriptor) {
-    if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers >= 27) made++;
-    return createTexture.call(this, descriptor);
-  };
-  device.pushErrorScope('validation');
-  try {
+  await exercise({ samples, indirectLight }, async (floor, device) => {
+    const { createTexture } = device;
+    let made = 0;
+    device.createTexture = function (descriptor) {
+      if (descriptor.size.width === 256 && descriptor.size.depthOrArrayLayers >= 27) made++;
+      return createTexture.call(this, descriptor);
+    };
+    device.pushErrorScope('validation');
     floor.load(street);
     const camera = { ...frame.camera, eye: [0, -7, 5], target: [0, 0, 0], up: [0, 0, 1], blur: 0 };
     const environment = { ...dynamic.dynamics.environment, rain: 0, snow: 0, wetness: 0 };
@@ -1160,7 +1096,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     show({ surfaceDetail: true, wetMirror: 0, mirror: -1, giProbes: true, volumetrics: {}, weatherShelter: 20, nearShadowRange: 8 }, { ...wet, decals });
     floor.load(street);
     check(show({ surfaceDetail: true }) === detail && made === 2, 'The textures are made once at ' + name);
-    // No model here has bark, so the first tile with some must bring its shader along.
     const logs = { id: 'logs', instances: [], meshes: [{ id: 'log', material: 'log', indices: [0, 1, 2, 0, 2, 3],
       vertices: [[-2, -2, 0.5], [2, -2, 0.5], [2, 2, 0.5], [-2, 2, 0.5]] }] };
     const wooded = { ...street, packs: [paving, grove] };
@@ -1171,10 +1106,7 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(streamed !== plain && show({}) === streamed, 'Bark arrives with a later tile at ' + name);
     const error = await device.popErrorScope();
     check(!error, `Surface detail passes validation at ${name}: ${error?.message}`);
-  } finally {
-    floor.dispose();
-  }
-  await device.lost;
+  });
 }
 check(losses.length === 1 && !context.getConfiguration(), 'Intentional disposal');
 console.log('Renderer lifecycle OK');

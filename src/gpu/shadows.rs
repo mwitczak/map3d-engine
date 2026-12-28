@@ -3,7 +3,6 @@ use crate::{lighting::{Light, SPOT_EDGE}, Camera, Result};
 use glam::{Mat4, Vec3, Vec3Swizzles};
 use wgpu::*;
 
-/// Widths of the square shadow maps in pixels.
 #[derive(Clone, Copy)]
 pub(crate) struct ShadowSizes {
     pub far: u32,
@@ -16,15 +15,11 @@ impl Default for ShadowSizes {
     fn default() -> Self { Self { far: 1536, near: 1536, spot: 1024 } }
 }
 
-/// Surfaces closer than this to a spot light let its light through, so that a lamp can sit inside its housing.
 const SPOT_NEAR: f32 = 0.3;
-/// Texels around the cone, for the filter at its edge.
 const SPOT_BORDER: f32 = 4.;
-/// Largest filter radius of each cascade in texels. The shader holds the first one too.
 const WIDEST_FAR: f32 = 7.;
 const WIDEST_NEAR: f32 = 10.;
 
-/// A depth map with its own copy of the view, in which `light_vp` belongs to this map.
 #[derive(Clone)]
 pub(super) struct DepthMap {
     pub map: TextureView,
@@ -51,14 +46,12 @@ fn depth(device: &Device, size: u32) -> Result<TextureView> {
     Ok(attachment(device, extent(size, size)?, TextureFormat::Depth32Float, 1))
 }
 
-/// The far cascade of the sun, and maps that exist from the first frame that needs them.
 #[derive(Clone)]
 pub(super) struct Shadows {
     pub sizes: ShadowSizes,
     pub far: TextureView,
     pub near: Option<DepthMap>,
     pub spot: Option<DepthMap>,
-    /// The highest surface over each place, without leaf cards and actors.
     pub shelter: Option<DepthMap>,
     unused: TextureView,
 }
@@ -69,13 +62,11 @@ impl Shadows {
         Ok(Self { sizes, far: depth(device, sizes.far)?, near: None, spot: None, shelter: None, unused: depth(device, 1)? })
     }
 
-    /// The far, near, spot and shelter maps for the shaders that read them.
     pub fn maps(&self) -> [&TextureView; 4] {
         let [near, spot, shelter] = [&self.near, &self.spot, &self.shelter].map(|m| m.as_ref().map_or(&self.unused, |m| &m.map));
         [&self.far, near, spot, shelter]
     }
 
-    /// Texture and camera payload allocated on demand by the offscreen view.
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn added_bytes(&self, before: &Self) -> u64 {
         [
@@ -88,7 +79,6 @@ impl Shadows {
         }).sum()
     }
 
-    /// Create the maps that a frame needs. True when the shaders must be bound again.
     pub fn provide(&mut self, device: &Device, [near, spot, shelter]: [bool; 3], casters: &Pipelines, cards: &Buffer) -> Result<bool> {
         let mut created = false;
         for (wanted, slot, label, size) in [
@@ -107,7 +97,6 @@ impl Shadows {
         Ok(created)
     }
 
-    /// Follow a change of the pipelines that draw the far cascade.
     pub fn follow(&mut self, device: &Device, casters: &Pipelines, cards: &Buffer) {
         for slot in [&mut self.near, &mut self.spot].into_iter().flatten() {
             slot.casters = casters.twin(device, &slot.camera, cards);
@@ -115,8 +104,6 @@ impl Shadows {
     }
 }
 
-/// Sunlight on a square of `radius` around a centre, moved in whole texels. Casters
-/// count up to twice the `reach` towards the sun, and surfaces as far behind the centre.
 pub(super) fn sun_projection(center: Vec3, sun: Vec3, radius: f32, reach: f32, size: u32) -> Mat4 {
     let up = if sun.z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
     let mut light = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 4. * reach)
@@ -127,19 +114,15 @@ pub(super) fn sun_projection(center: Vec3, sun: Vec3, radius: f32, reach: f32, s
     light
 }
 
-/// The detailed cascade in front of the camera.
 pub(super) struct NearCascade {
     pub light: Mat4,
-    /// Offset along the normal in metres, depth bias, filter texels per unit of depth, and the widest filter in texels.
     pub filter: [f32; 4],
-    /// Border for casters just outside, in clip units.
     pub margin: f32,
 }
 
 impl NearCascade {
     pub fn new(c: &Camera, sun: Vec3, range: f32, far_range: f32, sizes: ShadowSizes) -> Self {
         let radius = range.min(far_range);
-        // The same depth as in the far cascade, so that both hold the same tall casters.
         let light = sun_projection(near_center(c, radius), sun, radius, far_range, sizes.near);
         let texel = 2. * radius / sizes.near as f32;
         let far_texel = 2. * far_range / sizes.far as f32;
@@ -149,8 +132,6 @@ impl NearCascade {
     }
 }
 
-/// The square starts where the lower edge of the picture meets the level of the
-/// target, and does not go past the target. A low camera gets the ground ahead of it.
 fn near_center(c: &Camera, radius: f32) -> Vec3 {
     let (eye, target) = (Vec3::from(c.eye), Vec3::from(c.target));
     let ahead = (target - eye).xy();
@@ -164,18 +145,13 @@ fn near_center(c: &Camera, radius: f32) -> Vec3 {
     (eye.xy() + ahead * (along / distance)).extend(target.z)
 }
 
-/// Width of the shelter map in pixels.
 const SHELTER_SIZE: u32 = 2048;
-/// Rain and snow fall up to this far from the camera, in metres.
 const PRECIPITATION: f32 = 28.;
-/// Radius in metres in which something must cover most of the ground to keep it dry. Wires and poles do not.
 const COVER: f32 = 0.6;
 
-/// The ground around the camera from straight above. It moves in large steps, so one map lasts many frames.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Shelter {
     pub view: Mat4,
-    /// Filter radius in the units of `uv`.
     pub filter: f32,
 }
 
@@ -183,7 +159,6 @@ impl Shelter {
     pub fn new(c: &Camera, range: f32) -> Self {
         let step = range / 8.;
         let (eye, target) = (Vec3::from(c.eye), Vec3::from(c.target));
-        // As far ahead as the precipitation around the camera allows.
         let ahead = (target - eye).xy().clamp_length_max((range - PRECIPITATION - step).max(0.));
         let center = ((eye.xy() + ahead) / step).round() * step;
         let height = (target.z / 16.).round() * 16.;
@@ -191,7 +166,6 @@ impl Shelter {
     }
 }
 
-/// The view from a spot light over its whole cone, up to its reach.
 pub(super) fn spot_projection(light: &Light, size: u32) -> Mat4 {
     let (at, forward) = (Vec3::from_slice(&light.position), Vec3::from_slice(&light.forward));
     let reach = light.position[3];
@@ -200,12 +174,10 @@ pub(super) fn spot_projection(light: &Light, size: u32) -> Mat4 {
     Mat4::perspective_rh(2. * spot_slope(size).atan(), 1., near, reach) * Mat4::look_to_rh(at, forward, up)
 }
 
-/// Half the width of the spot map at a distance of one metre.
 fn spot_slope(size: u32) -> f32 {
     SPOT_EDGE.acos().tan() / (1. - 2. * SPOT_BORDER / size as f32)
 }
 
-/// Width of a texel of the spot map in metres, per metre of distance.
 pub(super) fn spot_texel(size: u32) -> f32 { 2. * spot_slope(size) / size as f32 }
 
 #[cfg(test)]

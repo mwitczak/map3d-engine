@@ -4,49 +4,22 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="./viewer.css">
+<link rel="stylesheet" href="../viewer/viewer.css">
 <title>OSM live · Map3D Engine</title>
 <canvas tabindex="0" aria-label="3D map. Drag to orbit, Shift-drag to pan, scroll to zoom, click a building to inspect it."></canvas>
-<header class="panel">
-  <div class="row heading">
-    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
-      <path d="M2 21 16 28 30 21M2 15 16 22 30 15"/>
-      <path d="M2 9 16 2 30 9 16 16Z" fill="currentColor"/>
-    </svg>
-    <h1>OSM live</h1>
-    <button id="refresh" type="button" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6"/></svg>
-      Refresh
-    </button>
-  </div>
-  <form role="search">
+<output id="message">Opening WebGPU…</output>
+<span id="status" class="map" role="status" hidden></span>
+<nav>
+  <form class="row" role="search">
     <input id="query" type="search" placeholder="Place or coordinates" aria-label="Place or latitude, longitude" required maxlength="200" autocomplete="off">
-    <button aria-label="Search" title="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/></svg></button>
+    <button class="primary" data-icon="search" aria-label="Search"></button>
   </form>
-  <label class="picker location">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>
-    <select id="places" aria-label="Preset places"></select>
-  </label>
-  <div class="row status"><i></i><output id="status">Opening WebGPU…</output></div>
-  <p id="message" role="alert"></p>
-</header>
-<nav aria-label="Map controls">
-  <button class="panel" id="north" title="Face north" aria-label="Face north">
-    <svg viewBox="0 0 32 32" aria-hidden="true">
-      <path fill="#d4573b" d="M9 17 16 1 23 17 16 14Z"/>
-      <path fill="currentColor" d="M9 18 16 31 23 18 16 15Z"/>
-    </svg>
-  </button>
-  <div class="panel">
-    <button id="closer" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
-    <button id="wider" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-  </div>
-  <button class="panel" id="share" aria-label="Copy view link" title="Copy view link">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-4-1 3-3a4.25 4.25 0 1 1 6 6l-3 3m-4 2-3 3a4.25 4.25 0 1 1-6-6l3-3"/></svg>
-  </button>
+  <p id="search-state" role="status"></p>
+  <label>Places<select id="places"></select></label>
+  <button id="refresh" data-icon="reset" disabled>Refresh map</button>
 </nav>
-<aside id="building" class="panel" aria-live="polite" hidden>
-  <button id="dismiss" aria-label="Close building"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+<aside id="building" aria-live="polite" hidden>
+  <button id="dismiss" data-icon="close" aria-label="Close building"></button>
   <h2></h2>
   <div id="address"></div>
   <a id="feature" target="_blank" rel="noopener noreferrer"></a>
@@ -54,32 +27,44 @@
   <dl></dl>
 </aside>
 <div id="point" hidden></div>
-<section class="panel row" aria-label="Season, hour and weather">
-  <label class="picker">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19C0 5 12 6 21 3c-1 8 0 19-16 16Zm-2 2 12-11"/></svg>
-    <select id="season" aria-label="Season"></select>
-  </label>
-  <label class="row hour">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
-    <span id="clock"></span><input id="hour" aria-label="Solar hour" type="range" min="0" max="23.95" step="0.05">
-  </label>
-  <label class="picker">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 19a4.5 4.5 0 1 0-.1-9 6.5 6.5 0 1 0-8.5 9Z"/></svg>
-    <select id="weather" aria-label="Weather"></select>
-  </label>
-</section>
-<details class="panel">
-  <summary>Controls</summary>
-  <div>Drag to orbit. Shift-drag, right-drag or use the arrow keys to pan. Scroll to zoom. On touch, use two fingers to move and pinch to zoom. Select a building for OSM tags.</div>
-</details>
-<div id="notice" role="status"></div>
-<footer>© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (<a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL</a>) <span>·</span> <a href="https://overpass-api.de/">Overpass</a> <span>·</span> <a href="https://nominatim.org/">Nominatim</a></footer>
+<small class="credit">© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> ·
+  <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen heights</a></small>
+<dialog id="options">
+  <button id="north" data-icon="north">Face north</button>
+  <div class="row">
+    <button id="closer" data-icon="in">Zoom in</button><button id="wider" data-icon="out">Zoom out</button>
+  </div>
+  <button id="share">Copy view link</button>
+  <p>Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>
+    (<a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL</a>) ·
+    <a href="https://overpass-api.de/">Overpass</a> · <a href="https://nominatim.org/">Nominatim</a></p>
+  <details>
+    <summary id="credits">Terrain credits</summary>
+  <p>Mapzen <a href="https://registry.opendata.aws/terrain-tiles/">Terrain Tiles on AWS</a>
+    · <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">Data sources and licences</a>.
+    Heights are resampled, smoothed, adjusted at water and expressed relative to the map origin.</p>
+  <ul>
+    <li>ArcticDEM uses DigitalGlobe, Inc. imagery, with National Science Foundation funding under awards 1043681, 1559691 and 1542736.</li>
+    <li>Australia © Commonwealth of Australia (Geoscience Australia) 2017.</li>
+    <li>Austria © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich.</li>
+    <li>Canada contains information licensed under the Open Government Licence – Canada.</li>
+    <li>Europe produced using Copernicus data and information funded by the European Union – EU-DEM layers.</li>
+    <li>Global ETOPO1 from the U.S. National Oceanic and Atmospheric Administration, National Centers for Environmental Information, U.S. Department of Commerce. U.S. government material is not subject to copyright protection in the United States.</li>
+    <li>Mexico from INEGI, Continental relief, 2016.</li>
+    <li>New Zealand © 2011 Crown copyright, Land Information New Zealand and the New Zealand Government. All rights reserved.</li>
+    <li>Norway © Kartverket.</li>
+    <li>United Kingdom © Environment Agency copyright and/or database right 2015. All rights reserved.</li>
+    <li>U.S. 3DEP (formerly NED), global GMTED2010 and SRTM courtesy of the U.S. Geological Survey.</li>
+  </ul>
+  </details>
+</dialog>
 <script type="importmap">
 {"imports":{
   "@map3d/engine":"../node_modules/@map3d/engine/index.js",
   "@map3d/kit":"../node_modules/@map3d/kit/index.js",
   "@map3d/city":"../node_modules/@map3d/city/index.js",
   "@map3d/osm":"../node_modules/@map3d/osm/index.js",
+  "@map3d/roads-pl":"../node_modules/@map3d/roads-pl/index.js",
   "@map3d/buildings-pl":"../node_modules/@map3d/buildings-pl/index.js"
 }}
 </script>

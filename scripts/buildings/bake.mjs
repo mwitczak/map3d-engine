@@ -1,4 +1,3 @@
-/** Data-only building package compiler. References are expanded before the SDK validates the wire program. */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,7 +14,16 @@ function reference(from, key) {
 const weighted = (list, resolve = value => value) => list.map(([value, weight, randomKey]) =>
   ({ value: resolve(value), weight, randomKey }));
 
-/** Tuple expressions keep scoring tables compact. Named expressions cannot be recursive. */
+function familyChoices(choice, families) {
+  if (choice.familyValues) return families.map(({ value }) => ({ when: ['eq', choice.familyValues, value], value }));
+  const field = choice.familyLabels;
+  if (!field) return choice;
+  return families.flatMap(({ value, labels, before }) => {
+    const match = { when: ['in', field, labels], value };
+    return before?.[field] ? [{ when: before[field], value }, match] : [match];
+  });
+}
+
 function expand(program, definitions) {
   const vocabulary = new Set();
   function expression(raw, stack = []) {
@@ -57,15 +65,14 @@ export function bake(directory) {
   for (const profile of profiles) output[profile] = { source, manifest: {
     format: 1, generator: 1, packId: pack.id, packHash: source.sha256, minEngine: pack.minEngine, profile,
   } };
-  const { definitions, ...inference } = read('inference');
+  const { definitions, families, ...inference } = read('inference');
+  if (families) for (const field of inference.fields) field.choices = field.choices.flatMap(choice => familyChoices(choice, families));
   const contexts = read('contexts'), groups = read('groups'), classes = read('classes');
   const facades = read('facades'), operations = read('attachments'), catalogue = read('archetypes');
   const basePalettes = read('palettes');
   const train = join(directory, 'survey', 'train.json');
   if (existsSync(train)) calibrate({ catalogue, palettes: basePalettes }, read('calibration'), JSON.parse(readFileSync(train, 'utf8')));
   output.presets = map(read('presets'), ({ look, randomKey, palettes = {}, roofs = {}, walls = {}, scores = {} }) => {
-    // A program may share a scene with legacy packs exposing real materials
-    // under short names such as "flatRoof". Scope internal selectors too.
     const sets = { ...basePalettes, ...palettes };
     const qualify = id => Object.hasOwn(sets, id) ? pack.id + '.palette.' + id : id;
     const forms = map({ ...read('roofs'), ...roofs }, roof => ({ ...roof, materialSet: qualify(roof.materialSet) }));

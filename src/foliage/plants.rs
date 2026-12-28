@@ -1,25 +1,23 @@
-//! `FOL1`: the plants of one tile as records of 32 bytes, next to its ordinary geometry.
 use super::canopy::{CANOPY_NODES, CANOPY_SIDE, CANOPY_STEP, OVERHANG};
 use crate::{Point, Result};
 use serde::{Deserialize, Serialize};
 
 const TAG: &[u8] = b"FOL1";
 const HEADER_LIMIT: usize = 2 << 20;
-/// A tile holds this many plants at most.
 pub const TILE_PLANTS: usize = 16_384;
 
-/// One plant. The renderer reads these bytes as they are.
+/// A 32-byte plant record in GPU layout.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Plant32 {
-    /// Which of the sorted IDs of the tile belongs to it.
+    /// Index into the tile's sorted plant IDs.
     pub id_index: u32,
     pub form: u16,
     pub flags: u16,
-    /// Where its root meets the ground, in metres.
+    /// Root position at ground level in metres.
     pub at: Point,
     pub height_cm: u16,
-    /// Width of the crown along its own X and Y axis.
+    /// Crown widths along local X and Y.
     pub major_cm: u16,
     pub minor_cm: u16,
     /// 65,536 steps to a full turn.
@@ -28,15 +26,15 @@ pub struct Plant32 {
 }
 const _: () = assert!(size_of::<Plant32>() == 32);
 
-/// Bits of `Plant32::flags`. A plant without any stands inside a wood.
+/// Zero flags place the plant inside a wood.
 pub struct PlantFlags;
 impl PlantFlags {
     pub const ISOLATED: u16 = 1;
     pub const FRINGE: u16 = 2;
     pub const SHRUB: u16 = 4;
-    /// Stays visible however small it gets.
+    /// Remains visible at any projected size.
     pub const LANDMARK: u16 = 8;
-    /// Stands deep inside a closed wood. From afar the canopy of its tile shows it.
+    /// At long range the tile canopy represents this plant.
     pub const CANOPY: u16 = 16;
     const ALL: u16 = 31;
 }
@@ -49,17 +47,14 @@ struct Header {
     terrain_revision: String,
     origin_id: String,
     registry_hash: String,
-    /// West, south, east and north. The tile owns what stands on the first two borders.
     bounds: [f32; 4],
     grid_step: f32,
     grid_size: usize,
     plant_count: usize,
     ids: Vec<String>,
-    /// Plants of the neighbours that reach into the canopy. Their records come after those of the tile.
     overhang_count: usize,
 }
 
-/// The plants of a tile with whatever ties them to a scene.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoliageTile {
     pub id: String,
@@ -67,19 +62,18 @@ pub struct FoliageTile {
     pub terrain_revision: String,
     pub origin_id: String,
     pub registry_hash: String,
+    /// West, south, east and north in metres. Only the west and south boundaries belong to the tile.
     pub bounds: [f32; 4],
     /// Sorted by their UTF-8 bytes.
     pub ids: Vec<String>,
     pub plants: Vec<Plant32>,
-    /// Plants with `PlantFlags::CANOPY` that stand in neighbours and reach over the border. They only shape the canopy.
+    /// Neighbouring plants with `PlantFlags::CANOPY` contribute only to the canopy.
     pub overhang: Vec<Plant32>,
-    /// The nodes of the closed canopy, four bytes each: height of the ground in steps of 5 cm (two bytes), height of the canopy
-    /// above it in steps of 25 cm and how much of the place crowns cover. From the south-west, eastwards first, with one node
-    /// around the tile. Empty without a canopy.
+    /// Empty or four bytes per node, east first from the southwest with a one-node border.
+    /// Ground uses two bytes in 5 cm steps, then canopy height in 25 cm steps and crown coverage.
     pub canopy: Vec<u8>,
 }
 
-/// Whether a tile owns a place.
 pub(super) fn owns([west, south, east, north]: [f32; 4], x: f32, y: f32) -> bool { x >= west && x < east && y >= south && y < north }
 
 fn check(tile: &FoliageTile, forms: usize) -> Result<()> {
@@ -137,7 +131,7 @@ pub fn pack_foliage(tile: &FoliageTile) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Decode the plants of a tile. `forms` is how many forms the registry has.
+/// `forms` is the number of registered forms.
 pub fn unpack_foliage(bytes: &[u8], forms: usize) -> Result<FoliageTile> {
     let short = || "truncated foliage".to_string();
     let (tag, rest) = bytes.split_at_checked(4).ok_or_else(short)?;

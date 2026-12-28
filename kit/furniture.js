@@ -1,9 +1,6 @@
 import { clamp, part } from './shape.js';
 
-/**
- * Street or park lamp grounded at `z = 0`. For `style: 'road'` and `'wall'`,
- * the bracket and luminaire reach along `+X`.
- */
+/** Base at z = 0. Road and wall lamps extend along +X. */
 export function streetLamp({
   style = 'road',
   pole,
@@ -48,10 +45,7 @@ export function streetLamp({
   };
 }
 
-/**
- * Traffic signal mast with optional cantilever arm reaching along `+X` and
- * signal heads facing `-Y`.
- */
+/** Signal heads face −Y. The optional arm extends along +X. */
 export function trafficSignal({
   pole,
   housing,
@@ -80,10 +74,7 @@ export function trafficSignal({
   return { parts };
 }
 
-/**
- * Public transit shelter or open stop post, grounded at `z = 0`. Shelters stand
- * along `X` with their open side facing `-Y`.
- */
+/** Base at z = 0. Shelters run along X and open toward −Y. */
 export function transitShelter({
   frame,
   glass,
@@ -130,10 +121,7 @@ export function transitShelter({
   return { parts };
 }
 
-/**
- * Neutral geometric road sign facing `+X`, grounded at `z = 0`.
- * Supports `'circle'`, `'triangle'`, `'yield'`, `'octagon'`, `'square'`, `'diamond'`.
- */
+/** Signs face +X with their base at z = 0. */
 export function trafficSign({
   shape = 'circle',
   pole,

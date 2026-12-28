@@ -1,7 +1,3 @@
-/** Tools that turn OpenStreetMap elements and height grids into the plain data that `@map3d/city` reads. They work on
- * data in memory, in browsers and in Node, and depend on no other package. The shapes below match the types of
- * `@map3d/city`, so results can be passed on as they are. */
-
 /** A place in scene metres, X east and Y north. */
 export type Place = [x: number, y: number];
 /** WGS 84 in degrees. */
@@ -9,30 +5,24 @@ export interface LatLon {
   lat: number;
   lon: number;
 }
-/** The south-western and the north-eastern corner. */
+/** Southwest corner followed by northeast corner. */
 export type Bounds = [Place, Place];
-/** A height in metres at a place, or NaN where it is not known. */
+/** Height in metres or NaN if unknown. */
 export type Height = (x: number, y: number) => number;
 
-// Projection
-
-/** Metres east and north of `origin`, by a transverse Mercator projection around it. True north is up at the origin.
- * Distances are right to 1 in 100 000 up to 28 km east or west of it. Mind the order: latitude first. */
+/** Latitude first. Local transverse Mercator gives metres east and north with true north at the origin. */
 export function latLonToMeters(lat: number, lon: number, origin: LatLon): Place;
-/** The inverse of `latLonToMeters`. */
 export function metersToLatLon(x: number, y: number, origin: LatLon): LatLon;
-/** Easting and northing in the Polish national grid EPSG:2180 (PL-1992). Mind the order: longitude first, and easting
- * first in the result. For places in and near Poland. */
-export function wgs84ToEpsg2180(lon: number, lat: number): [easting: number, northing: number];
-/** Another name for `wgs84ToEpsg2180`. */
-export const toGrid: typeof wgs84ToEpsg2180;
-/** The inverse of `wgs84ToEpsg2180`. */
-export function epsg2180ToWgs84(easting: number, northing: number): [lon: number, lat: number];
+/** Longitude first. Returns easting and northing in the Polish national grid (EPSG:2180). */
+export function lonLatToEpsg2180(lon: number, lat: number): [easting: number, northing: number];
+export function epsg2180ToLonLat(easting: number, northing: number): [lon: number, lat: number];
+export const wgs84ToEpsg2180: typeof lonLatToEpsg2180;
+export const toGrid: typeof lonLatToEpsg2180;
+export const epsg2180ToWgs84: typeof epsg2180ToLonLat;
 
-/** Turns places on the map into places in the scene. */
 export interface Projection {
   system: 'local' | 'epsg2180';
-  /** What lies at scene zero. */
+  /** WGS 84 point at scene zero. */
   origin: LatLon;
   /** Easting and northing of the origin. Only with the system `epsg2180`. */
   gridOrigin?: [easting: number, northing: number];
@@ -40,13 +30,10 @@ export interface Projection {
   toLatLon(place: Place): LatLon;
 }
 
-/** `local`, the default, is `latLonToMeters` and works everywhere. `epsg2180` keeps the axes of the Polish grid, so that
- * its height grids need no resampling: a scene place is the grid place minus `gridOrigin`. */
+/** Defaults to local transverse Mercator. EPSG:2180 preserves grid axes and subtracts `gridOrigin`. */
 export function createProjection(options: LatLon & { system?: 'local' | 'epsg2180' }): Projection;
 
-// Heights
-
-/** Heights of equal cells, such as ground (NMT) or surface (NMPT) models. */
+/** Ground or surface heights on a regular grid. */
 export interface HeightGrid {
   columns: number;
   rows: number;
@@ -55,56 +42,57 @@ export interface HeightGrid {
   /** Outer edges of the western column and of the southern row. */
   west: number;
   south: number;
-  /** Heights at the centres of the cells, row by row from the north-western one. NaN where there is no data. */
+  /** Cell-centre heights run east in rows from the northwest. NaN marks missing data. */
   values: Float32Array;
 }
 
-/** Reads an Esri ASCII grid (`.asc`). Names in the header can have any case and order. `xllcenter` and `yllcenter` are
- * turned into edges. Without `NODATA_value` it is -9999. Throws a TypeError that says what is wrong with bad data. */
+/**
+ * Esri ASCII headers accept any order and case. Centre origins become edges.
+ * Missing data defaults to −9999. Invalid input raises TypeError.
+ */
 export function parseAsciiGrid(input: string | ArrayBuffer | ArrayBufferView): HeightGrid;
 
-/** The height of the cell that holds a place, in the coordinates of the grid. NaN outside and without data. */
+/** Returns the containing cell's height or NaN outside the grid or for missing data. */
 export function sampleNearest(grid: HeightGrid, x: number, y: number): number;
-/** The height between the four nearest centres. Those without data are left out. It is NaN in the same places as
- * `sampleNearest`, and level between the outermost centres and the edge of the grid. */
+/**
+ * Interpolates valid cell centres and holds edge values constant. Returns NaN wherever `sampleNearest` does.
+ */
 export function sampleBilinear(grid: HeightGrid, x: number, y: number): number;
 
-/** One height function in scene metres over one or more grids. Where grids overlap, the first one with data counts. */
+/** Returns scene metres from the first grid with data at each position. */
 export function createHeights(grids: HeightGrid | HeightGrid[], options?: {
   /** The projection of the scene. Needed unless the grids are in scene metres. */
   projection?: Projection;
-  /** The coordinates of the grids: `epsg2180`, `wgs84` for degrees with X as longitude, or `local` for scene metres.
-   * Default `epsg2180` with a projection, else `local`. */
+  /**
+   * Defaults to EPSG:2180 with a projection or local metres without one.
+   * WGS 84 uses longitude for X. Specify the grid outside Poland.
+   */
   crs?: 'epsg2180' | 'wgs84' | 'local';
   /** Default `bilinear`. */
   method?: 'bilinear' | 'nearest';
-  /** Height of scene zero, which is subtracted. Default 0. */
+  /** Elevation subtracted from all samples, default 0. */
   level?: number;
 }): Height;
 
-/** A sheet of ground as in `@map3d/city`. */
 export interface Ground {
   columns: number;
   rows: number;
-  /** Corners of the cells, row by row from the north-western one. */
+  /** Cell corners in rows from the northwest. */
   points: [x: number, y: number, z: number][];
 }
 
-/** Ground over `bounds` with cells of about `cell` metres, as many as fit best. */
+/** Fits whole cells to the bounds with a target cell size in metres. */
 export function groundFromHeights(height: Height, bounds: Bounds, cell: number, options?: {
-  /** Height for places without data. Without it they throw a RangeError. */
+  /** Fallback height for missing data. Omit to raise RangeError on a missing sample. */
   missing?: number;
 }): Ground;
 
-// Tags
-
-/** Tags of an element, as in OpenStreetMap. */
 export type Tags = Readonly<Record<string, string | undefined>>;
 
-/** Metres of a value such as `3.5`, `3,5 m`, `350 cm` or `12'6"`, the first one of a list. Nothing if it is not a measure. */
+/** Returns the first listed measure in metres or undefined if invalid. */
 export function parseMeasure(value: string | number | undefined): number | undefined;
 
-/** Whether a way lies on the ground, on a bridge or in a tunnel. Passages through buildings lie on the ground. */
+/** Building passages and avalanche shelters count as ground unless tagged underground. */
 export function structureOf(tags: Tags): {
   kind: 'ground' | 'bridge' | 'tunnel';
   /** Default 0, 1 for bridges and -1 for tunnels. */
@@ -112,11 +100,12 @@ export function structureOf(tags: Tags): {
 };
 
 export type ParkingKind = 'parallel' | 'diagonal' | 'perpendicular';
+export type DrivingSide = 'right' | 'left';
 export type TurnArrow = 'straight' | 'left' | 'right' | 'straight-left' | 'straight-right' | 'merge-left' | 'merge-right';
 
-/** What tags tell about a street. Left and right are as seen along the way. */
+/** Left and right follow the way direction. */
 export interface StreetTags {
-  /** Metres from kerb to kerb: as tagged, or else 3.2 m for each lane, or else what is usual for the class. */
+  /** Kerb-to-kerb metres from the width tag, then 3.2 m per lane, then the road class default. */
   width: number;
   walks?: { left?: number; right?: number };
   /** Only given for streets without a paved surface. */
@@ -129,10 +118,14 @@ export interface StreetTags {
   lamp?: 'major';
 }
 
-/** Reads `highway` from `motorway` to `service`, `track` and `pedestrian`. Nothing for other tags and for areas. */
+/** Handles linear highways including tracks and pedestrian streets. Ignores areas and unsupported classes. */
 export function mapStreet(tags: Tags, options?: {
-  /** Metres of a sidewalk without a width. City streets that do not say if they have sidewalks get them on both sides,
-   * and roundabouts on the outer side. False leaves those without. Default 2.2. */
+  /** Inferred roundabout walks and unsided cycle lanes. Default right. */
+  drivingSide?: DrivingSide;
+  /**
+   * Default width is 2.2 m. Untagged urban streets get both sides
+   * and roundabouts the outside. False disables inferred sidewalks.
+   */
   sidewalk?: number | false;
 }): StreetTags | undefined;
 
@@ -143,18 +136,18 @@ export interface PathTags {
   handrail?: false | 'left' | 'right' | 'both';
 }
 
-/** Reads `footway`, `path`, `bridleway`, `cycleway` and `steps`. Nothing for other tags, areas and crossings. */
+/** Handles footways, paths, bridleways, cycleways and steps. Excludes areas and crossings. */
 export function mapPath(tags: Tags): PathTags | undefined;
 
 export interface CrossingTags {
-  /** Only for ways, as `cycle`. */
+  /** Width and cycle designation apply only to ways. */
   width?: number;
   cycle?: true;
   /** Only given for crossings without paint. */
   marked?: false;
 }
 
-/** Reads crossings that are nodes (`highway=crossing`) or ways (`footway=crossing`, `cycleway=crossing`). */
+/** Accepts `highway=crossing` nodes and crossing ways tagged as footways or cycleways. */
 export function mapCrossing(tags: Tags): CrossingTags | undefined;
 
 export interface CalmingTags {
@@ -166,7 +159,7 @@ export function mapCalming(tags: Tags): CalmingTags | undefined;
 export interface TrackTags {
   /** Metres. Only given if tagged. */
   gauge?: number;
-  /** Trams and light rail have a wire unless the tags say otherwise, trains only if they are electrified. */
+  /** Trams and light rail default to wired. Trains require electrification. */
   wire: boolean;
 }
 
@@ -175,37 +168,37 @@ export function mapTrack(tags: Tags): TrackTags | undefined;
 
 export interface Roof {
   shape: 'flat' | 'gabled' | 'hipped' | 'pyramidal' | 'dome' | 'skillion' | 'pitched';
-  /** Given if the tags have no shape and a low building gets `pitched`. */
+  /** True for an inferred pitched roof on a low building. */
   assumed?: true;
   height?: number;
   slope?: number;
   /** Radians clockwise from north. */
   direction?: number;
   orientation?: 'along' | 'across';
-  /** `clay`, `copper`, `slate`, `metal` or the value of `roof:material`. Without a material `roof:colour` picks one.
-   * `@map3d/city` ignores names that the style does not have. */
+  /** Uses `roof:material` with a fallback from `roof:colour`. The city style ignores unknown materials. */
   material?: string;
 }
 
 export interface BuildingTags {
-  /** Metres from the ground to the bottom of a part that does not reach it. */
+  /** Clearance below an elevated part in metres. */
   base?: number;
-  /** Storeys from `base` up. If neither these nor the height are tagged, what is usual for the use. */
+  /** Storeys above `base`. Defaults by building use when both levels and height are missing. */
   levels?: number;
   /** Metres from `base` to the top of the roof. */
   height?: number;
-  /** `apartments`, `house`, `retail`, `office`, `hotel`, `church`, `university` or `civic`. Nothing for others. */
+  /**
+   * Recognises apartments, house, retail, office, hotel, church, university and civic. Other uses are omitted.
+   */
   kind?: string;
   /** Only given for sheds, garages and the like. */
   windows?: false;
-  /** From the material `glass`, `brick`, `sandstone`, `stone` or `plaster`, or from the colour `cream`, `ochre`,
-   * `terracotta`, `stone` or `sage`. */
+  /** Derived from facade material or colour tags. */
   facade?: string;
-  /** Left out for a flat roof that is a guess. */
+  /** An inferred flat roof leaves this field unset. */
   roof?: Roof;
 }
 
-/** Reads `building` and `building:part`. Nothing for ruins, building sites and roofs without walls. */
+/** Accepts buildings and parts. Skips ruins, construction sites and roofs without walls. */
 export function mapBuilding(tags: Tags): BuildingTags | undefined;
 
 /** Centimetres except for the median (decimetres). Source must identify the dataset and release. */
@@ -225,7 +218,7 @@ export interface RegisterColumns {
   u?: readonly number[];
   e?: readonly number[];
 }
-/** Decoded delta columns for ways and relations. Zero means absent. Unrecognized era codes stay unknown. */
+/** Zero denotes a missing observation in decoded way and relation columns. Unknown era codes are omitted. */
 export function buildingRegister(blocks: readonly { source: string; way?: RegisterColumns; relation?: RegisterColumns }[],
   options: { source: string; eras?: Record<number, string> }): Record<string, BuildingRegister>;
 interface Observation<T> { value: T; origin: 'mapped' | 'register' | 'estimated'; source?: string }
@@ -246,7 +239,7 @@ export interface BuildingSourceEvidence {
 }
 export function mapBuildingEvidence(tags: Tags, register?: BuildingRegister): BuildingSourceEvidence;
 
-/** The land cover of an area, such as `water`, `forest`, `park`, `meadow`, `farmland`, `pavement`, `parking` or `urban`. */
+/** Returns a land cover key for `LandArea.kind`. Excludes underground and multi-storey car parks. */
 export function areaKind(tags: Tags): string | undefined;
 /** Reads `river`, `canal`, `stream`, `tidal_channel`, `drain` and `ditch`. */
 export function mapWaterway(tags: Tags): { width: number } | undefined;
@@ -257,12 +250,12 @@ export interface BarrierTags {
   height?: number;
 }
 
-/** Reads the kinds above, and `cable_barrier`, `handrail`, `railing` and `jersey_barrier` as the one that is most alike. */
+/** Maps cable barriers, handrails, railings and Jersey barriers to the closest supported kind. */
 export function mapBarrier(tags: Tags): BarrierTags | undefined;
 
 export interface TreeTags {
   height?: number;
-  /** Diameter of the crown. */
+  /** Crown diameter in metres. */
   crown?: number;
   /** In lower case, such as `tilia`. */
   genus?: string;
@@ -271,8 +264,6 @@ export interface TreeTags {
 
 /** Reads `tree` and `tree_row`. */
 export function mapTree(tags: Tags): TreeTags | undefined;
-
-// Elements
 
 interface Element {
   id: number;
@@ -284,13 +275,13 @@ interface Element {
 export interface OsmNode extends Element, LatLon {
   type: 'node';
 }
-/** Geometry comes from `geometry`, or else from the nodes in the same data. */
+/** Uses supplied geometry or resolves nodes from the same input. */
 export interface OsmWay extends Element {
   type: 'way';
   nodes?: number[];
   /** As Overpass gives it with `out geom`. */
   geometry?: (LatLon | null)[];
-  /** Areas that are already put together: for each one the outer ring and then its holes. */
+  /** Each assembled polygon lists its outline before its holes. */
   polygons?: LatLon[][][];
 }
 export interface OsmRelation extends Element {
@@ -330,8 +321,9 @@ export interface Building extends BuildingTags {
   foot?: number;
 }
 
-/** Everything that lies on the ground, for all classes of `@map3d/city`. */
 export interface OsmCity {
+  /** Omitted for right-hand traffic. */
+  drivingSide?: DrivingSide;
   buildings: Building[];
   streets: Street[];
   paths: Path[];
@@ -347,12 +339,12 @@ export interface OsmCity {
   barriers: (BarrierTags & { key: string; line: Place[] })[];
 }
 
-/** One bridge or tunnel: ways of one layer that meet. */
+/** Connected ways on one layer form one bridge or tunnel. */
 export interface Structure {
   key: string;
   layer: number;
   /** Input for `Streets` and `Tracks`, such as for `bridge`. */
-  city: Pick<OsmCity, 'streets' | 'paths' | 'crossings' | 'calming' | 'tracks'>;
+  city: Pick<OsmCity, 'drivingSide' | 'streets' | 'paths' | 'crossings' | 'calming' | 'tracks'>;
   /** Places where a street or path goes on outside, for the option `joints` of `Streets`. */
   joints: string[];
 }
@@ -370,23 +362,179 @@ export interface OsmResult {
   trees: Tree[];
 }
 
-/** Converts elements, such as an answer of Overpass. Keys are `n`, `w` or `r` with the number of the element, and then
- * `_1` and so on for its further pieces. Of elements that are there twice the last one counts. Lines with gaps in the data
- * are divided there, and areas with gaps are left out. */
+/**
+ * Keys combine n, w or r with the element ID and optional piece suffix.
+ * Last duplicate wins. Gaps split lines and exclude incomplete areas.
+ */
 export function osmToCity(data: { elements: readonly OsmElement[] } | readonly OsmElement[], options: {
   projection: Projection;
-  /** Index register facts by way/123 or relation/123. Retain whole geographic
-   * facts and parent/part identities. Ground-floor parts replace a parent when
-   * their union covers partCoverage of its net outline. Default 0.6, range (0, 1]. */
+  /** Default right. Also applies to bridges and tunnels. */
+  drivingSide?: DrivingSide;
+  /**
+   * Key facts by `way/123` or `relation/123`.
+   * Ground parts replace parents at `partCoverage` of net area, default 0.6 in (0, 1].
+   */
   evidence?: boolean | { register?: Record<string, BuildingRegister>; partCoverage?: number };
   /** Leaves out what lies outside. What reaches in stays whole. */
   bounds?: Bounds;
-  /** Height of the ground in the scene, such as from `createHeights`. Gives buildings a `base` and a `foot`. */
+  /** Scene ground height supplies building `base` and `foot`. */
   ground?: Height;
   /** As for `mapStreet`. */
   sidewalk?: number | false;
-  /** Other names for land cover, for example `{ garden: 'park', urban: null }`. Null leaves areas out. */
+  /** Follows the sidewalk rules of `mapStreet`. */
   covers?: Readonly<Record<string, string | null>>;
   /** Metres between the trees of a row. Default 8. */
   treeSpacing?: number;
 }): OsmResult;
+
+/**
+ * Decodes 256 × 256 Terrarium PNGs via DecompressionStream.
+ * Heights run east from the northwest. Transparent pixels lack height.
+ */
+export function decodeTerrarium(blob: Blob): Promise<Float32Array>;
+/** Bilinear metres above sea level. Keys are z/x/y. Missing samples throw. */
+export function sampleTerrarium(tiles: ReadonlyMap<string, Float32Array>, zoom: number, place: LatLon): number;
+
+/** Nodes in metres, starting in the south-west and advancing east first. */
+export interface TerrainField {
+  west: number;
+  south: number;
+  cell: number;
+  columns: number;
+  rows: number;
+  /** Absolute height at the projection origin, subtracted from all nodes. */
+  level: number;
+  values: Float32Array;
+}
+/**
+ * Defaults to bilinear sampling. Triangles match the mesh.
+ * Heights clamp beyond the margin. A missing field gives flat ground.
+ */
+export function terrainHeight(field?: TerrainField | null, options?: { triangles?: boolean }): Height;
+/** Reuse across windows. Templates require {z}, {x} and {y}. Omitting the template disables requests. */
+export class TerrainSource {
+  constructor(template?: string);
+  /** Use windowBounds for the padded extent. A failed window returns null. */
+  load(projection: Projection, bounds: Bounds, refresh?: boolean): Promise<TerrainField | null>;
+  cancel(): void;
+}
+
+export const SIZE: 400;
+export const MARGIN: 100;
+export const DENSE: string;
+export interface MapTile { id: string; bounds: Bounds }
+export interface LiveProjection extends Projection { poleY?: number }
+/** A shared local frame, including a polar fallback above 89.5 degrees. */
+export function projectionAt(origin: LatLon, project?: typeof createProjection): LiveProjection;
+export function tileAt(point: Place | [number, number, number]): MapTile;
+/** One to four tiles, nearest first. */
+export function tilesAround(target: Place | [number, number, number], distance: number): (MapTile & { distance: number })[];
+export function padded(bounds: Bounds, margin?: number): Bounds;
+export function windowBounds(tiles: readonly MapTile[]): Bounds;
+export function owns(bounds: Bounds, point: Place): boolean;
+export function anchor(building: Pick<Building, 'outer' | 'evidence'>): Place;
+export function runsIn<T extends { key: string; line: Place[] }>(ways: readonly T[], bounds: Bounds): T[];
+/** Complete geometry plus an optional ISO 3166-1 alpha-2 area lookup. */
+export function queryFor(tile: MapTile, projection: LiveProjection, country?: string): string;
+export function mergeElements(sources: readonly {
+  id: string; stamp: number; data: { elements: readonly (OsmElement | { type: 'area'; id: number })[] };
+}[]): Map<string, OsmElement>;
+
+export interface TileAnswer { saved: number; blob: Blob; cached: boolean }
+export const TTL: number;
+export function endpoint(value: string | URL | undefined, fallback?: string | URL): URL;
+export function cached(url: string | URL, name?: string): Promise<TileAnswer | undefined>;
+export function remember(url: string | URL, answer: Pick<TileAnswer, 'saved' | 'blob'>, name?: string): Promise<boolean>;
+export function download(url: string | URL, signal: AbortSignal, terrain?: boolean): Promise<TileAnswer>;
+export function fresh(saved: number, now?: number): boolean;
+export function age(stamp: number, now?: number): string;
+export function retryDelay(value: string | null, failures: number, now?: number): number;
+export interface TileJob<T> {
+  tile: T;
+  refresh: boolean;
+  waiting: boolean;
+  done?: boolean;
+  error?: string;
+  controller?: AbortController;
+}
+/**
+ * Reserve immediately before a network request. Return on false.
+ * Cache hits need no slot. Only one Overpass job runs at a time.
+ */
+export class TileQueue<T extends { id: string } = MapTile> {
+  constructor(run: (tile: T, signal: AbortSignal, refresh: boolean, reserve: () => boolean) => void | Promise<void>,
+    changed: () => void);
+  readonly jobs: ReadonlyMap<string, TileJob<T>>;
+  readonly active?: TileJob<T>;
+  readonly paused?: boolean;
+  readonly busy?: number;
+  readonly available: number;
+  readonly failures: number;
+  update(tiles: readonly T[], refresh?: boolean): void;
+  refresh(tiles: readonly T[]): void;
+}
+
+export interface SurveyTile extends MapTile {
+  stamp: number;
+  /** True when a requested country area contained the centre. */
+  inside: boolean;
+  signature?: string;
+}
+export interface TileWindow {
+  drivingSide?: DrivingSide;
+  origin: LatLon;
+  tiles: SurveyTile[];
+  elements: Map<string, OsmElement>;
+  field: TerrainField | null;
+}
+export function readTileWindow(input: {
+  drivingSide?: DrivingSide;
+  origin: LatLon;
+  tiles: readonly (MapTile & Pick<TileAnswer, 'saved' | 'blob'> & { signature?: string })[];
+  field?: TerrainField | null;
+}): Promise<TileWindow>;
+export interface OsmWindow extends OsmResult {
+  origin: LatLon;
+  tiles: (SurveyTile & { ground: Ground })[];
+  field: TerrainField | null;
+}
+export function surveyWindow(input: TileWindow): OsmWindow;
+export interface OsmStreamStatus {
+  loading: boolean;
+  info: string;
+  message?: string;
+  oldest: number;
+  count: number;
+}
+export interface OsmStream {
+  /** Supply a projection on the first move and to reset the origin. */
+  move(view: { target: Place | [number, number, number]; distance: number }, projection?: LiveProjection): void;
+  refresh(): void;
+  status(): OsmStreamStatus;
+  close(): void;
+}
+export interface OsmWindowResult<T> {
+  value: T;
+  /** Returned as tile.signature after a successful presentation. */
+  signatures?: Map<string, string>;
+  transfer?: Transferable[];
+}
+export type OsmWindowBuilder<T> = (input: TileWindow) => OsmWindowResult<T> | Promise<OsmWindowResult<T>>;
+export interface OsmStreamOptions<T = OsmWindow> {
+  /** Passed to the worker in TileWindow. Default right. */
+  drivingSide?: DrivingSide;
+  /** Caller-provided Overpass interpreter. Remote services must allow CORS. */
+  api: string | URL;
+  /** Terrarium XYZ URL template. Omit for level ground. */
+  heights?: string;
+  country?: string;
+  /** Worker module exporting `createBuilder(setup)`. It may return a builder or a promise. */
+  builder?: URL | string;
+  setup?: unknown;
+  /** Replace the window together. Honour cancellation before committing. */
+  present(value: T, signal: AbortSignal): void | Promise<void>;
+  remove?(id: string): void;
+  changed?(): void;
+}
+export function createOsmStream(options: OsmStreamOptions<OsmWindow> & { builder?: undefined }): OsmStream;
+export function createOsmStream<T>(options: OsmStreamOptions<T> & { builder: URL | string }): OsmStream;
