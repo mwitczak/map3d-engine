@@ -1,4 +1,5 @@
-<img src="https://github.com/user-attachments/assets/3312bcd0-0d9b-4792-b6c0-9dda2e249cdd" alt="Waves breaking on a long Baltic beach beside a small town">
+<img src="https://github.com/user-attachments/assets/3312bcd0-0d9b-4792-b6c0-9dda2e249cdd" alt="Waves breaking on a long Baltic beach beside a small town"><br>
+<sub>Jastarnia, Hel Peninsula, Poland</sub>
 
 # Map3D Engine
 
@@ -11,23 +12,26 @@ A Rust and WebGPU engine with a JavaScript SDK. You need a browser with WebGPU.
 
 ## The same island, four seasons
 
-<img src="https://github.com/user-attachments/assets/e6b36bfa-c23f-4798-9329-52c1cccbeb23" alt="One forest island in spring, summer, autumn and winter">
+<img src="https://github.com/user-attachments/assets/e6b36bfa-c23f-4798-9329-52c1cccbeb23" alt="One forest island in spring, summer, autumn and winter"><br>
+<sub>Bielawa Island, Lake Drawsko, Poland</sub>
 
 ## Weather you can feel
 
 | <img src="https://github.com/user-attachments/assets/0a44bbf9-8cbf-4157-b4cd-2708e82f98eb" alt="Mist between mountain ridges at dawn"> | <img src="https://github.com/user-attachments/assets/7a53a7dd-66ab-4346-b5df-ed66a53e36b4" alt="Low sun on a rough sea beside a long beach"> |
 |---|---|
-| Mist fills the valleys at dawn. | A gale builds the waves. |
+| Mist fills the valleys at dawn.<br><sub>Połonina Caryńska, Bieszczady Mountains, Poland</sub> | A gale builds the waves.<br><sub>Jastarnia, Baltic Sea, Poland</sub> |
 
 ## Streets after dark
 
-<img src="https://github.com/user-attachments/assets/0b0cb539-d1c0-4b3c-b2e0-62148e3f1f62" alt="A city junction lit by street lamps at night">
+<img src="https://github.com/user-attachments/assets/0b0cb539-d1c0-4b3c-b2e0-62148e3f1f62" alt="A city junction lit by street lamps at night"><br>
+<sub>Kościelna Street, Jeżyce, Poznań, Poland</sub>
 
 Every lamp lights its own piece of the street.
 
 ## Start anywhere
 
-<img src="https://github.com/user-attachments/assets/53d9f314-a37a-4fe5-88df-bec0f11ce337" alt="An old market square seen from above">
+<img src="https://github.com/user-attachments/assets/53d9f314-a37a-4fe5-88df-bec0f11ce337" alt="An old market square seen from above"><br>
+<sub>Stary Rynek, Poznań, Poland</sub>
 
 Search for a town. Its streets and houses rise from the map.
 
@@ -35,7 +39,7 @@ Search for a town. Its streets and houses rise from the map.
 
 | <img src="https://github.com/user-attachments/assets/5c92bff4-21b0-41fe-9fe8-dd4e1607c42e" alt="A road between autumn trees"> | <img src="https://github.com/user-attachments/assets/c32384ec-9fe5-45de-b53c-74ceb7372157" alt="A toy-like island with a railway and a lighthouse"> |
 |---|---|
-| A country road in October. | An island that exists nowhere else. |
+| <sub>A fictional valley in October</sub> | <sub>An imaginary island with a working railway</sub> |
 
 ## See it for yourself
 
