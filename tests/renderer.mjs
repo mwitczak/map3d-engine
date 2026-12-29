@@ -458,10 +458,12 @@ try {
       models: { bush: bush('leaf'), second: bush('other') },
     }));
     const stand = (model, x) => ({ id: model, model, at: [x, 0, 0], yaw: 0, scale: [1, 1, 1], variation: 0 });
-    target.load({ ...outside, packs: [...outside.packs, source], tiles: [{
+    const plantedScene = { ...outside, packs: [...outside.packs, source], tiles: [{
       id: 'lake', instances: other ? [stand('bush', -3), stand('second', 3)] : [stand('bush', 0)],
       meshes: [{ id: 'water', material: 'lake', vertices: [[-40, -40, 0], [40, -40, 0], [40, 40, 0], [-40, 40, 0]], indices: [0, 1, 2, 0, 2, 3] }],
-    }] });
+    }] };
+    target.load(plantedScene);
+    return plantedScene;
   };
   const plant = (style, other) => planted(style, other);
   const low = { ...plain.camera, eye: [0, -14, 2.5], target: [0, 0, 1.5], focus: 14, blur: 0 };
@@ -469,7 +471,17 @@ try {
   const winter = { seasons: { spring: 0, summer: 0, autumn: 0, winter: 1 } };
   const season = (spring, summer, autumn, winter) => ({ spring, summer, autumn, winter });
   const leafy = { shape: 'spray', staggered: 1, turned: [[0.7, 0.4, 0.1]], turning: season(0, 0, 1, 0), bare: season(0, 0, 0.2, 1) };
-  await plant(leafy);
+  const leafScene = await plant(leafy);
+  const preflight = await createGeometryMeter(leafScene);
+  try {
+    const distant = { id: 'distant', meshes: [], instances: [
+      { ...leafScene.tiles[0].instances[0], id: 'remote', at: [1e7, 0, 0] },
+    ] };
+    const fault = preflight.validate([distant]).find(p => p.tileId === distant.id);
+    const error = await renderer.addTile({ id: distant.id, packed: packTile(distant) }).then(() => null, e => String(e));
+    check(fault?.code === 'trianglePrecision' && fault.message === error, 'Preflight and tile upload report the same cause');
+    check(!renderer.removeTile(distant.id), 'A rejected model leaves no tile behind');
+  } finally { preflight.dispose(); }
   const summer = lake(), golden = lake({}, autumn);
   check(lake({}, autumn) !== summer && lake({}, winter) !== lake({}, autumn), 'Leaves turn and fall');
   check(lake({ mirror: 0 }) !== summer && lake() === summer, 'Level water reflects the scene on request');

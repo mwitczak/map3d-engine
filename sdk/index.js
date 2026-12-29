@@ -798,6 +798,25 @@ export async function createGeometryMeter(scene) {
   return {
     sharedModelBytes: meter.shared_model_bytes(),
     materials: JSON.parse(meter.materials()),
+    validate(tiles = []) {
+      if (!meter) throw new Error('Geometry meter disposed');
+      const reports = JSON.parse(meter.validate_models());
+      let tileIndex = 0;
+      for (const tile of tiles) {
+        try {
+          const packed = tile instanceof ArrayBuffer ? tile : packTile(tile);
+          const problems = JSON.parse(meter.validate_tile(new Uint8Array(packed)));
+          for (const problem of problems) reports.push({ ...problem, tileIndex });
+        } catch (error) {
+          if (typeof error !== 'string' && !(error instanceof TypeError || error instanceof RangeError)) throw error;
+          const tileId = typeof tile?.id === 'string' ? tile.id : undefined;
+          reports.push({ code: 'invalidTile', severity: 'error', tileIndex, tileId, instanceIds: [], count: 1,
+            message: `tile ${tileId ?? '#' + tileIndex}: ${error}` });
+        }
+        tileIndex++;
+      }
+      return reports;
+    },
     measure(tile) {
       if (!meter) throw new Error('Geometry meter disposed');
       const packed = tile instanceof ArrayBuffer ? tile : packTile(tile);

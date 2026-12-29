@@ -6,6 +6,7 @@ mod packed;
 pub use packed::unpack_tile;
 mod cards;
 mod geometry;
+pub use geometry::diagnostics::{GeometryDiagnostic, GeometryProblem, GeometrySeverity};
 pub use geometry::meter::{DrawRanges, FrameRanges, GeometryMeter, PartCost, TileCost};
 mod grids;
 mod lighting;

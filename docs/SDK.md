@@ -379,9 +379,9 @@ sprays move little, and beyond 160 m cards stand still, as their shadows always
 do. All of it follows the wind and `seconds` of the frame, so equal frames give
 equal images. Build a tree from a
 trunk and 40 to 60 cards, and use `samples: 4` for soft edges. The optional
-[kit](#kit) builds such trees. Loading or drawing fails for a model with leaf
-cards that also has window materials, is stretched more than 64 times along
-one axis, or no longer fits into the 8 MB of shared models.
+[kit](#kit) builds such trees. Cut-out cards and blades require shared
+geometry. [Check the models and placements](#checking-geometry) before
+loading a tile, especially for thin branches far from the origin.
 
 ### Grass and undergrowth
 
@@ -429,8 +429,9 @@ From 150 metres the renderer draws `oakFar` in the image, the shadows and the
 reflection. `oakFar` can name a further model at a longer distance. The switch
 applies to a row of equal instances at once, so keep the outline and colour of
 both models close. Picking, lamps and scene limits use the full model.
-Buildings with window finishes can use this too. A tilted actor with windows
-and a model beyond the shared model budget always draw in full.
+Buildings with window finishes can use this too. With windows, a tilt on
+either an instance or an actor prevents sharing. Models that can expand
+into separate mesh vertices then draw at full detail.
 
 ## Street profiles
 
@@ -1559,6 +1560,45 @@ surface behind a particle. The first frame that has any of them compiles their
 shaders. Decals are drawn with the scene. Particles need an extra pass, and so do
 decals in rain or snow with indirect light. With both lists empty or omitted there
 is no extra pass and no cost.
+
+## Checking geometry
+
+`createGeometryMeter` resolves packs and validates the registry without a GPU.
+Bad hashes, invalid parts and broken model links still reject creation.
+Pass the tiles to `validate` explicitly. The meter ignores `scene.tiles` at
+creation and accepts tile objects and packed `ArrayBuffer`s in the same list.
+
+```js
+const meter = await createGeometryMeter(scene);
+try {
+  for (const issue of meter.validate(scene.tiles)) {
+    console.log(issue.severity, issue.code, issue.message, issue.count, issue.instanceIds);
+  }
+} finally { meter.dispose(); }
+```
+
+`validate()` lists every model omitted from shared storage, even unused ones,
+in UTF-8 name order. `validate(tiles)` appends problems for each tile in input
+order. A sharing `warning` means each placement needs separate mesh vertices.
+An `error` prevents use of the affected model or placement. Cut-out cards
+and blades cannot expand this way. An ordinary unmasked card can.
+
+| Sharing code | Values for the first occurrence |
+|---|---|
+| `windowWithoutStandIn` | Window `material` and zero-based `part`. A `distant` link in either direction allows sharing. |
+| `sharedModelBudget` | `neededBytes`, `usedBytes`, `totalBytes`. Models reserve input corners in name order up to 8 MiB. A discarded model keeps its reservation. `sharedModelBytes` counts stored vertices. |
+| `degenerateModel` | One-based `triangle` in part and repeat order where construction stopped. |
+| `tiltedWindow` | `material`, `part` and `tilt` in radians. |
+| `scaleRatio` | Largest scale divided by smallest (`ratio`), above `limit` 64. |
+| `modelExtent` | Scaled `extent` reaches or exceeds `limit` 100,000,000 m. |
+| `trianglePrecision` | Scaled `thinnestHeight` must exceed `requiredHeight` in metres. The threshold uses the largest absolute coordinate (`maxCoordinate`) plus `extent`. `distance` is the Euclidean distance from the origin. |
+
+Within each tile, each `modelId` and `code` has a `count` and up to three
+`instanceIds` in UTF-8 order. Equal mesh errors give the first `meshId`.
+An unreadable tile gives `invalidTile` with its zero-based `tileIndex` and
+`tileId` when available. Checks continue with the next tile. Each tile has
+the meter's own vertex limit. The renderer checks ownership across tiles
+and live budgets. `measure` and `measureParts` still stop at the first error.
 
 ## Editing tiles
 

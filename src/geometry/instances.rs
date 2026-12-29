@@ -118,11 +118,11 @@ fn feet(lib: &Library, name: &str) -> Vec<Foot> {
 
 pub(super) struct Prototype {
     feet: Vec<Foot>,
-    range: Range<u32>,
+    pub(super) range: Range<u32>,
     pub(super) input_corners: usize,
     bounds: Bounds,
     min_height: f32,
-    windows: bool,
+    window: Option<usize>,
     lamps: Vec<(Vec3, Emitter)>,
     levels: Arc<[Level]>,
 }
@@ -135,24 +135,41 @@ struct Level {
     reach: Option<f32>,
 }
 
+const SHARED_BYTES: u64 = 8 << 20;
+const SCALE_LIMIT: f32 = 64.;
+const EXTENT_LIMIT: f32 = 1e8;
+
 #[derive(Default)]
-pub(crate) struct Models(BTreeMap<String, Prototype>);
+pub(crate) struct Models {
+    shared: BTreeMap<String, Prototype>,
+    pub(super) skipped: BTreeMap<String, GeometryProblem>,
+}
 
 impl Models {
     pub fn build(lib: &Library) -> (Self, Vec<GpuVertex>) {
         let mut models = Self::default();
         let mut vertices = Vec::<GpuVertex>::new();
-        let mut remaining = (8 << 20) / std::mem::size_of::<GpuVertex>();
+        let mut used_bytes = 0;
         for (name, parts) in &lib.models {
-            let windows = parts.iter().any(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == 128));
-            if windows && !lib.has_stand_in(name) { continue; }
+            let window = parts.iter().position(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == 128));
+            if let Some(part) = window.filter(|_| !lib.has_stand_in(name)) {
+                models.skipped.insert(name.clone(), GeometryProblem::WindowWithoutStandIn { part });
+                continue;
+            }
             let corners = lib.corners(name);
-            if corners > remaining { continue; }
-            remaining -= corners;
+            let needed_bytes = (corners as u64).saturating_mul(size_of::<GpuVertex>() as u64);
+            if needed_bytes > SHARED_BYTES - used_bytes {
+                models.skipped.insert(name.clone(), GeometryProblem::SharedModelBudget {
+                    needed_bytes, used_bytes, total_bytes: SHARED_BYTES,
+                });
+                continue;
+            }
+            used_bytes += needed_bytes;
             let start = vertices.len();
             let mut cards = Vec::new();
             let mut lamps = Vec::new();
             let mut min_height = f32::INFINITY;
+            let mut triangle = 0;
             let reach = lib.reach.get(name).copied();
             let result = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, outward| {
                 let (mut effect, emitter) = lib.effect(&p.material, None, 0.);
@@ -170,6 +187,7 @@ impl Models {
                 let (mat, bark) = (&lib.materials[&p.material], lib.is_bark(&p.material));
                 code |= u8::from(bark) << 7;
                 for (index, &face) in triangles.iter().enumerate() {
+                    triangle += 1;
                     if face[0] == face[1] || face[0] == face[2] || face[1] == face[2] { continue; }
                     let face = Face { part: p, transform, corners: face, index, outward, bark, variant: lib.variant(&p.material), reach: reach.unwrap_or_default() };
                     let [a, b, c] = face.points();
@@ -193,16 +211,17 @@ impl Models {
             vertices.append(&mut cards);
             if result.is_err() || vertices.len() == start {
                 vertices.truncate(start);
+                models.skipped.insert(name.clone(), GeometryProblem::DegenerateModel { triangle });
                 continue;
             }
             crown(&mut vertices[start..], &lib.card_styles());
-            models.0.insert(name.clone(), Prototype {
+            models.shared.insert(name.clone(), Prototype {
                 feet: feet(lib, name),
                 bounds: Bounds::new(&vertices[start..]),
                 range: start as u32..vertices.len() as u32,
                 input_corners: corners,
                 min_height,
-                windows,
+                window,
                 lamps,
                 levels: [Level {
                     from: 0., range: start as u32..first, cards: first..vertices.len() as u32,
@@ -215,12 +234,12 @@ impl Models {
     }
 
     fn link(&mut self, lib: &Library) {
-        let linked: Vec<_> = self.0.keys().filter(|name| lib.distant.contains_key(*name)).map(|name| {
-            let mut levels = self.0[name].levels.to_vec();
-            let mut bounds = self.0[name].bounds;
+        let linked: Vec<_> = self.shared.keys().filter(|name| lib.distant.contains_key(*name)).map(|name| {
+            let mut levels = self.shared[name].levels.to_vec();
+            let mut bounds = self.shared[name].bounds;
             let mut next = lib.distant.get(name);
             while let Some((model, from)) = next {
-                let Some(other) = self.0.get(model) else { break };
+                let Some(other) = self.shared.get(model) else { break };
                 levels.push(Level { from: *from, ..other.levels[0].clone() });
                 bounds.include(other.bounds);
                 next = lib.distant.get(model);
@@ -228,32 +247,67 @@ impl Models {
             (name.clone(), levels, bounds)
         }).collect();
         for (name, levels, bounds) in linked {
-            if let Some(model) = self.0.get_mut(&name) { (model.levels, model.bounds) = (levels.into(), bounds); }
+            if let Some(model) = self.shared.get_mut(&name) { (model.levels, model.bounds) = (levels.into(), bounds); }
         }
     }
 
-    pub fn any_blades(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| l.reach.is_some())) }
+    pub fn any_blades(&self) -> bool { self.shared.values().any(|m| m.levels.iter().any(|l| l.reach.is_some())) }
 
-    pub fn any_cutout(&self) -> bool { self.0.values().any(|m| m.levels.iter().any(|l| !l.cards.is_empty())) }
+    pub fn any_cutout(&self) -> bool { self.shared.values().any(|m| m.levels.iter().any(|l| !l.cards.is_empty())) }
 
-    pub fn parts(&self, name: &str) -> Option<[Range<u32>; 2]> { self.0.get(name).map(|m| [m.levels[0].range.clone(), m.levels[0].cards.clone()]) }
+    pub fn parts(&self, name: &str) -> Option<[Range<u32>; 2]> { self.shared.get(name).map(|m| [m.levels[0].range.clone(), m.levels[0].cards.clone()]) }
 
     pub fn stand(&self, name: &str, at: Point, yaw: f32, scale: Point, feet: &mut Vec<Foot>) {
-        let Some(model) = self.0.get(name) else { return };
+        let Some(model) = self.shared.get(name) else { return };
         let state = InstanceState { model: name, at, yaw, tilt: None, scale, tint: [1.; 3] };
         feet.extend(model.feet.iter().map(|f| f.placed(&state)));
     }
 
-    pub(super) fn for_pose(&self, state: &InstanceState) -> Option<&Prototype> {
-        let model = self.0.get(state.model)?;
-        if model.windows && state.tilt.is_some_and(|t| t != [0.; 2]) { return None; }
+    pub(super) fn for_pose(&self, state: &InstanceState) -> std::result::Result<&Prototype, GeometryProblem> {
+        self.check_pose(state, |_| {})
+    }
+
+    pub(super) fn check_pose(&self, state: &InstanceState, mut report: impl FnMut(GeometryProblem))
+        -> std::result::Result<&Prototype, GeometryProblem> {
+        let model = self.shared.get(state.model);
+        let mut result = model.ok_or_else(|| self.skipped.get(state.model).copied().unwrap_or(GeometryProblem::UnknownModel));
+        if let Err(why) = result {
+            report(why);
+            if why == GeometryProblem::UnknownModel { return result; }
+        }
+        let mut refuse = |why| {
+            if result.is_ok() { result = Err(why); }
+            report(why);
+        };
+        if let (Some(part), Some(tilt)) = (model.and_then(|m| m.window), state.tilt) {
+            if tilt != [0.; 2] { refuse(GeometryProblem::TiltedWindow { part, tilt }); }
+        }
         let scale = Vec3::from(state.scale);
-        if scale.max_element() > scale.min_element() * 64. { return None; }
+        let (small, large) = (scale.min_element(), scale.max_element());
+        if large > small * SCALE_LIMIT {
+            refuse(GeometryProblem::ScaleRatio { ratio: f64::from(large) / f64::from(small), limit: SCALE_LIMIT });
+        }
+        let Some(model) = model else { return result };
         let b = model.bounds;
-        let extent = b.min.abs().max(b.max.abs()).max_element() * scale.max_element();
-        let magnitude = Vec3::from(state.at).abs().max_element() + extent;
-        let precision = (8. * f32::EPSILON * magnitude).max(1e-8);
-        (extent < 1e8 && model.min_height * scale.min_element() > precision).then_some(model)
+        let radius = b.min.abs().max(b.max.abs()).max_element();
+        let extent = radius * large;
+        if extent >= EXTENT_LIMIT {
+            refuse(GeometryProblem::ModelExtent {
+                extent: if extent.is_finite() { f64::from(extent) } else { f64::from(radius) * f64::from(large) },
+                limit: EXTENT_LIMIT,
+            });
+            if !extent.is_finite() { return result; }
+        }
+        let at = Vec3::from(state.at);
+        let max_coordinate = at.abs().max_element();
+        let required_height = (8. * f32::EPSILON * (max_coordinate + extent)).max(1e-8);
+        let thinnest_height = model.min_height * small;
+        if thinnest_height <= required_height && required_height.is_finite() {
+            refuse(GeometryProblem::TrianglePrecision {
+                thinnest_height, required_height, distance: at.as_dvec3().length(), max_coordinate, extent,
+            });
+        }
+        result
     }
 }
 
@@ -628,7 +682,7 @@ mod tests {
         let drawn = |eye| gpu.instances.draws(0..gpu.count() as u32, |_| true, |_| false, eye, 1.).map(|(draw, _)| draw).map(|d| match d {
             Draw::Model(vertices, _) => vertices.len(), _ => 0,
         }).max().unwrap();
-        let (full, light) = (models.0["tower"].range.len(), models.0["block"].range.len());
+        let (full, light) = (models.shared["tower"].range.len(), models.shared["block"].range.len());
         assert!(light < full);
         assert_eq!([drawn(None), drawn(Some(Vec3::ZERO)), drawn(Some(Vec3::Z * 500.))], [full, full, light]);
         assert_eq!(gpu.count(), lib.tile(tile).unwrap().count(), "picking and limits keep the full model");
@@ -646,7 +700,7 @@ mod tests {
             let (mut lib, _) = Library::build(scene).unwrap();
             lib.effects.surfaces.insert(glass.clone(), 128);
             let state = InstanceState { model: "tower", at: [0.; 3], yaw: 0.7, tilt, scale: [1.; 3], tint: [1.; 3] };
-            Models::build(&lib).0.for_pose(&state).map(|m| m.levels.len())
+            Models::build(&lib).0.for_pose(&state).ok().map(|m| m.levels.len())
         };
         assert_eq!(shared(scene.clone(), None), None);
         scene.models.insert("block".into(), scene.models["tower"].clone());
@@ -674,8 +728,13 @@ mod tests {
             sliced(&lib, &tiles[0], &Models::build(&lib).0).map(|_| ())
         };
         assert_eq!(build([1.; 3], false), Ok(()));
-        for error in [build([100., 1., 1.], false), build([1.; 3], true)] {
-            assert!(error.unwrap_err().starts_with("model tree has cut-out cards or blades"));
+        for (error, cause) in [
+            (build([100., 1., 1.], false), "scale ratio 100 exceeds the limit of 64"),
+            (build([1.; 3], true), "window material clay requires a distant model link"),
+        ] {
+            let message = error.unwrap_err();
+            assert!(message.contains("tile base, instance beacon, model tree"), "{message}");
+            assert!(message.contains(cause), "{message}");
         }
     }
 

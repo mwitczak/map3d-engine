@@ -117,6 +117,73 @@ test('service volume and metering fail explicitly on invalid resources, corrupt 
   m.dispose();
   assert.throws(() => m.measure(new ArrayBuffer(0)), /disposed/);
   assert.throws(() => m.measureParts(new ArrayBuffer(0), []), /disposed/);
+  assert.throws(() => m.validate(), /disposed/);
+});
+
+test('geometry meter groups model faults per tile and separates costly mesh expansion', async () => {
+  const paint = { color: [0.2, 0.4, 0.1], roughness: 1, metallic: 0 };
+  const card = { shape: 'card', material: 'leaf', center: [0, 0, 0], size: [1, 1, 1], yaw: 0, tilt: 0, repeat: 1, taper: 1 };
+  const pane = { ...card, material: 'glass', shape: 'box' };
+  const pack = await engine.packSource(JSON.stringify({
+    format: 1, id: 'models', version: '1', materials: { leaf: paint, plain: paint, glass: paint },
+    cards: { leaf: { shape: 'spray' } }, finishes: { glass: 'window' },
+    models: {
+      tree: { parts: [card] }, sign: { parts: [{ ...card, material: 'plain' }] },
+      house: { parts: [pane] }, unused: { parts: [card, pane] },
+      grass: { parts: [{ ...card, shape: 'blade', material: 'plain', taper: 0 }], reach: 30 },
+    },
+  }));
+  const meter = await engine.createGeometryMeter({ ...scene, packs: [pack] });
+  const pose = (id, model = 'tree', scale = [1, 1, 1]) => ({ id, model, at: [0, 0, 0], yaw: 0, scale, variation: 0 });
+  const stretch = [70, 1, 1];
+  const many = Array.from({ length: 2000 }, (_, i) => pose('a' + (2999 - i), 'tree', stretch));
+  const west = { id: 'west', meshes: [], instances: [
+    { ...pose('z'), at: [0, 0, 1e6] }, pose('b', 'sign', stretch), ...many,
+  ] };
+  const east = { id: 'east', meshes: [], instances: [pose('e', 'tree', stretch), pose('f', 'grass', stretch)] };
+  try {
+    const models = meter.validate();
+    assert.deepEqual(models.map(p => [p.code, p.modelId, p.material, p.severity, p.tileId]), [
+      ['windowWithoutStandIn', 'house', 'glass', 'warning', undefined],
+      ['windowWithoutStandIn', 'unused', 'glass', 'error', undefined],
+    ]);
+    assert.deepEqual(meter.validate([{ ...west, instances: [pose('ok')] }]), models);
+    const windows = { ...west, instances: [pose('a', 'house'), pose('b', 'unused', stretch)] };
+    const rejected = meter.validate([windows]).slice(models.length);
+    assert.deepEqual(rejected.map(p => [p.code, p.severity, p.instanceIds]), [
+      ['windowWithoutStandIn', 'warning', ['a']], ['windowWithoutStandIn', 'error', ['b']],
+      ['scaleRatio', 'error', ['b']],
+    ]);
+    assert.throws(() => meter.measure(windows), e => String(e) === rejected[1].message);
+    const reports = meter.validate([west, engine.packTile(east)]);
+    assert.deepEqual(reports, meter.validate([engine.packTile(west), east]));
+    assert.deepEqual(reports.slice(0, 2), models);
+    const faults = reports.slice(2);
+    assert.deepEqual(faults.map(p => [p.code, p.tileId, p.modelId, p.severity, p.count]), [
+      ['scaleRatio', 'west', 'tree', 'error', 2000], ['scaleRatio', 'west', 'sign', 'warning', 1],
+      ['trianglePrecision', 'west', 'tree', 'error', 1], ['scaleRatio', 'east', 'tree', 'error', 1],
+      ['scaleRatio', 'east', 'grass', 'error', 1],
+    ]);
+    assert.deepEqual(faults[0].instanceIds, ['a1000', 'a1001', 'a1002']);
+    assert.equal(faults[0].ratio, 70);
+    assert.equal(faults[0].limit, 64);
+    assert.equal(faults[2].distance, 1e6);
+    assert.ok(faults[2].requiredHeight > faults[2].thinnestHeight);
+    assert.throws(() => meter.measure(west), e => String(e) === faults[0].message);
+    assert.throws(() => meter.measureParts(east, [[0, 2]]), e => String(e) === faults[3].message);
+    const sign = { ...west, instances: [pose('b', 'sign', stretch)] };
+    assert.equal(meter.measure(sign).meshCorners, 6);
+    assert.equal(meter.measure(sign).poses, 0);
+    const bad = { ...west, meshes: [{ id: 'm', material: 'plain', indices: [], vertices: [] }],
+      instances: [pose('u', 'missing'), { ...pose('v'), variation: 2 }, pose('x', 'tree', [1, 0, 1])] };
+    assert.deepEqual(meter.validate([new ArrayBuffer(1), bad, east]).slice(2).map(p => [p.code, p.tileIndex]), [
+      ['invalidTile', 0], ['invalidMesh', 1], ['unknownModel', 1], ['invalidVariation', 1],
+      ['invalidTransform', 1], ['scaleRatio', 2], ['scaleRatio', 2],
+    ]);
+    const meshes = ['c', 'a', 'b'].map(id => ({ ...bad.meshes[0], id }));
+    const broken = meter.validate([{ ...bad, meshes, instances: [] }]).slice(2);
+    assert.deepEqual(broken.map(p => [p.code, p.meshId, p.count]), [['invalidMesh', 'a', 3]]);
+  } finally { meter.dispose(); }
 });
 
 const item = (kind, key, x, y, sizeCm, columns = 1, rows = 1) =>

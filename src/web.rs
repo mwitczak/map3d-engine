@@ -20,6 +20,15 @@ impl GeometryMeter {
         Ok(serde_json::to_string(self.0.materials()).map_err(|e| e.to_string())?)
     }
 
+    pub fn validate_models(&self) -> Result<String, JsValue> {
+        Ok(serde_json::to_string(&self.0.validate_models()).map_err(|e| e.to_string())?)
+    }
+
+    pub fn validate_tile(&self, packed: &[u8]) -> Result<String, JsValue> {
+        let tile = crate::unpack_tile(packed)?;
+        Ok(serde_json::to_string(&self.0.validate_tile(&tile)).map_err(|e| e.to_string())?)
+    }
+
     pub fn measure(&self, packed: &[u8]) -> Result<String, JsValue> {
         let tile = crate::unpack_tile(packed)?;
         Ok(serde_json::to_string(&self.0.measure(&tile)?).map_err(|e| e.to_string())?)

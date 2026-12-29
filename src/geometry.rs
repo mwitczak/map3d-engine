@@ -6,8 +6,10 @@ use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 use std::sync::OnceLock;
 
+pub(crate) mod diagnostics;
 pub(crate) mod instances;
 pub(crate) mod meter;
+use diagnostics::Placement;
 use instances::{Instances, Models, Need, Stretches};
 
 #[repr(C)]
@@ -644,6 +646,13 @@ impl<V> TileGeometry<V> {
 enum Feature { Mesh(usize), Instance(usize) }
 
 impl Feature {
+    fn ordered(tile: &Tile) -> Vec<Self> {
+        let mut order: Vec<_> = (0..tile.meshes.len()).map(Self::Mesh)
+            .chain((0..tile.instances.len()).map(Self::Instance)).collect();
+        order.sort_unstable_by(|a, b| a.id(tile).cmp(b.id(tile)));
+        order
+    }
+
     fn id(self, tile: &Tile) -> &str {
         match self {
             Self::Mesh(i) => &tile.meshes[i].id,
@@ -666,9 +675,7 @@ impl<V: TileVertex> TileBuild<V> {
     }
 
     pub fn begin(lib: &Library, tile: &Tile, models: Option<&Models>) -> Result<Self> {
-        let mut order: Vec<_> = (0..tile.meshes.len()).map(Feature::Mesh)
-            .chain((0..tile.instances.len()).map(Feature::Instance)).collect();
-        order.sort_unstable_by(|a,b| a.id(tile).cmp(b.id(tile)));
+        let order = Feature::ordered(tile);
         if order.first().is_some_and(|f| f.id(tile).is_empty())
             || order.windows(2).any(|p| p[0].id(tile) == p[1].id(tile)) {
             return Err("invalid feature ID".into());
@@ -680,10 +687,14 @@ impl<V: TileVertex> TileBuild<V> {
         for item in &tile.instances {
             if let Some(cache) = models {
                 let state = InstanceState::feature(item, lib.seed)?;
-                if cache.for_pose(&state).is_some() { continue; }
+                if cache.for_pose(&state).is_ok() || lib.requires_shared(state.model) { continue; }
             }
             corners = corners.saturating_add(lib.corners(&item.model));
         }
+        Ok(Self::empty(order, lights, corners))
+    }
+
+    fn empty(order: Vec<Feature>, lights: Vec<Light>, corners: usize) -> Self {
         let output = TileGeometry {
             vertices: Vec::with_capacity(corners.min(MAX_VERTICES)),
             wires: Vec::new(),
@@ -694,7 +705,7 @@ impl<V: TileVertex> TileBuild<V> {
             features: Vec::with_capacity(order.len()),
             lights,
         };
-        Ok(Self { order, offset: 0, wire_start: 0, stretches: Stretches::default(), output })
+        Self { order, offset: 0, wire_start: 0, stretches: Stretches::default(), output }
     }
 
     pub fn whole(lib: &Library, tile: &Tile) -> Result<TileGeometry<V>> {
@@ -814,7 +825,8 @@ impl<V: TileVertex> TileBuild<V> {
                 Feature::Instance(i) => {
                     let item = &tile.instances[i];
                     let state = InstanceState::feature(item, lib.seed)?;
-                    if let Some(model) = models.and_then(|m| m.for_pose(&state)) {
+                    let sharing = models.map(|m| m.for_pose(&state)).transpose();
+                    if let Ok(Some(model)) = sharing {
                         quota = quota.saturating_sub(model.input_corners);
                         let bounds = instances.push(model, &state, before, lib.vertex_limit, None, 0., Some(lights))?;
                         instances.stand(model, &state);
@@ -822,7 +834,8 @@ impl<V: TileVertex> TileBuild<V> {
                         extend_blocks(blocks, start as usize, end, |_, _| bounds);
                     } else {
                         quota = quota.saturating_sub(lib.corners(&item.model).max(3));
-                        lib.append(vertices, state, None, 0., Some(lights))?;
+                        let refusal = sharing.err().map(|why| (why, Placement::Instance(&tile.id, &item.id)));
+                        lib.append(vertices, state, None, 0., Some(lights), refusal)?;
                     }
                 }
             }
@@ -1069,14 +1082,17 @@ impl Library {
             let mut state = InstanceState::from(a);
             state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
             let signals = dynamics.and_then(|data| data.signals.get(&a.id));
-            if let Some((models, instances)) = &mut batches {
-                if let Some(model) = models.for_pose(&state) {
-                    instances.push(model, &state, out.len(), MAX_VERTICES, signals, frame.seconds, lights.as_deref_mut())?;
-                    continue;
+            let refusal = if let Some((models, instances)) = &mut batches {
+                match models.for_pose(&state) {
+                    Ok(model) => {
+                        instances.push(model, &state, out.len(), MAX_VERTICES, signals, frame.seconds, lights.as_deref_mut())?;
+                        continue;
+                    }
+                    Err(why) => Some((why, Placement::Actor(&a.id))),
                 }
-            }
+            } else { None };
             let before = out.len();
-            self.append(out, state, signals, frame.seconds, lights.as_deref_mut())?;
+            self.append(out, state, signals, frame.seconds, lights.as_deref_mut(), refusal)?;
             for i in (before..out.len()).step_by(3) { stretches.push(i + 3, out[i].need()); }
             if out.len() + batches.as_ref().map_or(0, |(_, i)| i.corners) > MAX_VERTICES {
                 return Err(GEOMETRY_LIMIT.into());
@@ -1086,17 +1102,27 @@ impl Library {
         Ok(())
     }
 
+    fn requires_shared(&self, model: &str) -> bool {
+        self.models.get(model).is_some_and(|parts| parts.iter().any(|p| {
+            matches!(p.spec.shape, Shape::Blade) || matches!(p.spec.shape, Shape::Card)
+                && self.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == CUTOUT)
+        }))
+    }
+
     fn append<V: TileVertex>(&self, out: &mut Vec<V>, state: InstanceState<'_>, signals: Option<&Signals>,
-              seconds: f32, mut lights: Option<&mut Vec<Light>>) -> Result<()> {
+              seconds: f32, mut lights: Option<&mut Vec<Light>>, refusal: Option<(GeometryProblem, Placement)>) -> Result<()> {
         state.validate()?;
+        if V::DRAWN && self.requires_shared(state.model) {
+            return Err(match refusal {
+                Some((why, at)) => why.describe(self, state.model, at).message,
+                None => format!("model {} requires shared geometry for cut-out cards or blades", state.model),
+            });
+        }
         let world = state.world();
         self.visit_parts(state.model, world, |p, transform, triangles, outward| {
             let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             let before = out.len();
-            if V::DRAWN && (matches!(p.shape, Shape::Blade) || matches!(p.shape, Shape::Card) && effect[3] & CUTOUT == CUTOUT) {
-                return Err(format!("model {} has cut-out cards or blades, which need even scales, no windows and room in the shared models", state.model));
-            }
             let (mat, bark) = (&self.materials[&p.material], self.is_bark(&p.material));
             for (index, &corners) in triangles.iter().enumerate() {
                 Face { part: p, transform, corners, index, outward, bark, variant: self.variant(&p.material), reach: 0. }.add(out, mat, color, effect)?;
@@ -1378,8 +1404,8 @@ mod tests {
             assert_eq!(library.corners("tower"), 2 * corners);
             let state = || InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
             let mut baked = Vec::<Vertex>::new();
-            library.append(&mut baked, state(), None, 0., None).unwrap();
-            assert!(library.append(&mut Vec::<GpuVertex>::new(), state(), None, 0., None).is_err());
+            library.append(&mut baked, state(), None, 0., None, None).unwrap();
+            assert!(library.append(&mut Vec::<GpuVertex>::new(), state(), None, 0., None, None).is_err());
             let (_, drawn) = instances::Models::build(&library);
             assert_eq!((baked.len(), drawn.len()), (2 * corners, 2 * corners));
             let tip = baked[..corners].iter().map(|v| Vec3::from(v.position)).max_by(|a, b| a.z.total_cmp(&b.z)).unwrap();
@@ -1408,7 +1434,7 @@ mod tests {
         let (mut library, _) = Library::build(scene.clone()).unwrap();
         let state = || InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
         let mut plain = Vec::<Vertex>::new();
-        library.append(&mut plain, state(), None, 0., None).unwrap();
+        library.append(&mut plain, state(), None, 0., None, None).unwrap();
         assert_eq!((plain.len(), library.corners("tower")), (12 * 2 * 6, 12 * 2 * 6));
         for v in &plain {
             let (p, n) = (Vec3::from(v.position), Vec3::from(v.normal));
@@ -1422,8 +1448,8 @@ mod tests {
         library.effects.surfaces.insert("clay".into(), (Finish::Timber as u8) << 3);
         library.effects.barks.insert("clay".into());
         let (mut baked, mut drawn) = (Vec::<Vertex>::new(), Vec::<GpuVertex>::new());
-        library.append(&mut baked, state(), None, 0., None).unwrap();
-        library.append(&mut drawn, state(), None, 0., None).unwrap();
+        library.append(&mut baked, state(), None, 0., None, None).unwrap();
+        library.append(&mut drawn, state(), None, 0., None, None).unwrap();
         assert!(baked.iter().zip(&plain).all(|(a, b)| a.canonical() == b.canonical()));
         assert!(drawn.iter().all(|v| v.color[3] == BARK && v.effect[1] == 157));
         for i in [0, 2] { assert_eq!(drawn.iter().map(|v| v.effect[i]).min(), Some(0)); }
@@ -1435,10 +1461,10 @@ mod tests {
         library.effects.barks.clear();
         assert!(!library.has_bark());
         baked.clear();
-        library.append(&mut baked, state(), None, 0., None).unwrap();
+        library.append(&mut baked, state(), None, 0., None, None).unwrap();
         assert!(baked.iter().zip(&plain).all(|(a, b)| a.canonical() == b.canonical()));
         drawn.clear();
-        library.append(&mut drawn, state(), None, 0., None).unwrap();
+        library.append(&mut drawn, state(), None, 0., None, None).unwrap();
         assert!(drawn.chunks(3).all(|f| f[0].normal == f[1].normal && f[0].normal == f[2].normal));
 
         let radius = |tilt| {
@@ -1830,7 +1856,7 @@ mod tests {
         let (lib, _) = make(Shape::Facets, Some(vec![triangle])).unwrap();
         let state = InstanceState { model: "tower", at: [0.; 3], yaw: 0., tilt: None, scale: [1.; 3], tint: [1.; 3] };
         let mut baked = Vec::<Vertex>::new();
-        lib.append(&mut baked, state, None, 0., None).unwrap();
+        lib.append(&mut baked, state, None, 0., None, None).unwrap();
         assert_eq!(baked.iter().map(|v| v.position).collect::<Vec<_>>(), [[0.,0.,2.], [0.,1.,2.], [0.,0.,3.5]]);
         assert_eq!(baked[0].normal, [1.,0.,0.]);
         assert_eq!(lib.corners("tower"), 3);

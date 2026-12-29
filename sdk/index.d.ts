@@ -1143,10 +1143,37 @@ export interface TileCost {
   /** The complete tile with no frustum culling, full detail and a separate ground pipeline. */
   ranges: DrawRanges;
 }
+/** Numbers and message describe the first occurrence of this cause per model and tile. */
+export type GeometryDiagnostic = {
+  severity: 'error' | 'warning';
+  message: string;
+  count: number;
+  modelId?: string;
+  tileId?: string;
+  /** Zero-based input order. Omitted for model definitions. */
+  tileIndex?: number;
+  meshId?: string;
+  /** Up to three IDs in UTF-8 order. */
+  instanceIds: string[];
+} & (
+  | { code: 'windowWithoutStandIn'; material: string; part: number }
+  | { code: 'sharedModelBudget'; neededBytes: number; usedBytes: number; totalBytes: number }
+  | { code: 'degenerateModel'; triangle: number }
+  | { code: 'tiltedWindow'; material: string; part: number; tilt: [number, number] }
+  | { code: 'scaleRatio'; ratio: number; limit: number }
+  | { code: 'modelExtent'; extent: number; limit: number }
+  | { code: 'trianglePrecision'; thinnestHeight: number; requiredHeight: number; distance: number;
+      maxCoordinate: number; extent: number }
+  | { code: 'tileVertexLimit'; limit: number }
+  | { code: 'unknownModel' | 'invalidVariation' | 'invalidTransform' | 'invalidGeometry' | 'invalidFeatureId'
+      | 'invalidMesh' | 'invalidTile' }
+);
 export interface GeometryMeter {
   readonly sharedModelBytes: number;
   /** Winning scene materials decoded at renderer precision. */
   readonly materials: Record<string, Material>;
+  /** Check resolved models, then each supplied tile independently, without a GPU. */
+  validate(tiles?: Iterable<Tile | ArrayBuffer>): GeometryDiagnostic[];
   measure(tile: Tile | ArrayBuffer): TileCost;
   /**
    * Counts follow input order before sorting. Each part includes the minimum allocation for a separate tile.
