@@ -674,11 +674,13 @@ const isBox = v => Array.isArray(v) && v.length === 2 && v.every(isPlace) && v[0
 const horizonRules = {
   inner: [v => positive[0](v) || isBox(v), 'a radius or the north-western and the south-eastern corner'],
   edge: list,
+  exactEdge: truth,
   center: [isPlace, 'a place of two finite numbers'],
   outer: positive,
   cell: positive,
   step: positive,
   height: callable,
+  crests: list,
   blend: size,
   hills: object,
   cover: callable,
@@ -698,11 +700,14 @@ export function checkHorizon(shape) {
   const { inner, edge, hills, town } = shape;
   if ((inner === undefined) === (edge === undefined)) failHorizon('give inner or edge, one of the two');
   if (shape.outer === undefined) failHorizon('outer is missing');
-  if (edge) {
-    if (shape.step !== undefined) failHorizon('step is only for inner');
-    edge.forEach((p, i) => {
-      if (!(Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) failHorizon(`edge[${i}] must be a point of three finite numbers`);
-    });
+  if (edge && shape.step !== undefined) failHorizon('step is only for inner');
+  if (shape.exactEdge && !edge) failHorizon('exactEdge needs an edge');
+  if (shape.crests?.length > 65_536) failHorizon('crests accepts at most 65536 points');
+  for (const name of ['edge', 'crests']) {
+    for (const [i, p] of (shape[name] ?? []).entries()) {
+      if (!(Array.isArray(p) && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])))
+        failHorizon(`${name}[${i}] must be a point of three finite numbers`);
+    }
   }
   if (hills) fields(hills, { height: size, size: positive }, 'Horizon', 'hills.');
   if (town) {

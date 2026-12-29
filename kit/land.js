@@ -9,6 +9,114 @@ export function field({ half, cell, columns, rows, values }) {
   };
 }
 
+const turn = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+
+function onFace([a, b, c], p) {
+  const area = turn(a, b, c), u = turn(a, p, c) / area, v = turn(a, b, p) / area;
+  return (1 - u - v) * a[2] + u * b[2] + v * c[2];
+}
+
+function joinSides(inner, outer) {
+  const faces = [], m = inner.length - 1, n = outer.length - 1;
+  for (let i = 0, j = 0; i < m || j < n;) {
+    const a = inner[i], b = outer[j];
+    faces.push([a, b, (i + 1) * n <= (j + 1) * m ? inner[++i] : outer[++j]]);
+  }
+  function height(p) {
+    if (turn(inner[0], inner[m], p) > 0 || turn(inner[0], outer[0], p) < 0 || turn(inner[m], outer[n], p) > 0) return;
+    let low = 0, high = faces.length;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2), [a, b] = faces[mid];
+      if (turn(a, b, p) >= 0) low = mid;
+      else high = mid;
+    }
+    return onFace(faces[low], p);
+  }
+  return { faces, height };
+}
+
+function fieldLayer({ half, cell, columns, rows, values }, inner, level) {
+  if (!Array.isArray(half) || half.length !== 2 || !half.every(Number.isFinite) || !Number.isFinite(cell) || cell <= 0 ||
+      ![columns, rows].every(n => Number.isInteger(n) && n >= 2) || !Number.isSafeInteger(columns * rows) || values?.length !== columns * rows)
+    throw new TypeError(`joinFields: invalid grid at level ${level}`);
+  const axis = (length, offset) => {
+    const a = Array.from({ length }, (_, i) => i * cell - offset);
+    if (a.some((v, i) => !Number.isFinite(Math.fround(v)) || (i && Math.fround(v) <= Math.fround(a[i - 1]))))
+      throw new RangeError(`joinFields: grid ${level} needs distinct finite coordinates in f32`);
+    return a;
+  };
+  const x = axis(columns, half[0]), y = axis(rows, half[1]);
+  const point = (i, j) => {
+    const z = values[j * columns + i];
+    if (!Number.isFinite(z) || !Number.isFinite(Math.fround(z))) throw new TypeError(`joinFields: invalid height at ${level}/${i}/${j}`);
+    return [x[i], y[j], z];
+  };
+  const ring = (w, s, e, n) => [
+    Array.from({ length: e - w + 1 }, (_, i) => point(w + i, s)),
+    Array.from({ length: n - s + 1 }, (_, j) => point(e, s + j)),
+    Array.from({ length: e - w + 1 }, (_, i) => point(e - i, n)),
+    Array.from({ length: n - s + 1 }, (_, j) => point(w, n - j)),
+  ];
+  let w = 0, s = 0, e = columns - 1, n = rows - 1;
+  const sides = ring(w, s, e, n);
+  let strips;
+  if (inner) {
+    const before = (a, b) => Math.fround(a) < Math.fround(b);
+    if (cell <= inner.cell || !before(x[w], inner.x[0]) || !before(inner.x.at(-1), x[e]) ||
+        !before(y[s], inner.y[0]) || !before(inner.y.at(-1), y[n]))
+      throw new RangeError(`joinFields: grid ${level} must be coarser and strictly enclose the previous grid`);
+    while (before(x[w + 1], inner.x[0])) w++;
+    while (before(y[s + 1], inner.y[0])) s++;
+    while (before(inner.x.at(-1), x[e - 1])) e--;
+    while (before(inner.y.at(-1), y[n - 1])) n--;
+    strips = ring(w, s, e, n).map((side, i) => joinSides(inner.sides[i], side));
+  }
+  const faces = (i, j) => {
+    const sw = point(i, j), se = point(i + 1, j), ne = point(i + 1, j + 1), nw = point(i, j + 1);
+    return [[sw, se, nw], [se, ne, nw]];
+  };
+  function triangles(visit) {
+    if (strips) for (const strip of strips) for (const face of strip.faces) visit(face, level);
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < columns - 1; i++) {
+      if (strips && j >= s && j < n && i === w) { i = e - 1; continue; }
+      for (const face of faces(i, j)) visit(face, level);
+    }
+  }
+  function height(p) {
+    if (strips && p[0] >= x[w] && p[0] <= x[e] && p[1] >= y[s] && p[1] <= y[n]) {
+      for (const strip of strips) {
+        const z = strip.height(p);
+        if (z !== undefined) return z;
+      }
+    }
+    const index = (a, v) => {
+      const i = clamp(Math.floor((v - a[0]) / cell), 0, a.length - 2);
+      return v < a[i] ? i - 1 : v > a[i + 1] ? i + 1 : i;
+    };
+    const [south, north] = faces(index(x, p[0]), index(y, p[1]));
+    return onFace(turn(south[1], south[2], p) >= 0 ? south : north, p);
+  }
+  return { x, y, cell, sides, triangles, height };
+}
+
+/** Joins nested grids from finest to coarsest, keeping the fine heights at each seam. */
+export function joinFields(grids) {
+  if (!Array.isArray(grids) || !grids.length) throw new TypeError('joinFields: expected a nonempty list of grids');
+  const layers = [];
+  for (const grid of grids) layers.push(fieldLayer(grid, layers.at(-1), layers.length));
+  const { x, y, sides } = layers.at(-1);
+  return {
+    edge: sides.flatMap(side => side.slice(0, -1)),
+    height(east, north) {
+      if (!Number.isFinite(east) || !Number.isFinite(north)) throw new TypeError('joinFields: expected a finite place');
+      const p = [clamp(east, x[0], x.at(-1)), clamp(north, y[0], y.at(-1))];
+      const layer = layers.find(g => p[0] >= g.x[0] && p[0] <= g.x.at(-1) && p[1] >= g.y[0] && p[1] <= g.y.at(-1));
+      return layer.height(p);
+    },
+    triangles(visit) { for (const layer of layers) layer.triangles(visit); },
+  };
+}
+
 /** Cells meet without gaps if they stay within a grid cell of side `size`. */
 export function levelled(height, size) {
   const grid = new Map();

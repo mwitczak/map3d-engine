@@ -2651,16 +2651,66 @@ for (const tile of horizon.tiles('horizon')) await renderer.addTile(tile);
 ```
 
 - `inner` is a radius or the north-western and south-eastern corner of the
-  detailed tiles. `edge` takes their exact border with heights instead, so
-  that both grounds share their points. Give one of the two.
+  detailed tiles. `edge` takes their border with heights. Give one of the two.
+  By default a segment longer than two cells or spanning more than 11.25°
+  gets intermediate points. `exactEdge: true` keeps each segment whole.
+  A sparse edge then gives fewer rays and a more angular outer border.
 - `height` is the ground outside. Without it the ground is level with `hills`
   on top. `blend` fades out a difference between `edge` and `height`.
+- To keep peaks that lie between samples, pass up to 65,536 `crests` as
+  `[x, y, z]` points in metres. Each raises the nearest corner of its cell
+  outside the inner edge. The highest value wins. A peak can move within
+  the cell. Points outside the sheet and on the inner edge have no effect.
+  This adds zero triangles and leaves the shared border intact.
 - `cover` names the kind of land at a place. `urban` gets buildings and
   `forest` gets trees. By default the seed makes a town, woods and open land.
 - Without `walls` there are no buildings, and without `canopy` no trees.
+  A `canopy` material adds at most one crown of 18 triangles per forest
+  cell, regardless of the number of trees in the detailed tiles.
 - `tiles` returns one tile for each of the 8 `sectors`, so that the renderer
   skips those out of view. `limit` works as for buildings.
 - `horizon.height(x, y)` is the height of the drawn ground, or null outside.
+
+#### Nested height fields
+
+`joinFields` takes grids in the same format as `field`, finest first.
+Each grid has at least two rows and columns. Samples start at `-half` and
+run along X first. Each next grid strictly encloses the last one and has
+a larger `cell`. Spacings need no common multiple.
+
+```js
+import { joinFields, Shapes } from '@map3d/kit';
+import { Horizon } from '@map3d/city';
+
+const ground = joinFields([fine, coarse]);
+const patch = new Shapes();
+ground.triangles(points => patch.polygon('grass', points));
+await renderer.addTile({ id: 'ground', meshes: patch.meshes('ground'), instances: [] });
+const ring = new Horizon(
+  { edge: ground.edge, exactEdge: true, skirt: 0, outer: 4000, height: terrainHeight, crests: peaks },
+  { terrain: 'grass', canopy: 'leaves' },
+);
+for (const tile of ring.tiles('far')) await renderer.addTile(tile);
+```
+
+The fine grid keeps every border point. A strip joins it to the first
+coarse grid lines strictly outside it, using one triangle per segment on
+each side. Covered coarse samples can be missing. Each ordinary cell uses
+two triangles. The callback also receives the grid index, starting at zero.
+Keep samples and points unchanged. `ground.height(x, y)` interpolates the
+same triangles and clamps to the outer rectangle. `ground.edge` runs
+counterclockwise without a repeated endpoint.
+
+#### Detail and viewing distance
+
+Set model switches with `distant.from` and streaming detail with
+`levels[].maxDistance` and `hysteresis`. The streamer's `tileSize` and
+`radius`, or `selectTiles`, choose coverage. Set the horizon's `outer`
+radius independently. For a fixed border, include the horizon tiles with
+distinct IDs in the scene loaded before streaming. If the border moves,
+replace the ring along with the adjoining tiles. All share the renderer's
+vertex and byte limits and the camera's clipping planes. Allow enough
+`camera.far` for the far side of the ring as the eye moves.
 
 `city/polygons.js` contains polygon-clipping, splaytree and robust-predicates,
 and `city/earcut.js` contains Earcut. Their licences are in these files.

@@ -121,7 +121,7 @@ export class Horizon {
     const level = shape.edge ? ring.reduce((sum, p) => sum + p[2], 0) / ring.length : 0;
     const terrain = height ? (x, y) => checkHeight(height(x, y), x, y) : () => level;
     if (!shape.edge) ring = ring.map(([x, y]) => [x, y, terrain(x, y)]);
-    this.#lay(ring, cell, outer);
+    this.#lay(ring, cell, outer, shape.exactEdge);
 
     const meanSpan = this.#spans.reduce((a, b) => a + b, 0) / this.#spans.length;
     const { blend = meanSpan / 3 } = shape;
@@ -139,9 +139,21 @@ export class Horizon {
         return [x, y, terrain(x, y) + offset * fade + rise * smooth(2 * t) * bumps(x, y)];
       });
     });
+    if (shape.crests) for (const point of shape.crests) this.#crest(point);
   }
 
-  #lay(ring, cell, outer) {
+  #crest(point) {
+    const cell = this.#find(point[0], point[1]);
+    if (!cell) return;
+    const [k, i] = cell, ray = this.#rays[k], next = this.#next(k);
+    if (cross(ray[0], next[0], point) >= 0 || cross(ray.at(-1), next.at(-1), point) < 0) return;
+    const corners = [ray[i + 1], next[i + 1]];
+    if (i) corners.push(ray[i], next[i]);
+    const nearest = corners.reduce((a, b) => far(a, point) <= far(b, point) ? a : b);
+    nearest[2] = Math.max(nearest[2], point[2]);
+  }
+
+  #lay(ring, cell, outer, exactEdge) {
     const center = this.#center;
     const turn = (a, b) => Math.atan2(cross(center, a, b), (a[0] - center[0]) * (b[0] - center[0]) + (a[1] - center[1]) * (b[1] - center[1]));
     const fine = [];
@@ -150,7 +162,7 @@ export class Horizon {
       const b = ring[(i + 1) % ring.length], angle = turn(a, b);
       if (!(angle > 0 && angle < Math.PI - 1e-6)) failHorizon('the whole edge must be visible from center, which lies inside it');
       around += angle;
-      const long = far(a, b) > 2 * cell || angle > 4 * WIDEST;
+      const long = !exactEdge && (far(a, b) > 2 * cell || angle > 4 * WIDEST);
       const parts = long ? Math.ceil(Math.max(far(a, b) / cell, angle / WIDEST)) : 1;
       fine.push(a);
       for (let j = 1; j < parts; j++) fine.push(a.map((v, axis) => mix(v, b[axis], j / parts)));

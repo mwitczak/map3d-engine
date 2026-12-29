@@ -256,8 +256,22 @@ export function house(out: Shapes, place: (x: number, y: number, z: number) => P
   wall: string; roof: string; trim?: string; plinth?: string; window?: string; chimney?: string; canopy?: boolean | string;
 }): void;
 
-/** Values start at `-half` and run along X first. Intermediate points are interpolated. */
-export function field(grid: { half: Ground; cell: number; columns: number; rows: number; values: ArrayLike<number> }): Field;
+/** Values start at `-half` and run along X first. Columns and rows count samples. */
+export interface FieldGrid { half: Ground; cell: number; columns: number; rows: number; values: ArrayLike<number> }
+/** Bilinear interpolation, clamped to the grid. */
+export function field(grid: FieldGrid): Field;
+/**
+ * Supply at least two samples on each axis. Each grid strictly encloses the previous one
+ * with a larger cell size. Keep the samples and points unchanged.
+ */
+export function joinFields(grids: readonly FieldGrid[]): {
+  /** Counterclockwise outer edge, without the repeated first point. */
+  edge: Point[];
+  /** Height on the triangles, clamped to the outer rectangle. */
+  height: Field;
+  /** Visits upward-facing triangles, with level zero for the finest grid. */
+  triangles(visit: (points: [Point, Point, Point], level: number) => void): void;
+};
 /** Cells meet without gaps if they stay within a grid cell of side `size`. */
 export function levelled(height: Field, size: number): Field;
 /**

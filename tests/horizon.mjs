@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cross, triangles } from './support/triangles.mjs';
 import { GeometryLimitError, Horizon } from '../city/index.js';
+import { joinFields } from '../kit/index.js';
 
 const style = {
   terrain: 'earth',
@@ -44,6 +45,114 @@ function openEdges(faces) {
   }
   return [...edges.values()];
 }
+
+function grid(half, cell, columns, rows, height) {
+  const values = Float32Array.from({ length: columns * rows }, (_, k) =>
+    height((k % columns) * cell - half[0], Math.floor(k / columns) * cell - half[1]));
+  return { half, cell, columns, rows, values };
+}
+
+test('nested grids share every edge, including steep seams and the outer horizon', () => {
+  const grids = [
+    grid([4, 3], 1, 9, 7, (x, y) => 70 * x - 40 * y + x * y),
+    grid([11, 9], 2.5, 10, 9, (x, y) => 200 + x * y),
+    grid([20, 15], 5, 9, 7, (x, y) => 10 - 2 * x + y),
+  ];
+  const { triangles, edge, height } = joinFields(grids);
+  const levels = grids.map(() => []);
+  triangles((face, level) => levels[level].push(face));
+  const faces = levels.flat();
+  let total = 0;
+  for (const face of faces) {
+    assert.ok(cross(...face) > 0);
+    total += cross(...face) / 2;
+    const [x, y, z] = [0, 1, 2].map(i => (face[0][i] + face[1][i] + face[2][i]) / 3);
+    assert.ok(Math.abs(height(x, y) - z) < 1e-8);
+  }
+  assert.equal(total, 40 * 30);
+  assert.equal(height(4, 3), 172);
+  assert.equal(height(100, 100), height(20, 15));
+  for (let i = 1; i < grids.length; i++) {
+    const border = openEdges(levels.slice(0, i).flat());
+    const reverse = new Set(openEdges(levels[i]).map(([a, b]) => `${b}|${a}`));
+    assert.equal(border.length, 2 * (grids[i - 1].columns + grids[i - 1].rows - 2));
+    for (const [a, b] of border) {
+      assert.ok(reverse.has(`${a}|${b}`));
+      const [x, y, z] = a.map((v, k) => (v + b[k]) / 2);
+      for (const d of [-1e-7, 0, 1e-7]) {
+        const h = a[0] === b[0] ? height(x + d, y) : height(x, y + d);
+        assert.ok(Math.abs(h - z) < 0.001, `step at ${x},${y}`);
+      }
+    }
+  }
+  assert.equal(openEdges(faces).length, edge.length);
+  const horizon = new Horizon({ edge, exactEdge: true, height: relief, cell: 2, skirt: 0, outer: 140 }, { terrain: 'earth' });
+  for (const [x, y, z] of edge) assert.ok(Math.abs(horizon.height(x, y) - z) < 1e-8);
+  const outside = openEdges([...faces, ...sheets(horizon.tiles('far'))]);
+  assert.equal(outside.length, edge.length);
+  for (const [x, y] of outside.flat()) assert.ok(Math.abs(Math.hypot(x, y) - 140) < 1e-8);
+});
+
+test('aligned grids keep the fine heights even if the coarse grid has no data under them', () => {
+  const fine = grid([2, 2], 1, 5, 5, (x, y) => x * x + 2 * y * y);
+  const coarse = grid([4, 4], 2, 5, 5, (x, y) => Math.max(Math.abs(x), Math.abs(y)) <= 2 ? NaN : 20);
+  const { triangles, edge, height } = joinFields([fine, coarse]);
+  const faces = [];
+  triangles(face => faces.push(face));
+  assert.equal(openEdges(faces).length, edge.length);
+  assert.equal(height(-2, 1), 6);
+  assert.equal(height(2.5, 0), 8);
+  const wide = grid([16, 16], 2, 17, 17, (x, y) => Math.max(Math.abs(x), Math.abs(y)) <= 2 ? NaN : 20);
+  const joined = joinFields([fine, wide]);
+  for (const x of [-4 - 1e-15, 4 + 1e-15]) assert.ok(Math.abs(joined.height(x, 0) - 20) < 1e-10);
+});
+
+test('nested grids reject invalid dimensions, collapsed coordinates and overlapping boundaries', () => {
+  const fine = grid([2, 2], 1, 5, 5, relief);
+  assert.throws(() => joinFields([]), /nonempty/);
+  assert.throws(() => joinFields([fine]).height(NaN, 0), /finite place/);
+  assert.throws(() => joinFields([{ ...fine, columns: 6 }]), /invalid grid/);
+  assert.throws(() => joinFields([{ ...fine, half: [1e9, 2] }]), /distinct/);
+  assert.throws(() => joinFields([fine, grid([2, 4], 2, 5, 5, relief)]), /strictly enclose/);
+  assert.throws(() => joinFields([fine, grid([4, 4], 1, 9, 9, relief)]), /coarser/);
+  assert.throws(() => joinFields([grid([2, 2], 1, 5, 5, () => NaN)]), /invalid height/);
+});
+
+test('crest samples preserve a narrow summit without adding triangles or raising the inner edge', () => {
+  const edge = borderOf([[-80, 80], [80, -80]], 40, () => 5);
+  const summit = [733.175, -205.75, 271], [x, y, z] = summit;
+  const height = (a, b) => Math.max(5, z - 10000 * Math.hypot(a - x, b - y));
+  const shape = { edge, exactEdge: true, cell: 40, height, skirt: 0, outer: 1600 };
+  const build = crests => new Horizon({ ...shape, crests }, { terrain: 'earth' });
+  const crests = [summit, [x + 0.05, y, 80], [81, 0, 90], [-80, 0, 900], [0, 0, 900], [2000, 0, 900]];
+  const before = build().tiles('far'), raised = build(crests), tiles = raised.tiles('far');
+  assert.ok(sheets(before).flat().every(p => p[2] === 5));
+  assert.equal(indices(tiles), indices(before));
+  assert.deepEqual(tiles, build([...crests].reverse()).tiles('far'));
+  const points = sheets(tiles).flat();
+  assert.deepEqual(new Set(points.map(p => p[2])), new Set([5, 90, z]));
+  const [a, b] = points.find(p => p[2] === z);
+  assert.ok(Math.abs(raised.height(a, b) - z) < 1e-8);
+  for (const [x, y, z] of edge) assert.ok(Math.abs(raised.height(x, y) - z) < 1e-8);
+  assert.deepEqual(openEdges(sheets(tiles)), openEdges(sheets(before)));
+});
+
+test('a forest uses at most one 18-triangle crown per cell and no instances', () => {
+  const shape = { inner: 300, cell: 20, outer: 1000, skirt: 0, cover: () => 'forest' };
+  const bare = new Horizon(shape, { terrain: 'earth' }).tiles('far');
+  const wood = new Horizon(shape, { terrain: 'earth', canopy: 'leaves' }).tiles('far');
+  const cells = sheets(bare).length / 2, extra = (indices(wood) - indices(bare)) / 3;
+  assert.ok(extra > 0 && extra <= 18 * cells);
+  assert.equal(extra % 18, 0);
+  assert.ok(wood.every(tile => !tile.instances.length));
+  assert.ok(bodies(wood).every(mesh => mesh.material === 'leaves'));
+});
+
+test('disabled crest and edge options keep the default tiles byte for byte', () => {
+  const edge = borderOf(box, 100, relief);
+  const data = options => JSON.stringify(new Horizon({ edge, outer: 1000, ...options }, style).tiles('far'));
+  assert.equal(data({ exactEdge: false, crests: [] }), data({}));
+});
 
 test('the sheet starts at exactly the points of the detailed ground and has no gap', () => {
   const border = borderOf(box, 10, relief);
@@ -227,6 +336,9 @@ test('bad data fails with a reason', () => {
   fails({ edge: [[0, 0, 0], [1, 1, 0], [2, 2, 0]], outer: 900 }, /enclose an area/);
   fails({ edge: [[0, 0, 0], [100, 0, 0], [100, 100, NaN]], outer: 900 }, /edge\[2\]/);
   fails({ edge, step: 10, outer: 900 }, /step is only for inner/);
+  fails({ inner: 100, exactEdge: true, outer: 900 }, /exactEdge needs an edge/);
+  fails({ edge, crests: [[5, 6, NaN]], outer: 900 }, /crests\[0\]/);
+  fails({ edge, crests: new Array(65_537), outer: 900 }, /65536/);
   fails({ inner: 100, outer: 900, height: () => NaN }, /finite number/);
   fails({ inner: 100, outer: 900, woods: 2 }, /woods must be a number from 0 to 1/);
   fails({ inner: 100, outer: 900, town: { height: [9, 3] } }, /town\.height/);

@@ -825,9 +825,11 @@ export interface HorizonShape {
   inner?: number | [Place, Place];
   /**
    * Closed height ring in either winding. All points must be visible from `center`.
-   * Segments over two cells long are subdivided.
+   * Segments over two cells long or spanning over 11.25 degrees are subdivided by default.
    */
   edge?: Point[];
+  /** Keep each supplied edge segment whole. Sparse edges give fewer rays. */
+  exactEdge?: boolean;
   /** Defaults to the inner rectangle's centre or [0, 0] for a radius. */
   center?: Place;
   /** Radius of the outer border around `center`. */
@@ -838,6 +840,11 @@ export interface HorizonShape {
   step?: number;
   /** Defaults to the mean edge height or zero without an edge. */
   height?(x: number, y: number): number;
+  /**
+   * Up to 65,536 crest samples in world metres. Each raises the nearest corner of
+   * its cell outside the inner edge. The highest wins. No extra triangles.
+   */
+  crests?: Point[];
   /** Distance over which the edge blends into the height field. Defaults to one third of the ring width. */
   blend?: number;
   /**
@@ -868,7 +875,7 @@ export interface HorizonStyle {
   roofs?: string[];
   /** Defaults to the first roof material or the wall material. */
   flatRoof?: string;
-  /** Omit to disable tree crowns. */
+  /** Omit to disable tree crowns. A forest cell has at most one crown of 18 triangles. */
   canopy?: string;
 }
 
