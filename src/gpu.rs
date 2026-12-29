@@ -673,6 +673,8 @@ impl Engine {
             self.size = size;
             self.targets = Targets::new(&self.device, size, &self.lens, &self.camera, samples, self.indirect.as_ref(), &self.optics);
             self.weather = None;
+            self.city.unbind();
+            if let Some(glass) = &mut self.glass { glass.unbind(); }
         } else if output_changed {
             if let (Some((_, group)), Some(pass)) = (&mut self.targets.contact, &self.lens.contact) {
                 *group = contact_group(&self.device, pass, &self.camera, &self.targets.depth);
@@ -958,6 +960,8 @@ impl Engine {
         if let Some(ocean) = &mut self.ocean { ocean.unbind(); }
         if let Some(weather) = &mut self.weather { weather.unbind(); }
         if let Some(plants) = &mut self.plants { plants.unbind(); }
+        self.city.unbind();
+        if let Some(glass) = &mut self.glass { glass.unbind(); }
         self.targets.volumetrics = None;
     }
 
@@ -1053,10 +1057,12 @@ impl Engine {
         self.cutaway.set_cover(fx.ground_cover);
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let mut rebind = fx.surface_detail && self.detail.bake(&self.device, &self.queue);
-        rebind |= fx.ground_contact > 0. && self.detail.roots.provide(&self.device);
-        let enclosed = fx.wall_shelter > 0. || fx.wall_bounce > 0.;
+        let has_feet = fx.ground_contact > 0. && scene.buffers().any(|t| t.all_feet().next().is_some());
+        rebind |= has_feet && self.detail.roots.provide(&self.device);
+        let enclosed = (fx.wall_shelter > 0. || fx.wall_bounce > 0.) && scene.buffers().any(|t| t.light.is_some());
         rebind |= enclosed && self.detail.wall_light.provide(&self.device);
-        let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01);
+        let level = fx.mirror.filter(|level| c.eye[2] > level + 0.01
+            && (fx.reflections > 0. || fx.ocean.as_ref().is_some_and(|o| (level - o.level).abs() <= 0.25)));
         let [puddles, ice] = Weather::ground(environment);
         let slick = ice > 0. || environment.is_some_and(|e| e.wetness > 0.);
         let wet_level = fx.wet_mirror.filter(|level| slick && fx.reflections > 0. && c.eye[2] > level + 0.01);
@@ -1100,8 +1106,7 @@ impl Engine {
         let light_grid = if count > 0 { self.light_grid.grid } else { [0.; 4] };
         let sunny = sky.direct != Vec3::ZERO;
         let near = fx.near_shadow_range.filter(|_| sunny).map(|range| NearCascade::new(c, sun, range, radius, sizes));
-        let shelter = fx.weather_shelter.filter(|_| medium.is_none()
-            || environment.is_some_and(|e| Weather::settles(e) || e.rain > 0. || e.snow > 0.))
+        let shelter = fx.weather_shelter.filter(|_| environment.is_some_and(|e| Weather::settles(e) || e.rain > 0. || e.snow > 0.))
             .map(|range| Shelter::new(c, range));
         rebind |= self.shadows.provide(&self.device, [near.is_some(), beam.is_some(), shelter.is_some()], &self.shadow, &self.cards)?;
         if rebind { self.bind_world(); }
@@ -1111,7 +1116,7 @@ impl Engine {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let light = sun_projection(center, sun, radius, radius, sizes.far);
         let beam = beam.map(|source| spot_projection(&source, sizes.spot));
-        let roots = (fx.ground_contact > 0.).then(|| roots::middle(c, forward));
+        let roots = has_feet.then(|| roots::middle(c, forward));
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
         let mirror_vp = if close.is_some() && (level.is_some() || wet_level.is_some()) {
             jitter(matrix(c, aspect, close, Depth::Forward)?)
@@ -1136,9 +1141,10 @@ impl Engine {
             if let Some(weather) = &mut self.weather { weather.reset(); }
             self.gi.cut();
         }
+        let mut adapt_exposure = false;
         if let Some(meter) = &mut self.meter {
             if restart || fx.auto_exposure.is_none() { meter.restart(); }
-            if let Some(options) = &fx.auto_exposure { meter.follow(&self.queue, options, frame.seconds); }
+            if let Some(options) = &fx.auto_exposure { adapt_exposure = meter.follow(&self.queue, options, frame.seconds); }
         }
         if veil[3] > 0. {
             let t = &mut self.targets;
@@ -1318,7 +1324,10 @@ impl Engine {
         let geometry = |pass: &mut RenderPass, set: &Pipelines, passage: Option<(&Pipelines, Passage)>, clip: &Frustum, casters: &Casters, eye: Option<Vec3>| {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
             let counts = set.draw_around(pass, &self.shared, scene.sorted(clip, casters, passage.map(|(_, p)| p))
-                .map(|(tile, range, near)| (&tile.streams, &tile.instances, range, near)), visible, eye, passage);
+                .map(|(tile, bounds, range, near)| {
+                    let dist = eye.map_or(0u32, |e| e.distance_squared(e.clamp(bounds.min, bounds.max)).to_bits());
+                    (&tile.streams, &tile.instances, range, near, dist)
+                }), visible, eye, passage);
             if eye.is_some() { set.moving().draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye); }
             counts
         };
@@ -1451,7 +1460,7 @@ impl Engine {
                 focus.draw(&mut encoder, targets, |first, last| timer.and_then(|t| t.pass(Part::Focus, first, last)));
                 drawn[Part::Focus as usize] = true;
             }
-            if let (Some(_), Some(meter), Some(source)) = (&fx.auto_exposure, &self.meter, &self.targets.meter) {
+            if let (true, Some(_), Some(meter), Some(source)) = (adapt_exposure, &fx.auto_exposure, &self.meter, &self.targets.meter) {
                 meter.draw(&mut encoder, source, self.size, timer.and_then(|t| t.compute(Part::Exposure, true, true)));
                 drawn[Part::Exposure as usize] = true;
             }

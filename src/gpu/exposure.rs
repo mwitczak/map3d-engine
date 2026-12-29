@@ -37,6 +37,7 @@ pub(super) struct Meter {
     pub correction: Buffer,
     adapting: BindGroup,
     last: Option<f32>,
+    bounds: Option<[f32; 2]>,
 }
 
 impl Meter {
@@ -60,10 +61,13 @@ impl Meter {
                 BindGroupEntry { binding: 3, resource: correction.as_entire_binding() },
             ],
         });
-        Self { measure, adapt, settings, bins, correction, adapting, last: None }
+        Self { measure, adapt, settings, bins, correction, adapting, last: None, bounds: None }
     }
 
-    pub fn restart(&mut self) { self.last = None; }
+    pub fn restart(&mut self) {
+        self.last = None;
+        self.bounds = None;
+    }
 
     pub fn source(&self, device: &Device, color: &TextureView) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
@@ -76,10 +80,18 @@ impl Meter {
         })
     }
 
-    pub fn follow(&mut self, queue: &Queue, options: &AutoExposure, seconds: f32) {
-        let settings = settings(options, step(self.last, seconds, options.speed));
+    pub fn follow(&mut self, queue: &Queue, options: &AutoExposure, seconds: f32) -> bool {
+        let s = step(self.last, seconds, options.speed);
+        let bounds = [options.min_ev, options.max_ev];
+        if s == 0. && self.bounds == Some(bounds) {
+            self.last = Some(seconds);
+            return false;
+        }
+        let settings = settings(options, s);
         queue.write_buffer(&self.settings, 0, bytemuck::bytes_of(&settings));
         self.last = Some(seconds);
+        self.bounds = Some(bounds);
+        true
     }
 
     pub fn draw(&self, encoder: &mut CommandEncoder, source: &BindGroup, size: Extent3d,

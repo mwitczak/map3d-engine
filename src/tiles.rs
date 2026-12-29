@@ -462,16 +462,16 @@ impl<B> TileStore<B> {
 
     pub fn visible<'a>(&'a self, clip: &'a Frustum,
                        casters: &'a Casters) -> impl Iterator<Item = (&'a B, Range<u32>)> + 'a {
-        self.sorted(clip, casters, None).map(|(tile, range, _)| (tile, range))
+        self.sorted(clip, casters, None).map(|(tile, _, range, _)| (tile, range))
     }
 
     pub fn sorted<'a>(&'a self, clip: &'a Frustum, casters: &'a Casters,
-                      passage: Option<Passage>) -> impl Iterator<Item = (&'a B, Range<u32>, bool)> + 'a {
+                      passage: Option<Passage>) -> impl Iterator<Item = (&'a B, &'a Bounds, Range<u32>, bool)> + 'a {
         self.draws().filter(move |(tile, _)| clip.meets(&tile.bounds) && casters.include(&tile.bounds))
             .flat_map(move |(tile, range)| {
                 let passage = passage.filter(|p| p.meets(&tile.bounds));
                 tile.parts(range, clip, casters, move |b| passage.is_some_and(|p| p.meets(b)))
-                    .map(move |(part, near)| (&tile.buffer, part, near))
+                    .map(move |(part, near)| (&tile.buffer, &tile.bounds, part, near))
             })
     }
 

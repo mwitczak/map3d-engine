@@ -114,7 +114,11 @@ function paintGround(shapes, land, grid, paths, fields) {
     const x = i * CELL - EXTENT, y = j * CELL - EXTENT, z = grid.get(i, j);
     const n = land.relief(x / 9, y / 9), fine = land.detail(x / 3, y / 3);
     const slope = grid.slope(i, j);
-    const near = Math.min(...paths.map(([a, b]) => toSegment(x + fine * 0.7, y + n * 0.9, a, b)));
+    let near = Infinity;
+    for (let k = 0; k < paths.length; k++) {
+      const d = toSegment(x + fine * 0.7, y + n * 0.9, paths[k][0], paths[k][1]);
+      if (d < near) near = d;
+    }
     return [x, y, z,
       land.bed[land.index(x, y)] > 0.55 ? 1.45 - Math.abs(land.offTrack(x, y)) : -1,
       z > 0.7 ? 0.72 + fine * 0.18 - near - 2 * step(0.5, 0.85, slope) : -1,
@@ -501,14 +505,29 @@ export function createIsland(seed) {
     i++;
   }
 
+  let shoreLUT;
+  function offshore(angle, margin) {
+    if (!shoreLUT) {
+      shoreLUT = new Float32Array(720);
+      for (let i = 0; i < 720; i++) {
+        const a = i / 720 * TAU, ca = Math.cos(a), sa = Math.sin(a);
+        for (let r = 95; r > 30; r--) {
+          if (land.inland(ca * r, sa * r) > -1) { shoreLUT[i] = r; break; }
+        }
+      }
+    }
+    const u = wrap(angle, TAU) / TAU * 720;
+    const i0 = Math.floor(u) % 720, i1 = (i0 + 1) % 720;
+    const r0 = shoreLUT[i0], r1 = shoreLUT[i1];
+    const r = r0 > 0 && r1 > 0 ? mix(r0, r1, u - Math.floor(u)) : (r0 > 0 ? r0 : r1);
+    return r > 0 ? r + margin : 60;
+  }
+
   const tile = (id, meshes, list = []) => ({ id, meshes, instances: list });
   return {
     seed, plan, rail, chimneys, homes, stand, beacon: [...beacon, stand(...beacon) + 13.45],
     hub: [...plan.mill, stand(...plan.mill) + 6.6], millYaw: plan.south + Math.PI / 2 + 0.5,
-    offshore: (angle, margin) => {
-      for (let r = 95; r > 30; r--) if (land.inland(...polar(angle, r)) > -1) return r + margin;
-      return 60;
-    },
+    offshore,
     tiles: [tile('ground', ground.meshes('ground')), tile('sea', sea.meshes('sea')),
       tile('built', [...built.meshes('built'), ...tracks.meshes('track')]), tile('scenery', [], instances)],
   };

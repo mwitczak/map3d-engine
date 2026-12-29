@@ -738,32 +738,43 @@ var Segment = class _Segment {
     if (this.isAnEndpoint(point)) return 0;
     const lPt = this.leftSE.point;
     const rPt = this.rightSE.point;
-    const v2 = this.vector();
+    const vx = rPt.x - lPt.x;
+    const vy = rPt.y - lPt.y;
     if (lPt.x === rPt.x) {
       if (point.x === lPt.x) return 0;
       return point.x < lPt.x ? 1 : -1;
     }
-    const yDist = (point.y - lPt.y) / v2.y;
-    const xFromYDist = lPt.x + yDist * v2.x;
+    const yDist = (point.y - lPt.y) / vy;
+    const xFromYDist = lPt.x + yDist * vx;
     if (point.x === xFromYDist) return 0;
-    const xDist = (point.x - lPt.x) / v2.x;
-    const yFromXDist = lPt.y + xDist * v2.y;
+    const xDist = (point.x - lPt.x) / vx;
+    const yFromXDist = lPt.y + xDist * vy;
     if (point.y === yFromXDist) return 0;
     return point.y < yFromXDist ? -1 : 1;
   }
   getIntersection(other) {
-    const tBbox = this.bbox();
-    const oBbox = other.bbox();
-    const bboxOverlap = getBboxOverlap(tBbox, oBbox);
-    if (bboxOverlap === null) return null;
     const tlp = this.leftSE.point;
     const trp = this.rightSE.point;
     const olp = other.leftSE.point;
     const orp = other.rightSE.point;
-    const touchesOtherLSE = isInBbox(tBbox, olp) && this.comparePoint(olp) === 0;
-    const touchesThisLSE = isInBbox(oBbox, tlp) && other.comparePoint(tlp) === 0;
-    const touchesOtherRSE = isInBbox(tBbox, orp) && this.comparePoint(orp) === 0;
-    const touchesThisRSE = isInBbox(oBbox, trp) && other.comparePoint(trp) === 0;
+    const tMinX = tlp.x;
+    const tMaxX = trp.x;
+    const oMinX = olp.x;
+    const oMaxX = orp.x;
+    const ovMinX = tMinX > oMinX ? tMinX : oMinX;
+    const ovMaxX = tMaxX < oMaxX ? tMaxX : oMaxX;
+    if (ovMinX > ovMaxX) return null;
+    const tMinY = tlp.y < trp.y ? tlp.y : trp.y;
+    const tMaxY = tlp.y > trp.y ? tlp.y : trp.y;
+    const oMinY = olp.y < orp.y ? olp.y : orp.y;
+    const oMaxY = olp.y > orp.y ? olp.y : orp.y;
+    const ovMinY = tMinY > oMinY ? tMinY : oMinY;
+    const ovMaxY = tMaxY < oMaxY ? tMaxY : oMaxY;
+    if (ovMinY > ovMaxY) return null;
+    const touchesOtherLSE = olp.x >= tMinX && olp.x <= tMaxX && olp.y >= tMinY && olp.y <= tMaxY && this.comparePoint(olp) === 0;
+    const touchesThisLSE = tlp.x >= oMinX && tlp.x <= oMaxX && tlp.y >= oMinY && tlp.y <= oMaxY && other.comparePoint(tlp) === 0;
+    const touchesOtherRSE = orp.x >= tMinX && orp.x <= tMaxX && orp.y >= tMinY && orp.y <= tMaxY && this.comparePoint(orp) === 0;
+    const touchesThisRSE = trp.x >= oMinX && trp.x <= oMaxX && trp.y >= oMinY && trp.y <= oMaxY && other.comparePoint(trp) === 0;
     if (touchesThisLSE && touchesOtherLSE) {
       if (touchesThisRSE && !touchesOtherRSE) return trp;
       if (!touchesThisRSE && touchesOtherRSE) return orp;
@@ -784,10 +795,39 @@ var Segment = class _Segment {
     if (touchesThisRSE && touchesOtherRSE) return null;
     if (touchesThisRSE) return trp;
     if (touchesOtherRSE) return orp;
-    const pt = intersection$1(tlp, this.vector(), olp, other.vector());
-    if (pt === null) return null;
-    if (!isInBbox(bboxOverlap, pt)) return null;
-    return rounder.round(pt.x, pt.y);
+    const v1x = trp.x - tlp.x;
+    const v1y = trp.y - tlp.y;
+    const v2x = orp.x - olp.x;
+    const v2y = orp.y - olp.y;
+    let px, py;
+    if (v1x === 0) {
+      if (v2x === 0) return null;
+      px = tlp.x;
+      py = olp.y + v2y / v2x * (px - olp.x);
+    } else if (v2x === 0) {
+      px = olp.x;
+      py = tlp.y + v1y / v1x * (px - tlp.x);
+    } else if (v1y === 0) {
+      if (v2y === 0) return null;
+      py = tlp.y;
+      px = olp.x + v2x / v2y * (py - olp.y);
+    } else if (v2y === 0) {
+      py = olp.y;
+      px = tlp.x + v1x / v1y * (py - tlp.y);
+    } else {
+      const kross = v1x * v2y - v1y * v2x;
+      if (kross == 0) return null;
+      const vex = olp.x - tlp.x;
+      const vey = olp.y - tlp.y;
+      const d1 = (vex * v1y - vey * v1x) / kross;
+      const d2 = (vex * v2y - vey * v2x) / kross;
+      const x1 = tlp.x + d2 * v1x, x2 = olp.x + d1 * v2x;
+      const y1 = tlp.y + d2 * v1y, y2 = olp.y + d1 * v2y;
+      px = (x1 + x2) / 2;
+      py = (y1 + y2) / 2;
+    }
+    if (px < ovMinX || px > ovMaxX || py < ovMinY || py > ovMaxY) return null;
+    return rounder.round(px, py);
   }
   split(point) {
     const newEvents = [];
@@ -899,7 +939,7 @@ var Segment = class _Segment {
       if (windingsAfter[i] === 0) continue;
       const ring = ringsAfter[i];
       const poly = ring.poly;
-      if (polysExclude.indexOf(poly) !== -1) continue;
+      if (polysExclude.length !== 0 && polysExclude.indexOf(poly) !== -1) continue;
       if (ring.isExterior) polysAfter.push(poly);
       else {
         if (polysExclude.indexOf(poly) === -1) polysExclude.push(poly);

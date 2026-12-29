@@ -167,16 +167,8 @@ export function nearReach(featureSize, focalPixels, { min = 120, max = 240 } = {
   return Math.min(max, Math.max(min, featureSize * focalPixels));
 }
 
-/** Uses symmetric hysteresis around each detail threshold. */
-export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, hysteresis = 8) {
-  if (!Number.isFinite(distance) || distance < 0) {
-    throw new RangeError('Expected finite non-negative distance');
-  }
-  if (!Number.isFinite(hysteresis) || hysteresis < 0) {
-    throw new RangeError('Expected finite non-negative hysteresis');
-  }
-  const normalized = normalizeLevels(levels);
-  let idx = currentDetail == null ? -1 : normalized.findIndex(l => l.name === currentDetail);
+function selectNormalizedDetail(distance, currentDetail, normalized, hysteresis, ranks) {
+  let idx = currentDetail == null ? -1 : (ranks ? (ranks.get(currentDetail) ?? -1) : normalized.findIndex(l => l.name === currentDetail));
   if (idx < 0) {
     idx = normalized.findIndex(l => distance <= l.maxDistance);
     return (idx >= 0 ? normalized[idx] : normalized[normalized.length - 1]).name;
@@ -188,6 +180,17 @@ export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, h
     idx--;
   }
   return normalized[idx].name;
+}
+
+/** Uses symmetric hysteresis around each detail threshold. */
+export function selectDetail(distance, currentDetail, levels = DEFAULT_LEVELS, hysteresis = 8) {
+  if (!Number.isFinite(distance) || distance < 0) {
+    throw new RangeError('Expected finite non-negative distance');
+  }
+  if (!Number.isFinite(hysteresis) || hysteresis < 0) {
+    throw new RangeError('Expected finite non-negative hysteresis');
+  }
+  return selectNormalizedDetail(distance, currentDetail, normalizeLevels(levels), hysteresis);
 }
 
 const CANOPY_RELIEF_BYTES = 524160;
@@ -292,6 +295,7 @@ export function createTileStreamer(options = {}) {
   }
 
   let activeLevels = normalizeLevels(initialLevels);
+  let levelRanks = new Map(activeLevels.map((l, i) => [l.name, i]));
   let renderer = initialRenderer;
   let state = renderer ? 'ready' : 'idle';
   let disposed = false;
@@ -318,7 +322,7 @@ export function createTileStreamer(options = {}) {
   const idleWaiters = new Set();
 
   function levelIndex(name) {
-    return activeLevels.findIndex(l => l.name === name);
+    return levelRanks.get(name) ?? -1;
   }
 
   function resolveIdle() {
@@ -477,7 +481,7 @@ export function createTileStreamer(options = {}) {
     } else if (prev && prev.revision === descriptor.revision) {
       prevDetail = prev.detail;
     }
-    const chosen = selectDetail(descriptor.distance, prevDetail, activeLevels, hysteresis);
+    const chosen = selectNormalizedDetail(descriptor.distance, prevDetail, activeLevels, hysteresis, levelRanks);
     let idx = levelIndex(chosen);
     const floorIdx = degraded.get(id);
     if (floorIdx !== undefined) idx = Math.max(idx, Math.min(floorIdx, activeLevels.length - 1));
@@ -855,7 +859,10 @@ export function createTileStreamer(options = {}) {
     update(focus, { levels: overrideLevels } = {}) {
       if (disposed) throw new Error('Streamer disposed');
       lastFocus = checkFocus(focus);
-      if (overrideLevels !== undefined) activeLevels = normalizeLevels(overrideLevels);
+      if (overrideLevels !== undefined) {
+        activeLevels = normalizeLevels(overrideLevels);
+        levelRanks = new Map(activeLevels.map((l, i) => [l.name, i]));
+      }
       if (state === 'ready') {
         recomputePlan();
         schedule();

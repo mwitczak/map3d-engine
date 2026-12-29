@@ -30,24 +30,61 @@ function distSqToPoly(x, y, poly) {
   return best;
 }
 
-function distToLines(x, y, list) {
-  let best = Infinity;
-  for (const item of list) {
-    const line = item.line ?? item.pts;
-    if (line.length > 1) best = Math.min(best, toLine(x, y, line));
+function lineDistance(list, cell = 32) {
+  const index = new SpatialIndex(cell);
+  const all = [];
+  for (let i = 0; i < list.length; i++) {
+    const line = list[i].line ?? list[i].pts;
+    for (let j = 1; j < line.length; j++) {
+      const a = line[j - 1], b = line[j];
+      const minX = a[0] < b[0] ? a[0] : b[0], maxX = a[0] > b[0] ? a[0] : b[0];
+      const minY = a[1] < b[1] ? a[1] : b[1], maxY = a[1] > b[1] ? a[1] : b[1];
+      const seg = { a, b, minX, minY, maxX, maxY };
+      index.add(seg, [minX, minY, maxX, maxY]);
+      all.push(seg);
+    }
   }
-  return best;
+  return (x, y, limit = Infinity) => {
+    const items = Number.isFinite(limit) ? index.near(x, y, limit) : all;
+    let best = limit;
+    for (let i = 0; i < items.length; i++) {
+      const s = items[i];
+      if (s.minX - x >= best || x - s.maxX >= best || s.minY - y >= best || y - s.maxY >= best) continue;
+      const d = toSegment(x, y, s.a, s.b);
+      if (d < best) best = d;
+    }
+    return best;
+  };
 }
 
 function pavedDistance(lists) {
-  const pieces = lists.flat().flatMap(({ line, width, walks }) => line.slice(1).map((b, i) => {
-    const half = width / 2 + Math.max(walks?.left ?? 0, walks?.right ?? 0), a = line[i];
-    return { a, b, half, left: Math.min(a[0], b[0]) - half, right: Math.max(a[0], b[0]) + half, low: Math.min(a[1], b[1]) - half, high: Math.max(a[1], b[1]) + half };
-  }));
-  return (x, y) => pieces.reduce((best, { a, b, half, left, right, low, high }) => {
-    if (left - x >= best || x - right >= best || low - y >= best || y - high >= best) return best;
-    return Math.min(best, toSegment(x, y, a, b) - half);
-  }, 40);
+  const index = new SpatialIndex(24);
+  for (let l = 0; l < lists.length; l++) {
+    const list = lists[l];
+    for (let i = 0; i < list.length; i++) {
+      const { line, width, walks } = list[i];
+      const half = width / 2 + Math.max(walks?.left ?? 0, walks?.right ?? 0);
+      for (let j = 1; j < line.length; j++) {
+        const a = line[j - 1], b = line[j];
+        const left = (a[0] < b[0] ? a[0] : b[0]) - half;
+        const right = (a[0] > b[0] ? a[0] : b[0]) + half;
+        const low = (a[1] < b[1] ? a[1] : b[1]) - half;
+        const high = (a[1] > b[1] ? a[1] : b[1]) + half;
+        index.add({ a, b, half, left, right, low, high }, [left, low, right, high]);
+      }
+    }
+  }
+  return (x, y, limit = 40) => {
+    const items = index.near(x, y, limit);
+    let best = limit;
+    for (let i = 0; i < items.length; i++) {
+      const p = items[i];
+      if (p.left - x >= best || x - p.right >= best || p.low - y >= best || y - p.high >= best) continue;
+      const d = toSegment(x, y, p.a, p.b) - p.half;
+      if (d < best) best = d;
+    }
+    return best;
+  };
 }
 
 const FAR_WALLS = ['cream', 'ochre', 'terracotta', 'sandstone', 'sage', 'rose', 'paleGrey', 'brick'];
@@ -102,15 +139,33 @@ export function createCity(data, tier = 'medium') {
   const fx = data.far.half, fy = data.far.half;
   const ground = districtGround(data);
 
-  const buildingBoxes = data.buildings.map(b => ({
-    outer: b.outer,
-    minX: Math.min(...b.outer.map(q => q[0])), maxX: Math.max(...b.outer.map(q => q[0])),
-    minY: Math.min(...b.outer.map(q => q[1])), maxY: Math.max(...b.outer.map(q => q[1])),
-  }));
-  const inBuilding = (x, y, pad = 0) => buildingBoxes.some(b =>
-    x >= b.minX - pad && x <= b.maxX + pad && y >= b.minY - pad && y <= b.maxY + pad &&
-    (inside(b.outer, x, y) || (pad > 0 && distSqToPoly(x, y, b.outer) < pad * pad))
-  );
+  const buildingIndex = new SpatialIndex(32);
+  for (let i = 0; i < data.buildings.length; i++) {
+    const outer = data.buildings[i].outer;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let j = 0; j < outer.length; j++) {
+      const q = outer[j];
+      if (q[0] < minX) minX = q[0];
+      if (q[0] > maxX) maxX = q[0];
+      if (q[1] < minY) minY = q[1];
+      if (q[1] > maxY) maxY = q[1];
+    }
+    buildingIndex.add({ outer, minX, maxX, minY, maxY }, [minX, minY, maxX, maxY]);
+  }
+  const inBuilding = (x, y, pad = 0) => {
+    const near = buildingIndex.near(x, y, pad);
+    const padSq = pad * pad;
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      if (x < b.minX - pad || x > b.maxX + pad || y < b.minY - pad || y > b.maxY + pad) continue;
+      if (inside(b.outer, x, y) || (pad > 0 && distSqToPoly(x, y, b.outer) < padSq)) return true;
+    }
+    return false;
+  };
+  const railDist = lineDistance(data.rails, 32);
+  const tramDist = lineDistance(data.trams, 32);
+  const streetDist = lineDistance(data.streets, 24);
+  const farRoadDist = lineDistance(data.farRoads, 64);
 
   const allJoints = data.bridges.flatMap(b => b.joints);
   const bridgeProfiles = data.bridges.map(b => {
@@ -152,25 +207,41 @@ export function createCity(data, tier = 'medium') {
   );
 
   const pierFree = ([x, y], radius) =>
-    distToLines(x, y, data.rails) > radius + 2.2 && !inBuilding(x, y, radius + 0.5);
+    railDist(x, y, radius + 2.3) > radius + 2.2 && !inBuilding(x, y, radius + 0.5);
   const mastFree = ([x, y]) =>
-    !inBuilding(x, y, 0.8) && distToLines(x, y, data.streets) > 3.2;
+    !inBuilding(x, y, 0.8) && streetDist(x, y, 3.3) > 3.2;
   const furnitureFree = ([x, y]) =>
-    !inBuilding(x, y, 0.7) && distToLines(x, y, data.rails) > 3.5 && distToLines(x, y, data.trams) > 2.2;
+    !inBuilding(x, y, 0.7) && railDist(x, y, 3.6) > 3.5 && tramDist(x, y, 2.3) > 2.2;
 
   const paved = pavedDistance([plan.network.streets, plan.network.paths]);
   const greens = data.areas.filter(a => ['park', 'meadow', 'forest'].includes(a.kind)).map(a => [a.outer, ...(a.holes ?? [])]);
   const hard = data.areas.filter(a => ['parking', 'yard', 'pavement'].includes(a.kind)).map(a => [a.outer, ...(a.holes ?? [])]);
   const within = areas => {
-    const boxes = areas.map(rings => [0, 1].map(k => [Math.min(...rings[0].map(p => p[k])), Math.max(...rings[0].map(p => p[k]))]));
-    return (x, y) => areas.some((rings, i) => {
-      const [[left, right], [low, high]] = boxes[i];
-      return x > left && x < right && y > low && y < high && insideArea(rings, x, y);
-    });
+    const index = new SpatialIndex(48);
+    for (let i = 0; i < areas.length; i++) {
+      const rings = areas[i], outer = rings[0];
+      let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+      for (let j = 0; j < outer.length; j++) {
+        const p = outer[j];
+        if (p[0] < left) left = p[0];
+        if (p[0] > right) right = p[0];
+        if (p[1] < low) low = p[1];
+        if (p[1] > high) high = p[1];
+      }
+      index.add({ rings, left, right, low, high }, [left, low, right, high]);
+    }
+    return (x, y) => {
+      const near = index.near(x, y, 0);
+      for (let i = 0; i < near.length; i++) {
+        const a = near[i];
+        if (x > a.left && x < a.right && y > a.low && y < a.high && insideArea(a.rings, x, y)) return true;
+      }
+      return false;
+    };
   };
   const onGreen = within(greens), onHard = within(hard);
   const lawn = ([x, y], room) => onGreen(x, y) && !onHard(x, y) && paved(x, y) > room && !inBuilding(x, y, room)
-    && distToLines(x, y, data.rails) > 5 && distToLines(x, y, data.trams) > 2.4;
+    && railDist(x, y, 5.1) > 5 && tramDist(x, y, 2.5) > 2.4;
 
   const step = data.near.cell;
   const tiles = [], decals = [], core = [], decks = [];
@@ -250,7 +321,7 @@ export function createCity(data, tier = 'medium') {
       for (let i = 0; i < treeList.length; i += 4) {
         const tx = treeList[i] / 10, ty = treeList[i + 1] / 10;
         if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) continue;
-        if (inBuilding(tx, ty, 0.8) || distToLines(tx, ty, data.rails) < 4 || distToLines(tx, ty, data.streets) < 2.5) continue;
+        if (inBuilding(tx, ty, 0.8) || railDist(tx, ty, 4.1) < 4 || streetDist(tx, ty, 2.6) < 2.5) continue;
         const tall = treeList[i + 2] / 50;
         const sp = data.species[treeList[i + 3]] ?? 'linden';
         const variant = sp === 'pine' || sp === 'spruce' ? '1' : String(1 + ((i / 4) % 2));
@@ -271,11 +342,16 @@ export function createCity(data, tier = 'medium') {
         id: `${id}/green/${plants++}`, model, at: [x, y, ground(x, y) - 0.02], yaw, scale: [size, size, tall], variation: 0, tilt: leaning(ground, x, y, yaw, 2),
       });
       const steep = (x, y) => Math.hypot(ground(x + 2, y) - ground(x - 2, y), ground(x, y + 2) - ground(x, y - 2)) / 4 > 0.2;
-      const verge = ([x, y], room) => paved(x, y) < 9 && !steep(x, y) && lawn([x, y], room);
+      const verge = ([x, y], room) => {
+        if (!onGreen(x, y) || onHard(x, y)) return false;
+        const d = paved(x, y, 9);
+        return d < 9 && d > room && !steep(x, y) && !inBuilding(x, y, room)
+          && railDist(x, y, 5.1) > 5 && tramDist(x, y, 2.5) > 2.4;
+      };
       for (const { model, at: [x, y], yaw, scale: [size] } of scatter({
         box: [x0, y0, x1, y1], spacing: 1.75, jitter: 0.6, seed: 31, free: verge,
         kinds: [1, 2].map(i => ({ model: `turf${i}`, scale: [0.9, 1.2], room: 0.75 })),
-      })) grow(model, x, y, yaw, size, size * (paved(x, y) < 1.6 ? 0.7 : 1));
+      })) grow(model, x, y, yaw, size, size * (paved(x, y, 1.6) < 1.6 ? 0.7 : 1));
       const wild = random(41 + tiles.length);
       for (const { model, at: [x, y] } of instances.filter(i => i.id.startsWith(`${id}/tree/`))) {
         if (!lawn([x, y], 0.8) || steep(x, y)) continue;
@@ -290,9 +366,9 @@ export function createCity(data, tier = 'medium') {
         for (let sx = x0 + 5; sx < x1; sx += 9) {
           const jitterX = sx + Math.sin(sx * 0.37 + sy * 0.71) * 3.2;
           const jitterY = sy + Math.cos(sx * 0.53 - sy * 0.29) * 3.2;
-          const dRail = distToLines(jitterX, jitterY, data.rails);
+          const dRail = railDist(jitterX, jitterY, 22.1);
           if (dRail < 10 || dRail > 22) continue;
-          if (inBuilding(jitterX, jitterY, 1.5) || distToLines(jitterX, jitterY, data.streets) < 6) continue;
+          if (inBuilding(jitterX, jitterY, 1.5) || streetDist(jitterX, jitterY, 6.1) < 6) continue;
           const h = ((Math.sin(jitterX * 19.1 + jitterY * 43.7) * 913.7) % 1 + 1) % 1;
           if (h > 0.42) continue;
           const sc = 0.75 + h * 1.1;
@@ -306,7 +382,7 @@ export function createCity(data, tier = 'medium') {
           });
           for (let k = 0; k < 3; k++) {
             const turn = h * 40 + k * 2.1, px = jitterX + Math.cos(turn) * 1.5 * sc, py = jitterY + Math.sin(turn) * 1.5 * sc;
-            if (paved(px, py) > 0.8 && !inBuilding(px, py, 0.8)) grow(k ? 'bramble1' : 'tallGrass1', px, py, turn, 0.8 + h);
+            if (paved(px, py, 0.85) > 0.8 && !inBuilding(px, py, 0.8)) grow(k ? 'bramble1' : 'tallGrass1', px, py, turn, 0.8 + h);
           }
         }
       }
@@ -355,7 +431,7 @@ export function createCity(data, tier = 'medium') {
       ['water']
     );
     if (code === 1 || (code === 0 && Math.sin(cx * 0.041 + cy * 0.037) > 0.65)) {
-      if (distToLines(cx, cy, data.farRoads) > 7) {
+      if (farRoadDist(cx, cy, 7.1) > 7) {
         const h = Math.sin(cx * 0.053 + cy * 0.029);
         if (code === 1 ? h > -0.35 : h > 0.72) {
           wide.plant(h > 0.65 ? 'grovePine' : 'groveBroad', [cx, cy, ground(cx, cy) - 0.4], (cx + cy) * 0.1, [1.05, 1.05, 0.75]);

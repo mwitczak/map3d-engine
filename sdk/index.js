@@ -64,16 +64,63 @@ function writePoint(data, offset, value) {
   return true;
 }
 
+const textEncoder = new TextEncoder();
+
+function extractSeaFloor(scene) {
+  if (!scene || typeof scene !== 'object' || 'toJSON' in scene) return null;
+  const sf = scene.seaFloor;
+  if (!sf || typeof sf !== 'object' || 'toJSON' in sf) return null;
+  const rawDepth = sf.depth, rawExposure = sf.exposure;
+  const isSeq = v => Array.isArray(v) || v instanceof Float32Array;
+  if (!isSeq(rawDepth) || rawDepth.length < 1024) return null;
+  if (rawExposure !== undefined && !isSeq(rawExposure)) return null;
+  const depth = rawDepth instanceof Float32Array ? rawDepth : new Float32Array(rawDepth.length);
+  if (depth !== rawDepth) {
+    for (let i = 0; i < rawDepth.length; i++) {
+      const v = rawDepth[i];
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      depth[i] = v;
+    }
+  } else {
+    for (let i = 0; i < depth.length; i++) if (!Number.isFinite(depth[i])) return null;
+  }
+  let exposure;
+  if (rawExposure !== undefined) {
+    exposure = rawExposure instanceof Float32Array ? rawExposure : new Float32Array(rawExposure.length);
+    if (exposure !== rawExposure) {
+      for (let i = 0; i < rawExposure.length; i++) {
+        const v = rawExposure[i];
+        if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+        exposure[i] = v;
+      }
+    } else {
+      for (let i = 0; i < exposure.length; i++) if (!Number.isFinite(exposure[i])) return null;
+    }
+  } else {
+    exposure = new Float32Array(0);
+  }
+  return {
+    json: JSON.stringify({ ...scene, seaFloor: { ...sf, depth: [], exposure: [] } }),
+    depth,
+    exposure,
+  };
+}
+
 function encodePoses(frame, data) {
   if (!record(frame, FRAME) || !record(frame.camera, CAMERA) || !array(frame.actors)) return;
   const { camera: c, actors } = frame;
-  const lens = [c.fovY, c.near, c.far, c.focus, c.blur];
-  if (!lens.every(Number.isFinite)) return;
+  const fovY = c.fovY, near = c.near, far = c.far, focus = c.focus, blur = c.blur;
+  if (!Number.isFinite(fovY) || !Number.isFinite(near) || !Number.isFinite(far) ||
+      !Number.isFinite(focus) || !Number.isFinite(blur)) return;
   const length = actors.length;
   const count = 14 + length * 10;
   if (data.length < count) data = new data.constructor(Math.max(count, data.length * 2));
   if (!writePoint(data, 0, c.eye) || !writePoint(data, 3, c.target) || !writePoint(data, 6, c.up)) return;
-  data.set(lens, 9);
+  data[9] = fovY;
+  data[10] = near;
+  data[11] = far;
+  data[12] = focus;
+  data[13] = blur;
   const names = new Array(length);
   for (let i = 0, offset = 14; i < length; i++, offset += 10) {
     const a = actors[i];
@@ -111,12 +158,22 @@ function lightCells({ columns, rows, ground, walls, sky }) {
 }
 
 function writeLight(bytes, view, offset, light, id) {
-  for (const z of light.ground) {
+  const ground = light.ground;
+  for (let j = 0; j < ground.length; j++) {
+    const z = ground[j];
     if (z !== null && !Number.isFinite(Math.fround(z))) throw new RangeError('Invalid ground in the light of ' + id);
     view.setFloat32(offset, z ?? NaN, true);
     offset += 4;
   }
-  for (const values of [light.walls, light.sky]) for (const v of values) {
+  const walls = light.walls;
+  for (let j = 0; j < walls.length; j++) {
+    const v = walls[j];
+    if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Invalid light in ' + id);
+    bytes[offset++] = v;
+  }
+  const sky = light.sky;
+  for (let j = 0; j < sky.length; j++) {
+    const v = sky[j];
     if (!Number.isInteger(v) || v < 0 || v > 255) throw new RangeError('Invalid light in ' + id);
     bytes[offset++] = v;
   }
@@ -151,7 +208,7 @@ function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight)
     return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material,
       creases: creases ? true : undefined, ageing: ageing || undefined };
   });
-  const header = new TextEncoder().encode(JSON.stringify({
+  const header = textEncoder.encode(JSON.stringify({
     id, meshes: entries, instances, lamps, light: light && { at: light.at, columns: light.columns, rows: light.rows },
   }));
   const length = Math.ceil(header.length / 4) * 4;
@@ -165,40 +222,57 @@ function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight)
   bytes.fill(0x20, 8 + header.length, 8 + length);
   let p = 8 + length, i = p + 12 * points, w = i + 4 * count, c = w + 4 * weights;
   for (const mesh of meshes) {
-    for (let j = 0; j < mesh.vertices.length; j++) {
-      let point = mesh.vertices[j];
+    const verts = mesh.vertices;
+    for (let j = 0; j < verts.length; j++) {
+      let point = verts[j];
       if (plain && !array(point)) {
         // JSON.stringify passes the array index as a string to toJSON.
         point = JSON.parse(JSON.stringify({ [j]: point }))[j];
         if (!Array.isArray(point)) throw new TypeError('Expected three coordinates');
       }
       if (point.length !== 3) throw new TypeError('Expected three coordinates');
-      for (let k = 0; k < 3; k++) {
-        const x = point[k];
-        if (typeof x !== 'number' || !Number.isFinite(Math.fround(x)))
-          throw new RangeError('Invalid position in ' + mesh.id);
-        view.setFloat32(p, x, true);
-        p += 4;
-      }
+      const x = point[0], y = point[1], z = point[2];
+      if (typeof x !== 'number' || !Number.isFinite(Math.fround(x)) ||
+          typeof y !== 'number' || !Number.isFinite(Math.fround(y)) ||
+          typeof z !== 'number' || !Number.isFinite(Math.fround(z)))
+        throw new RangeError('Invalid position in ' + mesh.id);
+      view.setFloat32(p, x, true);
+      view.setFloat32(p + 4, y, true);
+      view.setFloat32(p + 8, z, true);
+      p += 12;
     }
-    for (const index of mesh.indices) {
+    const indices = mesh.indices;
+    for (let j = 0; j < indices.length; j++) {
+      const index = indices[j];
       if (!Number.isInteger(index) || index < 0 || index > 0xffffffff)
         throw new RangeError('Invalid index in ' + mesh.id);
       view.setUint32(i, index, true);
       i += 4;
     }
-    for (const weight of mesh.blend?.weights ?? []) {
-      if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw new RangeError('Invalid weight in ' + mesh.id);
-      view.setFloat32(w, weight, true);
-      w += 4;
+    const bw = mesh.blend?.weights;
+    if (bw) {
+      for (let j = 0; j < bw.length; j++) {
+        const weight = bw[j];
+        if (typeof weight !== 'number' || !(weight >= 0 && weight <= 1)) throw new RangeError('Invalid weight in ' + mesh.id);
+        view.setFloat32(w, weight, true);
+        w += 4;
+      }
     }
-    for (const crease of mesh.creases ?? []) {
-      if (crease?.length !== 4) throw new TypeError('Expected four distances in ' + mesh.id);
-      for (let k = 0; k < 4; k++) {
-        const away = crease[k];
-        if (typeof away !== 'number' || Number.isNaN(away)) throw new RangeError('Invalid crease in ' + mesh.id);
-        view.setFloat32(c, away, true);
-        c += 4;
+    const creases = mesh.creases;
+    if (creases) {
+      for (let j = 0; j < creases.length; j++) {
+        const crease = creases[j];
+        if (crease?.length !== 4) throw new TypeError('Expected four distances in ' + mesh.id);
+        const a = crease[0], b = crease[1], d = crease[2], e = crease[3];
+        if (typeof a !== 'number' || Number.isNaN(a) ||
+            typeof b !== 'number' || Number.isNaN(b) ||
+            typeof d !== 'number' || Number.isNaN(d) ||
+            typeof e !== 'number' || Number.isNaN(e)) throw new RangeError('Invalid crease in ' + mesh.id);
+        view.setFloat32(c, a, true);
+        view.setFloat32(c + 4, b, true);
+        view.setFloat32(c + 8, d, true);
+        view.setFloat32(c + 12, e, true);
+        c += 16;
       }
     }
   }
@@ -466,7 +540,8 @@ export async function createRenderer(canvas, {
             current.prepare_packed_tile(upload, id, data, expected);
           }
           if (plants) current.prepare_plants(upload, plants);
-          stagedFacts.push([id, facts.inspect(data)]);
+          const plain = base && typeof base === 'object' && !Object.hasOwn(base, 'packed') && !Object.hasOwn(base, 'json') && array(base.instances);
+          stagedFacts.push([id, facts.inspect(plain ? base : data)]);
         });
 
         let baked = false;
@@ -572,7 +647,9 @@ export async function createRenderer(canvas, {
       const current = live();
       photos.cancelCapture();
       const start = performance.now();
-      current.load(JSON.stringify(scene));
+      const sea = typeof current.load_with_sea_floor === 'function' ? extractSeaFloor(scene) : null;
+      if (sea) current.load_with_sea_floor(sea.json, sea.depth, sea.exposure);
+      else current.load(JSON.stringify(scene));
       facts.load(scene);
       log?.tiles('load', scene.tiles.map(tile => tile.id), start);
       pending.clear();
@@ -713,6 +790,12 @@ export async function loadScene(renderer, {
   }
 
   const total = Array.isArray(tiles) ? tiles.reduce((n, item) => n + (Array.isArray(item) ? item.length : 1), 0) : undefined;
+  let sourceTiles = tiles;
+  if (Array.isArray(tiles) && tiles.length > 1 && tiles.every(item => !Array.isArray(item)) && typeof renderer.replaceTiles === 'function') {
+    const batches = [];
+    for (let i = 0; i < tiles.length; i += 32) batches.push(tiles.slice(i, i + 32));
+    sourceTiles = batches;
+  }
   const packed = tile => ({ id: tile.id, packed: packTile(tile) });
   const replace = mode === 'replace';
   let completed = 0;
@@ -722,7 +805,7 @@ export async function loadScene(renderer, {
     check();
   }
   report();
-  for await (const item of tiles) {
+  for await (const item of sourceTiles) {
     check();
     if (Array.isArray(item)) {
       if (!item.length) continue;

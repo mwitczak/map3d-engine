@@ -45,6 +45,7 @@ export function boxRing({ at, size: [w, d], yaw }) {
 
 const WIDE = 1024;
 const key = (i, j) => i * 0x4000000 + j;
+const visitNear = Symbol('visitNear');
 
 export class SpatialIndex {
   #cells = new Map();
@@ -59,45 +60,82 @@ export class SpatialIndex {
 
   get size() { return this.#entries.length; }
 
-  #range(box) {
-    const [i0, j0, i1, j1] = box.map(v => Math.floor(v / this.cell));
-    return { i0, j0, i1, j1, count: (i1 - i0 + 1) * (j1 - j0 + 1) };
-  }
-
   add(item, box) {
     if (!box.every(Number.isFinite) || box[0] > box[2] || box[1] > box[3]) throw new RangeError('A box needs finite and ordered sides');
-    const entry = { item, box: [...box], order: this.#entries.length, seen: 0 };
+    const entry = { item, box: [box[0], box[1], box[2], box[3]], order: this.#entries.length, seen: 0 };
     this.#entries.push(entry);
-    const { i0, j0, i1, j1, count } = this.#range(box);
-    if (count > WIDE) { this.#wide.push(entry); return; }
+    const inv = 1 / this.cell;
+    const i0 = Math.floor(box[0] * inv), j0 = Math.floor(box[1] * inv);
+    const i1 = Math.floor(box[2] * inv), j1 = Math.floor(box[3] * inv);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > WIDE) { this.#wide.push(entry); return; }
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const k = key(i, j), cell = this.#cells.get(k);
+      const k = key(i, j);
+      let cell = this.#cells.get(k);
       if (cell) cell.push(entry);
       else this.#cells.set(k, [entry]);
     }
   }
 
+  [visitNear](x0, y0, x1, y1, fn) {
+    const id = ++this.#query;
+    const scan = list => {
+      for (let m = 0; m < list.length; m++) {
+        const entry = list[m], b = entry.box;
+        if (entry.seen === id || b[0] > x1 || b[2] < x0 || b[1] > y1 || b[3] < y0) continue;
+        entry.seen = id;
+        if (fn(entry.item) === true) return true;
+      }
+      return false;
+    };
+    const inv = 1 / this.cell;
+    const i0 = Math.floor(x0 * inv), j0 = Math.floor(y0 * inv);
+    const i1 = Math.floor(x1 * inv), j1 = Math.floor(y1 * inv);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > this.#entries.length + WIDE) return scan(this.#entries);
+    if (this.#wide.length && scan(this.#wide)) return true;
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const cell = this.#cells.get(key(i, j));
+      if (cell && scan(cell)) return true;
+    }
+    return false;
+  }
+
   /** Touching boxes count as matches. Results follow insertion order. */
   query(box) {
+    const x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3];
     const found = [], id = ++this.#query;
-    const look = list => {
-      for (const entry of list) {
-        const b = entry.box;
-        if (entry.seen === id || b[0] > box[2] || b[2] < box[0] || b[1] > box[3] || b[3] < box[1]) continue;
+    const inv = 1 / this.cell;
+    const i0 = Math.floor(x0 * inv), j0 = Math.floor(y0 * inv);
+    const i1 = Math.floor(x1 * inv), j1 = Math.floor(y1 * inv);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > this.#entries.length + WIDE) {
+      const list = this.#entries;
+      for (let m = 0; m < list.length; m++) {
+        const entry = list[m], b = entry.box;
+        if (b[0] > x1 || b[2] < x0 || b[1] > y1 || b[3] < y0) continue;
+        found.push(entry);
+      }
+    } else {
+      const wide = this.#wide;
+      for (let m = 0; m < wide.length; m++) {
+        const entry = wide[m], b = entry.box;
+        if (entry.seen === id || b[0] > x1 || b[2] < x0 || b[1] > y1 || b[3] < y0) continue;
         entry.seen = id;
         found.push(entry);
       }
-    };
-    const { i0, j0, i1, j1, count } = this.#range(box);
-    if (count > this.#entries.length + WIDE) look(this.#entries);
-    else {
-      look(this.#wide);
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const cell = this.#cells.get(key(i, j));
-        if (cell) look(cell);
+        if (!cell) continue;
+        for (let m = 0; m < cell.length; m++) {
+          const entry = cell[m], b = entry.box;
+          if (entry.seen === id || b[0] > x1 || b[2] < x0 || b[1] > y1 || b[3] < y0) continue;
+          entry.seen = id;
+          found.push(entry);
+        }
       }
     }
-    return found.sort((a, b) => a.order - b.order).map(entry => entry.item);
+    const len = found.length;
+    if (len > 1) found.sort((a, b) => a.order - b.order);
+    for (let m = 0; m < len; m++) found[m] = found[m].item;
+    return found;
   }
 
   /** Items whose boxes touch a square of `reach` metres around a point. */
@@ -138,9 +176,15 @@ export class Obstacles {
 
   /** Distance in metres. Returns 0 inside an obstacle or Infinity if none is within `reach`. */
   distance(x, y, reach = Infinity) {
-    if (this.#areas.near(x, y).some(rings => insideArea(rings, x, y))) return 0;
+    if (this.#areas.size && this.#areas[visitNear](x, y, x, y, rings => insideArea(rings, x, y))) return 0;
     let nearest = Infinity;
-    for (const { a, b, radius } of this.#edges.near(x, y, reach)) nearest = Math.min(nearest, toSegment(x, y, a, b) - radius);
+    if (this.#edges.size) {
+      this.#edges[visitNear](x - reach, y - reach, x + reach, y + reach, ({ a, b, radius }) => {
+        const d = toSegment(x, y, a, b) - radius;
+        if (d < nearest) nearest = d;
+        return false;
+      });
+    }
     return nearest > reach ? Infinity : Math.max(0, nearest);
   }
 

@@ -1,10 +1,12 @@
 import { tierChanges } from './tiers.js';
 
+const textDecoder = new TextDecoder();
+
 function descriptor(data) {
   if (typeof data === 'string') return JSON.parse(data);
   if (!(data instanceof Uint8Array)) return data;
   const length = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(4, true);
-  return JSON.parse(new TextDecoder().decode(data.subarray(8, 8 + length)));
+  return JSON.parse(textDecoder.decode(data.subarray(8, 8 + length)));
 }
 
 export function sceneFacts() {

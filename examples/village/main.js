@@ -7,11 +7,19 @@ import { pack } from './pack.js';
 
 async function open(renderer, say, fail, { signal }) {
   await loadScene(renderer, { seed: 5, pack, signal });
-  let first = true;
+  const cached = new Map();
+  let lastSeason;
   return seasonalWorld(async season => {
     signal.throwIfAborted();
-    await loadScene(renderer, { mode: first ? 'add' : 'replace', tiles: createLand(season).tiles, signal });
-    first = false;
+    let tiles = cached.get(season);
+    if (!tiles) {
+      tiles = createLand(season).tiles;
+      cached.set(season, tiles);
+    }
+    const autumnWinter = (lastSeason === 'autumn' && season === 'winter') || (lastSeason === 'winter' && season === 'autumn');
+    const upload = autumnWinter ? tiles.filter(t => t.id.startsWith('far/')) : tiles;
+    await loadScene(renderer, { mode: lastSeason === undefined ? 'add' : 'replace', tiles: upload, signal });
+    lastSeason = season;
   }, fail);
 }
 

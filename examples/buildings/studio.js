@@ -13,11 +13,14 @@ export async function studio(canvas) {
   try { result = await engine.compileBuildings(site, program, seed); }
   finally { program.dispose(); }
   const buildings = engine.buildingEntries(site, result);
-  const city = new Buildings({ buildings }, undefined, { profile: 'high' });
   const board = new Tiles(4096);
   board.at(0, 0).polygon('base', [[-420, -420, 0], [2400, -420, 0], [2400, 1500, 0], [-420, 1500, 0]]);
   const tiles = board.list('studio');
-  tiles.push({ id: 'models', meshes: city.meshes('models'), instances: [] });
+  for (let i = 0; i < buildings.length; i++) {
+    const id = 'b/' + i;
+    const one = new Buildings({ buildings: [buildings[i]] }, undefined, { profile: 'high' });
+    tiles.push({ id, meshes: one.meshes(id), instances: [] });
+  }
   const renderer = await engine.createRenderer(canvas, { ...engine.tierRendererOptions('medium'), samples: 4 });
   renderer.load({ format: 1, generator: 1, seed, packs, models: {}, tiles,
     materials: { base: { color: [0.85, 0.83, 0.76], roughness: 1, metallic: 0 } } });

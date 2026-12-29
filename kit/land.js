@@ -121,14 +121,24 @@ export function joinFields(grids) {
 export function levelled(height, size) {
   const grid = new Map();
   const corner = (i, j) => {
-    const key = i + ':' + j;
-    if (!grid.has(key)) grid.set(key, height(i * size, j * size));
-    return grid.get(key);
+    const key = i >= -0x2000000 && i < 0x2000000 && j >= -0x2000000 && j < 0x2000000
+      ? i * 0x4000000 + j
+      : i + ':' + j;
+    let value = grid.get(key);
+    if (value === undefined) {
+      value = height(i * size, j * size);
+      grid.set(key, value);
+    }
+    return value;
   };
   return (x, y) => {
-    const i = Math.floor(x / size), j = Math.floor(y / size), u = x / size - i, v = y / size - j;
-    const row = k => u === 0 ? corner(i, k) : mix(corner(i, k), corner(i + 1, k), u);
-    return v === 0 ? row(j) : mix(row(j), row(j + 1), v);
+    const sx = x / size, sy = y / size;
+    const i = Math.floor(sx), j = Math.floor(sy);
+    const u = sx - i, v = sy - j;
+    const lo = u === 0 ? corner(i, j) : mix(corner(i, j), corner(i + 1, j), u);
+    if (v === 0) return lo;
+    const hi = u === 0 ? corner(i, j + 1) : mix(corner(i, j + 1), corner(i + 1, j + 1), u);
+    return mix(lo, hi, v);
   };
 }
 
@@ -210,11 +220,15 @@ function shoreDistance(outline, x, y) {
       const ring = polygon[i];
       if (!ring?.length) continue;
       let hit = false;
-      let u = ring.at(-1)[0], v = ring.at(-1)[1];
-      for (const p of ring) {
+      let prev = ring[ring.length - 1];
+      let u = prev[0], v = prev[1];
+      for (let k = 0; k < ring.length; k++) {
+        const p = ring[k];
         const a = p[0], b = p[1];
-        if (b > y !== v > y && x < u + ((a - u) * (y - v)) / (b - v)) hit = !hit;
-        nearest = Math.min(nearest, toSegment(x, y, [u, v], p));
+        if ((b > y) !== (v > y) && x < u + ((a - u) * (y - v)) / (b - v)) hit = !hit;
+        const d = toSegment(x, y, prev, p);
+        if (d < nearest) nearest = d;
+        prev = p;
         u = a;
         v = b;
       }
@@ -335,11 +349,38 @@ export function slopeMeshes(mesh, rock, minGrade = 0.65) {
  * Three-way joins can show a step. Solid materials keep sharp edges.
  */
 export function layCell(out, points, kindAt, solid = []) {
-  const middle = [0, 1].map(k => points.reduce((sum, p) => sum + p[k], 0) / points.length);
-  const own = kindAt(...middle), kinds = solid.includes(own) ? [] : points.map(p => kindAt(p[0], p[1]));
-  const others = kinds.filter(k => k !== own && !solid.includes(k)), count = kind => others.filter(k => k === kind).length;
-  const other = others.reduce((best, k) => best === undefined || count(k) > count(best) ? k : best, undefined);
-  out.polygon(own, points, other && [other, kinds.map(k => k === own || solid.includes(k) ? 0 : 1)]);
+  const n = points.length;
+  let mx = 0, my = 0;
+  for (let i = 0; i < n; i++) { mx += points[i][0]; my += points[i][1]; }
+  const own = kindAt(mx / n, my / n);
+  if (solid.length && solid.includes(own)) {
+    out.polygon(own, points);
+    return;
+  }
+  const kinds = new Array(n);
+  let other, bestCount = 0;
+  for (let i = 0; i < n; i++) {
+    const k = kindAt(points[i][0], points[i][1]);
+    kinds[i] = k;
+  }
+  for (let i = 0; i < n; i++) {
+    const k = kinds[i];
+    if (k === own || (solid.length && solid.includes(k))) continue;
+    if (k === other) continue;
+    let count = 1;
+    for (let j = i + 1; j < n; j++) if (kinds[j] === k) count++;
+    if (count > bestCount) { bestCount = count; other = k; }
+  }
+  if (other === undefined) {
+    out.polygon(own, points);
+    return;
+  }
+  const weights = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const k = kinds[i];
+    weights[i] = k === own || (solid.length && solid.includes(k)) ? 0 : 1;
+  }
+  out.polygon(own, points, [other, weights]);
 }
 
 /** Subdivides while `split` returns true and calls `emit` once per leaf cell. */
@@ -356,20 +397,84 @@ export function refine({ minX, minY, maxX, maxY, step: size }, split, emit) {
 /**
  * Cuts a convex polygon by ordered layers and returns the remainder. Edge pairs give fade material and width.
  */
+function lerpPoint(p, q, t) {
+  if (p.length === 3) {
+    return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+  }
+  const out = new Array(p.length);
+  for (let k = 0; k < p.length; k++) out[k] = p[k] + (q[k] - p[k]) * t;
+  return out;
+}
+
 export function cutLayers(out, polygon, layers) {
   let rest = polygon;
-  for (const [material, field, map, edge] of layers) {
-    if (rest.length < 3) break;
-    if (!rest.some(p => field(p) > 0)) continue;
-    const [match, other] = cut(rest, field);
+  for (let l = 0; l < layers.length; l++) {
+    const n = rest.length;
+    if (n < 3) break;
+    const [material, field, map, edge] = layers[l];
+    const values = new Array(n);
+    let anyAbove = false, anyBelow = false;
+    for (let i = 0; i < n; i++) {
+      const v = field(rest[i]);
+      values[i] = v;
+      if (v > 0) anyAbove = true;
+      else anyBelow = true;
+    }
+    if (!anyAbove) continue;
+    let match, matchVals, other;
+    const needEdge = edge && edge[0] !== material;
+    if (!anyBelow) {
+      match = rest;
+      matchVals = needEdge ? values : null;
+      other = [];
+    } else {
+      match = [];
+      matchVals = needEdge ? [] : null;
+      other = [];
+      for (let i = 0; i < n; i++) {
+        const j = i + 1 === n ? 0 : i + 1;
+        const p = rest[i], q = rest[j];
+        const a = values[i], b = values[j];
+        if (a > 0) {
+          match.push(p);
+          if (matchVals) matchVals.push(a);
+        } else {
+          other.push(p);
+        }
+        if ((a > 0) !== (b > 0)) {
+          const hit = lerpPoint(p, q, a / (a - b));
+          match.push(hit);
+          if (matchVals) matchVals.push(0);
+          other.push(hit);
+        }
+      }
+    }
     if (match.length >= 3) {
-      const lay = (points, blend) => { if (points.length >= 3) out.polygon(material, map ? points.map(map) : points, blend); };
-      if (edge && edge[0] !== material) {
-        const reach = new Map(match.map(p => [p, rest.includes(p) ? field(p) : 0]));
-        const [whole, fading] = cut(match.map(p => [...p, reach.get(p)]), p => p.at(-1) - edge[1]);
-        const bare = list => list.map(p => p.slice(0, -1));
-        lay(bare(whole));
-        lay(bare(fading), [edge[0], fading.map(p => clamp(1 - p.at(-1) / edge[1]))]);
+      const lay = (points, blend) => {
+        if (points.length >= 3) out.polygon(material, map ? points.map(map) : points, blend);
+      };
+      if (needEdge) {
+        const width = edge[1];
+        const whole = [], fading = [], fadeWeights = [];
+        const m = match.length;
+        for (let i = 0; i < m; i++) {
+          const j = i + 1 === m ? 0 : i + 1;
+          const p = match[i], q = match[j];
+          const a = matchVals[i] - width, b = matchVals[j] - width;
+          if (a > 0) whole.push(p);
+          else {
+            fading.push(p);
+            fadeWeights.push(clamp(1 - matchVals[i] / width));
+          }
+          if ((a > 0) !== (b > 0)) {
+            const hit = lerpPoint(p, q, a / (a - b));
+            whole.push(hit);
+            fading.push(hit);
+            fadeWeights.push(0);
+          }
+        }
+        lay(whole);
+        lay(fading, [edge[0], fadeWeights]);
       } else lay(match);
     }
     rest = other;

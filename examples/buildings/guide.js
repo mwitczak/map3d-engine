@@ -23,13 +23,21 @@ function view(entry, width, depth) {
 async function start() {
   const { buildings, plans, draw, dispose } = await studio(canvas);
   addEventListener('pagehide', e => { if (!e.persisted) dispose(); });
-  let orbit, selected;
+  let orbit, selected, pendingFrame;
   function show(value) {
     orbit = value;
     draw(orbitPose(orbit));
   }
+  function scheduleShow(value) {
+    orbit = value;
+    if (pendingFrame !== undefined) return;
+    pendingFrame = requestAnimationFrame(() => {
+      pendingFrame = undefined;
+      draw(orbitPose(orbit));
+    });
+  }
 
-  attachOrbit(canvas, { read: () => orbit, write: show, limits: { minDistance: 1.5, maxDistance: 160 } });
+  attachOrbit(canvas, { read: () => orbit, write: scheduleShow, limits: { minDistance: 1.5, maxDistance: 160 } });
   document.querySelector('#close').onclick = () => modal.close();
   document.querySelector('#save').onclick = () => {
     show(orbit);

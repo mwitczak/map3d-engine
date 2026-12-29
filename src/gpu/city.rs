@@ -84,11 +84,19 @@ impl Pass {
     }
 }
 
+struct Groups {
+    air: BindGroup,
+    lamps: BindGroup,
+    rooms: BindGroup,
+}
+
 #[derive(Default)]
 pub(super) struct City {
     pass: Option<Pass>,
+    groups: Option<Groups>,
     streets: Option<StreetGrid>,
     uploaded_at: Option<usize>,
+    regular_cache: Option<(bool, usize)>,
 }
 
 impl City {
@@ -96,9 +104,15 @@ impl City {
         self.streets.as_ref().filter(|_| city[2] > 0.).map_or([0.; 4], |g| g.emission)
     }
 
+    pub fn unbind(&mut self) {
+        self.groups = None;
+    }
+
     pub fn invalidate(&mut self) {
         self.streets = None;
         self.uploaded_at = None;
+        self.regular_cache = None;
+        self.groups = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -110,6 +124,7 @@ impl City {
             if self.streets.as_ref().is_none_or(|g| g.quality != s.quality) {
                 self.streets = Some(StreetGrid::build(s.quality, scene.lights()));
                 self.uploaded_at = None;
+                self.regular_cache = None;
             }
         } else {
             self.uploaded_at = None;
@@ -117,12 +132,26 @@ impl City {
         let streets = self.streets.as_ref().filter(|_| settings.is_some());
         let street_count = streets.map_or(0, |g| g.lights.len());
         let points = street_count + streets.map_or(0, |g| g.windows.len());
-        let mut indexed = street_count;
-        let fixed = scene.lights().filter(|l| {
-            if indexed > 0 && l.street() { indexed -= 1; return false; }
-            settings.is_some() || !l.city_only()
-        });
-        let n = regular.build(center, fixed.chain(moving));
+        let can_reuse = moving.is_empty() && self.regular_cache == Some((settings.is_some(), regular.lights.len()));
+        let n = if can_reuse {
+            regular.lights.len()
+        } else {
+            let mut indexed = street_count;
+            let mut candidates = 0usize;
+            let fixed = scene.lights().filter(|l| {
+                if indexed > 0 && l.street() { indexed -= 1; return false; }
+                let keep = settings.is_some() || !l.city_only();
+                if keep && l.position[3] > 0. { candidates += 1; }
+                keep
+            });
+            let built = regular.build(center, fixed.chain(moving));
+            if moving.is_empty() && candidates <= MAX_LIGHTS {
+                self.regular_cache = Some((settings.is_some(), built));
+            } else {
+                self.regular_cache = None;
+            }
+            built
+        };
         let enabled = settings.filter(|s| points > 0 || s.outside_lm_per_m2 > 0.
             || regular.lights.iter().any(|l| l.forward[3] > 0.5)
             || scene.buffers().any(|b| b.panels || !b.windows.is_empty()));
@@ -133,18 +162,23 @@ impl City {
         let words = streets.map_or(0, |g| g.cells.len());
         let data_bytes = (records * size_of::<Light>()) as u64;
         let cell_bytes = ((words + regular.cells.len()) * size_of::<u32>()) as u64;
+        let mut uploaded_regular = can_reuse;
         if data_bytes > data.size() {
             *data = super::storage_buffer(device, "lights", if points > 0 { data_bytes } else { 2 * data_bytes });
             *rebind = true;
             self.uploaded_at = None;
+            self.groups = None;
+            uploaded_regular = false;
         }
         if cell_bytes > cells.size() {
             let size = if words > 0 { ((words + regular.cells.len().next_power_of_two()) * 4) as u64 } else { 2 * cell_bytes };
             *cells = super::storage_buffer(device, "light cells", size);
             *rebind = true;
             self.uploaded_at = None;
+            self.groups = None;
+            uploaded_regular = false;
         }
-        if n > 0 {
+        if n > 0 && !uploaded_regular {
             queue.write_buffer(data, 0, bytemuck::cast_slice(&regular.lights));
             queue.write_buffer(cells, 0, bytemuck::cast_slice(&regular.cells));
         }
@@ -172,52 +206,65 @@ impl City {
                 camera: &Buffer, lights: &Buffer, cells: &Buffer, optics: &super::Optics, targets: &super::Targets,
                 view: &super::View, scene: &TileStore<TileBuffer>, clip: &Frustum) {
         if view.city[0] == 0. { return; }
-        if self.pass.as_ref().is_none_or(|p| p.samples != samples) { self.pass = Some(Pass::new(device, samples, depth)); }
+        let street = view.city[2] as u32;
+        let points = street + self.streets.as_ref().map_or(0, |g| g.windows.len() as u32);
+        let regular = view.city[3] as u32;
+        let has_air = street > 0 || view.upward[3] > 0.;
+        let has_lamps = points + regular > 0;
+        let has_rooms = scene.visible_tiles(clip).any(|tile| !tile.windows.is_empty());
+        if !has_air && !has_lamps && !has_rooms { return; }
+        if self.pass.as_ref().is_none_or(|p| p.samples != samples) {
+            self.pass = Some(Pass::new(device, samples, depth));
+            self.groups = None;
+        }
         let pipelines = self.pass.as_ref().unwrap();
-        let optics = optics.entries();
-        let group = |pipeline: &RenderPipeline, extra: &[BindGroupEntry]| {
-            let mut entries = vec![
-                BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
-                BindGroupEntry { binding: 67, resource: BindingResource::TextureView(&targets.depth) },
-                optics[3].clone(),
-            ];
-            entries.extend_from_slice(extra);
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some("city lights"), layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            })
-        };
+        let groups = self.groups.get_or_insert_with(|| {
+            let optics = optics.entries();
+            let make = |pipeline: &RenderPipeline, extra: &[BindGroupEntry]| {
+                let mut entries = vec![
+                    BindGroupEntry { binding: 0, resource: camera.as_entire_binding() },
+                    BindGroupEntry { binding: 67, resource: BindingResource::TextureView(&targets.depth) },
+                    optics[3].clone(),
+                ];
+                entries.extend_from_slice(extra);
+                device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("city lights"), layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                })
+            };
+            Groups {
+                air: make(&pipelines.air, &[
+                    BindGroupEntry { binding: 8, resource: cells.as_entire_binding() },
+                    optics[7].clone(), optics[8].clone(),
+                ]),
+                lamps: make(&pipelines.lamps, &[BindGroupEntry { binding: 7, resource: lights.as_entire_binding() }]),
+                rooms: make(&pipelines.rooms, &[]),
+            }
+        });
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("city lights"), color_attachments: &[Some(RenderPassColorAttachment {
                 view: targets.color(), resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
             })],
             depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None,
         });
-        let street = view.city[2] as u32;
-        let points = street + self.streets.as_ref().map_or(0, |g| g.windows.len() as u32);
-        let regular = view.city[3] as u32;
-        if street > 0 || view.upward[3] > 0. {
-            let air = group(&pipelines.air, &[
-                BindGroupEntry { binding: 8, resource: cells.as_entire_binding() },
-                optics[7].clone(), optics[8].clone(),
-            ]);
+        if has_air {
             pass.set_pipeline(&pipelines.air);
-            pass.set_bind_group(0, &air, &[]);
+            pass.set_bind_group(0, &groups.air, &[]);
             pass.draw(0..3, 0..1);
         }
-        if points + regular > 0 {
-            let lamps = group(&pipelines.lamps, &[BindGroupEntry { binding: 7, resource: lights.as_entire_binding() }]);
+        if has_lamps {
             pass.set_pipeline(&pipelines.lamps);
-            pass.set_bind_group(0, &lamps, &[]);
+            pass.set_bind_group(0, &groups.lamps, &[]);
             if regular > 0 { pass.draw(0..4, 0..regular); }
             if points > 0 { pass.draw(0..4, MAX_LIGHTS as u32..MAX_LIGHTS as u32 + points); }
         }
-        let rooms = group(&pipelines.rooms, &[]);
-        pass.set_pipeline(&pipelines.rooms);
-        pass.set_bind_group(0, &rooms, &[]);
-        for tile in scene.visible_tiles(clip).filter(|tile| !tile.windows.is_empty()) {
-            tile.streams.bind(&mut pass, false);
-            for range in &tile.windows { pass.draw(0..4, range.clone()); }
+        if has_rooms {
+            pass.set_pipeline(&pipelines.rooms);
+            pass.set_bind_group(0, &groups.rooms, &[]);
+            for tile in scene.visible_tiles(clip).filter(|tile| !tile.windows.is_empty()) {
+                tile.streams.bind(&mut pass, false);
+                for range in &tile.windows { pass.draw(0..4, range.clone()); }
+            }
         }
     }
 }

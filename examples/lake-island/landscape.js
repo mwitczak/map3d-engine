@@ -31,8 +31,49 @@ export function createLandscape(data) {
     return mix(0.05, Math.max(0.35, Number.isFinite(h) ? h : 6), step(0, 9, d));
   };
   const flat = levelled(exact, GROUND_STEP), ground = (x, y) => isNear(x, y) ? flat(x, y) : exact(x, y);
-  const boxes = data.areas.map(a => ({ ...a, box: [0, 1].map(k => [Math.min(...a.points.map(p => p[k])), Math.max(...a.points.map(p => p[k]))]) }));
-  const area = (x, y, kinds) => boxes.find(a => kinds.includes(a.kind) && x > a.box[0][0] && x < a.box[0][1] && y > a.box[1][0] && y < a.box[1][1] && inside(a.points, x, y));
+  const boxes = data.areas.map(a => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < a.points.length; i++) {
+      const p = a.points[i];
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+    return { ...a, minX, maxX, minY, maxY };
+  });
+  const hasArea = (list, x, y) => {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (x > a.minX && x < a.maxX && y > a.minY && y < a.maxY && inside(a.points, x, y)) return true;
+    }
+    return false;
+  };
+  const reedBoxes = boxes.filter(a => a.kind === 'reedbed');
+  const marshBoxes = boxes.filter(a => a.kind === 'reedbed' || a.kind === 'wet_meadow');
+  const woodBoxes = boxes.filter(a => a.kind === 'wood');
+  const woodScrubBoxes = boxes.filter(a => a.kind === 'wood' || a.kind === 'scrub');
+  const grassBoxes = boxes.filter(a => a.kind === 'grassland');
+  const yardBoxes = boxes.filter(a => a.kind === 'grassland' || a.kind === 'residential' || a.kind === 'farmyard');
+  const reedy = marshBoxes;
+  const roofBoxes = data.buildings.map(ring => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+    }
+    return { ring, minX, maxX, minY, maxY };
+  });
+  const inRoof = (x, y) => {
+    for (let i = 0; i < roofBoxes.length; i++) {
+      const r = roofBoxes[i];
+      if (x >= r.minX && x <= r.maxX && y >= r.minY && y <= r.maxY && inside(r.ring, x, y)) return true;
+    }
+    return false;
+  };
 
   const tiles = new Tiles(170), wide = new Tiles(1000);
   const square = (x, y, size, height) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([a, b]) => [a, b, height(a, b)]);
@@ -47,9 +88,9 @@ export function createLandscape(data) {
   const cover = known((x, y) => {
     const d = nearShore(x, y);
     return d < -3 ? 'bed' : d < 0.5 ? 'shore' : d < 1.5 + 3 * vary(x / 22, y / 22) && vary(x / 70, y / 70) > 0.12 ? 'sand'
-      : area(x, y, ['reedbed', 'wet_meadow']) ? 'marsh'
-        : area(x, y, ['wood']) && !area(x, y, ['grassland']) ? 'forestFloor'
-          : area(x, y, ['grassland', 'residential', 'farmyard']) ? (vary(x / 60, y / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
+      : hasArea(marshBoxes, x, y) ? 'marsh'
+        : hasArea(woodBoxes, x, y) && !hasArea(grassBoxes, x, y) ? 'forestFloor'
+          : hasArea(yardBoxes, x, y) ? (vary(x / 60, y / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
   });
 
   refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: GROUND_STEP },
@@ -77,7 +118,7 @@ export function createLandscape(data) {
   for (let i = 0; i < list.length; i += 3) {
     const x = list[i] / 10 + (next() - 0.5) * 0.8, y = list[i + 1] / 10 + (next() - 0.5) * 0.8, tall = list[i + 2] / 50;
     const d = nearShore(x, y);
-    if (d < 0.5 || roofs.some(r => inside(r, x, y)) || (tall < 4 && area(x, y, ['reedbed']))) continue;
+    if (d < 0.5 || inRoof(x, y) || (tall < 4 && hasArea(reedBoxes, x, y))) continue;
     const patch = vary(x / 90, y / 90), pick = next();
     const dry = ground(x, y);
     let model = woods[pick < 0.8 ? Math.floor(pick / 0.8 * 3) : 3 + (i / 3) % 2];
@@ -90,7 +131,7 @@ export function createLandscape(data) {
   }
   for (let y = -ny; y < ny; y += 4) for (let x = -nx; x < nx; x += 4) {
     const px = x + next() * 4, py = y + next() * 4, d = nearShore(px, py);
-    if (d < 1.5 || d > 300 || next() > (d < 22 ? 0.6 : 0.16) || !area(px, py, ['wood', 'scrub']) || roofs.some(r => inside(r, px, py))) continue;
+    if (d < 1.5 || d > 300 || next() > (d < 22 ? 0.6 : 0.16) || !hasArea(woodScrubBoxes, px, py) || inRoof(px, py)) continue;
     const size = (0.7 + 0.9 * next()) * (d < 22 ? 1.25 : 0.9);
     tiles.plant(next() < 0.6 ? 'shrub1' : 'shrub2', [px, py, ground(px, py) - 0.2], next() * 6.28, [size * 1.1, size * 1.1, size]);
   }
@@ -101,10 +142,9 @@ export function createLandscape(data) {
     wide.plant(patch > 0.12 ? 'grovePine' : patch > -0.15 ? 'groveBeech' : 'groveOak', [px, py, ground(px, py) - 0.5], next() * 6.28, [1.12, 1.12, size]);
   }
 
-  const reedy = boxes.filter(a => ['reedbed', 'wet_meadow'].includes(a.kind));
   for (const a of reedy) {
     const gap = a.kind === 'reedbed' ? 1.75 : 2.6;
-    for (let y = Math.max(-ny, a.box[1][0]); y < Math.min(ny, a.box[1][1]); y += gap) for (let x = Math.max(-nx, a.box[0][0]); x < Math.min(nx, a.box[0][1]); x += gap) {
+    for (let y = Math.max(-ny, a.minY); y < Math.min(ny, a.maxY); y += gap) for (let x = Math.max(-nx, a.minX); x < Math.min(nx, a.maxX); x += gap) {
       const px = x + next() * gap, py = y + next() * gap;
       if (!inside(a.points, px, py)) continue;
       const d = nearShore(px, py);
@@ -114,13 +154,15 @@ export function createLandscape(data) {
     }
   }
   for (let y = -ny; y < ny; y += 2) for (let x = -nx; x < nx; x += 2) {
-    const px = x + next() * 2, py = y + next() * 2, d = nearShore(px, py), dense = vary(px / 35, py / 35);
-    if (d < -1 - 7 * dense || d > 1.5 || next() > dense * 3.2 || area(px, py, ['reedbed'])) continue;
+    const px = x + next() * 2, py = y + next() * 2, d = nearShore(px, py);
+    if (d > 1.5 || d < -8) continue;
+    const dense = vary(px / 35, py / 35);
+    if (d < -1 - 7 * dense || next() > dense * 3.2 || hasArea(reedBoxes, px, py)) continue;
     tiles.plant('reeds', [px, py, Math.max(-0.7, ground(px, py)) - 0.1], next() * 6.28, [0.8 + 0.4 * next(), 1, (0.5 + 0.6 * next()) * (0.75 + dense)]);
   }
   for (let y = -ny; y < ny; y += 3.2) for (let x = -nx; x < nx; x += 3.2) {
     const px = x + next() * 3.2, py = y + next() * 3.2, d = nearShore(px, py);
-    if (d < 1 || d > 260 || vary(px / 18, py / 18) < 0 || !area(px, py, ['grassland']) || roofs.some(r => inside(r, px, py))) continue;
+    if (d < 1 || d > 260 || vary(px / 18, py / 18) < 0 || !hasArea(grassBoxes, px, py) || inRoof(px, py)) continue;
     tiles.plant('sedge', [px, py, ground(px, py) - 0.1], next() * 6.28, [1.1, 1.1, 0.45 + 0.5 * next()]);
   }
 
@@ -145,7 +187,7 @@ export function createLandscape(data) {
     const [a, b] = [path[i - 1], path[i]], length = Math.hypot(b[0] - a[0], b[1] - a[1]), c = (b[0] - a[0]) / length, s = (b[1] - a[1]) / length;
     for (let along = 0; along < length; along += 1.5) for (const out of [-3.2, -1.9, 1.9, 3.2]) {
       const t = along + wild() - 0.5, k = out + 0.6 * (wild() - 0.5), x = a[0] + c * t - s * k, y = a[1] + s * t + c * k, pick = wild();
-      if (!isNear(x, y) || nearShore(x, y) < 2 || onPath(x, y, 1.6) || roofs.some(r => inside(r, x, y))) continue;
+      if (!isNear(x, y) || nearShore(x, y) < 2 || onPath(x, y, 1.6) || inRoof(x, y)) continue;
       const kind = cover(x, y);
       if (kind === 'meadow' || kind === 'grass') {
         grow('turf/' + kind, x, y, 0.85 + 0.35 * wild());
@@ -179,22 +221,53 @@ function cottage(out, ring, ground, n) {
 }
 
 function course(island) {
-  const away = (x, y) => inside(island, x, y) ? 0 : Math.min(...island.slice(1).map((p, i) => toSegment(x, y, island[i], p)));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < island.length; i++) {
+    const p = island[i];
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  }
+  const away = (x, y) => {
+    if (x >= minX && x <= maxX && y >= minY && y <= maxY && inside(island, x, y)) return 0;
+    let best = Infinity;
+    for (let k = 1; k < island.length; k++) {
+      const d = toSegment(x, y, island[k - 1], island[k]);
+      if (d < best) best = d;
+    }
+    return best;
+  };
   const made = new Map();
   return (distance, angle) => {
     if (!made.has(distance)) {
-      const steps = 360, radius = Array.from({ length: steps }, (_, i) => {
+      const steps = 360, radius = new Float64Array(steps);
+      for (let i = 0; i < steps; i++) {
         const a = i / steps * Math.PI * 2;
-        let r = 1000;
-        while (r > 50 && away(Math.cos(a) * r, Math.sin(a) * r) > distance) r -= Math.max(2, away(Math.cos(a) * r, Math.sin(a) * r) - distance);
-        return r;
-      });
-      const wide = radius.map((_, i) => Math.max(...[-3, -2, -1, 0, 1, 2, 3].map(k => radius[(i + k + steps) % steps])));
-      const soft = Array.from({ length: steps }, (_, i) => {
+        const ca = Math.cos(a), sa = Math.sin(a);
+        let r = 1000, d;
+        while (r > 50 && (d = away(ca * r, sa * r)) > distance) r -= Math.max(2, d - distance);
+        radius[i] = r;
+      }
+      const wide = new Float64Array(steps);
+      for (let i = 0; i < steps; i++) {
+        let best = -Infinity;
+        for (let k = -3; k <= 3; k++) {
+          const v = radius[(i + k + steps) % steps];
+          if (v > best) best = v;
+        }
+        wide[i] = best;
+      }
+      const soft = new Float64Array(steps);
+      for (let i = 0; i < steps; i++) {
         let sum = 0, weight = 0;
-        for (let k = -11; k <= 11; k++) { const w = Math.exp(-k * k / 40); sum += w * wide[(i + k + steps) % steps]; weight += w; }
-        return sum / weight;
-      });
+        for (let k = -11; k <= 11; k++) {
+          const w = Math.exp(-k * k / 40);
+          sum += w * wide[(i + k + steps) % steps];
+          weight += w;
+        }
+        soft[i] = sum / weight;
+      }
       made.set(distance, soft);
     }
     const list = made.get(distance), u = ((angle / (Math.PI * 2)) % 1 + 1) % 1 * list.length, i = Math.floor(u);

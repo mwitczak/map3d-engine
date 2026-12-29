@@ -45,9 +45,10 @@ function picture({ interval, aspect }) {
   const { frame, chosen, fade, ready: done = true } = demo.frameAt(world, time, aspect, choice, pose);
   if (ready !== done) ui.busy(done ? '' : demo.waiting, { changing: !done });
   ready = done;
-  if (query.get('agx') === '1') frame.dynamics.effects.agx = true;
   veil.style.opacity = film.veil(fade, ready);
   show(chosen);
+  if (!ready) return;
+  if (query.get('agx') === '1') frame.dynamics.effects.agx = true;
   return frame;
 }
 

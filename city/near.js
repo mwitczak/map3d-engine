@@ -1,50 +1,112 @@
 const SIZE = 32;
 const MOST = 256;
+const BASE = 0x2000000;
+const STRIDE = 0x4000000;
+const INV = 1 / SIZE;
 
-const squares = ([x0, y0, x1, y1]) => [x0, y0, x1, y1].map(v => Math.floor(v / SIZE));
-const wide = range => !range.every(Number.isSafeInteger) || (range[2] - range[0] + 1) * (range[3] - range[1] + 1) > MOST;
+const keyOf = (x, y) => (x >= -BASE && x < BASE && y >= -BASE && y < BASE)
+  ? (x + BASE) * STRIDE + (y + BASE)
+  : x + ',' + y;
 
 export class Near {
   #items;
   #wide = [];
   #grid = new Map();
+  #seen;
+  #stamp = 0;
 
   constructor(items) {
     this.#items = items;
-    items.forEach(({ box }, i) => {
-      const range = squares(box);
-      if (wide(range)) this.#wide.push(i);
-      else for (const square of this.#names(range)) {
-        const list = this.#grid.get(square);
-        if (list) list.push(i);
-        else this.#grid.set(square, [i]);
+    this.#seen = new Uint32Array(items.length);
+    for (let i = 0; i < items.length; i++) {
+      const box = items[i].box;
+      const x0 = Math.floor(box[0] * INV), y0 = Math.floor(box[1] * INV);
+      const x1 = Math.floor(box[2] * INV), y1 = Math.floor(box[3] * INV);
+      if (!Number.isSafeInteger(x0) || !Number.isSafeInteger(y0) ||
+          !Number.isSafeInteger(x1) || !Number.isSafeInteger(y1) ||
+          (x1 - x0 + 1) * (y1 - y0 + 1) > MOST) {
+        this.#wide.push(i);
+      } else {
+        for (let x = x0; x <= x1; x++) {
+          for (let y = y0; y <= y1; y++) {
+            const k = keyOf(x, y);
+            let list = this.#grid.get(k);
+            if (list) list.push(i);
+            else this.#grid.set(k, [i]);
+          }
+        }
       }
-    });
-  }
-
-  *#names([x0, y0, x1, y1]) {
-    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) yield x + ',' + y;
+    }
   }
 
   at(point, contains) {
-    const [x, y] = point;
-    const local = this.#grid.get(Math.floor(x / SIZE) + ',' + Math.floor(y / SIZE));
+    const x = point[0], y = point[1];
+    const items = this.#items;
     let first = Infinity;
-    for (const list of [local, this.#wide]) for (const i of list ?? []) {
-      if (i >= first) break;
-      const item = this.#items[i], [u, v, s, t] = item.box;
-      if (x >= u && x <= s && y >= v && y <= t && contains(item, point)) first = i;
+    const local = this.#grid.get(keyOf(Math.floor(x * INV), Math.floor(y * INV)));
+    if (local) {
+      for (let m = 0; m < local.length; m++) {
+        const i = local[m];
+        if (i >= first) break;
+        const item = items[i], b = item.box;
+        if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && contains(item, point)) first = i;
+      }
     }
-    return this.#items[first];
+    const wide = this.#wide;
+    for (let m = 0; m < wide.length; m++) {
+      const i = wide[m];
+      if (i >= first) break;
+      const item = items[i], b = item.box;
+      if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] && contains(item, point)) first = i;
+    }
+    return items[first];
   }
 
   around([x0, y0, x1, y1], reach) {
-    const area = [x0 - reach, y0 - reach, x1 + reach, y1 + reach];
-    const touches = ({ box }) => box[0] <= area[2] && box[2] >= area[0] && box[1] <= area[3] && box[3] >= area[1];
-    const range = squares(area);
-    if (wide(range)) return this.#items.filter(touches);
-    const found = new Set(this.#wide);
-    for (const square of this.#names(range)) for (const i of this.#grid.get(square) ?? []) found.add(i);
-    return [...found].sort((a, b) => a - b).map(i => this.#items[i]).filter(touches);
+    const ax0 = x0 - reach, ay0 = y0 - reach, ax1 = x1 + reach, ay1 = y1 + reach;
+    const items = this.#items;
+    const cx0 = Math.floor(ax0 * INV), cy0 = Math.floor(ay0 * INV);
+    const cx1 = Math.floor(ax1 * INV), cy1 = Math.floor(ay1 * INV);
+    const found = [];
+    if (!Number.isSafeInteger(cx0) || !Number.isSafeInteger(cy0) ||
+        !Number.isSafeInteger(cx1) || !Number.isSafeInteger(cy1) ||
+        (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MOST) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i], b = item.box;
+        if (b[0] <= ax1 && b[2] >= ax0 && b[1] <= ay1 && b[3] >= ay0) found.push(item);
+      }
+      return found;
+    }
+    const seen = this.#seen;
+    let stamp = ++this.#stamp;
+    if (stamp === 0xffffffff) { seen.fill(0); stamp = this.#stamp = 1; }
+    const wide = this.#wide;
+    for (let m = 0; m < wide.length; m++) {
+      const i = wide[m];
+      const b = items[i].box;
+      if (b[0] <= ax1 && b[2] >= ax0 && b[1] <= ay1 && b[3] >= ay0) {
+        seen[i] = stamp;
+        found.push(i);
+      }
+    }
+    for (let x = cx0; x <= cx1; x++) {
+      for (let y = cy0; y <= cy1; y++) {
+        const list = this.#grid.get(keyOf(x, y));
+        if (!list) continue;
+        for (let m = 0; m < list.length; m++) {
+          const i = list[m];
+          if (seen[i] === stamp) continue;
+          const b = items[i].box;
+          if (b[0] <= ax1 && b[2] >= ax0 && b[1] <= ay1 && b[3] >= ay0) {
+            seen[i] = stamp;
+            found.push(i);
+          }
+        }
+      }
+    }
+    const len = found.length;
+    if (len > 1) found.sort((a, b) => a - b);
+    for (let k = 0; k < len; k++) found[k] = items[found[k]];
+    return found;
   }
 }

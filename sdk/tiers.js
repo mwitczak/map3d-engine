@@ -381,8 +381,12 @@ export function shadowRadius(focus) {
   return Math.min(350, Math.max(16, 1.3 * focus));
 }
 
-function limitEffects(allowed, effects, removed) {
-  const result = { ...effects };
+const RANGE_FIELDS = ['shadowRange', 'nearShadowRange', 'weatherShelter'];
+const LEGACY_WEATHER_FIELDS = ['clouds', 'cloudDepth', 'fogGlow', 'volumetrics'];
+const WEATHER_QUALITIES = ['volume', 'fast'];
+
+function limitEffects(allowed, effects, removed, mutate = false) {
+  const result = mutate ? effects : { ...effects };
   for (const [name, field] of SWITCHES) if (!allowed[name]) {
     const value = effects[field];
     if (value || ((field === 'mirror' || field === 'wetMirror') && value === 0)) removed.push(field);
@@ -396,7 +400,7 @@ function limitEffects(allowed, effects, removed) {
     if (cityQuality.indexOf(quality) > cityQuality.indexOf(allowed.cityLights))
       result.cityLights = { ...city, quality: allowed.cityLights };
   }
-  for (const field of ['shadowRange', 'nearShadowRange', 'weatherShelter']) {
+  for (const field of RANGE_FIELDS) {
     if (allowed[field] === 0) {
       if (result[field]) removed.push(field);
       delete result[field];
@@ -421,12 +425,11 @@ function nearestLights(lights, [x, y, z], count) {
   return kept.map(([, i]) => i).sort((a, b) => a - b).map(i => lights[i]);
 }
 
-/** Limits effects without changing the input. An explicit fast weather request stays fast. */
-export function limitFrame(tier, frame) {
-  const { name, effects: allowed } = profileOf(tier);
+function limitFrameInternal(profile, frame, ownDynamics = false) {
+  const { name, effects: allowed } = profile;
   const prior = tierChanges.get(frame);
   const removed = prior ? prior.removed.slice() : [];
-  const result = { ...frame };
+  const result = ownDynamics ? frame : { ...frame };
   if (!allowed.bokeh && frame.camera?.blur > 0) {
     removed.push('camera.blur');
     result.camera = { ...frame.camera, blur: 0 };
@@ -437,14 +440,14 @@ export function limitFrame(tier, frame) {
   if (frame.dynamics || needEffects) {
     const dynamics = frame.dynamics ?? { version: 1, signals: {} };
     const { effects, environment, lights } = dynamics;
-    result.dynamics = { ...dynamics };
+    result.dynamics = ownDynamics ? dynamics : { ...dynamics };
     const physical = dynamics.version === 2;
     if (physical) {
-      for (const field of ['clouds', 'cloudDepth', 'fogGlow', 'volumetrics'])
+      for (const field of LEGACY_WEATHER_FIELDS)
         if (effects?.[field] !== undefined) throw new TypeError(`Legacy weather effect ${field} in dynamics V2`);
       const m = environment?.medium;
       if (!m || typeof m !== 'object' || Array.isArray(m)) throw new TypeError('Expected a V2 medium');
-      if (m.quality !== undefined && !['volume', 'fast'].includes(m.quality))
+      if (m.quality !== undefined && !WEATHER_QUALITIES.includes(m.quality))
         throw new TypeError('Expected fast or volume weather quality');
       const quality = allowed.volumetrics && m.quality !== 'fast' ? 'volume' : 'fast';
       if (m.quality === 'volume' && quality === 'fast') removed.push('medium.quality');
@@ -452,7 +455,7 @@ export function limitFrame(tier, frame) {
     }
     const flatten = !physical && environment?.clouds && !allowed.volumetrics;
     if (effects || needEffects || flatten) {
-      result.dynamics.effects = limitEffects(allowed, effects ?? {}, removed);
+      result.dynamics.effects = limitEffects(allowed, effects ?? {}, removed, ownDynamics && !!effects);
       if (capShadow) result.dynamics.effects.shadowRange = allowed.shadowRange;
       if (physical && effects?.precipitation > 1)
         result.dynamics.effects.precipitation = Math.min(effects.precipitation, allowed.volumetrics ? 2 : 1);
@@ -471,6 +474,11 @@ export function limitFrame(tier, frame) {
   const implicitCover = prior?.implicitCover || (allowed.groundCover < 1 && frame.dynamics?.effects?.groundCover === undefined);
   if (removed.length || implicitCover) tierChanges.set(result, { name, removed, implicitCover });
   return result;
+}
+
+/** Limits effects without changing the input. An explicit fast weather request stays fast. */
+export function limitFrame(tier, frame) {
+  return limitFrameInternal(profileOf(tier), frame, false);
 }
 
 /** Fills missing outdoor settings before applying tier limits. */
@@ -517,5 +525,5 @@ export function applyLook(look, frame, { tier = 'medium', facts = {}, disable = 
       delete effects.wetMirror;
     }
   }
-  return limitFrame(profile, { ...frame, dynamics: { ...dynamics, effects } });
+  return limitFrameInternal(profile, { ...frame, dynamics: { ...dynamics, effects } }, true);
 }

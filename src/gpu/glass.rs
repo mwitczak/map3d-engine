@@ -126,11 +126,14 @@ pub(super) struct Layer {
     vertices: Vec<Vertex>,
     stream: Option<Streams>,
     pipeline: Option<(u32, RenderPipeline)>,
+    group: Option<(u32, BindGroup)>,
 }
 
 impl Layer {
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn bytes(&self) -> u64 { self.stream.as_ref().map_or(0, |s| s.buffer.size()) }
+
+    pub fn unbind(&mut self) { self.group = None; }
 
     pub fn draw(&mut self, engine: &Engine, encoder: &mut CommandEncoder, camera: Camera<'_>,
                 frame: &Frame, dynamics: Option<&FrameDynamics>, inverted_alpha: f32) -> Result<()> {
@@ -150,17 +153,22 @@ impl Layer {
         engine.queue.write_buffer(buffer, 0, data);
         if self.pipeline.as_ref().is_none_or(|(n, _)| *n != samples) {
             self.pipeline = Some((samples, pipeline(device, samples, engine.depth)));
+            self.group = None;
         }
         let (_, pipeline) = self.pipeline.as_ref().unwrap();
-        let optics = engine.optics.entries();
-        let group = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("glass"), layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry { binding: 0, resource: engine.camera.as_entire_binding() },
-                BindGroupEntry { binding: 68, resource: BindingResource::TextureView(&engine.targets.depth) },
-                optics[1].clone(), optics[2].clone(), optics[3].clone(), optics[4].clone(),
-            ],
-        });
+        if self.group.as_ref().is_none_or(|(n, _)| *n != samples) {
+            let optics = engine.optics.entries();
+            let group = device.create_bind_group(&BindGroupDescriptor {
+                label: Some("glass"), layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    BindGroupEntry { binding: 0, resource: engine.camera.as_entire_binding() },
+                    BindGroupEntry { binding: 68, resource: BindingResource::TextureView(&engine.targets.depth) },
+                    optics[1].clone(), optics[2].clone(), optics[3].clone(), optics[4].clone(),
+                ],
+            });
+            self.group = Some((samples, group));
+        }
+        let (_, group) = self.group.as_ref().unwrap();
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("glass"), color_attachments: &[Some(RenderPassColorAttachment {
                 view: engine.targets.color(), resolve_target: None, ops: Operations { load: LoadOp::Load, store: StoreOp::Store },
@@ -169,7 +177,7 @@ impl Layer {
         });
         pass.set_pipeline(pipeline);
         pass.set_blend_constant(Color { a: f64::from(inverted_alpha), ..Color::BLACK });
-        pass.set_bind_group(0, &group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..bytes));
         pass.draw(0..self.vertices.len() as u32, 0..1);
         Ok(())

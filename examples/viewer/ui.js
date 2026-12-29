@@ -125,7 +125,8 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
     menus.get(id)?.();
   }
   function hour(value) {
-    if (document.activeElement !== get('hour')) set('hour', value);
+    const snapped = Math.round(value * 20) / 20;
+    if (document.activeElement !== get('hour')) set('hour', snapped);
     const text = clock(value);
     if (get('clock').textContent !== text) {
       get('clock').textContent = text;

@@ -401,25 +401,52 @@ impl Pipelines {
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
                     visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) -> crate::DrawRanges {
-        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false)), visible, eye, None)
+        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false, 0)), visible, eye, None)
     }
 
     pub fn draw_around<'a>(&self, pass: &mut RenderPass, shared: &Streams,
-                           items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool)>,
+                           items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool, u32)>,
                            visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) -> crate::DrawRanges {
         let mut counts = crate::DrawRanges::default();
         let mut active = None;
         let near = |b: &Bounds| passage.is_some_and(|(_, p)| p.meets(b));
-        let draws = items.into_iter().flat_map(|(streams, instances, range, inside)|
-            instances.draws(range, visible, near, eye, self.cover).map(move |(draw, near)| (streams, instances, draw, near || inside)));
-        for (streams, instances, draw, cut) in draws {
+        let mut ordered = Vec::new();
+        for (streams, instances, range, inside, tile_dist) in items {
+            for (draw, is_near) in instances.draws(range, visible, near, eye, self.cover) {
+                let cut = is_near || inside;
+                let set = passage.filter(|_| cut).map_or(self, |(set, _)| set);
+                let kind = match draw {
+                    Draw::Ground(_) if set.ground.is_some() => Kind::Ground,
+                    Draw::Mesh(_) | Draw::Ground(_) => Kind::Mesh,
+                    Draw::Wood(..) if set.cutout.is_none() => continue,
+                    Draw::Model(..) | Draw::Wood(..) => Kind::Model,
+                    Draw::Cutout(..) => Kind::Cutout,
+                    Draw::Blades(..) => Kind::Blades,
+                };
+                let order = if self.shadow {
+                    match kind {
+                        Kind::Model => 0u8,
+                        Kind::Mesh | Kind::Ground => 1,
+                        Kind::Blades => 2,
+                        Kind::Cutout => 3,
+                        Kind::Wire => continue,
+                    }
+                } else {
+                    match kind {
+                        Kind::Mesh => 0u8,
+                        Kind::Model => 1,
+                        Kind::Ground => 2,
+                        Kind::Blades => 3,
+                        Kind::Cutout => 4,
+                        Kind::Wire => continue,
+                    }
+                };
+                ordered.push((order, cut, tile_dist, kind, streams, instances, draw));
+            }
+        }
+        ordered.sort_by_key(|&(order, cut, dist, ..)| (order, cut, dist));
+        for (_, cut, _, kind, streams, instances, draw) in ordered {
             let set = passage.filter(|_| cut).map_or(self, |(set, _)| set);
-            let kind = match draw {
-                Draw::Ground(_) if self.ground.is_some() => Kind::Ground,
-                Draw::Mesh(_) | Draw::Ground(_) => Kind::Mesh,
-                Draw::Wood(..) if self.cutout.is_none() => continue,
-                Draw::Model(..) | Draw::Wood(..) => Kind::Model, Draw::Cutout(..) => Kind::Cutout, Draw::Blades(..) => Kind::Blades,
-            };
             let mesh = matches!(kind, Kind::Mesh | Kind::Ground);
             let narrow = self.shadow && kind != Kind::Cutout;
             let binding = (kind, cut, std::ptr::from_ref(streams));

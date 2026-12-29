@@ -184,6 +184,14 @@ impl CanvasRenderer {
         Ok(self.engine.load(scene)?)
     }
 
+    pub fn load_with_sea_floor(&mut self, json: &str, depth: &[f32], exposure: &[f32]) -> Result<(), JsValue> {
+        let mut scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let floor = scene.sea_floor.as_mut().ok_or("missing seaFloor")?;
+        floor.depth = depth.to_vec();
+        floor.exposure = exposure.to_vec();
+        Ok(self.engine.load(scene)?)
+    }
+
     /// The current scene survives a failed load.
     #[allow(clippy::too_many_arguments)]
     pub fn load_with_foliage(&mut self, json: &str, manifest: &str, a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), JsValue> {

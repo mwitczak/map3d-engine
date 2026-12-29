@@ -5,8 +5,61 @@ import {
 const ranks = ['near', 'middle', 'far', 'overview'];
 const pair = cell => Array.isArray(cell) && cell.length === 2 && cell.every(Number.isSafeInteger);
 const byId = (a, b) => compare(a.id, b.id);
-const lightProxies = new WeakMap(), divisions = new WeakMap();
+const lightProxies = new WeakMap(), divisions = new WeakMap(), indices = new WeakMap();
 const LIGHT_HALO = 64;
+const INDEX_BIN = 256;
+
+function releaseIndex(release) {
+  let cached = indices.get(release);
+  if (cached) return cached;
+  const bins = new Map();
+  const oversized = { 256: [], 600: [] };
+  const items = release.items;
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+    const [x0, y0, x1, y1] = item.extent.bounds;
+    const span = Math.max(x1 - x0, y1 - y0);
+    if (span >= 128) oversized[256].push(item);
+    if (span >= 300) oversized[600].push(item);
+    const [bx0, by0, bx1, by1] = item.pick.box;
+    const i0 = Math.floor(bx0 / INDEX_BIN), j0 = Math.floor(by0 / INDEX_BIN);
+    const i1 = Math.floor(bx1 / INDEX_BIN), j1 = Math.floor(by1 / INDEX_BIN);
+    const entry = { item, idx };
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const key = i + ':' + j;
+        let list = bins.get(key);
+        if (!list) bins.set(key, list = []);
+        list.push(entry);
+      }
+    }
+  }
+  cached = { bins, oversized };
+  indices.set(release, cached);
+  return cached;
+}
+
+function queryItems(index, box) {
+  const i0 = Math.floor(box[0] / INDEX_BIN), j0 = Math.floor(box[1] / INDEX_BIN);
+  const i1 = Math.floor(box[2] / INDEX_BIN), j1 = Math.floor(box[3] / INDEX_BIN);
+  const seen = new Set();
+  const found = [];
+  for (let j = j0; j <= j1; j++) {
+    for (let i = i0; i <= i1; i++) {
+      const list = index.bins.get(i + ':' + j);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) {
+        const rec = list[k];
+        if (seen.has(rec.idx)) continue;
+        if (!overlap(box, rec.item.pick.box)) continue;
+        seen.add(rec.idx);
+        found.push(rec);
+      }
+    }
+  }
+  if (found.length > 1) found.sort((a, b) => a.idx - b.idx);
+  return found;
+}
 
 function denseOwners(release) {
   if (!divisions.has(release)) {
@@ -27,9 +80,10 @@ function dependencies(release, grid, cells) {
   const { originCm } = release.revision;
   const area = union(cellBox(cells[0], grid, originCm), cellBox(cells.at(-1), grid, originCm));
   const known = new Set(cells.map(coordinate));
-  for (const { extent } of release.items) {
-    const [x0, y0, x1, y1] = extent.bounds;
-    if (Math.max(x1 - x0, y1 - y0) < grid / 2 || !overlap(area, extent.bounds)) continue;
+  const list = releaseIndex(release).oversized[grid];
+  for (let k = 0; k < list.length; k++) {
+    const { extent } = list[k];
+    if (!overlap(area, extent.bounds)) continue;
     const cell = grid === 256 ? extent.bin : extent.owner;
     if (!known.has(coordinate(cell))) {
       known.add(coordinate(cell));
@@ -172,6 +226,7 @@ function schedule(release, view, config) {
     partitions.push({ id, bounds, pieces });
   }
   const selected = [];
+  const index = releaseIndex(release);
   for (const owner of [...owners.values()].sort(byId)) {
     const { id, overview, entries, records, bounds } = owner;
     let lightBounds = !overview && lighting ? bounds : undefined;
@@ -181,8 +236,9 @@ function schedule(release, view, config) {
       for (const { record } of records) reach = reach ? union(reach, record.bounds) : record.bounds;
       const own = new Set(entries);
       let light;
-      for (const item of release.items) {
-        if (!overlap(reach, item.pick.box)) continue;
+      const nearby = queryItems(index, reach);
+      for (let k = 0; k < nearby.length; k++) {
+        const item = nearby[k].item;
         if (!own.has(item.entry)) neighbours.push(lightProxy(item.entry));
         if (lightBounds && grid === 600) light = light ? union(light, item.pick.box) : item.pick.box;
       }

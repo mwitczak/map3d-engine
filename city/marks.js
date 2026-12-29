@@ -1,3 +1,4 @@
+import { Near } from './near.js';
 import { MAX_TAPER, at, band, bounds, hull } from './plan.js';
 import { anchorLegends, between, joinBands, laneGaps, mappedRows, paintHatches, paintRow, paintWay, panel } from './paint.js';
 import { GeometryLimitError, hash, split, stationSpan } from './shape.js';
@@ -252,6 +253,7 @@ function junctions(areas, roads, clearance, joins, roundabouts = []) {
     const ring = island.map(south);
     masks.push({ ...bounds(ring), ring, island: true });
   }
+  const maskIndex = new Near(masks.map(m => ({ ...m, box: [m.left, m.top, m.right, m.bottom] })));
   return (s, join, through) => {
     const gaps = [];
     if (through?.size)
@@ -266,7 +268,7 @@ function junctions(areas, roads, clearance, joins, roundabouts = []) {
     const right = Math.max(s.a[0], s.b[0]) + reach;
     const top = Math.min(s.a[1], s.b[1]) - reach;
     const bottom = Math.max(s.a[1], s.b[1]) + reach;
-    for (const m of masks) {
+    for (const m of maskIndex.around([left, top, right, bottom], 0)) {
       if (
         m.left > right ||
         m.right < left ||

@@ -29,14 +29,20 @@ export function noise(seed) {
   };
   const single = (x, y) => {
     const i = Math.floor(x), j = Math.floor(y);
-    const u = step(0, 1, x - i), v = step(0, 1, y - j);
-    return mix(mix(corner(i, j), corner(i + 1, j), u), mix(corner(i, j + 1), corner(i + 1, j + 1), u), v);
+    const fx = x - i, fy = y - j;
+    const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    const a = corner(i, j), b = corner(i + 1, j);
+    const c = corner(i, j + 1), d = corner(i + 1, j + 1);
+    const lo = a + (b - a) * u, hi = c + (d - c) * u;
+    return lo + (hi - lo) * v;
   };
   return (x, y, octaves = 3) => {
     let sum = 0, gain = 0.55;
     for (let i = 0; i < octaves; i++, gain *= 0.5) {
       sum += gain * single(x, y);
-      [x, y] = [x * 1.6 - y * 1.2 + 17.3, x * 1.2 + y * 1.6 - 9.1];
+      const nx = x * 1.6 - y * 1.2 + 17.3;
+      y = x * 1.2 + y * 1.6 - 9.1;
+      x = nx;
     }
     return sum;
   };
@@ -61,14 +67,26 @@ export function inside(ring, x, y) {
 
 /** Cut a convex polygon along field zero. Returns the parts above and below it. */
 export function cut(polygon, field) {
+  const n = polygon.length;
   const above = [], below = [];
-  for (let i = 0; i < polygon.length; i++) {
-    const p = polygon[i], q = polygon[(i + 1) % polygon.length];
-    const a = field(p), b = field(q);
-    (a > 0 ? above : below).push(p);
-    if (a > 0 !== b > 0) {
+  if (!n) return [above, below];
+  const values = new Array(n);
+  for (let i = 0; i < n; i++) values[i] = field(polygon[i]);
+  for (let i = 0; i < n; i++) {
+    const j = i + 1 === n ? 0 : i + 1;
+    const p = polygon[i], q = polygon[j];
+    const a = values[i], b = values[j];
+    if (a > 0) above.push(p);
+    else below.push(p);
+    if ((a > 0) !== (b > 0)) {
       const t = a / (a - b);
-      const point = p.map((v, k) => v + (q[k] - v) * t);
+      let point;
+      if (p.length === 3) {
+        point = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t];
+      } else {
+        point = new Array(p.length);
+        for (let k = 0; k < p.length; k++) point[k] = p[k] + (q[k] - p[k]) * t;
+      }
       above.push(point);
       below.push(point);
     }

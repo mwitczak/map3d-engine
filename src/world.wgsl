@@ -252,16 +252,24 @@ fn grain(pixel: vec2f) -> f32 {
     return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
 }
 
+const VOGEL_6 = array<vec2f, 6>(vec2f(0.2886751, 0.0000000), vec2f(-0.3686844, 0.3377452), vec2f(0.0564330, -0.6430256), vec2f(0.4647029, 0.6061225), vec2f(-0.8527869, -0.1508459), vec2f(0.8078341, -0.5138781));
+const VOGEL_9 = array<vec2f, 9>(vec2f(0.2357023, 0.0000000), vec2f(-0.3010296, 0.2757678), vec2f(0.0460774, -0.5250282), vec2f(0.3794283, 0.4948970), vec2f(-0.6962976, -0.1231652), vec2f(0.6595938, -0.4195797), vec2f(-0.2206211, 0.8207000), vec2f(-0.4207488, -0.8101258), vec2f(0.9128563, 0.3333734));
+const VOGEL_10 = array<vec2f, 10>(vec2f(0.2236068, 0.0000000), vec2f(-0.2855817, 0.2616163), vec2f(0.0437128, -0.4980855), vec2f(0.3599573, 0.4695005), vec2f(-0.6605659, -0.1168447), vec2f(0.6257456, -0.3980483), vec2f(-0.2092995, 0.7785844), vec2f(-0.3991574, -0.7685528), vec2f(0.8660115, 0.3162658), vec2f(-0.9009405, 0.3718954));
+const VOGEL_16 = array<vec2f, 16>(vec2f(0.1767767, 0.0000000), vec2f(-0.2257722, 0.2068258), vec2f(0.0345580, -0.3937712), vec2f(0.2845713, 0.3711727), vec2f(-0.5222232, -0.0923739), vec2f(0.4946953, -0.3146848), vec2f(-0.1654658, 0.6155250), vec2f(-0.3155616, -0.6075943), vec2f(0.6846422, 0.2500301), vec2f(-0.7122560, 0.2940091), vec2f(0.3433543, -0.7337287), vec2f(0.2537305, 0.8089319), vec2f(-0.7647461, -0.4431856), vec2f(0.8971339, -0.1972327), vec2f(-0.5475066, 0.7787725), vec2f(-0.1264872, -0.9760896));
+
 fn softShadow(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f, scale: f32, widest: f32, taps: i32) -> f32 {
     let size = vec2f(textureDimensions(map));
     let turn = 6.2831853 * grain(uv * size * 3.7);
+    let ct = cos(turn);
+    let st = sin(turn);
+    let is16 = taps == 16;
     var depth = 0.0;
     var blockers = 0.0;
     let probes = taps * 3 / 5;
+    let probeRadius = widest - 1.0;
     for (var i = 0; i < probes; i++) {
-        let r = sqrt((f32(i) + 0.5) / f32(probes)) * (widest - 1.0);
-        let a = f32(i) * 2.3999632 + turn;
-        let offset = r * vec2f(cos(a), sin(a));
+        let v = select(VOGEL_6[min(i, 5)], VOGEL_9[min(i, 8)], is16);
+        let offset = probeRadius * vec2f(ct * v.x - st * v.y, st * v.x + ct * v.y);
         let d = textureLoad(map, clamp(vec2i(uv * size + offset), vec2i(0), vec2i(size) - vec2i(1)), 0)
             - dot(offset / size, slope);
         if (d < z) { depth += d; blockers += 1.0; }
@@ -271,8 +279,8 @@ fn softShadow(map: texture_depth_2d, uv: vec2f, z: f32, slope: vec2f, scale: f32
     let spread = clamp(0.028 * view.look.x * gap, 0.9, widest) / size.x;
     var lit = 0.0;
     for (var i = 0; i < taps; i++) {
-        let a = f32(i) * 2.3999632 + turn;
-        let offset = sqrt((f32(i) + 0.5) / f32(taps)) * spread * vec2f(cos(a), sin(a));
+        let v = select(VOGEL_10[min(i, 9)], VOGEL_16[min(i, 15)], is16);
+        let offset = spread * vec2f(ct * v.x - st * v.y, st * v.x + ct * v.y);
         lit += textureSampleCompareLevel(map, comparison, uv + offset, z + dot(offset, slope));
     }
     return lit / f32(taps);
@@ -2196,6 +2204,12 @@ fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
     let r = 2.0 * length(c);
     if (full <= 0.0 || r > 1.05) { return best; }
     let spread = unpack4x8unorm(seed);
+    if (width >= 0.24) {
+        if (r >= 0.95) { return best; }
+        let uneven = 0.75 * full + 0.9 * mottling(c * 4.0 + spread.zy * 37.0) * smoothstep(0.0, 0.3, full);
+        let mass = clamp(uneven, 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, r)) * facing;
+        return Cover(mass, 1, 0.5, vec2f(0.5), vec2f(0));
+    }
     let turn = spread.x * 6.2831853;
     let across = vec2f(cos(turn), sin(turn));
     let middle = spread.zw * 9.0;
@@ -2217,9 +2231,11 @@ fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
         let axis = vec2f(cos(side), sin(side));
         let d = p - at + axis * (dot(p - at, axis) * (0.8 * a.w));
         let size = 0.64 + 0.12 * a.y;
-        let away = length(d);
+        let away2 = dot(d, d);
+        if (away2 > size * size) { continue; }
         let edge = 2.0 / SHOOTS * length(at - middle);
-        if (away > size || a.z > (1.0 - smoothstep(0.66, 0.88, edge)) * min(1.0, 1.6 * full * facing)) { continue; }
+        if (a.z > (1.0 - smoothstep(0.66, 0.88, edge)) * min(1.0, 1.6 * full * facing)) { continue; }
+        let away = sqrt(away2);
         let height = select(b.x, 0.3 * b.x - 0.3, below);
         var cover = 0.0;
         var shade = 0.5;

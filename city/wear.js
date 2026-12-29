@@ -35,25 +35,37 @@ function touches({ a, b, c }, p, radius = 0) {
 }
 
 function border(face, ground, streets, protectedFaces) {
-  const points = [face.a, face.b, face.c];
   let best;
+  const fa = face.a, fb = face.b, fc = face.c;
   for (let i = 0; i < 3; ++i) {
-    const a = points[i], b = points[(i + 1) % 3], c = points[(i + 2) % 3];
+    const a = i === 0 ? fa : i === 1 ? fb : fc;
+    const b = i === 0 ? fb : i === 1 ? fc : fa;
+    const c = i === 0 ? fc : i === 1 ? fa : fb;
     const span = length(a, b), height = cross(a, b, c) / span;
     if (span < (best?.span ?? 0.9) || height < 0.16) continue;
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const ox = 0.04 * dy / span, oy = -0.04 * dx / span;
     const outside = t => {
-      const dx = b[0] - a[0], dy = b[1] - a[1];
-      const at = [a[0] + dx * t + 0.04 * dy / span, a[1] + dy * t - 0.04 * dx / span];
+      const at = [a[0] + dx * t + ox, a[1] + dy * t + oy];
       const land = ground.at(at, touches);
       if (land && !streets.at(at, touches)) return land.mesh.material;
     };
     const material = outside(0.5);
     if (!material || material === face.mesh.material || outside(0.08) !== material || outside(0.92) !== material) continue;
     let depth = 0.44;
-    const box = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
-    for (const f of protectedFaces.around(box, depth)) {
-      const distances = [f.a, f.b, f.c].map(p => cross(a, b, p) / span);
-      if (Math.max(...distances) > -0.02) depth = Math.min(depth, Math.min(...distances) - 0.03);
+    const box = [a[0] < b[0] ? a[0] : b[0], a[1] < b[1] ? a[1] : b[1], a[0] > b[0] ? a[0] : b[0], a[1] > b[1] ? a[1] : b[1]];
+    const nearby = protectedFaces.around(box, depth);
+    const invSpan = 1 / span;
+    for (let k = 0; k < nearby.length; k++) {
+      const f = nearby[k];
+      const d0 = cross(a, b, f.a) * invSpan;
+      const d1 = cross(a, b, f.b) * invSpan;
+      const d2 = cross(a, b, f.c) * invSpan;
+      const maxD = d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2);
+      if (maxD > -0.02) {
+        const minD = (d0 < d1 ? (d0 < d2 ? d0 : d2) : (d1 < d2 ? d1 : d2)) - 0.03;
+        if (minD < depth) depth = minD;
+      }
     }
     if (depth > 0.08) best = { a, b, c, span, height, depth, material };
   }
@@ -145,16 +157,18 @@ export function streetWear(meshes, { seed = 0, tier = 'medium', ground = [], asp
     throw new TypeError('Expected streetWear material names');
   const decals = [];
   const eligible = m => !m.blend && !m.creases && tops.test(m.id) && (m.material === asphalt || paving.includes(m.material));
-  if (tier === 'low' || !meshes.some(eligible)) return { meshes, decals };
+  const eligibleMeshes = new Set(meshes.filter(eligible));
+  if (tier === 'low' || !eligibleMeshes.size) return { meshes, decals };
   const streets = faces(meshes);
-  const protectedFaces = new Near(streets.filter(f => !eligible(f.mesh)));
+  const protectedFaces = new Near(streets.filter(f => !eligibleMeshes.has(f.mesh)));
   const natural = new Near(faces(ground));
   const all = ground.length && new Near(streets);
   const cells = new Map(), edits = new Map();
   let left = Math.min(768, Math.floor((limit - meshes.reduce((n, m) => n + m.indices.length, 0)) / 12));
-  for (const face of streets) {
+  for (let fi = 0; fi < streets.length; fi++) {
+    const face = streets[fi];
     const { mesh, a, b, c, i } = face;
-    if (!eligible(mesh)) continue;
+    if (!eligibleMeshes.has(mesh)) continue;
     const key = hash(`${seed}/${a}/${b}/${c}`);
     if (mesh.material === asphalt && mesh.id.endsWith('asphalt')) chooseRepairs(face, seed, protectedFaces, sequence(key), cells);
     if (!ground.length || left <= 0) continue;

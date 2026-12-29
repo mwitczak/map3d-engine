@@ -21,7 +21,7 @@ function parameter(name, fallback = 0) {
   return Number.isFinite(value) ? value : fallback;
 }
 
-let island;
+let island, lastSlider;
 let running = !query.has('t');
 let time = parameter('t', 8);
 const zoom = parameter('zoom', 1);
@@ -30,7 +30,7 @@ ui.playing(running);
 
 const seedInLink = () => (Number.parseInt(location.hash.slice(1), 10) || FIRST) >>> 0;
 
-async function build({ renderer, signal }) {
+async function build({ renderer, signal, request }) {
   if (ui.capture) await ui.capture;
   const seed = seedInLink();
   ui.busy('Building the island…');
@@ -40,18 +40,19 @@ async function build({ renderer, signal }) {
   await loadScene(renderer, { seed, pack, tiles: next.tiles, signal });
   island = next;
   ui.busy('');
+  request?.();
 }
 
 function control(page) {
   const detach = attachOrbit(canvas, {
     read: () => ({ target: [0, 0, 0], yaw: view.turn, pitch: view.pitch, distance: view.zoom }),
-    write: ({ yaw, pitch, distance }) => Object.assign(view, { turn: yaw, pitch, zoom: distance }),
+    write: ({ yaw, pitch, distance }) => { Object.assign(view, { turn: yaw, pitch, zoom: distance }); page.request(); },
     limits: { minPitch: -0.4, maxPitch: 1, minDistance: 0.3, maxDistance: 1.6 },
     pan: false, wheelDelta: e => e.deltaY,
   });
-  document.querySelector('#reset').onclick = () => Object.assign(view, { turn: 0, pitch: 0, zoom: 1 });
-  document.querySelector('#play').onclick = () => { running = !running; ui.playing(running); };
-  slider.oninput = () => { time = Number(slider.value) % LOOP; };
+  document.querySelector('#reset').onclick = () => { Object.assign(view, { turn: 0, pitch: 0, zoom: 1 }); page.request(); };
+  document.querySelector('#play').onclick = () => { running = !running; ui.playing(running); page.request(); };
+  slider.oninput = () => { time = Number(slider.value) % LOOP; page.request(); };
   document.querySelector('#fresh').onclick = () => { location.hash = String(1 + Math.floor(Math.random() * 99999)); };
   let work = Promise.resolve();
   addEventListener('hashchange', () => { work = work.then(() => build(page)).catch(page.fail); }, { signal: page.signal });
@@ -60,6 +61,7 @@ function control(page) {
 
 runPage(canvas, {
   pixelRatio: Number(query.get('ratio') ?? 1.5),
+  continuous: () => running,
   rendererOptions: { samples: Number(query.get('samples') ?? 4), indirectLight: query.get('light') !== '0' },
   async setup(page) {
     await build(page);
@@ -67,7 +69,11 @@ runPage(canvas, {
   },
   frame({ interval, aspect }) {
     if (running) time = (time + Math.min(0.1, interval / 1000)) % LOOP;
-    slider.value = String(time);
+    const snapped = Math.round(time * 20) / 20;
+    if (snapped !== lastSlider) {
+      lastSlider = snapped;
+      slider.value = String(snapped);
+    }
     return frameAt(island, time, aspect, view);
   },
   onDraw(info, frame) {

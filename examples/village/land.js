@@ -29,8 +29,40 @@ const POND = -150;
 const pond = u => 20 * Math.exp(-(((u - POND) / 34) ** 2));
 
 const END = 2400;
-export const road = (x, y) => Math.min(Math.abs(x) < END ? off(street, x, y) - 2.7 : 99,
-  y > street(x) && y < END ? off(avenue, y, x) - 2.5 : 99, y < street(x) && y > -END ? off(track, y, x) - 1.7 : 99);
+export function road(x, y) {
+  const sy = street(x);
+  let best = 99;
+  if (Math.abs(x) < END) best = off(street, x, y) - 2.7;
+  if (y > sy && y < END) {
+    const d = off(avenue, y, x) - 2.5;
+    if (d < best) best = d;
+  } else if (y < sy && y > -END) {
+    const d = off(track, y, x) - 1.7;
+    if (d < best) best = d;
+  }
+  return best;
+}
+function roadBeyond(x, y, limit) {
+  const sy = street(x);
+  if (Math.abs(x) < END && Math.abs(y - sy) <= (limit + 2.7) * 1.15) {
+    const d = Math.abs(y - sy) / Math.hypot(1, (street(x + 1) - street(x - 1)) / 2) - 2.7;
+    if (d <= limit) return false;
+  }
+  if (y > sy && y < END) {
+    const ax = avenue(y);
+    if (Math.abs(x - ax) <= (limit + 2.5) * 1.15) {
+      const d = Math.abs(x - ax) / Math.hypot(1, (avenue(y + 1) - avenue(y - 1)) / 2) - 2.5;
+      if (d <= limit) return false;
+    }
+  } else if (y < sy && y > -END) {
+    const tx = track(y);
+    if (Math.abs(x - tx) <= (limit + 1.7) * 1.15) {
+      const d = Math.abs(x - tx) / Math.hypot(1, (track(y + 1) - track(y - 1)) / 2) - 1.7;
+      if (d <= limit) return false;
+    }
+  }
+  return true;
+}
 const settled = (x, y) => 66 - Math.hypot(Math.max(0, Math.abs(x + 10) - 330), y - stream(x) - 74);
 const forest = (x, y) => {
   const r = Math.hypot(x, y), open = Math.min(step(330, 700, r), step(150, 330, Math.abs(y - stream(x))));
@@ -92,39 +124,138 @@ const steps = (from, to, size) => {
 };
 
 const CLOSE = [[147, 350], [62, 330], [40, 640]].map(p => across(...p)), NEARBY = 95;
+const LEVEL_BASE = 0x2000000;
+const LEVEL_STRIDE = 0x4000000;
+
+function levelled3(fn, step) {
+  const cache = new Map();
+  const at = (i, j) => {
+    const key = i >= -LEVEL_BASE && i < LEVEL_BASE && j >= -LEVEL_BASE && j < LEVEL_BASE
+      ? (i + LEVEL_BASE) * LEVEL_STRIDE + (j + LEVEL_BASE)
+      : i + ':' + j;
+    let v = cache.get(key);
+    if (v === undefined) {
+      v = fn(i * step, j * step);
+      cache.set(key, v);
+    }
+    return v;
+  };
+  return (x, y) => {
+    const u = x / step, v = y / step;
+    const i = Math.floor(u), j = Math.floor(v);
+    const s = u - i, t = v - j;
+    const a = at(i, j), b = at(i + 1, j), c = at(i, j + 1), d = at(i + 1, j + 1);
+    const m0 = 1 - s, m1 = 1 - t;
+    return [
+      (a[0] * m0 + b[0] * s) * m1 + (c[0] * m0 + d[0] * s) * t,
+      (a[1] * m0 + b[1] * s) * m1 + (c[1] * m0 + d[1] * s) * t,
+      (a[2] * m0 + b[2] * s) * m1 + (c[2] * m0 + d[2] * s) * t,
+    ];
+  };
+}
+
+const flat = p => [p[0], p[1], p[2]];
+const insideRoad = p => -road(p[0], p[1]) - 0.16 * worn(p[0] / 2.3, p[1] / 2.3, 2);
+const wanderRoad = p => insideRoad(p) - 0.3 * worn(p[0] / 13 + 7, p[1] / 13);
+const vergeLayer = p => -roadside(p[0], p[1]);
+const yardLayer = p => settled(p[0], p[1]);
+const forestLayer = p => forest(p[0], p[1]);
+const nearRoadLayers = [
+  ['road', p => wanderRoad(p) - 1.45, flat, ['worn', 0.5]],
+  ['worn', p => wanderRoad(p) - 0.7, flat, ['road', 0.4]],
+];
+const baseRoadLayers = [
+  ['road', p => insideRoad(p) - 0.25, flat, ['shoulder', 0.4]],
+  ['shoulder', p => insideRoad(p) + 0.35, flat, ['verge', 0.5]],
+];
+const fullClose = (x, y) => {
+  let d = Infinity;
+  for (let i = 0; i < CLOSE.length; i++) {
+    const h = Math.hypot(x - CLOSE[i][0], y - CLOSE[i][1]);
+    if (h < d) d = h;
+  }
+  return mix(0.55, 1, step(NEARBY - 25, NEARBY, d));
+};
 
 export function createLand(season) {
   const next = random(7), tiles = new Tiles(170), wide = new Tiles(1100);
-  const east = levelled((u, v) => across(u + drift(u, v), v)[0], 10), north = levelled((u, v) => across(u + drift(u, v), v)[1], 10);
-  const rise = levelled((u, v) => height(...across(u + drift(u, v), v)), 10);
+  const pos = levelled3((u, v) => {
+    const [x, y] = across(u + drift(u, v), v);
+    return [x, y, height(x, y)];
+  }, 10);
+  const east = (u, v) => pos(u, v)[0], north = (u, v) => pos(u, v)[1];
   const depth = levelled((u, v) => 1 + 0.45 * sway(u / 14 + 40, v / 23, 2), 10);
-  const point = (u, v, k, w = 0) => [east(u, v), north(u, v), rise(u, v), k, w];
+  const point = (u, v, k, w = 0) => {
+    const p = pos(u, v);
+    return [p[0], p[1], p[2], k, w];
+  };
   const crops = CROPS[season];
 
+  const layS = new Float64Array(16), layF = new Float64Array(16);
   const lay = (out, polygon, material, tall, near = true, into = material) => {
-    const flat = ([x, y, z]) => [x, y, z];
-    const inside = p => -road(p[0], p[1]) - 0.16 * worn(p[0] / 2.3, p[1] / 2.3, 2);
-    const wander = p => inside(p) - 0.3 * worn(p[0] / 13 + 7, p[1] / 13);
-    const middle = [0, 1].map(k => polygon.reduce((sum, p) => sum + p[k], 0) / polygon.length);
-    const field = flank(material, tall);
-    const beside = settled(...middle) > 0 ? 'yard' : forest(...middle) > 0 ? 'forestFloor' : field;
-    const rest = cutLayers(out, polygon, [
-      ...near ? [['road', p => wander(p) - 1.45, flat, ['worn', 0.5]], ['worn', p => wander(p) - 0.7, flat, ['road', 0.4]]] : [],
-      ['road', p => inside(p) - 0.25, flat, ['shoulder', 0.4]],
-      ['shoulder', p => inside(p) + 0.35, flat, ['verge', 0.5]],
-      ['verge', p => -roadside(p[0], p[1]), flat, [beside, 1]],
-      ['yard', p => settled(p[0], p[1]), flat, [forest(...middle) > 0 ? 'forestFloor' : material, 3]],
-      ['forestFloor', p => forest(p[0], p[1]), flat, [material, 2.5]],
-    ]);
-    if (rest.length < 3) return;
-    const full = (x, y) => mix(0.55, 1, step(NEARBY - 25, NEARBY, Math.min(...CLOSE.map(([a, b]) => Math.hypot(x - a, y - b)))));
-    const lift = ([x, y, z, k]) => [x, y, z + full(x, y) * tall * k * clamp((Math.min(roadside(x, y), -settled(x, y), -forest(x, y)) - 0.3) / 1.5)];
-    out.polygon(material, rest.map(lift), [into, rest.map(p => p[4])]);
+    const len = polygon.length;
+    const useCache = len <= 16;
+    let mx = 0, my = 0;
+    let needRoad = false, maxSettled = -Infinity, maxForest = -Infinity;
+    for (let k = 0; k < len; k++) {
+      const p = polygon[k];
+      const x = p[0], y = p[1];
+      mx += x; my += y;
+      if (!needRoad && !roadBeyond(x, y, 4.0)) needRoad = true;
+      const s = settled(x, y);
+      const f = forest(x, y);
+      if (useCache) { layS[k] = s; layF[k] = f; }
+      if (s > maxSettled) maxSettled = s;
+      if (f > maxForest) maxForest = f;
+    }
+    const needYard = maxSettled > 0;
+    const needForest = maxForest > 0;
+    let rest, sameVerts;
+    if (!needRoad && !needYard && !needForest) {
+      rest = polygon;
+      sameVerts = useCache;
+    } else {
+      mx /= len; my /= len;
+      const layers = [];
+      if (needRoad) {
+        if (near) layers.push(nearRoadLayers[0], nearRoadLayers[1]);
+        layers.push(baseRoadLayers[0], baseRoadLayers[1]);
+        const field = flank(material, tall);
+        const beside = settled(mx, my) > 0 ? 'yard' : forest(mx, my) > 0 ? 'forestFloor' : field;
+        layers.push(['verge', vergeLayer, flat, [beside, 1]]);
+      }
+      if (needYard) layers.push(['yard', yardLayer, flat, [forest(mx, my) > 0 ? 'forestFloor' : material, 3]]);
+      if (needForest) layers.push(['forestFloor', forestLayer, flat, [material, 2.5]]);
+      rest = cutLayers(out, polygon, layers);
+      if (rest.length < 3) return;
+      sameVerts = false;
+    }
+    const blend = into !== material ? [into, rest.map(p => p[4])] : undefined;
+    if (tall === 0) {
+      out.polygon(material, rest, blend);
+      return;
+    }
+    const lifted = new Array(rest.length);
+    for (let k = 0; k < rest.length; k++) {
+      const p = rest[k];
+      const x = p[0], y = p[1], z = p[2], c = p[3];
+      if (c === 0) {
+        lifted[k] = p;
+        continue;
+      }
+      const s = sameVerts ? layS[k] : settled(x, y);
+      const f = sameVerts ? layF[k] : forest(x, y);
+      const edge = (s <= -1.8 && f <= -1.8 && roadBeyond(x, y, 5.5))
+        ? 1
+        : clamp((Math.min(roadside(x, y), -s, -f) - 0.3) / 1.5);
+      lifted[k] = [x, y, z + fullClose(x, y) * tall * c * edge];
+    }
+    out.polygon(material, lifted, blend);
   };
   const cell = (u0, u1, v0, v1, k, material, tall, into) => {
-    const middle = [east((u0 + u1) / 2, (v0 + v1) / 2), north((u0 + u1) / 2, (v0 + v1) / 2)];
-    const open = (u, v) => { const x = east(u, v), y = north(u, v); return road(x, y) > 6.5 && settled(x, y) < -2.5 && forest(x, y) < -2.5; };
-    const near = Math.abs(road(...middle)) < 14 && !(open(u0, v0) && open(u1, v0) && open(u0, v1) && open(u1, v1));
+    const mid = pos((u0 + u1) / 2, (v0 + v1) / 2);
+    const open = (u, v) => { const p = pos(u, v); return settled(p[0], p[1]) < -2.5 && forest(p[0], p[1]) < -2.5 && roadBeyond(p[0], p[1], 6.5); };
+    const near = !roadBeyond(mid[0], mid[1], 14) && !(open(u0, v0) && open(u1, v0) && open(u0, v1) && open(u1, v1));
     const parts = near ? Math.ceil((v1 - v0) / 2) : 1, columns = near ? Math.ceil((u1 - u0) / 2) : 1;
     for (let n = 0; n < columns; n++) for (let i = 0, next; i < parts; i = next) {
       const s = n / columns, t = (n + 1) / columns, [c, d] = [mix(u0, u1, s), mix(u0, u1, t)], [left, right] = [mix(k.left, k.right, s), mix(k.left, k.right, t)];
@@ -132,8 +263,9 @@ export function createLand(season) {
       next = i + 1;
       if (parts > 1 && free(i)) while (next < parts && free(next) && free(next + 1)) next++;
       const a = mix(v0, v1, i / parts), b = mix(v0, v1, next / parts);
-      const ends = [a, b].map(v => clamp(Math.min(v - k.v0, k.v1 - v) / 0.6)), at = (u, v, tall) => point(u, v, tall && tall * depth(u, v), into && into.weight(u, v));
-      lay(tiles.at(...middle), [at(c, a, left * ends[0]), at(d, a, right * ends[0]), at(d, b, right * ends[1]), at(c, b, left * ends[1])], material, tall, true, into?.material);
+      const e0 = clamp(Math.min(a - k.v0, k.v1 - a) / 0.6), e1 = clamp(Math.min(b - k.v0, k.v1 - b) / 0.6);
+      const at = (u, v, tall) => point(u, v, tall && tall * depth(u, v), into && into.weight(u, v));
+      lay(tiles.at(mid[0], mid[1]), [at(c, a, left * e0), at(d, a, right * e0), at(d, b, right * e1), at(c, b, left * e1)], material, tall, true, into?.material);
     }
   };
 
@@ -185,22 +317,48 @@ export function createLand(season) {
   bridge(tiles);
 
   const size = 40, LIMIT = 5200, far = FAR_CROPS[season];
+  const farCols = 2 * LIMIT / size + 1;
+  const farX = new Float64Array(farCols * farCols);
+  const farY = new Float64Array(farCols * farCols);
+  const farZ = new Float64Array(farCols * farCols);
+  for (let r = 0; r < farCols; r++) {
+    const b = -LIMIT + r * size;
+    const off = r * farCols;
+    for (let c = 0; c < farCols; c++) {
+      const a = -LIMIT + c * size;
+      const [x, y] = across(a, b);
+      farX[off + c] = x;
+      farY[off + c] = y;
+      farZ[off + c] = height(x, y);
+    }
+  }
+  const farCorner = (a, b) => {
+    const idx = ((b + LIMIT) / size) * farCols + ((a + LIMIT) / size);
+    const dip = Math.abs(a) <= NEAR.u + 1 && b >= NEAR.south - 1 && b <= NEAR.north + 1 ? 0.25 : 0;
+    return [farX[idx], farY[idx], farZ[idx] - dip, 0];
+  };
   for (let v = -LIMIT; v < LIMIT; v += size) for (let u = -LIMIT; u < LIMIT; u += size) {
     if (u >= -NEAR.u && u < NEAR.u && v >= NEAR.south && v < NEAR.north) continue;
     const c = [u + size / 2, v + size / 2], block = Math.floor(v / 440), shift = 1000 * bend(block * 7.3, 3);
     const lot = Math.floor((c[0] + shift) / (block % 2 ? 80 : 120)), n = Math.abs(Math.floor(9973 * bend(lot * 3.7 + 0.5, block * 5.1 + 0.5)));
-    const corners = [[u, v], [u + size, v], [u + size, v + size], [u, v + size]].map(([a, b]) => { const [x, y] = across(a, b); return [x, y, height(x, y) - (Math.abs(a) <= NEAR.u + 1 && b >= NEAR.south - 1 && b <= NEAR.north + 1 ? 0.25 : 0), 0]; });
-    const on = (s, t) => corners[0].map((_, i) => mix(mix(corners[0][i], corners[1][i], s), mix(corners[3][i], corners[2][i], s), t));
-    const parts = Math.abs(road(...on(0.5, 0.5))) < 40 ? 16 : 1;
-    for (let i = 0; i < parts; i++) for (let j = 0; j < parts; j++) {
-      const [s, t, k] = [i / parts, j / parts, 1 / parts];
-      lay(wide.at(corners[0][0], corners[0][1]), [on(s, t), on(s + k, t), on(s + k, t + k), on(s, t + k)], far[n % far.length], 0, false);
+    const c0 = farCorner(u, v), c1 = farCorner(u + size, v), c2 = farCorner(u + size, v + size), c3 = farCorner(u, v + size);
+    const on = (s, t) => [0, 1, 2, 3].map(i => mix(mix(c0[i], c1[i], s), mix(c3[i], c2[i], s), t));
+    const mid = on(0.5, 0.5);
+    const parts = Math.abs(road(mid[0], mid[1])) < 40 ? 16 : 1;
+    if (parts === 1) {
+      lay(wide.at(c0[0], c0[1]), [c0, c1, c2, c3], far[n % far.length], 0, false);
+    } else {
+      const target = wide.at(c0[0], c0[1]), mat = far[n % far.length];
+      for (let i = 0; i < parts; i++) for (let j = 0; j < parts; j++) {
+        const [s, t, k] = [i / parts, j / parts, 1 / parts];
+        lay(target, [on(s, t), on(s + k, t), on(s + k, t + k), on(s, t + k)], mat, 0, false);
+      }
     }
   }
 
   plantTrees({ next, tiles, wide, fields, point });
   const free = settle({ next, tiles });
-  plantCrops({ next, tiles, fields, point });
+  plantCrops({ next, tiles, fields, pos });
   plantVerges(tiles, free);
   return { tiles: [...tiles.list('near'), ...wide.list('far')], fields };
 }
@@ -343,21 +501,29 @@ function plantVerges(tiles, free) {
   }
 }
 
-function plantCrops({ next, tiles, fields, point }) {
-  const open = p => road(p[0], p[1]) > 3.4 && forest(p[0], p[1]) < -2 && settled(p[0], p[1]) < -2;
+function plantCrops({ next, tiles, fields, pos }) {
+  const open = p => forest(p[0], p[1]) < -2 && settled(p[0], p[1]) < -2 && roadBeyond(p[0], p[1], 3.4);
   for (const { plan, from, to, v0, v1, margin } of fields) {
     if (plan.bales) for (let u = from + 9; u < to - 7; u += 15) for (let v = v0 + 14; v < v1 - 10; v += 34) {
-      const p = point(u + 3 * next(), v + 16 * next(), 0);
-      if (open(p)) tiles.plant('bale', p.slice(0, 3), next() * 6.28, [1, 1, 1]);
+      const p = pos(u + 3 * next(), v + 16 * next());
+      if (open(p)) tiles.plant('bale', p, next() * 6.28, [1, 1, 1]);
     }
     for (let u = from + 0.2; u < to; u += 0.42) {
       const edge = u < from + margin || u > to - margin, model = edge ? plan.edge : plan.stand;
-      if (!model || !CLOSE.some(([x]) => Math.abs(x - u) < NEARBY + 60)) continue;
+      if (!model) continue;
+      let uNear = false;
+      for (let i = 0; i < CLOSE.length; i++) if (Math.abs(CLOSE[i][0] - u) < NEARBY + 60) { uNear = true; break; }
+      if (!uNear) continue;
       for (let v = v0 + 2.6; v < v1 - 2.6; v += 1.15) {
-        const p = point(u + 0.3 * next(), v + next(), 0), far = Math.min(...CLOSE.map(([x, y]) => Math.hypot(p[0] - x, p[1] - y)));
+        const p = pos(u + 0.3 * next(), v + next());
+        let far = Infinity;
+        for (let i = 0; i < CLOSE.length; i++) {
+          const d = Math.hypot(p[0] - CLOSE[i][0], p[1] - CLOSE[i][1]);
+          if (d < far) far = d;
+        }
         if (far > NEARBY || next() > 1.25 - far / NEARBY || !open(p)) continue;
         const s = 0.88 + 0.24 * next();
-        tiles.plant(model, p.slice(0, 3), 1.57 + 0.5 * (next() - 0.5), [1, 1, s]);
+        tiles.plant(model, p, 1.57 + 0.5 * (next() - 0.5), [1, 1, s]);
       }
     }
   }
