@@ -11,10 +11,10 @@ node_suites=(
   tests/osm.mjs tests/page.mjs tests/particles.mjs tests/peninsula.mjs tests/physical-weather.mjs
   tests/polyline.mjs tests/postfx.mjs tests/road-markings.mjs tests/road-signs.mjs
   tests/sea-heights.mjs tests/shadows.mjs tests/streaming.mjs tests/streets.mjs tests/strobe.mjs tests/surface_detail.mjs
-  tests/tiers.mjs tests/timing.mjs tests/town.mjs tests/tracks.mjs tests/vegetation.mjs tests/village.mjs
+  tests/tiers.mjs tests/timing.mjs tests/town.mjs tests/tracks.mjs tests/vegetation.mjs tests/vehicle-interior.mjs tests/village.mjs
   tests/volumetrics.mjs tests/weather.mjs tests/weather_spills.mjs tests/wet.mjs tests/wire_aa.mjs
 )
-browser_suites=(tests/{renderer,building_renderer,foliage_renderer,meadow_renderer,weather_renderer,building_record,capture}.mjs)
+browser_suites=(tests/{renderer,building_renderer,foliage_renderer,meadow_renderer,vehicle_interior_renderer,weather_renderer,building_record,capture}.mjs)
 diff -u <(printf '%s\n' tests/*.mjs | LC_ALL=C sort) \
   <(printf '%s\n' "${node_suites[@]}" "${browser_suites[@]}" | LC_ALL=C sort)
 trial=$(mktemp -d)
@@ -33,11 +33,12 @@ git diff --exit-code trees-pl
 export BUILDING_DECISIONS="$root/target/release/examples/building_decisions"
 node --test "${node_suites[@]}"
 for module in "${browser_suites[@]}" \
-  scripts/{browser,local-imports,weather-chromium}.mjs scripts/buildings/*.mjs tests/scenes/*.js examples/{buildings,city,viewer,village}/*.js; do
+  scripts/{browser,local-imports,weather-chromium}.mjs scripts/buildings/*.mjs tests/scenes/*.js examples/{buildings,city,vehicle-interior,viewer,village}/*.js; do
   node --check "$module"
 done
 if [[ -n "${PLAYWRIGHT_MODULE:-}" ]]; then
   node scripts/weather-chromium.mjs --renderer
+  node scripts/weather-chromium.mjs --vehicle
   node scripts/weather-chromium.mjs
   node scripts/weather-chromium.mjs --capture
 fi

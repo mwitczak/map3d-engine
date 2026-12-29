@@ -17,12 +17,13 @@ short TypeScript sample with TypeScript 5.8.3 via npm and serves the checkout's
 examples on [localhost](http://127.0.0.1:8080/). The first build needs internet
 access. Leave the server running and open a link below. For mountains, run
 `node examples/mountains/prepare.mjs --fetch` in the repository root before
-opening the page. The other six demos need no preparation.
+opening the page. The other seven demos need no preparation.
 
 | Demo | Try it | Data needed after the build |
 | --- | --- | --- |
 | [OSM live](http://127.0.0.1:8080/osm-live/) | Search for a place, pan and select a building | [Live map and terrain requests](../examples/osm-live/README.md), no local extracts |
 | [City](http://127.0.0.1:8080/city/) | Follow a tram through the city or see [rain at night](http://127.0.0.1:8080/city/?hour=23&weather=rain) | [Bundled city and building observations](../examples/city/README.md) |
+| [Vehicle interior](http://127.0.0.1:8080/vehicle-interior/) | Look past the [grab rail](http://127.0.0.1:8080/vehicle-interior/?t=1) or hide the post and watch the [seat shadow](http://127.0.0.1:8080/vehicle-interior/?view=shadow) disappear | Generated street and vehicle |
 | [Sea](http://127.0.0.1:8080/sea/) | Compare waves on the open sea and in a sheltered bay | Bundled coast and modelled heights. [Measured relief is optional](../examples/sea/README.md#rebuild-the-local-data) |
 | [Mountains](http://127.0.0.1:8080/mountains/) | Watch clouds cross three mountain ranges | [Fetch and prepare local layers](../examples/mountains/README.md#prepare-the-data) once, about 2.07 GB of downloads |
 | [Village](http://127.0.0.1:8080/village/) | Watch the crops change or [drive from the farmyard](http://127.0.0.1:8080/village/?view=farm) | [Generated fields, villages and traffic](../examples/village/README.md) |

@@ -2213,6 +2213,26 @@ run a symmetric train with its cab in front on the way back, assign the models
 to the places in reverse order and add π to their yaw when `reversed` is true.
 Negate the pitch as well.
 
+The [vehicle interior example](../examples/vehicle-interior/scene.js) places
+the camera on the front actor with `attach`. The two sections share a pivot.
+The street and the cabin use one camera, with open windows and a 4 m near
+shadow range. The vehicle moves at 8 m/s and the camera turns forward between
+1 and 2 seconds. Set `?t=1` to pause as the post passes behind the rail.
+Choose a moment with `?view=rail`, `frame`, `outside`, `kerb`, `shadow`, `tunnel`,
+`signs` or `offset`. The last two show overlapping signs 1 km away and the
+same ride translated 8,192 m north. Use the comparison menu to hide the
+cabin or the post. Playback uses automatic exposure. Pausing fixes exposure
+for direct comparisons.
+
+With Playwright and a matching WebAssembly build, run
+`node scripts/weather-chromium.mjs --vehicle` for picture checks and the
+measurements of rail drift and of sign order at 24 distances. Add `--intel --bench` to time one
+A/B/B/A sequence at 1920 × 1080 on medium with GPU timestamps. Each block
+warms up for 16 frames, holds still for 60 and moves for 240. A omits the
+actors and B includes them. The JSON pairs frames by position in the sequence
+and flags a change over 5% between the two A medians for GPU span.
+`--long` repeats the sequence three times.
+
 ### Strobes
 
 A pattern lists the flashes of its channels in seconds. `double` and `triple`
