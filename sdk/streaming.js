@@ -221,7 +221,7 @@ export function estimateTileBytes(tile) {
     for (const mesh of tile.meshes) {
       const verts = Array.isArray(mesh?.vertices) ? mesh.vertices.length : 0;
       const idx = Array.isArray(mesh?.indices) ? mesh.indices.length : 0;
-      bytes += verts * (32 + (mesh?.blend ? 4 : 0) + (mesh?.creases ? 16 : 0)) + idx * 4;
+      bytes += verts * (32 + (mesh?.blend ? 4 : 0) + (mesh?.creases ? 16 : 0) + (mesh?.uv ? 8 : 0)) + idx * 4;
     }
   }
   if (Array.isArray(tile.instances)) {
@@ -236,6 +236,7 @@ export function createTileStreamer(options = {}) {
     renderer: initialRenderer,
     createRenderer: rendererFactory,
     scene,
+    atlas,
     foliage,
     buildTile,
     selectTiles,
@@ -710,8 +711,9 @@ export function createTileStreamer(options = {}) {
 
   async function loadScene(target, value) {
     if (value === undefined) return;
-    if (foliage) await target.loadWithFoliage(value, foliage.manifest, foliage.open);
-    else await target.load?.(value);
+    const options = atlas === undefined ? [] : [{ atlas }];
+    if (foliage) await target.loadWithFoliage(value, foliage.manifest, foliage.open, ...options);
+    else await target.load?.(value, ...options);
   }
 
   async function open() {

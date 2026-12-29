@@ -275,3 +275,46 @@ fn light_comes_last_and_its_cells_are_checked() {
         assert_eq!(bake(scene.clone()).unwrap_err(), "invalid tile light", "{field}");
     }
 }
+
+#[test]
+fn uv_follows_all_creases_and_precedes_the_light() {
+    use map3d_engine::{unpack_tile_input, TileInput};
+    let mut bytes = envelope(r#"{"id":"block","meshes":[
+        {"id":"road","material":"felt","vertices":3,"indices":3,"uv":true},
+        {"id":"edge","material":"felt","vertices":3,"indices":3,"creases":true},
+        {"id":"wall","material":"clay","vertices":3,"indices":3,"uv":true}
+    ],"instances":[],"light":{"at":[0,0],"columns":1,"rows":1}}"#);
+    let points = [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let creases = [[1f32, 2., 3., 40.]; 3];
+    let road = [[0f32, 1.], [0.25, 0.], [1., 0.]];
+    let wall = [[1f32, 0.], [0.75, 0.], [0., 1.]];
+    for _ in 0..3 { bytes.extend(points.as_flattened().iter().flat_map(|v| v.to_le_bytes())); }
+    for _ in 0..3 { bytes.extend([0u32, 1, 2].into_iter().flat_map(u32::to_le_bytes)); }
+    bytes.extend(creases.as_flattened().iter().flat_map(|v| v.to_le_bytes()));
+    let start = bytes.len();
+    for uv in [road, wall] { bytes.extend(uv.as_flattened().iter().flat_map(|v| v.to_le_bytes())); }
+    bytes.extend(1.5f32.to_le_bytes());
+    bytes.extend([9, 8, 7]);
+    bytes.extend([128; 12]);
+    bytes.push(0);
+    let expected: TileInput = serde_json::from_value(serde_json::json!({
+        "id":"block", "meshes":[
+            {"id":"road","material":"felt","vertices":points,"indices":[0,1,2],"uv":road},
+            {"id":"edge","material":"felt","vertices":points,"indices":[0,1,2],"creases":creases},
+            {"id":"wall","material":"clay","vertices":points,"indices":[0,1,2],"uv":wall}
+        ],"instances":[],"light":{"at":[0,0],"columns":1,"rows":1,"ground":[1.5],"walls":[9,8,7],"sky":vec![128; 12]}
+    })).unwrap();
+    let decoded = unpack_tile_input(&bytes).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), serde_json::to_value(expected).unwrap());
+    assert_eq!(unpack_tile(&bytes).unwrap().meshes[1].creases.as_deref(), Some(creases.as_slice()));
+    for end in start..bytes.len() {
+        assert_eq!(unpack_tile_input(&bytes[..end]).unwrap_err(), "truncated packed tile", "{end}");
+    }
+    for value in [f32::NAN, f32::INFINITY, -0.01, 1.1] {
+        let mut bad = bytes.clone();
+        bad[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(unpack_tile_input(&bad).unwrap_err().contains("vertex 0"));
+    }
+    let missing = envelope(r#"{"id":"a","meshes":[{"id":"x","material":"felt","vertices":0,"indices":0,"uv":false}],"instances":[]}"#);
+    assert!(unpack_tile_input(&missing).unwrap_err().contains("uv: true"));
+}

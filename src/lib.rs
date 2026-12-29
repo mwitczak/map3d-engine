@@ -1,9 +1,11 @@
 mod contract;
 pub use contract::*;
+mod atlas;
+pub use atlas::{Atlas, ATLAS_PAGE_BYTES, DEFAULT_ATLAS_BUDGET_BYTES, MAX_ATLAS_PAGES};
 mod medium;
 pub use medium::*;
 mod packed;
-pub use packed::unpack_tile;
+pub use packed::{unpack_tile, unpack_tile_input};
 mod cards;
 mod geometry;
 pub use geometry::diagnostics::{GeometryDiagnostic, GeometryProblem, GeometrySeverity};
@@ -24,7 +26,7 @@ mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{save_planted_image, Planting, save_image, save_image_with_view, save_png, save_png_with_dynamics, ImageOptions};
+pub use native::{save_planted_image, Planting, save_image, save_image_with_atlas, save_image_with_view, save_png, save_png_with_dynamics, ImageOptions};
 
 type Result<T> = std::result::Result<T, String>;
 pub mod foliage;

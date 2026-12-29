@@ -37,6 +37,7 @@ mod grade;
 pub(crate) use grade::Table;
 use grade::Lut;
 mod streams;
+mod atlas;
 use streams::{Inputs, Kind, Pipelines, Reads, Streams, Style};
 mod mirror;
 mod ocean;
@@ -103,6 +104,7 @@ pub(crate) struct Engine {
     samples: u32,
     pub size: Extent3d,
     scene: Option<TileStore<TileBuffer>>,
+    atlas: Option<Box<atlas::Pages>>,
     tile_bytes: Rc<Cell<u64>>,
     peak_tile_bytes: Cell<u64>,
     budget_rejections: Cell<u32>,
@@ -604,6 +606,7 @@ impl Engine {
         let blank = mirror::blank(&device);
         let optics = optics::Optics::new(&device, 0);
         let inputs = Inputs {
+            atlas: None,
             camera: &camera, shadows: Some(shadows.maps()), mirrors: &blank,
             cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail, optics: &optics,
         };
@@ -620,7 +623,7 @@ impl Engine {
             shadow, cutaway, shadows, blank, cards, grids, reflections: None, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
             air, optics, terrain: terrain::Terrain::default(), weather: None, ocean: None,
             indirect,
-            device, queue, pipeline, camera, size, samples, depth, scene: None, actors: Vec::new(), poses: Instances::default(),
+            device, queue, pipeline, camera, size, samples, depth, scene: None, atlas: None, actors: Vec::new(), poses: Instances::default(),
             actor_offsets: Vec::new(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, city: city::City::default(),
             overlay: Overlay::default(), glass: None, gi, detail, plants: None,
@@ -641,6 +644,7 @@ impl Engine {
             let shader = world_shader(&self.device, self.depth, self.pipeline.rare().sky);
             let mirrors = mirrored(&self.reflections, &self.blank);
             let inputs = Inputs {
+                atlas: self.atlas.as_deref(),
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
@@ -730,6 +734,7 @@ impl Engine {
         let shader = world_shader(&self.device, self.depth, rare.sky);
         let mirrors = mirrored(&self.reflections, &self.blank);
         let inputs = Inputs {
+            atlas: self.atlas.as_deref(),
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
@@ -752,6 +757,7 @@ impl Engine {
         }
         for m in [&mut self.mirror, &mut self.wet_mirror].into_iter().flatten() {
             let mirror_inputs = Inputs {
+                atlas: self.atlas.as_deref(),
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
@@ -762,11 +768,16 @@ impl Engine {
         self.shadows.follow(&self.device, &self.shadow, &self.cards);
     }
 
-    pub fn load(&mut self, scene: Scene) -> Result<()> { self.load_with(scene, None) }
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub fn load(&mut self, scene: Scene) -> Result<()> {
+        Ok(self.load_with((scene, Vec::new()), None, Some(crate::DEFAULT_ATLAS_BUDGET_BYTES), |_| Ok(None::<&[u8]>))?)
+    }
 
-    pub fn load_with(&mut self, scene: Scene, foliage: Option<(crate::foliage::Foliage, Assets)>) -> Result<()> {
+    pub fn load_with<T: AsRef<[u8]>>(&mut self, (scene, inputs): (Scene, Vec<crate::TileInput>),
+        foliage: Option<(crate::foliage::Foliage, Assets)>, budget: Option<u32>,
+        fetch: impl FnMut(&str) -> Result<Option<T>>) -> std::result::Result<(), crate::atlas::LoadError> {
         if let Some((foliage, _)) = &foliage { foliage.check_sources(&scene.packs)?; }
-        let (mut library, tiles) = Library::build(scene)?;
+        let crate::atlas::Prepared { mut library, tiles, pages } = crate::atlas::prepare(scene, budget, fetch)?;
         library.vertex_limit = self.vertex_limit;
         let (models, vertices) = Models::build(&library);
         let plants = foliage.map(|(foliage, assets)|
@@ -775,10 +786,13 @@ impl Engine {
         let mut shared = Streams::new(&self.device, "models", vertices.len(), 0);
         shared.write(&self.queue, &vertices, &[])?;
         drop(vertices);
-        for tile in tiles {
-            self.rare_tiles.set(self.rare_tiles.get().or(store.library.rare(&tile)));
+        let mut rare_tiles = self.rare_tiles.get();
+        let base = tiles.into_iter().map(|t| (t, crate::atlas::Coordinates::new()));
+        for (tile, uv) in base.chain(inputs.into_iter().map(crate::TileInput::split)) {
+            rare_tiles = rare_tiles.or(store.library.rare(&tile));
             let mut pending = crate::tiles::Pending::new(vec![tile.id.clone()], crate::tiles::Edit::Add)?;
-            let mut build = TileBuild::begin(&store.library, &tile, Some(&models))?;
+            let mut build = TileBuild::<GpuVertex>::begin(&store.library, &tile, Some(&models))?
+                .with_uv(&store.library, &tile, uv)?;
             build.expand(&store.library, &tile, usize::MAX, Some(&models))?;
             let measured = tile.id.starts_with(&self.draw_tile_prefix);
             store.stage_baked(&mut pending, tile.id, build.finish()?, |v, w, instances| {
@@ -790,10 +804,17 @@ impl Engine {
             store.commit(pending)?;
         }
         let sky = store.library.has_sky_visibility();
-        if sky != self.pipeline.rare().sky { self.gi.forget_optics(); }
-        self.rare_tiles.set(Rare { sky, ..self.rare_tiles.get() });
+        let previous = self.atlas.as_deref().filter(|_| sky == self.pipeline.rare().sky);
+        let atlas = atlas::Pages::upload(&self.device, &self.queue, &pages, self.depth, sky, previous);
+        let rebind = previous.is_some() && atlas.is_some();
+        self.atlas = atlas;
+        if sky != self.pipeline.rare().sky || self.atlas.is_some() != self.pipeline.rare().atlas {
+            self.gi.forget_optics();
+        }
+        self.rare_tiles.set(Rare { sky, atlas: self.atlas.is_some(), ..rare_tiles });
         let rare = self.rare_tiles.get().or(Rare { bark: store.library.has_bark(), ..Rare::default() }).dry();
         self.support([models.any_cutout(), store.library.has_wires(), models.any_blades()], rare);
+        if rebind { self.bind_world(); }
         let styles = store.library.card_styles();
         if !styles.is_empty() { self.queue.write_buffer(&self.cards, 0, bytemuck::cast_slice(styles)); }
         let styles = store.library.grid_styles();
@@ -948,6 +969,7 @@ impl Engine {
 
     fn bind_world(&mut self) {
         let world = Inputs {
+            atlas: self.atlas.as_deref(),
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
@@ -971,6 +993,7 @@ impl Engine {
         if self.targets.volumetrics.is_some() { return; }
         let maps = self.shadows.maps();
         let world = Inputs {
+            atlas: self.atlas.as_deref(),
             camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
             cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
         };
@@ -1078,6 +1101,7 @@ impl Engine {
             let shader = world_shader(&self.device, self.depth, self.pipeline.rare().sky);
             let maps = self.shadows.maps();
             let inputs = Inputs {
+                atlas: self.atlas.as_deref(),
                 camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
@@ -1305,6 +1329,7 @@ impl Engine {
                 .chain(shadows.iter().filter_map(|(_, _, clip, casters, _, side)| Some(((*side)?, clip, casters)))).collect::<Vec<_>>();
             plants.plan(&self.device, &self.queue, scene.buffers().filter_map(|t| t.grove.as_ref()), &sides, eye, focal_pixels);
             let world = Inputs {
+                atlas: self.atlas.as_deref(),
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors: &self.blank,
                 cards: &self.cards, grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells, probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             };
@@ -1348,6 +1373,7 @@ impl Engine {
         let mut probes = ranges.probes.iter_mut();
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
             sky: self.pipeline.rare().sky,
+            atlas: self.atlas.is_some(),
             camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail, optics: &self.optics,
             grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         }, timer, |pass, pipeline, vp| {
@@ -1528,13 +1554,13 @@ mod tests {
     fn shaders_that_extend_the_world_never_share_a_binding() {
         let sources = [WORLD, include_str!("gi_trace.wgsl"), include_str!("volumetrics.wgsl"), include_str!("clouds.wgsl"),
             include_str!("decals.wgsl"), include_str!("particles.wgsl"), include_str!("foliage.wgsl"), include_str!("canopy.wgsl"),
-            include_str!("city.wgsl"), include_str!("glass.wgsl")];
+            include_str!("city.wgsl"), include_str!("glass.wgsl"), include_str!("atlas.wgsl")];
         let mut used = std::collections::BTreeSet::new();
         for line in sources.iter().flat_map(|s| s.lines()) {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!((0..20).chain(22..40).chain(42..44).chain(60..69).eq(used));
+        assert!((0..20).chain(22..40).chain(42..44).chain(60..71).eq(used));
     }
 
     /// WGSL requires parentheses when mixing shifts with other bitwise operators.

@@ -1,6 +1,7 @@
 use super::{Feature, GpuVertex, InstanceState, Library, Models, Result, Scene, Tile, TileBuild, TileGeometry, GEOMETRY_LIMIT};
 use super::diagnostics::{GeometryDiagnostic, GeometryProblem as Problem, GeometrySeverity, Placement};
 use super::instances::Draw;
+use crate::{atlas::Coordinates, TileInput, DEFAULT_ATLAS_BUDGET_BYTES};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -70,7 +71,9 @@ pub struct PartCost {
 pub struct GeometryMeter {
     lib: Library,
     models: Models,
+    atlas_errors: Vec<GeometryDiagnostic>,
     pub shared_model_bytes: usize,
+    pub atlas_budget_bytes: u32,
 }
 
 impl GeometryMeter {
@@ -78,12 +81,26 @@ impl GeometryMeter {
     pub fn materials(&self) -> &std::collections::BTreeMap<String, crate::Material> { &self.lib.materials }
 
     pub fn new(scene: Scene) -> Result<Self> {
-        let (lib, _) = Library::registry(scene)?;
-        let (models, vertices) = Models::build(&lib);
-        Ok(Self { lib, models, shared_model_bytes: size_of_val(&vertices[..]) })
+        Self::with_atlas_budget(scene, Some(DEFAULT_ATLAS_BUDGET_BYTES))
     }
 
-    /// Invalid panes and models omitted from shared storage, including unused models.
+    /// Pass None to measure the base finishes without any atlas.
+    pub fn with_atlas_budget(scene: Scene, budget: Option<u32>) -> Result<Self> {
+        let (mut lib, _) = Library::registry(scene)?;
+        if budget.is_none() { lib.disable_atlas(); }
+        let (models, vertices) = Models::build(&lib);
+        let atlas_errors = lib.atlas_problems();
+        Ok(Self { lib, models, atlas_errors, shared_model_bytes: size_of_val(&vertices[..]),
+            atlas_budget_bytes: budget.unwrap_or(0) })
+    }
+
+    /// Distinct winning colour layers, including those reserved for future tiles.
+    pub fn atlas_pages(&self) -> usize { self.lib.atlas().count() }
+
+    /// Resident texture bytes including all mip levels, separate from tile geometry.
+    pub fn atlas_bytes(&self) -> u64 { self.lib.atlas().bytes() }
+
+    /// Atlas limits, invalid materials and panes, and models omitted from shared storage.
     pub fn validate_models(&self) -> Vec<GeometryDiagnostic> {
         let mut reports: Vec<_> = self.models.skipped.iter()
             .map(|(name, why)| why.describe(&self.lib, name, Placement::Model)).collect();
@@ -94,19 +111,32 @@ impl GeometryMeter {
         if skipped > 0 && reports.len() > skipped {
             reports.sort_by(|a, b| a.model_id.cmp(&b.model_id));
         }
+        reports.extend_from_slice(&self.atlas_errors);
+        reports.extend(self.lib.atlas().check(self.atlas_budget_bytes));
         reports
     }
 
     /// Check a tile in isolation. Group repeated failures by model and cause in feature ID order.
     pub fn validate_tile(&self, tile: &Tile) -> Vec<GeometryDiagnostic> {
+        self.validate_with_uv(tile, &Coordinates::new())
+    }
+
+    /// Check a tile including per-vertex texture coordinates.
+    pub fn validate_input(&self, tile: TileInput) -> Vec<GeometryDiagnostic> {
+        let (tile, uv) = tile.split();
+        self.validate_with_uv(&tile, &uv)
+    }
+
+    fn validate_with_uv(&self, tile: &Tile, coordinates: &Coordinates) -> Vec<GeometryDiagnostic> {
         let mut reports = Vec::<GeometryDiagnostic>::new();
         let mut groups = HashMap::new();
         let mut mesh_groups = HashMap::<String, usize>::new();
+        let mut mapping_groups = HashMap::new();
         let mut corners = 0usize;
         let limit = self.lib.vertex_limit;
         let tile_error = |problem, mesh: Option<&str>, message: &str| GeometryDiagnostic {
             problem, severity: GeometrySeverity::Error, tile_id: Some(tile.id.clone()),
-            model_id: None, material: None, mesh_id: mesh.map(str::to_owned), instance_ids: Vec::new(), count: 1,
+            model_id: None, material: None, pack_id: None, sha256: None, mesh_id: mesh.map(str::to_owned), instance_ids: Vec::new(), count: 1,
             message: match mesh {
                 Some(id) => format!("tile {}, mesh {id}: {message}", tile.id),
                 None => format!("tile {}: {message}", tile.id),
@@ -125,6 +155,23 @@ impl GeometryMeter {
             previous = Some(id);
             match feature {
                 Feature::Mesh(i) => {
+                    if let Some(uv) = coordinates.get(&i) {
+                        self.lib.mapping(&tile.id, &tile.meshes[i], uv, |issue| {
+                            let cause = match issue.problem {
+                                Problem::UnsupportedAtlas { reason, .. } => reason,
+                                Problem::InvalidUv { vertex: None, .. } => "uv count",
+                                Problem::InvalidUv { .. } => "uv pair",
+                                _ => unreachable!(),
+                            };
+                            let key = (issue.material.clone(), cause);
+                            let index = *mapping_groups.entry(key).or_insert(reports.len());
+                            if index == reports.len() {
+                                reports.push(issue);
+                            } else {
+                                reports[index].count += 1;
+                            }
+                        });
+                    }
                     let mut report = |why, message: &str, material: Option<&str>| {
                         let cause = message.strip_suffix(id).and_then(|s| s.strip_suffix(" in ")).unwrap_or(message);
                         if let Some(&index) = mesh_groups.get(cause) {
@@ -209,8 +256,25 @@ impl GeometryMeter {
     }
 
     pub fn measure(&self, tile: &Tile) -> Result<TileCost> {
+        self.measure_with_uv(tile, Coordinates::new())
+    }
+
+    pub fn measure_input(&self, tile: TileInput) -> Result<TileCost> {
+        let (tile, uv) = tile.split();
+        self.measure_with_uv(&tile, uv)
+    }
+
+    fn begin(&self, tile: &Tile, uv: Coordinates) -> Result<TileBuild<GpuVertex>> {
+        if self.atlas_pages() > 0 {
+            if let Some(problem) = self.lib.atlas().check(self.atlas_budget_bytes) { return Err(problem.message); }
+            if let Some(issue) = self.atlas_errors.first() { return Err(issue.message.clone()); }
+        }
+        TileBuild::<GpuVertex>::begin(&self.lib, tile, Some(&self.models))?.with_uv(&self.lib, tile, uv)
+    }
+
+    fn measure_with_uv(&self, tile: &Tile, uv: Coordinates) -> Result<TileCost> {
         let models = Some(&self.models);
-        let mut build = TileBuild::<GpuVertex>::begin(&self.lib, tile, models)?;
+        let mut build = self.begin(tile, uv)?;
         build.expand(&self.lib, tile, usize::MAX, models)?;
         Ok(build.finish()?.cost())
     }
@@ -218,6 +282,15 @@ impl GeometryMeter {
     /// Consecutive pairs of mesh and instance counts partition the input.
     /// Expansion follows global feature order.
     pub fn measure_parts(&self, tile: &Tile, parts: &[[usize; 2]]) -> Result<(TileCost, Vec<PartCost>)> {
+        self.parts_with_uv(tile, Coordinates::new(), parts)
+    }
+
+    pub fn measure_input_parts(&self, tile: TileInput, parts: &[[usize; 2]]) -> Result<(TileCost, Vec<PartCost>)> {
+        let (tile, uv) = tile.split();
+        self.parts_with_uv(&tile, uv, parts)
+    }
+
+    fn parts_with_uv(&self, tile: &Tile, uv: Coordinates, parts: &[[usize; 2]]) -> Result<(TileCost, Vec<PartCost>)> {
         let owners = |total, kind: usize| -> Result<Vec<usize>> {
             let mut ids = Vec::with_capacity(total);
             for (i, counts) in parts.iter().enumerate() {
@@ -230,7 +303,7 @@ impl GeometryMeter {
         let meshes = owners(tile.meshes.len(), 0)?;
         let instances = owners(tile.instances.len(), 1)?;
         let models = Some(&self.models);
-        let mut build = TileBuild::<GpuVertex>::begin(&self.lib, tile, models)?;
+        let mut build = self.begin(tile, uv)?;
         let mut charges = vec![[0usize; 5]; parts.len()];
         let counts = |g: &TileGeometry<GpuVertex>| [g.count(), g.vertices.len(), g.wires.len(),
             g.instances.poses.len(), g.instances.feet.len()];

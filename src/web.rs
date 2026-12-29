@@ -1,6 +1,6 @@
-use crate::{foliage::{self, Foliage}, geometry::{GpuVertex, TileBuild}, gpu, surface, tiles::Edit, FrameInput, Scene, Tile};
+use crate::{foliage::{self, Foliage}, geometry::{GpuVertex, TileBuild}, gpu, surface, tiles::Edit, FrameInput, SceneInput, Tile, TileInput};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{future_to_promise, js_sys::{Promise, RangeError}};
+use wasm_bindgen_futures::{future_to_promise, js_sys::{Promise, RangeError, Reflect, Uint8Array, JSON}};
 use web_sys::HtmlCanvasElement;
 use wgpu::*;
 
@@ -10,11 +10,15 @@ pub struct GeometryMeter(crate::GeometryMeter);
 #[wasm_bindgen]
 impl GeometryMeter {
     #[wasm_bindgen(constructor)]
-    pub fn new(scene: &str) -> Result<Self, JsValue> {
-        Ok(Self(crate::GeometryMeter::new(json(scene)?)?))
+    pub fn new(scene: &str, budget: Option<u32>) -> Result<Self, JsValue> {
+        Ok(Self(crate::GeometryMeter::with_atlas_budget(json(scene)?, budget)?))
     }
 
     pub fn shared_model_bytes(&self) -> usize { self.0.shared_model_bytes }
+
+    pub fn atlas_pages(&self) -> usize { self.0.atlas_pages() }
+
+    pub fn atlas_bytes(&self) -> f64 { self.0.atlas_bytes() as f64 }
 
     pub fn materials(&self) -> Result<String, JsValue> {
         Ok(serde_json::to_string(self.0.materials()).map_err(|e| e.to_string())?)
@@ -25,19 +29,19 @@ impl GeometryMeter {
     }
 
     pub fn validate_tile(&self, packed: &[u8]) -> Result<String, JsValue> {
-        let tile = crate::unpack_tile(packed)?;
-        Ok(serde_json::to_string(&self.0.validate_tile(&tile)).map_err(|e| e.to_string())?)
+        let tile = crate::packed::decode_tile(packed)?;
+        Ok(serde_json::to_string(&self.0.validate_input(tile)).map_err(|e| e.to_string())?)
     }
 
     pub fn measure(&self, packed: &[u8]) -> Result<String, JsValue> {
-        let tile = crate::unpack_tile(packed)?;
-        Ok(serde_json::to_string(&self.0.measure(&tile)?).map_err(|e| e.to_string())?)
+        let tile = crate::packed::decode_tile(packed)?;
+        Ok(serde_json::to_string(&self.0.measure_input(tile)?).map_err(|e| e.to_string())?)
     }
 
     pub fn measure_parts(&self, packed: &[u8], counts: &str) -> Result<String, JsValue> {
-        let tile = crate::unpack_tile(packed)?;
+        let tile = crate::packed::decode_tile(packed)?;
         let parts: Vec<[usize; 2]> = json(counts)?;
-        Ok(serde_json::to_string(&self.0.measure_parts(&tile, &parts)?).map_err(|e| e.to_string())?)
+        Ok(serde_json::to_string(&self.0.measure_input_parts(tile, &parts)?).map_err(|e| e.to_string())?)
     }
 }
 
@@ -142,10 +146,36 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
 }
 
 impl CanvasRenderer {
-    fn start(&self, upload: &mut TileUpload, id: &str, tile: Tile) -> Result<(), JsValue> {
+    fn install(&mut self, text: &str, sea: Option<[&[f32]; 2]>, foliage: Option<(Foliage, gpu::Assets)>, pages: JsValue, budget: Option<u32>) -> Result<(), JsValue> {
+        let fetch = |digest: &str| -> crate::Result<Option<Vec<u8>>> {
+            if pages.is_undefined() { return Ok(None); }
+            let value = Reflect::get(&pages, &JsValue::from_str(digest)).map_err(|_| "cannot read atlas bytes")?;
+            if value.is_undefined() { return Ok(None); }
+            let bytes = value.dyn_into::<Uint8Array>().map_err(|_| "expected Uint8Array")?;
+            if bytes.length() as usize != crate::atlas::RAW_BYTES {
+                return Err(format!("expected {} bytes, got {}", crate::atlas::RAW_BYTES, bytes.length()));
+            }
+            Ok(Some(bytes.to_vec()))
+        };
+        let (mut scene, tiles) = json::<SceneInput>(text)?.split();
+        if let Some([depth, exposure]) = sea {
+            let floor = scene.sea_floor.as_mut().ok_or("missing seaFloor")?;
+            floor.depth = depth.to_vec();
+            floor.exposure = exposure.to_vec();
+        }
+        match self.engine.load_with((scene, tiles), foliage, budget, fetch) {
+            Ok(()) => Ok(()),
+            Err(crate::atlas::LoadError::Invalid(message)) => Err(message.into()),
+            Err(crate::atlas::LoadError::Limit(issue)) => Err(JSON::parse(&serde_json::to_string(&issue).map_err(|e| e.to_string())?)?),
+        }
+    }
+
+    fn start(&self, upload: &mut TileUpload, id: &str, input: TileInput) -> Result<(), JsValue> {
+        let (tile, uv) = input.split();
         if tile.id != id { return Err("tile ID changed during serialization".into()); }
         if upload.step.is_some() { return Err("unfinished tile upload".into()); }
-        let build = TileBuild::begin(self.engine.library()?, &tile, Some(&self.engine.models))?;
+        let lib = self.engine.library()?;
+        let build = TileBuild::<GpuVertex>::begin(lib, &tile, Some(&self.engine.models))?.with_uv(lib, &tile, uv)?;
         upload.step = Some(TileStep::Building(tile, build));
         Ok(())
     }
@@ -179,23 +209,21 @@ impl Drop for CanvasRenderer {
 
 #[wasm_bindgen]
 impl CanvasRenderer {
-    pub fn load(&mut self, json: &str) -> Result<(), JsValue> {
-        let scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        Ok(self.engine.load(scene)?)
+    pub fn load(&mut self, json: &str, pages: JsValue, budget: Option<u32>) -> Result<(), JsValue> {
+        self.install(json, None, None, pages, budget)
     }
 
-    pub fn load_with_sea_floor(&mut self, json: &str, depth: &[f32], exposure: &[f32]) -> Result<(), JsValue> {
-        let mut scene: Scene = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        let floor = scene.sea_floor.as_mut().ok_or("missing seaFloor")?;
-        floor.depth = depth.to_vec();
-        floor.exposure = exposure.to_vec();
-        Ok(self.engine.load(scene)?)
+    /// Loads the sea floor samples beside the text. The current scene survives a failed load.
+    pub fn load_with_sea_floor(&mut self, json: &str, depth: &[f32], exposure: &[f32],
+                               pages: JsValue, budget: Option<u32>) -> Result<(), JsValue> {
+        self.install(json, Some([depth, exposure]), None, pages, budget)
     }
 
     /// The current scene survives a failed load.
     #[allow(clippy::too_many_arguments)]
-    pub fn load_with_foliage(&mut self, json: &str, manifest: &str, a: &[u8], b: &[u8], c: &[u8], d: &[u8]) -> Result<(), JsValue> {
-        Ok(self.engine.load_with(self::json::<Scene>(json)?, Some((Foliage::read(manifest)?, [a, b, c, d])))?)
+    pub fn load_with_foliage(&mut self, json: &str, manifest: &str, a: &[u8], b: &[u8], c: &[u8], d: &[u8],
+                             pages: JsValue, budget: Option<u32>) -> Result<(), JsValue> {
+        self.install(json, None, Some((Foliage::read(manifest)?, [a, b, c, d])), pages, budget)
     }
 
     /// Plants become visible with the last prepared tile.
@@ -264,7 +292,7 @@ impl CanvasRenderer {
 
     pub fn prepare_packed_tile(&self, upload: &mut TileUpload, id: &str, bytes: &[u8], expected: Option<String>) -> Result<(), JsValue> {
         upload.expected = expected.as_deref().map(json).transpose()?;
-        self.start(upload, id, crate::unpack_tile(bytes)?)
+        self.start(upload, id, crate::packed::decode_tile(bytes)?)
     }
 
     pub fn bake_tile(&self, upload: &mut TileUpload, sliced: bool) -> Result<bool, JsValue> {
@@ -377,7 +405,7 @@ pub fn validate_frame(json: &str) -> Result<(), JsValue> {
 
 #[wasm_bindgen]
 pub fn bake(json: &str) -> Result<Vec<f32>, JsValue> {
-    Ok(crate::bake(serde_json::from_str(json).map_err(|e| e.to_string())?)?)
+    Ok(crate::bake(self::json::<SceneInput>(json)?.into_base()?)?)
 }
 
 #[wasm_bindgen]

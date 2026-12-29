@@ -273,6 +273,102 @@ The first frame that asks for the detail makes the textures on the GPU. They
 take 18.7 MiB and stay until the renderer is disposed. Without such a frame the
 renderer holds only the 0.7 MiB of smooth noise that ground patches and blends always read.
 
+### Masked colour pages
+
+Give an indexed tile mesh a permanent patch of colour, such as a road repair
+or a worn area of plaster. Each entry in a pack's `atlasV1` names a material
+in that pack and contains only `{ sha256 }`. The higher-priority material
+replaces the whole entry, including removal of a lower-priority page when the
+winner has none. Hash the pack text as usual after adding these entries.
+
+Supply each page as **256 × 256 RGBA8**, 262,144 bytes, tightly packed by
+row from the top left. RGB is straight sRGB and alpha is a linear mask.
+Hash these exact bytes with SHA-256 and use lowercase hex. The host can read
+a canvas or a decoded image into a fresh sRGB canvas like this.
+
+```js
+import { packSource } from '@map3d/engine';
+
+async function pageFrom(source) {
+  const context = new OffscreenCanvas(256, 256).getContext('2d', { colorSpace: 'srgb' });
+  context.drawImage(source, 0, 0, 256, 256);
+  const { data } = context.getImageData(0, 0, 256, 256);
+  const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const sha256 = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+  return { sha256, bytes };
+}
+
+const { sha256, bytes } = await pageFrom(canvas);
+const pack = {
+  format: 1, id: 'repairs', version: '1', models: {},
+  materials: { patch: { color: [1, 1, 1], roughness: 0.8, metallic: 0 } },
+  atlasV1: { patch: { sha256 } },
+};
+const mesh = {
+  id: 'paving', material: 'patch', indices: [0, 1, 2, 0, 2, 3],
+  vertices: [[0, 0, 0], [3, 0, 0], [3, 2, 0], [0, 2, 0]],
+  uv: [[0, 1], [1, 1], [1, 0], [0, 0]],
+};
+const scene = {
+  format: 1, generator: 1, seed: 1, packs: [await packSource(JSON.stringify(pack))],
+  materials: {}, models: {}, tiles: [{ id: 'yard', meshes: [mesh], instances: [] }],
+};
+const atlas = new Map([[sha256, bytes]]);
+renderer.load(scene, { atlas });
+```
+
+For an image, wait for `await image.decode()` and pass `image` to `pageFrom`.
+Use a source the canvas may read. For reproducible results across decoders,
+publish the raw bytes used to compute the digest. A plain object keyed by
+digest also works. The engine verifies the length and digest of every distinct
+winning page before upload. A rejected `renderer.load` leaves the previous
+scene in place. Pass `{ atlas: false }` to use only base finishes. To change
+the pages, load the scene again.
+
+- Provide one finite `[u, v]` pair in [0, 1] per vertex. Split vertices at UV
+  seams and assign coordinates after any triangle splitting. Each axis uses
+  12 bits on the GPU. Missing UVs or a material without a page keep the base
+  finish. Model parts have no UVs.
+- At mask 0 the finish is unchanged. At 255 the texel multiplies the material
+  colour. Intermediate masks mix the two in linear light before weather.
+  `skyVisibility` works on the same plain solids as before, including
+  mapped ones. Pages also work with `surfaceDetail` off.
+  The surface stays opaque with its original roughness, depth and shadows.
+  The `shape` key is rejected.
+- Use ordinary solids. Emitters, glass, window finishes, water, sea, rock,
+  wires, bark, leaf cards and materials on cards, blades, stems or crowns
+  cannot declare pages. A mapped mesh cannot use a window grid, `blend`
+  (either material), `creases` or nonzero `ageing`.
+- Rust builds nine levels through 1 × 1. It averages premultiplied colours
+  and masks in linear light with fixed conversion tables and ties rounded
+  to even. Trilinear filtering clamps each layer at the edges. No gutter
+  is needed. Both mirror views and captures show the colour. Static light
+  probes use the base albedo. Pages add no render pass.
+
+`tierRendererOptions` sets `atlasBudgetBytes` per scene. Without a tier the
+default is 4 MiB. A custom limit is an integer from 0 to 4,294,967,295 bytes.
+Each distinct digest costs 349,524 bytes including all mip levels, even if
+its meshes have yet to stream in. Digests are ordered lexicographically.
+
+| Tier | Budget | Maximum pages | Page bytes at that limit |
+|---|---:|---:|---:|
+| Low | 1 MiB | 3 | 1,048,572 |
+| Medium | 4 MiB | 12 | 4,194,288 |
+| High | 8 MiB | 24 | 8,388,576 |
+| Ultra | 16 MiB | 32 | 11,184,768 |
+
+The hard limit is 32 pages. Reserve room for both scenes during reload,
+the input bytes and CPU staging. A scene without pages allocates no atlas
+texture. GPU corners stay at 28 bytes. [Check the cost](#checking-geometry)
+before loading. Exceeding either limit throws `AtlasBudgetError`.
+
+In Rust use `SceneInput`, `TileInput` and `MeshInput` to keep UVs. Pass
+`Some(Atlas::new(&[(digest, bytes)]))` to `save_image_with_atlas`, or `None`
+for base finishes. Set `Atlas::budget_bytes` to override the default.
+The [vehicle interior example](../examples/vehicle-interior/) generates
+both pages in code. Choose the repairs view to compare the base finishes.
+
 ### Window grids
 
 A window grid draws a rectangle of equal windows, up to 16 across and 16 up,
@@ -590,6 +686,10 @@ const hit = stream.pick([12, 8]);
 // Draw with the existing renderer. Keep the stream until the district closes.
 await stream.dispose();
 ```
+
+The SDK renderer supplies its current colour-page settings to the building
+stream. For a separate `createBuildingBuilder` worker or a custom renderer,
+pass the same `atlasBudgetBytes` or `atlas: false` to the builder or stream.
 
 In Rust use `buildings::read_building_program` and
 `buildings::compile_buildings` or `buildings::compile_with_colors`.
@@ -1149,6 +1249,11 @@ The sea floor is optional. Progress starts at zero and counts committed tiles.
 An array supplies the total. Use `mode: 'add'` or `mode: 'replace'` with
 `tiles` to edit the current scene while keeping its packs and seed.
 
+Pass [colour pages](#masked-colour-pages) as `loadScene(renderer, { pack,
+tiles, atlas })` or `renderer.loadWithFoliage(scene, manifest, open, { atlas })`.
+The incremental helper installs the scene header and pages first. A later
+tile error preserves earlier commits. Tile edits use the installed pages.
+
 ## Running a canvas page
 
 Give the canvas a CSS size. For an outdoor scene, start with a complete
@@ -1683,7 +1788,13 @@ try {
 } finally { meter.dispose(); }
 ```
 
-`validate()` lists invalid panes and models refused shared storage, even
+For [colour pages](#masked-colour-pages), pass the renderer's
+`{ atlasBudgetBytes }` to `createGeometryMeter`, or `{ atlas: false }` for
+base finishes. Read `meter.atlasPages`, `meter.atlasBytes` and
+`meter.atlasBudgetBytes` without supplying image data. The cost is separate
+from tile `gpuBytes`. The renderer verifies the page bytes at load time.
+
+`validate()` lists page errors, invalid panes and models refused shared storage, even
 unused ones, in UTF-8 name order. A valid glass-only model needs no shared
 storage. `validate(tiles)` appends problems for each tile in input
 order. A sharing `warning` means each placement needs separate mesh vertices.
@@ -1692,6 +1803,10 @@ and blades cannot expand this way. An ordinary unmasked card can.
 
 | Geometry code | Values for the first occurrence |
 |---|---|
+| `atlasBudget` | `packId`, `material`, `sha256` and `neededBytes` for the first page that would exceed `totalBytes` after `usedBytes`. |
+| `atlasPageLimit` | `packId`, `material`, `sha256`, distinct `pages` and `limit` 32. |
+| `unsupportedAtlas` | `packId`, `material`, `sha256` and incompatible feature in `reason`. Includes `modelId` and zero-based `part` or `meshId` where applicable. |
+| `invalidUv` | `meshId`, `vertices`, `pairs` and the zero-based `vertex` for an invalid pair. |
 | `nonPlanarGlass` | `material`, zero-based `part`, one-based `triangle` in the part and its maximum `deviation` from the plane of the largest triangle, above `tolerance` in metres. |
 | `unsupportedGlass` | `material`, zero-based `part` and `reason`, such as a solid shape, invalid facets or emission. |
 | `glassMesh` | `material` and `meshId`. Place a model with planar facets instead of assigning glass to a tile mesh. |
@@ -1981,18 +2096,20 @@ initialization. Transfer the resulting buffer with
 ownership of the buffer to the recipient. The renderer copies the bytes into
 WASM. Positions and indices skip decimal parsing.
 
-Rust callers can decode the same buffer with `unpack_tile(&bytes)?` before
-adding it to a tile set. Fields appear in this order, all little-endian.
+Rust callers can decode the same buffer with `unpack_tile(&bytes)?` for a
+CPU tile set or `unpack_tile_input(&bytes)?` to retain UVs. Fields appear
+in this order, all little-endian.
 
 | Part | Content |
 |---|---|
 | Tag | The four bytes `M3T1` |
 | Header length | `u32`, in bytes |
-| Header | UTF-8 JSON `{ id, meshes, instances }`, with `light: { at, columns, rows }` for a tile with [light](#light-between-buildings). Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. Optional fields are `blend` with the second material ID, `creases: true` and numeric `ageing` |
+| Header | UTF-8 JSON `{ id, meshes, instances }`, with `light: { at, columns, rows }` for a tile with [light](#light-between-buildings). Each mesh is `{ id, material, vertices, indices }` with counts in place of arrays. Optional fields are `blend` with the second material ID, `creases: true`, numeric `ageing` and `uv: true` |
 | Positions | `f32` x, y, z of every vertex, mesh by mesh |
 | Indices | `u32` per index, mesh by mesh, relative to the mesh |
 | Weights | `f32` per vertex of every mesh with `blend`, mesh by mesh |
 | Creases | Four `f32` per vertex of every mesh with `creases`, mesh by mesh |
+| UVs | Two `f32` per vertex of every mesh with `uv: true`, mesh by mesh, U then V |
 | Light | `f32` ground of every cell, NaN for null, then the bytes of `walls` and of `sky`, then zeros up to a multiple of four bytes |
 
 Pad the header with spaces to a multiple of four bytes and include padding in
@@ -2041,6 +2158,8 @@ streamer.draw(frame);
 - `selectTiles` replaces the square window of `radius` tiles with a list of
   your own. `hysteresis` keeps a tile near a threshold from changing its detail
   back and forth.
+- Pass `atlas` beside `scene` to reuse the same [colour pages](#masked-colour-pages)
+  after a device loss. Keep their byte arrays available for the streamer's lifetime.
 - `memoryBudgetBytes` and `maxResidentTiles` limit the tiles by the sizes that
   the streamer estimates or `buildTile` returns as `{ tile, bytes }`.
 - Over `vertexLimit` or `tileBudgetBytes` of the renderer, the farthest tile that

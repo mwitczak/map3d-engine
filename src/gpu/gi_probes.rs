@@ -136,6 +136,7 @@ struct Grid {
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
     pub sky: bool,
+    pub atlas: bool,
     pub camera: &'a Buffer,
     pub shadows: [&'a TextureView; 4],
     pub blank: &'a TextureView,
@@ -173,7 +174,7 @@ fn entry(binding: u32, buffer: &Buffer) -> BindGroupEntry<'_> {
 impl Tracer {
     fn new(device: &Device, probes: &Probes, inputs: Inputs) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("probes"), source: ShaderSource::Wgsl(source(inputs.sky).into()),
+            label: Some("probes"), source: ShaderSource::Wgsl(source(inputs.sky, inputs.atlas).into()),
         });
         let cells = VOXELS.as_uvec3().element_product() as u64;
         let storage = |label, bytes| buffer(device, label, cells * bytes, BufferUsages::STORAGE);
@@ -245,9 +246,12 @@ fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inpu
         inputs.lights, inputs.light_cells, probes, inputs.detail, inputs.optics, &[entry(23, counters)], super::Reads::All)
 }
 
-fn source(sky: bool) -> String {
+fn source(sky: bool, atlas: bool) -> String {
     let world = super::world_source(super::Depth::Forward, sky);
-    [world.as_ref(), include_str!("../gi_trace.wgsl")].concat()
+    let trace = include_str!("../gi_trace.wgsl");
+    if !atlas { return [world.as_ref(), trace].concat(); }
+    let (begin, end) = world.split_once("const MATERIAL_ATLAS = false;").expect("atlas input");
+    [begin, "const MATERIAL_ATLAS = true;", end, trace].concat()
 }
 
 pub(super) struct Probes {
@@ -559,13 +563,17 @@ mod tests {
     #[test]
     fn the_shader_is_valid_and_agrees_on_the_layout() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let parse = |sky| {
-            let module = naga::front::wgsl::parse_str(&source(sky)).unwrap();
+        let parse = |sky, atlas| {
+            let module = naga::front::wgsl::parse_str(&source(sky, atlas)).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
             module
         };
-        let module = parse(false);
-        parse(true);
+        let module = parse(false, false);
+        parse(true, false);
+        for sky in [true, false] {
+            let probes = parse(sky, true);
+            assert!(probes.global_variables.iter().all(|(_, v)| v.binding.as_ref().is_none_or(|b| b.binding < 69)));
+        }
         let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
             naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("ProbeGrid") => Some(*span),
             _ => None,
@@ -573,7 +581,7 @@ mod tests {
         assert_eq!(span, Some(size_of::<Grid>() as u32));
         for line in [format!("VOXELS = vec3i({}, {}, {})", VOXELS.x, VOXELS.y, VOXELS.z),
             format!("PROBES = vec3i({}, {}, {})", PROBES.x, PROBES.y, PROBES.z), format!("COUNTERS = {COUNTERS}u")] {
-            assert!(source(false).contains(&line), "{line}");
+            assert!(source(false, false).contains(&line), "{line}");
         }
     }
 }

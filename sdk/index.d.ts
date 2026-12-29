@@ -293,6 +293,8 @@ export interface Pack {
   cards?: Record<string, CardStyle>;
   /** Reference a named glazing grid with a `<grid>/<wall material>` mesh material. */
   windowGrids?: Record<string, WindowGrid>;
+  /** One masked 256 × 256 sRGB colour page per local material, keyed by material ID. */
+  atlasV1?: Record<string, { sha256: string }>;
   /** Transmission in [0, 1] for planar, two-sided model facets, by material ID. */
   glass?: Record<string, number>;
   /** Sky fill and indirect light on plain solids, by material ID, from 0 to 1 (default 1). */
@@ -308,6 +310,8 @@ export interface Mesh {
   material: string;
   vertices: Point[];
   indices: number[];
+  /** One finite pair in [0, 1] per vertex, with (0, 0) at top left. Split seams. */
+  uv?: [u: number, v: number][];
   /**
    * One weight per vertex from 0 (base only) to 1 (second only).
    * Excludes metals, water, glass, bark, wires and lights.
@@ -390,7 +394,12 @@ export type TileInput =
 export function packTile(tile: Tile): ArrayBuffer;
 /** Arrays commit as a single edit. */
 export type SceneEdit = Tile | readonly Tile[];
-export interface LoadSceneOptions {
+/** Level-zero RGBA8 bytes keyed by lowercase SHA-256. False selects base finishes. */
+export type Atlas = Readonly<Record<string, Uint8Array>> | ReadonlyMap<string, Uint8Array> | false;
+export interface SceneAssets {
+  atlas?: Atlas;
+}
+export interface LoadSceneOptions extends SceneAssets {
   /** Start a new scene (default), or edit tiles in the current scene without reloading its header. */
   mode?: 'load' | 'add' | 'replace';
   seed?: number;
@@ -850,7 +859,7 @@ export interface Frame {
  * named TileVertexLimitError and preserve resident tiles.
  */
 export interface Renderer {
-  load(scene: Scene): void;
+  load(scene: Scene, options?: SceneAssets): void;
   addTile(tile: TileInput | VegetatedTile): Promise<void>;
   addTile(tile: TileInput | VegetatedTile, options?: { signal?: AbortSignal }): Promise<void>;
   replaceTile(tile: TileInput | VegetatedTile): Promise<void>;
@@ -1065,6 +1074,8 @@ export function createRenderer(
     displayPeak?: number;
     /** Maximum resident plus staged tile buffer bytes. Zero adds no extra limit. */
     tileBudgetBytes?: number;
+    /** Maximum resident atlas bytes including mipmaps, per scene. Default 4 MiB. */
+    atlasBudgetBytes?: number;
     /** Most vertices in all tiles, counting every instance in full, 1..48000000. Default 6000000. */
     vertexLimit?: number;
     /** Measure frames for `renderer.timings()` and `renderer.frameLog()`. Default false. */
@@ -1152,6 +1163,14 @@ export interface TileCost {
   /** The complete tile with no frustum culling, full detail and a separate ground pipeline. */
   ranges: DrawRanges;
 }
+export type AtlasLimit = { material: string; packId: string; sha256: string } & (
+  | { code: 'atlasBudget'; neededBytes: number; usedBytes: number; totalBytes: number }
+  | { code: 'atlasPageLimit'; pages: number; limit: number }
+);
+export type AtlasBudgetError = RangeError & AtlasLimit & { severity: 'error'; name: 'AtlasBudgetError' };
+export const AtlasBudgetError: {
+  new (issue: AtlasLimit & { severity: 'error'; message: string }): AtlasBudgetError;
+};
 /** Numbers and message describe the first occurrence of this cause per model and tile. */
 export type GeometryDiagnostic = {
   severity: 'error' | 'warning';
@@ -1165,6 +1184,9 @@ export type GeometryDiagnostic = {
   /** Up to three IDs in UTF-8 order. */
   instanceIds: string[];
 } & (
+  | AtlasLimit
+  | { code: 'unsupportedAtlas'; material: string; packId: string; sha256: string; reason: string; part?: number }
+  | { code: 'invalidUv'; meshId: string; material: string; vertices: number; pairs: number; vertex: number | null }
   | { code: 'nonPlanarGlass'; material: string; part: number; triangle: number; deviation: number; tolerance: number }
   | { code: 'unsupportedGlass'; material: string; part: number; reason: string }
   | { code: 'glassMesh'; material: string; meshId: string }
@@ -1182,6 +1204,10 @@ export type GeometryDiagnostic = {
 );
 export interface GeometryMeter {
   readonly sharedModelBytes: number;
+  /** Distinct winning colour layers for the entire scene, including streamed materials. */
+  readonly atlasPages: number;
+  readonly atlasBytes: number;
+  readonly atlasBudgetBytes: number;
   /** Winning scene materials decoded at renderer precision. */
   readonly materials: Record<string, Material>;
   /** Check resolved models, then each supplied tile independently, without a GPU. */
@@ -1195,8 +1221,14 @@ export interface GeometryMeter {
   };
   dispose(): void;
 }
+export interface GeometryMeterOptions {
+  /** Match the renderer's per-scene limit, in bytes. Default 4 MiB. */
+  atlasBudgetBytes?: number;
+  /** Measure the scene with base finishes only. */
+  atlas?: false;
+}
 /** Uses the scene's packs, seed, materials and models. Supplied tiles are ignored. */
-export function createGeometryMeter(scene: Omit<Scene, 'tiles'> | Scene): Promise<GeometryMeter>;
+export function createGeometryMeter(scene: Omit<Scene, 'tiles'> | Scene, options?: GeometryMeterOptions): Promise<GeometryMeter>;
 /** Check frame data without a scene or GPU. Model lookup happens on draw. */
 export function validateFrame(frame: Frame): Promise<void>;
 export function decision(
@@ -1233,7 +1265,7 @@ export interface Renderer {
    * Requires the manifest's packs. Keeps the current scene until all
    * assets pass verification. An intervening load takes precedence.
    */
-  loadWithFoliage(scene: Scene, manifest: FoliageManifest, open: OpenFoliage, options?: { signal?: AbortSignal }): Promise<void>;
+  loadWithFoliage(scene: Scene, manifest: FoliageManifest, open: OpenFoliage, options?: SceneAssets & { signal?: AbortSignal }): Promise<void>;
   /** Null for a scene without a foliage manifest. */
   foliageStats(): FoliageStats | null;
 }
@@ -1433,6 +1465,8 @@ export interface TileStreamerOptions {
   canvas?: HTMLCanvasElement;
   rendererOptions?: Parameters<typeof createRenderer>[1];
   scene?: Scene | (() => Scene | Promise<Scene>);
+  /** Retained for the initial scene and device recovery. */
+  atlas?: Atlas;
   /** The streamer loads the foliage manifest with the scene, including during device recovery. */
   foliage?: { manifest: FoliageManifest; open: OpenFoliage };
   buildTile: (
@@ -1599,6 +1633,7 @@ export interface QualityTier {
     readonly nearShadowSize: number;
     /** Width of the map for a light with `castShadow` in pixels, 256..4096. */
     readonly spotShadowSize: number;
+    readonly atlasBudgetBytes: number;
   };
   /** Specifies allowed effects. The application controls their strength. */
   readonly effects: {
@@ -1757,6 +1792,7 @@ export interface TierRendererOptions {
   shadowSize: number;
   nearShadowSize: number;
   spotShadowSize: number;
+  atlasBudgetBytes: number;
   vertexLimit: number;
   uploadBudgetMs: number;
 }

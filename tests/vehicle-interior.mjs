@@ -6,6 +6,7 @@ import { sdk } from './support/wasm.mjs';
 
 localImports('kit', 'engine');
 const { frameAt, moments, scene } = await import('../examples/vehicle-interior/scene.js');
+const { makeRepairs } = await import('../examples/vehicle-interior/repairs.js');
 const world = scene();
 const parts = world.models.front.parts;
 const moment = view => frameAt(moments[view].time, view);
@@ -27,6 +28,33 @@ test('the street, signs, post and both vehicle models validate at both origins a
       assert.deepEqual(meter.validate([...source.tiles, { id: 'poses', instances, meshes: [] }]), []);
     } finally { meter.dispose(); }
   }
+});
+
+test('the repair view maps only the road surface and the front of the tunnel wall', async () => {
+  const { atlas, source } = await makeRepairs();
+  const pack = await sdk.readPack(source);
+  const street = scene('repairs', { repairs: source });
+  const meter = await sdk.createGeometryMeter(street, sdk.tierRendererOptions('low'));
+  try {
+    assert.equal(meter.atlasBytes, 2 * 349524);
+    assert.deepEqual(meter.validate(street.tiles), []);
+    const mapped = street.tiles.flatMap(t => t.meshes).filter(m => m.uv);
+    assert.equal(mapped.length, 2);
+    for (const m of mapped) {
+      const { sha256 } = pack.atlasV1[m.material];
+      const bytes = atlas.get(sha256);
+      assert.equal(bytes.length, 256 * 256 * 4);
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      assert.equal(Buffer.from(hash).toString('hex'), sha256);
+      assert.equal(bytes[3], 0);
+      assert(bytes.some((b, i) => i % 4 === 3 && b === 255));
+      const used = m.vertices.filter((_, i) => m.uv[i].some(Boolean));
+      assert.equal(used.length, 3);
+      assert(used.every(([, y, z]) => m.material === 'repair' ? z === 0 : y === 24));
+    }
+    assert(world.tiles.every(t => t.meshes.every(m => !m.uv)));
+    await sdk.validateFrame(moment('repairs'));
+  } finally { meter.dispose(); }
 });
 
 test('opening the windows removes only the fourteen panes and full sky fill keeps the same colours', async () => {

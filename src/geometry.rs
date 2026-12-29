@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 pub(crate) mod diagnostics;
+mod mapping;
 pub(crate) mod glass;
 pub(crate) mod instances;
 pub(crate) mod meter;
@@ -116,6 +117,8 @@ pub(crate) trait TileVertex: From<Vertex> {
 
     fn sky(&mut self, _roughness: f32, _visibility: u8, _shared: Option<bool>) {}
 
+    fn mapped(&mut self, _slot: u8, _uv: [f32; 2]) {}
+
     fn need(&self) -> Need { Need::Neither }
 }
 
@@ -215,7 +218,17 @@ impl TileVertex for GpuVertex {
 
     fn sky(&mut self, roughness: f32, visibility: u8, shared: Option<bool>) {
         self.surface[0] = u16::from_be_bytes([(roughness * 255.).round() as u8, visibility]);
-        self.color[3] = shared.map_or(SHELTERED, |fixed| SHELTERED_MODEL | u8::from(fixed));
+        if (MAPPED..BLEND).contains(&self.color[3]) {
+            self.effect[3] |= 1;
+        } else {
+            self.color[3] = shared.map_or(SHELTERED, |fixed| SHELTERED_MODEL | u8::from(fixed));
+        }
+    }
+
+    fn mapped(&mut self, slot: u8, uv: [f32; 2]) {
+        let [u, v] = uv.map(|c| (c * 4095.).round() as u32);
+        self.effect[..3].copy_from_slice(&(u | (v << 12)).to_le_bytes()[..3]);
+        self.color[3] = MAPPED + slot;
     }
 
     fn need(&self) -> Need {
@@ -256,15 +269,16 @@ pub(crate) struct Rare {
     pub rock: bool,
     pub weather: bool,
     pub sky: bool,
+    pub atlas: bool,
 }
 
 impl Rare {
     pub fn or(self, other: Self) -> Self {
         Self { bark: self.bark || other.bark, logs: self.logs || other.logs, rock: self.rock || other.rock,
-            weather: self.weather || other.weather, sky: self.sky || other.sky }
+            weather: self.weather || other.weather, sky: self.sky || other.sky, atlas: self.atlas || other.atlas }
     }
 
-    pub fn for_scene(self, other: Self) -> Self { Self { sky: other.sky, ..self.or(other) } }
+    pub fn for_scene(self, other: Self) -> Self { Self { sky: other.sky, atlas: other.atlas, ..self.or(other) } }
 
     pub fn dry(self) -> Self { Self { weather: false, ..self } }
 }
@@ -277,6 +291,7 @@ pub(crate) struct Under {
 }
 
 const BARK: u8 = 254;
+const MAPPED: u8 = 32;
 const BLEND: u8 = 64;
 const BLEND_END: u8 = 128;
 const ROOF: u8 = 128;
@@ -694,6 +709,7 @@ impl Feature {
 
 pub(crate) struct TileBuild<V> {
     order: Vec<Feature>,
+    mapped: BTreeMap<usize, (u8, Vec<[f32; 2]>)>,
     offset: usize,
     wire_start: usize,
     stretches: Stretches,
@@ -738,7 +754,7 @@ impl<V: TileVertex> TileBuild<V> {
             features: Vec::with_capacity(order.len()),
             lights,
         };
-        Self { order, offset: 0, wire_start: 0, stretches: Stretches::default(), output }
+        Self { order, mapped: BTreeMap::new(), offset: 0, wire_start: 0, stretches: Stretches::default(), output }
     }
 
     pub fn whole(lib: &Library, tile: &Tile) -> Result<TileGeometry<V>> {
@@ -823,6 +839,7 @@ impl<V: TileVertex> TileBuild<V> {
                         }
                     }
                     let count = (m.indices.len() - self.offset).min(quota - quota % 3);
+                    let mapping = self.mapped.get(&i);
                     for face in m.indices[self.offset..self.offset + count].chunks_exact(3) {
                         let first = vertices.len();
                         if face.iter().any(|&i| i as usize >= m.vertices.len()) {
@@ -842,6 +859,11 @@ impl<V: TileVertex> TileBuild<V> {
                         if bark { for v in &mut vertices[first..] { v.bark([0; 3]); } }
                         if variant > 0 { for v in &mut vertices[first..] { v.variant(variant); } }
                         if room { for v in &mut vertices[first..] { v.room(); } }
+                        if let Some((slot, uv)) = mapping {
+                            for (v, &index) in vertices[first..].iter_mut().zip(face) {
+                                v.mapped(*slot, uv[index as usize]);
+                            }
+                        }
                         if let Some(creases) = creases {
                             let away = [0, 1, 2].map(|j| creases[face[j] as usize]);
                             for (v, away) in vertices[first..].iter_mut().zip(away) { v.crease(away); }
@@ -944,15 +966,21 @@ fn extend_blocks(blocks: &mut Vec<Bounds>, mut at: usize, end: usize,
 impl Library {
     pub fn build(scene: Scene) -> Result<(Self, Vec<Tile>)> {
         let (lib, tiles) = Self::registry(scene)?;
-        for (name, glass) in &lib.glazing {
-            if let Some(why) = glass.problems.first() {
-                return Err(why.describe(&lib, name, Placement::Model).message);
-            }
-        }
+        lib.check_materials()?;
         Ok((lib, tiles))
     }
 
-    fn registry(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
+    pub(crate) fn check_materials(&self) -> Result<()> {
+        if let Some(issue) = self.atlas_problems().first() { return Err(issue.message.clone()); }
+        for (name, glass) in &self.glazing {
+            if let Some(why) = glass.problems.first() {
+                return Err(why.describe(self, name, Placement::Model).message);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn registry(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
         if let Some(floor) = &scene.sea_floor { floor.check()?; }
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());

@@ -12,6 +12,7 @@ export const moments = {
   shadow: { label: 'Seat shadow', time: 0.96 },
   floor: { label: 'Shaded floor', time: 0.96 },
   tunnel: { label: 'Tunnel entry', time: 3 },
+  repairs: { label: 'Road and wall repairs', time: 1.65 },
   signs: { label: 'Signs at 1 km', time: 0 },
   offset: { label: 'Cabin at 8,192 m', time: 1 },
 };
@@ -98,10 +99,25 @@ function section(front, panes) {
   ]);
 }
 
-function street(at) {
+function mapFace(mesh, plane, coordinate) {
+  const unit = x => Math.min(1, Math.max(0, x));
+  mesh.uv = mesh.vertices.map(() => [0, 0]);
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    const face = mesh.indices.slice(i, i + 3);
+    if (face.every(j => plane(mesh.vertices[j]))) {
+      for (const j of face) mesh.uv[j] = coordinate(mesh.vertices[j]).map(unit);
+    }
+  }
+}
+
+function street(at, repairs) {
   const shapes = new Shapes();
   const add = (material, center, size) => shapes.box(material, at, center, size);
-  add('road', [0, 2900, -0.1], [7.2, 6000, 0.2]);
+  if (repairs) {
+    add('road', [0, -40.5, -0.1], [7.2, 119, 0.2]);
+    add('repair', [0, 21.5, -0.1], [7.2, 5, 0.2]);
+    add('road', [0, 2962, -0.1], [7.2, 5876, 0.2]);
+  } else add('road', [0, 2900, -0.1], [7.2, 6000, 0.2]);
   add('stone', [2.46, 7, 0.08], [2.26, 12, 0.16]);
   for (const k of sides) {
     add('stone', [k * 8.8, 2900, 0], [10.4, 6000, 0.28]);
@@ -118,16 +134,22 @@ function street(at) {
     }
     add('rubber', [k * 3.96, 54, 2.3], [0.8, 60, 4.6]);
     add('rail', [k * 3.54, 54, 0.88], [0.05, 60, 0.13]);
-    add('stone', [k * 4.43, 24.5, 2.3], [1.8, 1, 4.6]);
+    add(repairs && k === 1 ? 'wornWall' : 'stone', [k * 4.43, 24.5, 2.3], [1.8, 1, 4.6]);
     add('steel', [k * 8, 1100.4, 5], [0.4, 0.4, 10]);
   }
   add('rubber', [0, 54, 4.5], [7.12, 60, 0.6]);
   add('stone', [0, 24.5, 4.89], [10.66, 1, 1.4]);
   for (let y = 26; y < 84; y += 6) add('slate', [0, y, 4.1], [7.1, 0.35, 0.2]);
-  return { id: 'street', meshes: shapes.meshes('street'), instances: [] };
+  const meshes = shapes.meshes('street');
+  if (repairs) {
+    const mesh = material => meshes.find(m => m.material === material);
+    mapFace(mesh('repair'), ([,, z]) => z === 0, ([x, y]) => [x / 7.2 + 0.5, (24 - y) / 5]);
+    mapFace(mesh('wornWall'), ([, y]) => y === 24, ([x,, z]) => [(x - 3.53) / 1.8, 1 - z / 4.6]);
+  }
+  return { id: 'street', meshes, instances: [] };
 }
 
-export function scene(view = 'ride', { panes = true, shade = true } = {}) {
+export function scene(view = 'ride', { panes = true, shade = true, repairs } = {}) {
   const at = frame([0, origin(view), 0], 0), post = new Shapes();
   post.box('post', at, [1.38, 8, 1.4], [0.1, 0.1, 2.8]);
   const signs = [['body', 10, 7], ['post', 16, 5]].map(([material, w, h], i) => {
@@ -136,10 +158,10 @@ export function scene(view = 'ride', { panes = true, shade = true } = {}) {
       vertices: [at(-w, y, 10 - h), at(w, y, 10 - h), at(w, y, 10 + h), at(-w, y, 10 + h)] };
   });
   return {
-    format: 1, generator: 1, seed: 42, packs: [shade && roof, panes && glazing].filter(Boolean),
+    format: 1, generator: 1, seed: 42, packs: [shade && roof, panes && glazing, repairs].filter(Boolean),
     materials: shade ? materials : { ...materials, ...interior },
     models: { front: section(true, panes), rear: section(false, panes) },
-    tiles: [street(at), { id: 'post', meshes: post.meshes('post'), instances: [] },
+    tiles: [street(at, repairs), { id: 'post', meshes: post.meshes('post'), instances: [] },
       { id: 'signs', meshes: signs, instances: [] }],
   };
 }
@@ -157,6 +179,7 @@ function sections(seconds, offset) {
 }
 
 function camera(view, seconds, front) {
+  if (view === 'repairs') return { eye: [2.4, 17.4, 2.1], target: [2.75, 22.9, 1.15] };
   if (view === 'outside') return { eye: [-7, 8, 0.78], target: [1.38, 8, 0.78] };
   if (view === 'kerb') return { eye: [6, 8, 0.78], target: [1.38, 8, 0.78] };
   if (view === 'signs') return { eye: [0, 100 + speed * seconds, 10], target: [0, 1100, 10] };

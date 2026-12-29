@@ -186,6 +186,65 @@ fn close_view_depth_at_every_sample_and_across_capture() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn atlas_survives_rejected_loads_and_capture() {
+    use sha2::{Digest, Sha256};
+    use serde_json::{json, Value};
+    let text = include_str!("../../fixtures/hello.json");
+    let mut input: Value = serde_json::from_str(text).unwrap();
+    let frame: crate::FrameInput = serde_json::from_str(include_str!("../../fixtures/frame.json")).unwrap();
+    let mut engine = setup(serde_json::from_str(text).unwrap(), extent(128, 72).unwrap(), 512, false);
+    let plain = live(&mut engine, &frame);
+    let cost = engine.tile_bytes.get();
+    let bytes = [255u8, 0, 0, 255].repeat(256 * 256);
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let pack = json!({"format":1, "id":"surface", "version":"1", "models":{},
+        "materials":{"road":input["materials"]["felt"]}, "atlasV1":{"road":{"sha256":digest}}}).to_string();
+    input["packs"] = json!([{"text":pack, "sha256":crate::content_hash(&pack), "priority":0}]);
+    input["tiles"][0]["meshes"][0]["material"] = json!("road");
+    input["tiles"][0]["meshes"][0]["uv"] = json!([[0,1],[1,1],[1,0],[0,0]]);
+    let scene: crate::SceneInput = serde_json::from_value(input).unwrap();
+    let exact = crate::ATLAS_PAGE_BYTES as u32;
+    let page = |key: &str| { assert_eq!(key, digest); Ok(Some(bytes.as_slice())) };
+    engine.load_with(scene.clone().split(), None, Some(exact), page).unwrap();
+    let painted = live(&mut engine, &frame);
+    assert!(painted != plain);
+    let atlas = std::ptr::from_ref(engine.atlas.as_deref().unwrap());
+    assert!(engine.load_with(scene.clone().split(), None, Some(exact - 1), page).is_err());
+    assert!(engine.load_with(scene.clone().split(), None, Some(exact), |_| Ok(Some(&bytes[..1]))).is_err());
+    let bad = vec![0u8; bytes.len()];
+    assert!(engine.load_with(scene.clone().split(), None, Some(exact), |_| Ok(Some(bad.as_slice()))).is_err());
+    let mut broken = scene.clone();
+    broken.tiles[0].meshes[0].indices[1] = 999;
+    assert!(engine.load_with(broken.split(), None, Some(exact), page).is_err());
+    assert_eq!(engine.tile_bytes.get(), cost);
+    assert_eq!(std::ptr::from_ref(engine.atlas.as_deref().unwrap()), atlas);
+    assert!(live(&mut engine, &frame) == painted);
+    let mut job = Job::begin(&mut engine, frame.clone(), Options::new(16, 5), None).unwrap();
+    let (fence, _) = job.sample(&mut engine).unwrap();
+    read(&engine.device, &fence, 4);
+    assert_eq!(std::ptr::from_ref(engine.atlas.as_deref().unwrap()), atlas);
+    job.end(&mut engine);
+    assert!(live(&mut engine, &frame) == painted);
+    let green = [0u8, 255, 0, 255].repeat(256 * 256);
+    let new_digest = format!("{:x}", Sha256::digest(&green));
+    let mut next = scene.clone();
+    let source = &mut next.packs[0];
+    source.text = source.text.replace(&digest, &new_digest);
+    source.sha256 = crate::content_hash(&source.text);
+    engine.load_with(next.split(), None, Some(exact), |key| {
+        assert_eq!(key, new_digest);
+        Ok(Some(green.as_slice()))
+    }).unwrap();
+    let replaced = live(&mut engine, &frame);
+    assert!(replaced != painted && replaced != plain);
+    assert_eq!(engine.tile_bytes.get(), cost);
+    engine.load_with(scene.split(), None, None, page).unwrap();
+    assert!(engine.atlas.is_none());
+    assert!(live(&mut engine, &frame) == plain);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn cancel_and_resume_4x() {
     let scene = serde_json::from_str(include_str!("../../fixtures/hello.json")).unwrap();
     let frame: crate::FrameInput = serde_json::from_str(include_str!("../../fixtures/dynamic.json")).unwrap();

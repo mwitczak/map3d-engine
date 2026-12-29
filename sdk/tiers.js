@@ -9,6 +9,7 @@ const PROFILES = {
     renderer: {
       resolutionScale: 0.85, dprCap: 1.5, maxPixels: 1280 * 720, samples: 1,
       shadowSize: 1024, nearShadowSize: 512, spotShadowSize: 512,
+      atlasBudgetBytes: MIB,
     },
     effects: {
       shadowRange: 120, nearShadowRange: 0, softShadows: false, indirectLight: false,
@@ -26,6 +27,7 @@ const PROFILES = {
     renderer: {
       resolutionScale: 1, dprCap: 1.5, maxPixels: 1920 * 1080, samples: 1,
       shadowSize: 1536, nearShadowSize: 1024, spotShadowSize: 512,
+      atlasBudgetBytes: 4 * MIB,
     },
     effects: {
       shadowRange: 180, nearShadowRange: 30, softShadows: true, indirectLight: false,
@@ -43,6 +45,7 @@ const PROFILES = {
     renderer: {
       resolutionScale: 1, dprCap: 2, maxPixels: 2560 * 1440, samples: 4,
       shadowSize: 2048, nearShadowSize: 2048, spotShadowSize: 1024,
+      atlasBudgetBytes: 8 * MIB,
     },
     effects: {
       shadowRange: 250, nearShadowRange: 40, softShadows: true, indirectLight: true,
@@ -60,6 +63,7 @@ const PROFILES = {
     renderer: {
       resolutionScale: 1, dprCap: 2, maxPixels: 1920 * 1080, samples: 4,
       shadowSize: 4096, nearShadowSize: 3072, spotShadowSize: 2048,
+      atlasBudgetBytes: 16 * MIB,
     },
     effects: {
       shadowRange: 500, nearShadowRange: 60, softShadows: true, indirectLight: true,
@@ -103,6 +107,7 @@ const FIELDS = {
       if (value !== 1 && value !== 4) throw new RangeError(`Expected ${at} to be 1 or 4`);
     },
     shadowSize: integer(512, 8192), nearShadowSize: integer(512, 8192), spotShadowSize: integer(256, 4096),
+    atlasBudgetBytes: integer(0, 0xffffffff),
   },
   effects: {
     shadowRange: number(1, 10_000),
@@ -298,6 +303,7 @@ export function tierRendererOptions(tier) {
     shadowSize: renderer.shadowSize,
     nearShadowSize: renderer.nearShadowSize,
     spotShadowSize: renderer.spotShadowSize,
+    atlasBudgetBytes: renderer.atlasBudgetBytes,
     vertexLimit: streaming.vertexLimit,
     uploadBudgetMs: streaming.uploadBudgetMs,
   };

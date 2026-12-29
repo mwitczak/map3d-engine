@@ -500,6 +500,29 @@ test('plants load with the scene, count towards the memory and come back after a
   streamer.dispose();
 });
 
+test('opening and device recovery forward the same colour pages with and without foliage', async () => {
+  const scene = { format: 1 }, pages = new Map([['a'.repeat(64), new Uint8Array(256 * 256 * 4)]]);
+  const foliage = { manifest: {}, open: async () => new Uint8Array(4) };
+  for (const planted of [true, false]) for (const atlas of [pages, false]) {
+    const calls = [];
+    const streamer = createTileStreamer({
+      scene: () => scene, atlas, foliage: planted ? foliage : undefined, buildTile: ({ id }) => makeTile(id),
+      createRenderer: async () => ({
+        ...createMockRenderer(), load: (...args) => calls.push(args), loadWithFoliage: (...args) => calls.push(args),
+      }),
+    });
+    try {
+      await streamer.open();
+      assert.equal(await streamer.handleDeviceLost(new Error('Device lost')), true);
+      assert.equal(calls.length, 2);
+      for (const args of calls) {
+        assert.deepEqual(args.slice(0, -1), planted ? [scene, foliage.manifest, foliage.open] : [scene]);
+        assert.equal(args.at(-1).atlas, atlas);
+      }
+    } finally { streamer.dispose(); }
+  }
+});
+
 test('a failed first scene load releases its canvas for the next open', async () => {
   for (const stage of ['read', 'load']) {
     const made = [];

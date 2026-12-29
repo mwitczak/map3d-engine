@@ -1,4 +1,4 @@
-import { createGeometryMeter, createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
+import { AtlasBudgetError, createGeometryMeter, createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
 import { validTimings } from './scenes/timers.js';
 import { check, makeCanvas, pixelReader, readPixels, withRenderer } from './scenes/browser.js';
 
@@ -25,6 +25,7 @@ await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
 await rejects(() => createRenderer(canvas, { indirectLight: 1 }), /true or false/);
 await rejects(() => createRenderer(canvas, { closeView: 1 }), /true or false/);
 await rejects(() => createRenderer(canvas, { tileBudgetBytes: 2 ** 32 }), /tileBudgetBytes/);
+await rejects(() => createRenderer(canvas, { atlasBudgetBytes: -1 }), /atlasBudgetBytes/);
 await rejects(() => createRenderer(canvas, { vertexLimit: 0 }), /vertexLimit/);
 await rejects(() => createRenderer(canvas, { drawTilePrefix: 1 }), /drawTilePrefix/);
 await rejects(() => createRenderer(canvas, { uploadBudgetMs: NaN }), /uploadBudgetMs/);
@@ -1142,11 +1143,39 @@ const panes = { format: 1, generator: 1, seed: 1, packs: [glazing], materials: {
   { id: 'wall', meshes: patches, instances: [{ ...place('rail', 'board', 0, -4, 0.8, 4), variation: 0 }] },
   { id: 'left', meshes: [], instances: [{ ...place('fixed', 'sheet', -1.4, -2, 2.8, 4), yaw: Math.PI, variation: 0 }] },
 ] };
+const atlas = new Map();
+async function colourPage(red) {
+  const bytes = new Uint8Array(256 * 256 * 4);
+  for (let i = 0; i < bytes.length; i += 4) {
+    const x = (i / 4) % 256;
+    bytes[i + (red ? 0 : 1)] = 255;
+    bytes[i + 3] = !red || x >= 170 ? 255 : x < 85 ? 0 : 128;
+  }
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const sha256 = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  atlas.set(sha256, bytes);
+  return { sha256 };
+}
+const redPage = await colourPage(true), greenPage = await colourPage(false);
+const paintPack = {
+  format: 1, id: 'repairs', version: '1', models: {}, materials: { stripe: white, dim: white, grass: white },
+  atlasV1: { stripe: redPage, dim: redPage, grass: greenPage }, skyVisibility: { dim: 0.1 },
+};
+const paintedTile = { id: 'paint', instances: [], meshes: ['stripe', 'dim', 'grass'].map((material, i) => {
+  const x = 3 * (i - 1);
+  return { id: material, material, indices: [0, 1, 2, 0, 2, 3], uv: [[0, 1], [1, 1], [1, 0], [0, 0]],
+    vertices: [[x - 1.5, 0, 0], [x + 1.5, 0, 0], [x + 1.5, 0, 3], [x - 1.5, 0, 3]] };
+}) };
+const paintedScene = { ...panes, packs: [await packSource(JSON.stringify(paintPack))], tiles: [paintedTile] };
+const overLimit = { ...paintedScene, packs: [await packSource(JSON.stringify({
+  ...paintPack, atlasV1: { ...paintPack.atlasV1, dim: { sha256: 'f'.repeat(64) } },
+}))] };
+const atlasBudgetBytes = 2 * 349524;
 canvas.width = 320;
 canvas.height = 180;
 const forward = new Map();
 for (const closeView of [false, true]) {
-  await exercise({ closeView, indirectLight: true, shadowSize: 512 }, async (target, device) => {
+  await exercise({ closeView, indirectLight: true, shadowSize: 512, atlasBudgetBytes }, async (target, device) => {
     device.pushErrorScope('validation');
     const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.03, far: 6000, focus: 10, blur: 0 };
     const environment = { sunAzimuth: 0, sunElevation: 0.21, daylight: 1, night: 0, wetness: 0, rain: 0, snow: 0 };
@@ -1201,7 +1230,43 @@ for (const closeView of [false, true]) {
           check(veil([]) > 100 && veil([filter]) === 0, 'Solar signal behind a closed filter at ' + name);
         }
       }
-      if (samples === 4) glassPictures();
+      async function atlasPictures() {
+        if (samples === 1) target.load(paintedScene, { atlas });
+        const paint = image();
+        const pixel = x => middle + 4 * x;
+        const zero = pixel(-98), half = pixel(-74), full = pixel(-50), dim = pixel(24), green = pixel(74);
+        check(paint[full] > paint[full + 1] + 20 && paint[green + 1] > paint[green] + 20, 'Separate atlas layers at ' + name);
+        check(paint[zero + 1] > paint[half + 1] + 5 && paint[half + 1] > paint[full + 1] + 5, 'Atlas mask steps at ' + name);
+        check(paint[full] > paint[dim] + 10, 'Atlas sky visibility at ' + name);
+        const plain = { ...paintedTile, meshes: paintedTile.meshes.map(({ uv, ...mesh }) => mesh) };
+        await target.replaceTile(plain);
+        const base = image();
+        compare('masked colour', base, paint, 4000);
+        check([0, 1, 2].every(k => Math.abs(paint[zero + k] - base[zero + k]) <= 2), 'Zero mask at ' + name);
+        if (samples === 1) {
+          await target.replaceTile({ ...paintedTile, meshes: paintedTile.meshes.map(mesh => ({
+            ...mesh, uv: mesh.uv.map(([u, v]) => [1 - u, v]),
+          })) });
+          const flipped = image();
+          check(flipped[zero + 1] + 20 < flipped[full + 1], 'Mirrored UVs at ' + name);
+          await target.replaceTile({ id: paintedTile.id, packed: packTile(paintedTile) });
+          await rejects(() => target.load(paintedScene), /missing bytes/);
+          await rejects(() => target.load(paintedScene, { atlas: { ...Object.fromEntries(atlas),
+            [redPage.sha256]: new Uint8Array(4) } }), /262144 bytes/);
+          await rejects(() => target.load(paintedScene, { atlas: { ...Object.fromEntries(atlas),
+            [redPage.sha256]: atlas.get(greenPage.sha256) } }), /incorrect hash/);
+          let issue;
+          try { target.load(overLimit, { atlas }); } catch (error) { issue = error; }
+          check(issue instanceof AtlasBudgetError && issue.code === 'atlasBudget' && issue.severity === 'error'
+            && issue.totalBytes === atlasBudgetBytes && issue.usedBytes === atlasBudgetBytes && issue.neededBytes === 349524
+            && issue.packId === 'repairs' && issue.material === 'dim', 'Atlas must reject before upload at ' + name);
+          check(changed(image(), paint) === 0, 'Packed atlas and rejected reloads at ' + name);
+        } else {
+          target.load(paintedScene, { atlas: false });
+          check(changed(image(), base) === 0, 'Base finishes after disabling the atlas at ' + name);
+        }
+      }
+      if (samples === 4) { await atlasPictures(); glassPictures(); }
       const scene = boards([0.9, 0.05, 0.05]);
       target.load(scene);
       const sharp = image();
@@ -1229,7 +1294,7 @@ for (const closeView of [false, true]) {
       compare('clouds', sky, image({}, { environment: { ...environment, clouds: { cover: 1, storm: 1 } } }), 1000);
       const ocean = { open: { windEN: [28, 0], significantHeight: 0.5, peakPeriod: 2 } };
       compare('ocean', sky, image({ ocean, mirror: 0 }), 5000);
-      if (samples === 1) glassPictures();
+      if (samples === 1) { glassPictures(); await atlasPictures(); }
     }
     const error = await device.popErrorScope();
     check(!error, error?.message);

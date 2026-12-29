@@ -1,4 +1,4 @@
-use crate::{Instance, Mesh, MeshBlend, Tile, TileLight};
+use crate::{Instance, MeshInput, MeshBlend, Tile, TileInput, TileLight};
 use crate::contract::LIGHT_LAYERS;
 use crate::contract::named_record;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,13 @@ named_record!(Entry {
     creases: bool,
     #[serde(default, skip_serializing_if = "crate::contract::zero_strength")]
     ageing: f32,
+    #[serde(default, deserialize_with = "has_uv", skip_serializing_if = "std::ops::Not::not")]
+    uv: bool,
 });
+
+fn has_uv<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    if bool::deserialize(d)? { Ok(true) } else { Err(serde::de::Error::custom("expected uv: true")) }
+}
 
 fn take<'a>(rest: &mut &'a [u8], count: usize, size: usize) -> crate::Result<&'a [u8]> {
     let (head, tail) = count.checked_mul(size).and_then(|n| rest.split_at_checked(n))
@@ -32,8 +38,23 @@ fn take<'a>(rest: &mut &'a [u8], count: usize, size: usize) -> crate::Result<&'a
 
 fn word(bytes: &[u8]) -> [u8; 4] { [bytes[0], bytes[1], bytes[2], bytes[3]] }
 
-/// Decode a packed tile. Geometry and ownership are checked when it is added.
+/// Decode base geometry for a tile set. Use `unpack_tile_input` to retain texture coordinates.
 pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
+    Ok(unpack_tile_input(bytes)?.split().0)
+}
+
+/// Decode a packed tile including optional texture coordinates.
+pub fn unpack_tile_input(bytes: &[u8]) -> crate::Result<TileInput> {
+    let tile = decode_tile(bytes)?;
+    for mesh in &tile.meshes {
+        if let Some((_, why)) = mesh.uv.as_deref().and_then(|uv| crate::atlas::invalid_uv(uv, mesh.vertices.len())) {
+            return Err(format!("tile {}, mesh {}: {why}", tile.id, mesh.id));
+        }
+    }
+    Ok(tile)
+}
+
+pub(crate) fn decode_tile(bytes: &[u8]) -> crate::Result<TileInput> {
     let mut rest = bytes;
     if take(&mut rest, 1, 4)? != TAG { return Err("unsupported packed tile".into()); }
     let length = u32::from_le_bytes(word(take(&mut rest, 1, 4)?)) as usize;
@@ -49,7 +70,8 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         if vertices.as_flattened().iter().any(|v| !v.is_finite()) {
             return Err("invalid packed position".into());
         }
-        meshes.push(Mesh { id: entry.id, material: entry.material, vertices, indices: Vec::new(), ageing: entry.ageing,
+        meshes.push(MeshInput { id: entry.id, material: entry.material, vertices, indices: Vec::new(), ageing: entry.ageing,
+            uv: entry.uv.then(Vec::new),
             blend: entry.blend.map(|material| MeshBlend { material, weights: Vec::new() }), creases: entry.creases.then(Vec::new) });
         counts.push(entry.indices);
     }
@@ -67,6 +89,11 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         *creases = take(&mut rest, mesh.vertices.len(), 16)?.chunks_exact(16)
             .map(|c| [0, 4, 8, 12].map(|i| f32::from_le_bytes(word(&c[i..])))).collect();
     }
+    for mesh in &mut meshes {
+        let Some(uv) = &mut mesh.uv else { continue };
+        *uv = take(&mut rest, mesh.vertices.len(), 8)?.chunks_exact(8)
+            .map(|pair| [0, 4].map(|i| f32::from_le_bytes(word(&pair[i..])))).collect();
+    }
     let light = header.light.map(|Cells { at, columns, rows }| {
         let count = (columns as usize).checked_mul(rows as usize).ok_or("truncated packed tile")?;
         let ground = take(&mut rest, count, 4)?.chunks_exact(4).map(|z| f32::from_le_bytes(word(z)))
@@ -77,7 +104,7 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
         crate::Result::Ok(TileLight { at, columns, rows, ground, walls, sky })
     }).transpose()?;
     if !rest.is_empty() { return Err("trailing packed data".into()); }
-    Ok(Tile { id: header.id, meshes, instances: header.instances, lamps: header.lamps, light })
+    Ok(TileInput { id: header.id, meshes, instances: header.instances, lamps: header.lamps, light })
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]

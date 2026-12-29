@@ -2,6 +2,7 @@
 set -eu
 root=$PWD
 node_suites=(
+  tests/atlas.mjs
   tests/building_{calibration,equipment,examples,groups,layout,metrics,program,roofs,site,spills,stream}.mjs
   tests/buildings-pl.mjs tests/buildings_relief.mjs tests/camera.mjs tests/capture_sdk.mjs tests/city.mjs tests/city-demo.mjs
   tests/cutaway.mjs tests/decals.mjs tests/deck.mjs tests/film.mjs tests/foliage.mjs tests/furniture.mjs

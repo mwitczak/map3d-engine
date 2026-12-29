@@ -7,12 +7,29 @@ import {
 import { bake, createFrameTimer, createLut, createRenderer, createTileStreamer, packSource, packTile, readPack, readRegion, validateFrame, type Frame, type Pack, type Scene, type TileLight } from '@map3d/engine';
 import { CAPABILITIES, compileFoliage, readFoliage, unpackFoliage, type FoliageSite, type VegetatedTile } from '@map3d/engine';
 import {
-  applyLook, limitFrame, scaleLens, tierCanvasSize, tierRendererOptions,
+  applyLook, AtlasBudgetError, createGeometryMeter, limitFrame, scaleLens, tierCanvasSize, tierRendererOptions,
+  type Atlas, type Renderer,
   type CaptureOptions, type CaptureProgress, type CaptureResult, type CaptureSamples,
   type FrameDynamicsV2, type Medium, type PhysicalEnvironment, type WeatherMemory, type WeatherTerrain,
 } from '@map3d/engine';
 import { PRESETS, assetUrl, look, manifest, source } from '@map3d/trees-pl';
 import { manifest as roads } from '@map3d/roads-pl';
+
+export async function painted(renderer: Renderer, scene: Scene, atlas: Atlas) {
+  const { atlasBudgetBytes } = tierRendererOptions('medium');
+  const meter = await createGeometryMeter(scene, atlas === false ? { atlas: false } : { atlasBudgetBytes });
+  try {
+    for (const issue of meter.validate(scene.tiles)) {
+      if (issue.code === 'unsupportedAtlas') return [issue.packId, issue.material, issue.reason];
+      if (issue.code === 'invalidUv') return [issue.meshId, issue.vertex, issue.pairs];
+    }
+    renderer.load(scene, { atlas });
+    return [meter.atlasPages, meter.atlasBytes, meter.atlasBudgetBytes];
+  } catch (error) {
+    if (!(error instanceof AtlasBudgetError)) throw error;
+    return error.code === 'atlasBudget' ? [error.sha256, error.neededBytes] : [error.pages, error.limit];
+  } finally { meter.dispose(); }
+}
 
 export async function photograph(canvas: HTMLCanvasElement, scene: Scene, signal: AbortSignal,
   continueCapture: (progress: CaptureProgress) => boolean) {

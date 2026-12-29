@@ -1,4 +1,4 @@
-use crate::{foliage::Foliage, gpu, Frame, FrameDynamics, Result, Scene};
+use crate::{foliage::Foliage, gpu, Atlas, Frame, FrameDynamics, Result, Scene, SceneInput, TileInput};
 use std::{io::Write, sync::{Arc, OnceLock}};
 use wgpu::*;
 
@@ -12,7 +12,8 @@ fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
+fn readback((scene, tiles): (Scene, Vec<TileInput>), atlas: Option<Atlas>, planting: Option<&Planting>,
+            frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
             samples: u32, indirect_light: bool, close: Option<&crate::CloseView>) -> Result<Buffer> {
     let height = size.height;
     let instance = Instance::default();
@@ -32,12 +33,10 @@ fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: 
     let mut engine = gpu::Engine::new(device, queue, format, size, samples, indirect_light,
         gpu::ShadowSizes::default(), gpu::Depth::camera(close.is_some()))?;
     check()?;
-    match planting {
-        None => engine.load(scene)?,
-        Some(p) => {
-            engine.load_with(scene, Some((p.foliage.clone(), p.assets)))?;
-            for (tile, plants) in p.tiles { engine.plant(tile, plants)?; }
-        }
+    let foliage = planting.map(|p| (p.foliage.clone(), p.assets));
+    engine.load_with((scene, tiles), foliage, atlas.map(|a| a.budget_bytes), |key| Ok(atlas.and_then(|a| a.get(key))))?;
+    if let Some(p) = planting {
+        for (tile, plants) in p.tiles { engine.plant(tile, plants)?; }
     }
     check()?;
     let texture = engine.device.create_texture(&TextureDescriptor {
@@ -126,12 +125,29 @@ pub fn save_planted_image(
 #[allow(clippy::too_many_arguments)]
 pub fn save_image_with_view(
     scene: Scene, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    options: ImageOptions, samples: u32, close: Option<&crate::CloseView>, file: impl Write,
+) -> Result<()> {
+    write_image((scene, Vec::new()), Some(Atlas::new(&[])), planting, frame, dynamics, options, samples, close, file)
+}
+
+/// Render indexed meshes with immutable masked colours. Pass None for base finishes.
+#[allow(clippy::too_many_arguments)]
+pub fn save_image_with_atlas(
+    scene: SceneInput, atlas: Option<Atlas>, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    options: ImageOptions, samples: u32, close: Option<&crate::CloseView>, file: impl Write,
+) -> Result<()> {
+    write_image(scene.split(), atlas, planting, frame, dynamics, options, samples, close, file)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_image(
+    scene: (Scene, Vec<TileInput>), atlas: Option<Atlas>, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
     ImageOptions { width, height, indirect_light }: ImageOptions, samples: u32,
     close: Option<&crate::CloseView>, file: impl Write,
 ) -> Result<()> {
     let size = gpu::extent(width, height)?;
     let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu_step(|| readback(scene, planting.as_ref(), frame, dynamics, size, stride, samples, indirect_light, close))?;
+    let buffer = gpu_step(|| readback(scene, atlas, planting.as_ref(), frame, dynamics, size, stride, samples, indirect_light, close))?;
     let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);

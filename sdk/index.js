@@ -26,13 +26,13 @@ export {
 export const OVERLAY_LIMITS = Object.freeze({ decals: 16_384, particles: 65_536 });
 
 /** Check for optional engine features before using them. */
-export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1', 'oceanV1']);
+export const CAPABILITIES = Object.freeze(['foliageV1', 'weatherV2', 'photoMode', 'buildingsV1', 'oceanV1', 'atlasV1']);
 
 let ready;
 const canvases = new WeakSet();
 const TILE = new Set(['id', 'meshes', 'instances', 'light', 'lamps']);
 const LIGHT = new Set(['at', 'columns', 'rows', 'ground', 'walls', 'sky']);
-const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend', 'creases', 'ageing']);
+const MESH = new Set(['id', 'material', 'vertices', 'indices', 'blend', 'creases', 'ageing', 'uv']);
 const BLEND = new Set(['material', 'weights']);
 const FRAME = new Set(['tick', 'seconds', 'camera', 'actors', 'dynamics']);
 const CAMERA = new Set(['eye', 'target', 'up', 'fovY', 'near', 'far', 'focus', 'blur', 'cutaway']);
@@ -188,12 +188,27 @@ function packLight(light, id) {
   return { at, columns, rows, bytes };
 }
 
-function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight) {
+function validUv(value) {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function invalidUv(mesh, vertex = null) {
+  const { id: meshId, material, vertices, uv } = mesh;
+  const pairs = Array.isArray(uv) ? uv.length : 0;
+  const message = vertex === null ? `Expected one uv pair per vertex in ${meshId}, got ${pairs} for ${vertices.length} vertices`
+    : `Expected a finite uv pair in [0, 1] at vertex ${vertex} in ${meshId}`;
+  return Object.assign(new RangeError(message), {
+    code: 'invalidUv', meshId, material, vertices: vertices.length, pairs, vertex,
+  });
+}
+
+function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight, reportUv) {
   checkTileId(id);
   const cells = packedLight ? packedLight.columns * packedLight.rows : light ? lightCells(light) : 0;
   if (packedLight) light = packedLight;
-  let points = 0, count = 0, weights = 0, edges = 0;
-  const entries = meshes.map(({ id, material, vertices, indices, blend, creases, ageing = 0 }) => {
+  let points = 0, count = 0, weights = 0, edges = 0, pairs = 0;
+  const entries = meshes.map(mesh => {
+    const { id, material, vertices, indices, blend, creases, ageing = 0, uv } = mesh;
     if (!Number.isFinite(ageing) || ageing < 0 || ageing > 1) throw new RangeError('Invalid ageing in ' + id);
     points += vertices.length;
     count += indices.length;
@@ -205,15 +220,19 @@ function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight)
       if (creases.length !== vertices.length) throw new TypeError('Expected one crease per vertex in ' + id);
       edges += vertices.length;
     }
+    if (uv !== undefined) {
+      if (!reportUv && (!Array.isArray(uv) || uv.length !== vertices.length)) throw invalidUv(mesh);
+      pairs += vertices.length;
+    }
     return { id, material, vertices: vertices.length, indices: indices.length, blend: blend?.material,
-      creases: creases ? true : undefined, ageing: ageing || undefined };
+      creases: creases ? true : undefined, ageing: ageing || undefined, uv: uv === undefined ? undefined : true };
   });
   const header = textEncoder.encode(JSON.stringify({
     id, meshes: entries, instances, lamps, light: light && { at: light.at, columns: light.columns, rows: light.rows },
   }));
   const length = Math.ceil(header.length / 4) * 4;
   if (length > 0xffffffff) throw new RangeError('Packed tile header too large');
-  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * (count + weights) + 16 * edges + 4 * cells + Math.ceil(15 * cells / 4) * 4);
+  const buffer = new ArrayBuffer(8 + length + 12 * points + 4 * (count + weights) + 16 * edges + 8 * pairs + 4 * cells + Math.ceil(15 * cells / 4) * 4);
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   bytes.set([0x4d, 0x33, 0x54, 0x31]);
@@ -221,6 +240,7 @@ function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight)
   bytes.set(header, 8);
   bytes.fill(0x20, 8 + header.length, 8 + length);
   let p = 8 + length, i = p + 12 * points, w = i + 4 * count, c = w + 4 * weights;
+  let t = c + 16 * edges;
   for (const mesh of meshes) {
     const verts = mesh.vertices;
     for (let j = 0; j < verts.length; j++) {
@@ -275,9 +295,29 @@ function encodeTile({ id, meshes, instances, light, lamps }, plain, packedLight)
         c += 16;
       }
     }
+    if (mesh.uv !== undefined) {
+      const end = t + 8 * mesh.vertices.length;
+      const uv = mesh.uv;
+      if (!Array.isArray(uv) || uv.length !== mesh.vertices.length) {
+        if (!reportUv) throw invalidUv(mesh);
+        reportUv(invalidUv(mesh));
+      } else for (let j = 0; j < uv.length; j++) {
+        let pair = uv[j];
+        if (plain && !array(pair)) pair = JSON.parse(JSON.stringify({ [j]: pair }))[j];
+        if (!Array.isArray(pair) || pair.length !== 2 || !validUv(pair[0]) || !validUv(pair[1])) {
+          if (!reportUv) throw invalidUv(mesh, j);
+          reportUv(invalidUv(mesh, j));
+          break;
+        }
+        view.setFloat32(t, pair[0], true);
+        view.setFloat32(t + 4, pair[1], true);
+        t += 8;
+      }
+      t = end;
+    }
   }
-  if (packedLight) bytes.set(packedLight.bytes, c);
-  else if (light) writeLight(bytes, view, c, light, id);
+  if (packedLight) bytes.set(packedLight.bytes, t);
+  else if (light) writeLight(bytes, view, t, light, id);
   return buffer;
 }
 
@@ -312,7 +352,7 @@ function tileData(id, value) {
     const meshes = value.meshes.slice();
     if (meshes.every(m => record(m, MESH) && array(m.vertices) && array(m.indices)
         && (m.blend === undefined || (record(m.blend, BLEND) && array(m.blend.weights)))
-        && (m.creases === undefined || array(m.creases)))) {
+        && (m.creases === undefined || array(m.creases)) && (m.uv === undefined || array(m.uv)))) {
       return new Uint8Array(encodeTile({ id, meshes, instances: value.instances, light: value.light, lamps: value.lamps }, true));
     }
   }
@@ -395,6 +435,37 @@ function writeLut(renderer, lut) {
 
 const verifiedExchanges = new WeakMap();
 
+const DEFAULT_ATLAS_BUDGET = 4 * 1024 * 1024;
+
+function atlasBudget(bytes) {
+  if (!Number.isInteger(bytes) || bytes < 0 || bytes > 0xffffffff)
+    throw new RangeError('Expected atlasBudgetBytes to be a nonnegative u32');
+  return bytes;
+}
+
+function atlasPages(atlas) {
+  if (atlas === undefined || atlas === false) return;
+  const map = atlas instanceof Map;
+  if (!map && (!atlas || typeof atlas !== 'object' ||
+      ![null, Object.prototype].includes(Object.getPrototypeOf(atlas))))
+    throw new TypeError('Expected atlas pages keyed by lowercase SHA-256, or false');
+  const pages = Object.create(null);
+  for (const [hash, bytes] of map ? atlas : Object.entries(atlas)) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))
+      throw new TypeError('Expected lowercase SHA-256 keys in atlas');
+    pages[hash] = bytes;
+  }
+  return pages;
+}
+
+export class AtlasBudgetError extends RangeError {
+  constructor(issue) {
+    super(issue.message);
+    this.name = 'AtlasBudgetError';
+    Object.assign(this, issue);
+  }
+}
+
 /** Call `request()` to refresh a still or `dispose()` to stop early. */
 export function runPage(canvas, options) {
   return startPage(canvas, options, createRenderer);
@@ -402,7 +473,7 @@ export function runPage(canvas, options) {
 
 export async function createRenderer(canvas, {
   onDeviceLost, onWarning, samples = 1, indirectLight = false, closeView = false, displayPeak = 1,
-  tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
+  tileBudgetBytes = 0, atlasBudgetBytes = DEFAULT_ATLAS_BUDGET, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
   nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
   vertexLimit = 6_000_000, timings = false, clamp1080p = false, drawTilePrefix = '',
 } = {}) {
@@ -424,6 +495,7 @@ export async function createRenderer(canvas, {
     throw new RangeError('Expected vertexLimit in 1..48000000');
   if (!Number.isInteger(tileBudgetBytes) || tileBudgetBytes < 0 || tileBudgetBytes > 0xffffffff)
     throw new RangeError('Expected tileBudgetBytes to be a nonnegative u32');
+  atlasBudget(atlasBudgetBytes);
   if (!Number.isFinite(uploadBudgetMs) || uploadBudgetMs < 0)
     throw new RangeError('Expected a nonnegative uploadBudgetMs');
   if (scheduleUpload !== undefined && typeof scheduleUpload !== 'function')
@@ -473,6 +545,27 @@ export async function createRenderer(canvas, {
   const photos = photoMode(live, canvas, PARTS, frame => warn?.(frame, facts.current, true));
   const pending = new Map();
   let loads = 0;
+  function install(current, scene, atlas, manifest, assets) {
+    const pages = atlasPages(atlas);
+    const budget = atlas === false ? undefined : atlasBudgetBytes;
+    photos.cancelCapture();
+    const start = performance.now();
+    try {
+      if (assets) current.load_with_foliage(JSON.stringify(scene), JSON.stringify(manifest), ...assets, pages, budget);
+      else {
+        const sea = typeof current.load_with_sea_floor === 'function' ? extractSeaFloor(scene) : null;
+        if (sea) current.load_with_sea_floor(sea.json, sea.depth, sea.exposure, pages, budget);
+        else current.load(JSON.stringify(scene), pages, budget);
+      }
+    } catch (issue) {
+      if (issue?.code === 'atlasBudget' || issue?.code === 'atlasPageLimit') throw new AtlasBudgetError(issue);
+      throw issue;
+    }
+    exchange.atlas = atlas === false ? false : undefined;
+    facts.load(scene);
+    log?.tiles('load', scene.tiles.map(tile => tile.id), start);
+    pending.clear();
+  }
   let poseBuffer = closeView ? new Float64Array(14) : new Float32Array(14);
   async function update(labels, build, replace, { signal, sliceMs } = {}, add) {
     const current = live();
@@ -643,19 +736,11 @@ export async function createRenderer(canvas, {
     drawRanges() {
       return JSON.parse(live().draw_ranges());
     },
-    load(scene) {
-      const current = live();
-      photos.cancelCapture();
-      const start = performance.now();
-      const sea = typeof current.load_with_sea_floor === 'function' ? extractSeaFloor(scene) : null;
-      if (sea) current.load_with_sea_floor(sea.json, sea.depth, sea.exposure);
-      else current.load(JSON.stringify(scene));
-      facts.load(scene);
-      log?.tiles('load', scene.tiles.map(tile => tile.id), start);
-      pending.clear();
+    load(scene, { atlas } = {}) {
+      install(live(), scene, atlas);
       loads++;
     },
-    async loadWithFoliage(scene, manifest, open, { signal } = {}) {
+    async loadWithFoliage(scene, manifest, open, { signal, atlas } = {}) {
       live();
       if (typeof open !== 'function') throw new TypeError('Expected a function that opens assets');
       const mine = ++loads;
@@ -673,12 +758,7 @@ export async function createRenderer(canvas, {
       }));
       const current = live();
       check();
-      photos.cancelCapture();
-      const start = performance.now();
-      current.load_with_foliage(JSON.stringify(scene), JSON.stringify(manifest), ...assets);
-      facts.load(scene);
-      log?.tiles('load', scene.tiles.map(tile => tile.id), start);
-      pending.clear();
+      install(current, scene, atlas, manifest, assets);
     },
     foliageStats() {
       const values = live().foliage_stats();
@@ -756,7 +836,8 @@ export async function createRenderer(canvas, {
       }
     },
   };
-  verifiedExchanges.set(api, api.replaceTiles);
+  const exchange = { replaceTiles: api.replaceTiles, atlasBudgetBytes, atlas: undefined };
+  verifiedExchanges.set(api, exchange);
   return api;
 }
 
@@ -771,7 +852,7 @@ export async function packSource(text, priority = 0) {
  * Nested tile arrays are atomic edits with the same upload budget as `replaceTiles`.
  */
 export async function loadScene(renderer, {
-  pack, packs, seed = 0, materials = {}, models = {}, seaFloor, tiles = [], mode = 'load', signal, onProgress,
+  pack, packs, seed = 0, materials = {}, models = {}, seaFloor, atlas, tiles = [], mode = 'load', signal, onProgress,
 }) {
   function check() {
     if (signal?.aborted) throw new DOMException('Scene cancelled', 'AbortError');
@@ -784,7 +865,9 @@ export async function loadScene(renderer, {
       sources.push(typeof value.text === 'string' ? value : await packSource(JSON.stringify(value)));
       check();
     }
-    renderer.load({ format: 1, generator: 1, seed, packs: sources, materials, models, seaFloor, tiles: [] });
+    const scene = { format: 1, generator: 1, seed, packs: sources, materials, models, seaFloor, tiles: [] };
+    if (atlas === undefined) renderer.load(scene);
+    else renderer.load(scene, { atlas });
   } else if (mode !== 'add' && mode !== 'replace') {
     throw new RangeError('Expected load, add or replace');
   }
@@ -881,11 +964,15 @@ export async function bake(scene) {
 }
 
 /** Measures renderer geometry against a validated library without requiring a GPU. */
-export async function createGeometryMeter(scene) {
+export async function createGeometryMeter(scene, { atlasBudgetBytes = DEFAULT_ATLAS_BUDGET, atlas } = {}) {
+  atlasBudget(atlasBudgetBytes);
   await initialize();
-  let meter = new GeometryMeter(JSON.stringify({ ...scene, tiles: [] }));
+  let meter = new GeometryMeter(JSON.stringify({ ...scene, tiles: [] }), atlas === false ? undefined : atlasBudgetBytes);
   return {
     sharedModelBytes: meter.shared_model_bytes(),
+    atlasBudgetBytes: atlas === false ? 0 : atlasBudgetBytes,
+    atlasPages: meter.atlas_pages(),
+    atlasBytes: meter.atlas_bytes(),
     materials: JSON.parse(meter.materials()),
     validate(tiles = []) {
       if (!meter) throw new Error('Geometry meter disposed');
@@ -893,7 +980,17 @@ export async function createGeometryMeter(scene) {
       let tileIndex = 0;
       for (const tile of tiles) {
         try {
-          const packed = tile instanceof ArrayBuffer ? tile : packTile(tile);
+          let groups;
+          const packed = tile instanceof ArrayBuffer ? tile : encodeTile(tile, false, undefined, error => {
+            groups ??= new Map();
+            const key = (error.vertex === null ? 'count/' : 'pair/') + error.material;
+            const previous = groups.get(key);
+            if (previous) { previous.count++; return; }
+            const issue = { ...error, severity: 'error', tileIndex, tileId: tile.id, instanceIds: [], count: 1,
+              message: `tile ${tile.id}: ${error.message}` };
+            groups.set(key, issue);
+            reports.push(issue);
+          });
           const problems = JSON.parse(meter.validate_tile(new Uint8Array(packed)));
           for (const problem of problems) reports.push({ ...problem, tileIndex });
         } catch (error) {
@@ -925,18 +1022,20 @@ export async function createGeometryMeter(scene) {
 }
 
 /** Create once per worker. Transfer `result.packed` to the renderer thread. */
-export async function createBuildingBuilder({ scene, Buildings }) {
-  const meter = await createGeometryMeter(scene);
+export async function createBuildingBuilder(options) {
+  const { scene, Buildings } = options;
+  const meter = await createGeometryMeter(scene, options);
   try { return makeBuilder({ Buildings, scene, meter, encodeTile, packLight }); }
   catch (error) { meter.dispose(); throw error; }
 }
 
 export async function createBuildingStream(renderer, options) {
   const { scene, Buildings, build } = options;
-  const native = verifiedExchanges.has(renderer) && verifiedExchanges.get(renderer) === renderer.replaceTiles;
+  const exchange = verifiedExchanges.get(renderer);
+  const native = exchange && exchange.replaceTiles === renderer.replaceTiles;
   const base = { corners: 0, bytes: 0 };
   if (native && build) return openStream(renderer, options, undefined, undefined, base);
-  const meter = await createGeometryMeter(scene);
+  const meter = await createGeometryMeter(scene, native ? exchange : options);
   try {
     if (!native) for (const tile of scene.tiles ?? []) {
       const cost = meter.measure(tile);

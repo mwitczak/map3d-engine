@@ -45,6 +45,7 @@ impl Live {
         let gi = GiProbes::new(device);
         let walls = enclosed.then(|| replace(&mut e.detail.wall_light, wall_light::WallLight::new(device)));
         let inputs = Inputs {
+            atlas: e.atlas.as_deref(),
             camera: &e.camera,
             shadows: Some(e.shadows.maps()),
             mirrors: &e.blank,

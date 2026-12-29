@@ -1,4 +1,4 @@
-import type { Source, Material, Mesh, Instance, Part, Camera, Scene, TileCost, StreamingRenderer, TileLight, Point } from './index.js';
+import type { Source, Material, Mesh, Instance, Part, Camera, Scene, TileCost, StreamingRenderer, TileLight, Point, GeometryMeterOptions } from './index.js';
 
 export type XY = [number, number];
 export type Scalar = string | number | boolean;
@@ -311,9 +311,9 @@ export interface BuildingGeometryConstructor {
     light(bounds: BuildingBox, options: { materials: Record<string, Material> }): TileLight | undefined;
   };
 }
-export function createBuildingBuilder(options: { scene: Scene; Buildings: BuildingGeometryConstructor }): Promise<BuildingBuilder>;
+export function createBuildingBuilder(options: GeometryMeterOptions & { scene: Scene; Buildings: BuildingGeometryConstructor }): Promise<BuildingBuilder>;
 
-export interface BuildingStreamOptions {
+export interface BuildingStreamOptions extends GeometryMeterOptions {
   scene: Scene;
   /** Supply a constructor for local generation or an asynchronous builder for transferred tasks. */
   Buildings?: BuildingGeometryConstructor;

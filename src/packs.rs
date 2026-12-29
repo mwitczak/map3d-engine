@@ -44,6 +44,14 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             })
     });
     if !materials_ok || !models_ok { return Err("nonfinite pack number".into()); }
+    for (id, page) in &pack.atlas_v1 {
+        if id.is_empty() || !pack.materials.contains_key(id) {
+            return Err(format!("atlasV1: unknown material {id} in pack {}", pack.id));
+        }
+        if !crate::atlas::valid_digest(&page.sha256) {
+            return Err(format!("atlasV1 {}/{id} needs a lowercase SHA-256 digest", pack.id));
+        }
+    }
     for (field, map) in [("glass", &pack.glass), ("skyVisibility", &pack.sky_visibility)] {
         for (id, value) in map {
             if id.is_empty() || !pack.materials.contains_key(id) {
@@ -282,6 +290,7 @@ pub fn read_region(source: &Source, name: &str) -> Result<Region> {
 
 #[derive(Default)]
 pub(crate) struct Effects {
+    pub atlas: crate::atlas::Layout,
     pub glass: BTreeMap<String, u8>,
     pub sky_visibility: BTreeMap<String, u8>,
     pub emitters: BTreeMap<String, Emitter>,
@@ -300,11 +309,15 @@ pub(crate) fn resolve(scene: &mut Scene) -> Result<Effects> {
 pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &PackInput)) -> Result<Effects> {
     let mut ids = BTreeSet::new();
     let mut materials = BTreeMap::new();
+    let mut pages = BTreeMap::new();
     let mut models = BTreeMap::new();
     let mut windows = BTreeMap::new();
     for source in &scene.packs {
         let pack = read_pack(source)?;
         inspect(source, &pack);
+        for (id, page) in pack.atlas_v1 {
+            pages.insert((source.priority, id), crate::atlas::Page::new(&pack.id, page.sha256));
+        }
         if !ids.insert(pack.id) {
             return Err("invalid or duplicate pack".into());
         }
@@ -362,7 +375,10 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((_, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant), (glass, sky))) in materials {
+    for (key, (m, (emitter, flags, leaves, is_wire, is_bark, variant), (glass, sky))) in materials {
+        let page = pages.remove(&key);
+        let (_, id) = key;
+        effects.atlas.resolve(&id, page);
         if let Some(t) = glass { effects.glass.insert(id.clone(), t); } else { effects.glass.remove(&id); }
         if let Some(f) = sky { effects.sky_visibility.insert(id.clone(), f); } else { effects.sky_visibility.remove(&id); }
         if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
@@ -388,6 +404,7 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
         if is_wire { effects.wires.insert(id.clone()); } else { effects.wires.remove(&id); }
         scene.materials.insert(id, m);
     }
+    effects.atlas.assign_slots();
     for (id, style) in leafy {
         let slot = effects.cards.iter().position(|s| *s == style).unwrap_or(effects.cards.len());
         if slot == cards::STYLES { return Err("more than eight card styles".into()); }

@@ -4,6 +4,14 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GeometryProblem {
+    AtlasBudget { used_bytes: u64, needed_bytes: u64, total_bytes: u64 },
+    AtlasPageLimit { pages: usize, limit: usize },
+    UnsupportedAtlas {
+        reason: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<usize>,
+    },
+    InvalidUv { vertices: usize, pairs: usize, vertex: Option<usize> },
     NonPlanarGlass { part: usize, triangle: usize, deviation: f64, tolerance: f64 },
     UnsupportedGlass { part: usize, reason: &'static str },
     GlassMesh,
@@ -31,7 +39,7 @@ pub enum GeometryProblem {
 pub enum GeometrySeverity { Error, Warning }
 
 /// One model or a group of occurrences in one tile. Values describe the first occurrence.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GeometryDiagnostic {
     #[serde(flatten)]
@@ -41,6 +49,10 @@ pub struct GeometryDiagnostic {
     pub model_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tile_id: Option<String>,
     pub instance_ids: Vec<String>,
@@ -97,7 +109,9 @@ impl GeometryProblem {
             Self::InvalidTransform => "invalid transform or tint".into(),
             Self::InvalidGeometry => "invalid geometry".into(),
             Self::InvalidFeatureId => "invalid feature ID".into(),
-            Self::TileVertexLimit { .. } | Self::InvalidTile | Self::InvalidMesh | Self::GlassMesh => unreachable!(),
+            Self::TileVertexLimit { .. } | Self::InvalidTile | Self::InvalidMesh | Self::GlassMesh
+            | Self::AtlasBudget { .. } | Self::AtlasPageLimit { .. } | Self::UnsupportedAtlas { .. }
+            | Self::InvalidUv { .. } => unreachable!(),
         };
         let (prefix, tile_id, instance_ids) = match at {
             Placement::Model => (String::new(), None, Vec::new()),
@@ -117,7 +131,7 @@ impl GeometryProblem {
         };
         GeometryDiagnostic {
             problem: self, severity, model_id: Some(model.into()), material, tile_id,
-            instance_ids, mesh_id: None, count: 1, message,
+            instance_ids, mesh_id: None, pack_id: None, sha256: None, count: 1, message,
         }
     }
 }

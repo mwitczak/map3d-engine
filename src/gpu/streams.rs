@@ -134,6 +134,7 @@ type Pipeline = (RenderPipeline, BindGroup);
 
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
+    pub atlas: Option<&'a super::atlas::Pages>,
     pub camera: &'a Buffer,
     pub shadows: Option<[&'a TextureView; 4]>,
     pub mirrors: &'a TextureView,
@@ -144,6 +145,12 @@ pub(super) struct Inputs<'a> {
     pub probes: &'a super::Probes,
     pub detail: &'a super::Detail,
     pub optics: &'a super::optics::Optics,
+}
+
+impl<'a> Inputs<'a> {
+    fn mapped(self, kind: Kind, relative: bool) -> Option<&'a super::atlas::Pages> {
+        if self.shadows.is_some() && !relative && matches!(kind, Kind::Mesh | Kind::Ground) { self.atlas } else { None }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -244,7 +251,7 @@ impl Pipelines {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), ground: None, model: create("vsModel", &layouts(false, Kind::Model)),
             cutout: None, wire: None, blades: None, cover: 0., shadow: false, actors: None, relative: false,
-            style: Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true, sky: false } },
+            style: Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true, sky: false, atlas: false } },
         }
     }
 
@@ -279,9 +286,10 @@ impl Pipelines {
         if self.style.rare == rare || self.shadow { return; }
         let bark = rare.bark != self.style.rare.bark;
         let sky = rare.sky != self.style.rare.sky;
-        let land = Rare { bark, ..rare } != Rare { bark, ..self.style.rare };
+        let mapped = !self.relative && rare.atlas != self.style.rare.atlas;
+        let land = mapped || Rare { bark, atlas: false, ..rare } != Rare { bark, atlas: false, ..self.style.rare };
         self.style.rare = rare;
-        if sky { self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh, self.relative); }
+        if sky || mapped { self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh, self.relative); }
         if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground, self.relative)); }
         if bark || sky { self.model = Self::create(device, shader, inputs, self.style, Kind::Model, self.relative); }
         if let Some(actors) = &mut self.actors { actors.support_rare(device, shader, inputs, rare); }
@@ -304,7 +312,7 @@ impl Pipelines {
             .chain(self.cutout.as_mut().map(|p| (p, Kind::Cutout)))
             .chain(self.wire.as_mut().map(|p| (p, Kind::Wire)))
             .chain(self.blades.as_mut().map(|p| (p, Kind::Blades))) {
-            *group = Self::group(device, pipeline, inputs, kind);
+            *group = Self::group(device, pipeline, inputs, kind, self.relative);
         }
     }
 
@@ -329,11 +337,14 @@ impl Pipelines {
         })
     }
 
-    fn group(device: &Device, pipeline: &RenderPipeline, inputs: Inputs, kind: Kind) -> BindGroup {
+    fn group(device: &Device, pipeline: &RenderPipeline, inputs: Inputs, kind: Kind, relative: bool) -> BindGroup {
+        let atlas = inputs.mapped(kind, relative).map(|p| p.entries());
+        let cards = Self::cards(inputs.cards, kind);
+        let extra = atlas.as_ref().map_or(cards.as_slice(), |entries| entries.as_slice());
         match inputs.shadows {
             Some(maps) => super::world_group(
                 device, pipeline, inputs.camera, maps, inputs.mirrors, inputs.grids,
-                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, inputs.optics, Self::cards(inputs.cards, kind).as_slice(), kind.reads(),
+                inputs.lights, inputs.light_cells, inputs.probes, inputs.detail, inputs.optics, extra, kind.reads(),
             ),
             None => Self::caster_group(device, pipeline, inputs.camera, inputs.cards, kind),
         }
@@ -379,8 +390,9 @@ impl Pipelines {
                 attributes: &const { vertex_attr_array![9 => Float32x3] },
             });
         }
+        let shader = inputs.mapped(kind, relative).map_or(shader, |atlas| &atlas.shader);
         let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment, kind, &buffers);
-        let group = Self::group(device, &pipeline, inputs, kind);
+        let group = Self::group(device, &pipeline, inputs, kind, relative);
         (pipeline, group)
     }
 
@@ -509,7 +521,7 @@ mod tests {
         });
         let kind = Kind::Mesh;
         let rare = Rare::default();
-        let all = Rare { bark: true, logs: true, rock: true, weather: true, sky: false };
+        let all = Rare { bark: true, logs: true, rock: true, weather: true, sky: false, atlas: false };
         assert_eq!(kind.constants(rare), kind.constants(all));
         eprintln!("MAP3D-CONSTANTS {:?}", kind.constants(rare));
         let compile = |samples, indirect, cutaway, hollow| {

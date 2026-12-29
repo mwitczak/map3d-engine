@@ -54,18 +54,6 @@ impl From<&Source> for SourceRef {
 }
 // Higher vertex weights reveal more of the second material.
 contract!(MeshBlend { material: String, weights: Vec<f32> });
-contract!(Mesh {
-    id: String, material: String, vertices: Vec<Point>, indices: Vec<u32>,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    blend: Option<MeshBlend>,
-    /// Metres to ground, overhang, left and right walls as seen from outside.
-    /// Values at least `NO_CREASE` mean no obstacle.
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    creases: Option<Vec<[f32; 4]>>,
-    /// Persistent runoff and growth on masonry and tile roofs with surface detail.
-    #[serde(default, skip_serializing_if = "zero_strength")]
-    ageing: f32,
-});
 contract!(Instance {
     id: String, model: String, at: Point, yaw: f32, scale: Point,
     variation: f32,
@@ -99,23 +87,105 @@ impl TileLight {
     }
 }
 
-contract!(Tile {
-    id: String, meshes: Vec<Mesh>, instances: Vec<Instance>,
-    /// Distant downlights and windows require `cityLights`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    lamps: Vec<TileLamp>,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    light: Option<TileLight>,
-});
-contract!(Scene {
-    format: u32, generator: u32, seed: u32, packs: Vec<Source>,
-    #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
-    #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
-    tiles: Vec<Tile>,
-    /// Optional bathymetry and wind exposure for the ocean surface.
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    sea_floor: Option<SeaFloor>,
-});
+macro_rules! geometry_records {
+    ($scene:ident, $tile:ident, $mesh:ident, $($extra:tt)*) => {
+        contract!($mesh {
+            id: String, material: String, vertices: Vec<Point>, indices: Vec<u32>,
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            blend: Option<MeshBlend>,
+            /// Metres to ground, overhang, left and right walls as seen from outside.
+            /// Values at least `NO_CREASE` mean no obstacle.
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            creases: Option<Vec<[f32; 4]>>,
+            /// Persistent runoff and growth on masonry and tile roofs with surface detail.
+            #[serde(default, skip_serializing_if = "zero_strength")]
+            ageing: f32,
+            $($extra)*
+        });
+        contract!($tile {
+            id: String, meshes: Vec<$mesh>, instances: Vec<Instance>,
+            /// Distant downlights and windows require `cityLights`.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            lamps: Vec<TileLamp>,
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            light: Option<TileLight>,
+        });
+        contract!($scene {
+            format: u32, generator: u32, seed: u32, packs: Vec<Source>,
+            #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
+            #[serde(deserialize_with = "unique")] models: BTreeMap<String, Model>,
+            tiles: Vec<$tile>,
+            /// Optional bathymetry and wind exposure for the ocean surface.
+            #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+            sea_floor: Option<SeaFloor>,
+        });
+    };
+}
+
+geometry_records!(Scene, Tile, Mesh,);
+geometry_records!(SceneInput, TileInput, MeshInput,
+    /// One top-left-origin coordinate in the unit square per position.
+    #[serde(default, deserialize_with = "uv_pairs", skip_serializing_if = "Option::is_none")]
+    uv: Option<Vec<[f32; 2]>>,
+);
+
+fn uv_pairs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<[f32; 2]>>, D::Error> {
+    struct Pairs;
+    impl<'a> serde::de::Visitor<'a> for Pairs {
+        type Value = Vec<[f32; 2]>;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("an array of uv pairs")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'a>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut pairs = Vec::new();
+            while let Some(pair) = seq.next_element::<[f64; 2]>()? {
+                if !pair.iter().all(|v| (0.0..=1.0).contains(v)) {
+                    return Err(serde::de::Error::custom(format!("expected a finite uv pair in [0, 1] at vertex {}", pairs.len())));
+                }
+                pairs.push(pair.map(|v| v as f32));
+            }
+            Ok(pairs)
+        }
+    }
+    d.deserialize_seq(Pairs).map(Some)
+}
+
+impl SceneInput {
+    /// Extract geometry for a tile set or the eleven-float bake, omitting valid texture coordinates.
+    pub fn into_base(self) -> crate::Result<Scene> {
+        let (mut scene, tiles) = self.split();
+        for input in tiles {
+            let (tile, coordinates) = input.split();
+            for (i, uv) in coordinates {
+                let mesh = &tile.meshes[i];
+                if let Some((_, why)) = crate::atlas::invalid_uv(&uv, mesh.vertices.len()) {
+                    return Err(format!("tile {}, mesh {}: {why}", tile.id, mesh.id));
+                }
+            }
+            scene.tiles.push(tile);
+        }
+        Ok(scene)
+    }
+
+    pub(crate) fn split(self) -> (Scene, Vec<TileInput>) {
+        let Self { format, generator, seed, packs, materials, models, tiles, sea_floor } = self;
+        (Scene { format, generator, seed, packs, materials, models, tiles: Vec::new(), sea_floor }, tiles)
+    }
+}
+
+impl TileInput {
+    pub(crate) fn split(self) -> (Tile, crate::atlas::Coordinates) {
+        let Self { id, meshes, instances, lamps, light } = self;
+        let mut coordinates = BTreeMap::new();
+        let meshes = meshes.into_iter().enumerate().map(|(i, m)| {
+            let MeshInput { id, material, vertices, indices, blend, creases, ageing, uv } = m;
+            if let Some(uv) = uv { coordinates.insert(i, uv); }
+            Mesh { id, material, vertices, indices, blend, creases, ageing }
+        }).collect();
+        (Tile { id, meshes, instances, lamps, light }, coordinates)
+    }
+}
+
 contract!(Cutaway {
     center: Point, radius: f32,
     /// Up to eight more positions joined in order from the centre.
@@ -462,6 +532,12 @@ pub struct Region {
     pub climate: Option<Atmosphere>,
 }
 
+named_record!(AtlasPage { sha256: String });
+
+fn atlas_pages<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, AtlasPage>, D::Error> {
+    unique(d).map_err(|e| serde::de::Error::custom(format!("atlasV1 supports masked colour only: {e}")))
+}
+
 contract!(PackInput {
     format: u32, id: String, version: String,
     #[serde(deserialize_with = "unique")] materials: BTreeMap<String, Material>,
@@ -496,6 +572,9 @@ contract!(PackInput {
     cards: BTreeMap<String, CardStyle>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     window_grids: BTreeMap<String, WindowGrid>,
+    /// SHA-256 of one straight, top-down 256 × 256 sRGB RGBA8 page per material.
+    #[serde(default, deserialize_with = "atlas_pages", skip_serializing_if = "BTreeMap::is_empty")]
+    atlas_v1: BTreeMap<String, AtlasPage>,
     /// Transmission at a model's two-sided glass facets, from zero to one.
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     glass: BTreeMap<String, f64>,

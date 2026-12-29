@@ -111,6 +111,12 @@ fn meshSurface(p: vec3f, n: vec2f, color: vec4f, params: vec2f, effect: vec4u) -
             s.params.y -= BELOW_SILL;
             s.clip = view.vp * vec4f(s.p, 1);
         }
+    } else if (MATERIAL_ATLAS && code < 64u) {
+        let pair = effect.x | (effect.y << 8u) | (effect.z << 16u);
+        s.uv = vec2f(vec2u(pair & 4095u, pair >> 12u)) / 4095.0;
+        s.effect = vec4u(0, 0, 0, (s.effect.w & ~1u) | ((code - 31u) << 24u));
+        if (MATERIAL_SKY && (effect.w & 1u) != 0u) { return shelteredSurface(s); }
+        return s;
     } else if (code >= 128u && code < 248u) {
         s.uv = vec2f(f32((code - 128u) >> 1u) / 59.0, f32(code & 1u));
     } else if (code == 249u) {
@@ -1655,7 +1661,7 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
                 look.relief, mix(look.fuzz, other.fuzz, blended), true);
         }
         normal = look.normal;
-        material.color = look.color;
+        material.color = atlasColor(s, area, look.color);
         material.params.x = look.rough;
         high = look.high;
         soak = look.soak;
