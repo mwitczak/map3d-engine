@@ -63,7 +63,7 @@ const FEET: usize = 8;
 fn feet(lib: &Library, name: &str) -> Vec<Foot> {
     let mut feet = Vec::<Foot>::new();
     let (mut leaves, mut sward) = (Bounds::EMPTY, Bounds::EMPTY);
-    let _ = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, _| {
+    let _ = lib.visit_parts(name, Mat4::IDENTITY, true, |p, transform, triangles, _| {
         let faces = triangles.iter().map(|t| t.map(|v| transform.transform_point3(v)));
         if matches!(p.shape, Shape::Blade) {
             for v in triangles.iter().flatten().filter(|v| v.z == 0.) {
@@ -151,13 +151,16 @@ impl Models {
         let mut vertices = Vec::<GpuVertex>::new();
         let mut used_bytes = 0;
         for (name, parts) in &lib.models {
+            let glazing = lib.glazing(name);
+            if glazing.is_some_and(|g| g.only || !g.problems.is_empty()) { continue; }
             let window = parts.iter().position(|p| lib.effects.surfaces.get(&p.spec.material).is_some_and(|s| s & CUTOUT == 128));
             if let Some(part) = window.filter(|_| !lib.has_stand_in(name)) {
                 models.skipped.insert(name.clone(), GeometryProblem::WindowWithoutStandIn { part });
                 continue;
             }
             let corners = lib.corners(name);
-            let needed_bytes = (corners as u64).saturating_mul(size_of::<GpuVertex>() as u64);
+            let opaque = corners.saturating_sub(glazing.map_or(0, |g| g.corners));
+            let needed_bytes = (opaque as u64).saturating_mul(size_of::<GpuVertex>() as u64);
             if needed_bytes > SHARED_BYTES - used_bytes {
                 models.skipped.insert(name.clone(), GeometryProblem::SharedModelBudget {
                     needed_bytes, used_bytes, total_bytes: SHARED_BYTES,
@@ -171,7 +174,7 @@ impl Models {
             let mut min_height = f32::INFINITY;
             let mut triangle = 0;
             let reach = lib.reach.get(name).copied();
-            let result = lib.visit_parts(name, Mat4::IDENTITY, |p, transform, triangles, outward| {
+            let result = lib.visit_parts(name, Mat4::IDENTITY, true, |p, transform, triangles, outward| {
                 let (mut effect, emitter) = lib.effect(&p.material, None, 0.);
                 let mut code = u8::from(p.fixed_color);
                 if let Some(e) = emitter {
@@ -197,7 +200,11 @@ impl Models {
                     if reach.is_none() { min_height = min_height.min(height); }
                     face.add(&mut vertices, mat, Vec3::ONE, effect)?;
                 }
-                for v in &mut vertices[begin..] { v.color[3] = code; }
+                if let Some(&fraction) = lib.effects.sky_visibility.get(&p.material) {
+                    for v in &mut vertices[begin..] { v.sky(mat.roughness, fraction, Some(p.fixed_color)); }
+                } else {
+                    for v in &mut vertices[begin..] { v.color[3] = code; }
+                }
                 let solid = vertices.len() > begin;
                 if vertices.last().is_some_and(|v| v.effect[3] & CUTOUT == CUTOUT) { cards.extend(vertices.drain(begin..)); }
                 if let Some(e) = emitter {
@@ -334,6 +341,7 @@ struct Batch {
 
 #[derive(Default)]
 pub(crate) struct Instances {
+    pub glass: Option<Box<glass::Windows>>,
     pub poses: Vec<Pose>,
     batches: Vec<Batch>,
     pub corners: usize,
@@ -359,6 +367,8 @@ pub(crate) enum Draw {
 const PATCH: f32 = 14.;
 
 impl Instances {
+    pub(crate) fn glass_corners(&self) -> usize { self.glass.as_ref().map_or(0, |g| g.corners) }
+
     pub(super) fn stand(&mut self, model: &Prototype, state: &InstanceState) {
         self.feet.extend(model.feet.iter().map(|f| f.placed(state)));
     }

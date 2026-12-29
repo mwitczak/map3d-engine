@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 pub(crate) mod diagnostics;
+pub(crate) mod glass;
 pub(crate) mod instances;
 pub(crate) mod meter;
 use diagnostics::Placement;
@@ -47,13 +48,16 @@ pub(crate) struct GpuVertex {
     effect: [u8; 4],
 }
 
+pub(crate) fn pack_normal([x, y, z]: Point) -> [i16; 2] {
+    let length = x.abs() + y.abs() + z.abs();
+    let (x, y) = (x / length, y / length);
+    let fold = |a: f32, b: f32| (1. - b.abs()) * if a < 0. { -1. } else { 1. };
+    let normal = if z < 0. { [fold(x, y), fold(y, x)] } else { [x, y] };
+    normal.map(|n| (n * 32767.).round() as i16)
+}
+
 impl From<&Vertex> for GpuVertex {
     fn from(v: &Vertex) -> Self {
-        let [x, y, z] = v.normal;
-        let length = x.abs() + y.abs() + z.abs();
-        let (x, y) = (x / length, y / length);
-        let fold = |a: f32, b: f32| (1. - b.abs()) * if a < 0. { -1. } else { 1. };
-        let normal = if z < 0. { [fold(x, y), fold(y, x)] } else { [x, y] };
         let [r, g, b] = v.color.map(|c| (c * 255.).round() as u8);
         let [code, seed] = v.grid;
         let mut surface = v.surface.map(|s| (s * 65535.).round() as u16);
@@ -65,7 +69,7 @@ impl From<&Vertex> for GpuVertex {
         }
         Self {
             position: v.position,
-            normal: normal.map(|n| (n * 32767.).round() as i16),
+            normal: pack_normal(v.normal),
             color: [r, g, b, code],
             surface,
             effect: v.effect,
@@ -109,6 +113,8 @@ pub(crate) trait TileVertex: From<Vertex> {
     fn roof(_vertices: &mut [Self]) {}
 
     fn room(&mut self) {}
+
+    fn sky(&mut self, _roughness: f32, _visibility: u8, _shared: Option<bool>) {}
 
     fn need(&self) -> Need { Need::Neither }
 }
@@ -207,6 +213,11 @@ impl TileVertex for GpuVertex {
         if (16..24).contains(&(self.effect[3] >> 3)) { self.color[3] = ROOM; }
     }
 
+    fn sky(&mut self, roughness: f32, visibility: u8, shared: Option<bool>) {
+        self.surface[0] = u16::from_be_bytes([(roughness * 255.).round() as u8, visibility]);
+        self.color[3] = shared.map_or(SHELTERED, |fixed| SHELTERED_MODEL | u8::from(fixed));
+    }
+
     fn need(&self) -> Need {
         match (self.color[3], self.effect[3] >> 3) {
             (BLEND..BLEND_END | BARK, _) => Need::Land,
@@ -244,10 +255,16 @@ pub(crate) struct Rare {
     pub logs: bool,
     pub rock: bool,
     pub weather: bool,
+    pub sky: bool,
 }
 
 impl Rare {
-    pub fn or(self, other: Self) -> Self { Self { bark: self.bark || other.bark, logs: self.logs || other.logs, rock: self.rock || other.rock, weather: self.weather || other.weather } }
+    pub fn or(self, other: Self) -> Self {
+        Self { bark: self.bark || other.bark, logs: self.logs || other.logs, rock: self.rock || other.rock,
+            weather: self.weather || other.weather, sky: self.sky || other.sky }
+    }
+
+    pub fn for_scene(self, other: Self) -> Self { Self { sky: other.sky, ..self.or(other) } }
 
     pub fn dry(self) -> Self { Self { weather: false, ..self } }
 }
@@ -263,6 +280,8 @@ const BARK: u8 = 254;
 const BLEND: u8 = 64;
 const BLEND_END: u8 = 128;
 const ROOF: u8 = 128;
+const SHELTERED_MODEL: u8 = 194;
+const SHELTERED: u8 = 248;
 const CREASED: u8 = 250;
 const ROOM: u8 = 249;
 
@@ -332,7 +351,11 @@ impl<'a> From<&'a Actor> for InstanceState<'a> {
 }
 
 impl<'a> InstanceState<'a> {
-    fn world(&self) -> Mat4 {
+    pub(crate) fn actor(a: &'a Actor, dynamics: Option<&FrameDynamics>) -> Self {
+        Self { tilt: dynamics.and_then(|data| data.tilts.get(&a.id).copied()), ..Self::from(a) }
+    }
+
+    pub(crate) fn world(&self) -> Mat4 {
         let mut world = Mat4::from_translation(self.at.into()) * Mat4::from_rotation_z(self.yaw);
         if let Some([x, y]) = self.tilt {
             world = world * Mat4::from_rotation_y(y) * Mat4::from_rotation_x(x);
@@ -614,11 +637,19 @@ struct ModelPart {
     triangles: OnceLock<Vec<[Vec3; 3]>>,
 }
 
+fn part_transform(world: Mat4, p: &Part, repeat: u32) -> (Mat4, f32) {
+    let angle = p.yaw + TAU * repeat as f32 / p.repeat as f32;
+    let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
+        * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
+    (transform, angle)
+}
+
 pub(crate) struct Library {
     pub seed: u32,
     pub sea_floor: Option<SeaFloor>,
     materials: BTreeMap<String, Material>,
     models: BTreeMap<String, Vec<ModelPart>>,
+    glazing: BTreeMap<String, glass::Glazing>,
     distant: BTreeMap<String, (String, f32)>,
     reach: BTreeMap<String, f32>,
     pub vertex_limit: usize,
@@ -637,7 +668,7 @@ pub(crate) struct TileGeometry<V = Vertex> {
 }
 
 impl<V> TileGeometry<V> {
-    pub fn count(&self) -> usize { self.vertices.len() + self.wires.len() + self.instances.corners }
+    pub fn count(&self) -> usize { self.draw_count() + self.wires.len() + self.instances.glass_corners() }
 
     pub fn draw_count(&self) -> usize { self.vertices.len() + self.instances.corners }
 }
@@ -689,7 +720,9 @@ impl<V: TileVertex> TileBuild<V> {
                 let state = InstanceState::feature(item, lib.seed)?;
                 if cache.for_pose(&state).is_ok() || lib.requires_shared(state.model) { continue; }
             }
-            corners = corners.saturating_add(lib.corners(&item.model));
+            let input = lib.corners(&item.model);
+            let panes = if V::DRAWN { lib.glazing(&item.model).map_or(0, |g| g.corners) } else { 0 };
+            corners = corners.saturating_add(input.saturating_sub(panes));
         }
         Ok(Self::empty(order, lights, corners))
     }
@@ -746,9 +779,22 @@ impl<V: TileVertex> TileBuild<V> {
             match feature {
                 Feature::Mesh(i) => {
                     let m = &tile.meshes[i];
+                    if let Some((_, reason)) = lib.glass_mesh(m) {
+                        return Err(format!("tile {}, mesh {}: {reason}", tile.id, m.id));
+                    }
                     if self.offset == 0 { self.wire_start = before_wires; }
                     let mat = lib.materials.get(&m.material);
                     let mut panels = if mat.is_none() { lib.panel_wall(&m.material) } else { None };
+                    let sky = if lib.has_sky_visibility() {
+                        let map = &lib.effects.sky_visibility;
+                        let value = map.get(&m.material).copied();
+                        if (value.is_some() && (m.blend.is_some() || m.creases.is_some()))
+                            || m.blend.as_ref().is_some_and(|b| map.contains_key(&b.material))
+                            || (panels.is_some() && m.material.split_once('/').is_some_and(|(_, wall)| map.contains_key(wall))) {
+                            return Err(format!("skyVisibility requires a plain mesh without grids, blend or creases in {}", m.id));
+                        }
+                        value
+                    } else { None };
                     let batch = panels.and_then(|_| crate::grids::batch_key(&m.id));
                     *facade_batches |= batch.is_some();
                     if mat.is_none() && panels.is_none() { return Err("unknown material".into()); }
@@ -807,6 +853,9 @@ impl<V: TileVertex> TileBuild<V> {
                             for (v, weight) in vertices[first..].iter_mut().zip(weights) { v.blend(weight, under); }
                         }
                     }
+                    if let (Some(fraction), Some(mat)) = (sky, mat) {
+                        for v in &mut vertices[before..] { v.sky(mat.roughness, fraction, None); }
+                    }
                     quota -= count;
                     self.offset += count;
                     if self.offset == m.indices.len() {
@@ -825,8 +874,19 @@ impl<V: TileVertex> TileBuild<V> {
                 Feature::Instance(i) => {
                     let item = &tile.instances[i];
                     let state = InstanceState::feature(item, lib.seed)?;
+                    let glass = if V::DRAWN && lib.has_glass() {
+                        lib.check_glass(state.model, Placement::Instance(&tile.id, &item.id))?
+                    } else { None };
+                    if let Some(g) = glass {
+                        state.validate()?;
+                        instances.glass.get_or_insert_with(Default::default)
+                            .push(&item.id, state.model, state.world(), g)
+                            .map_err(|why| why.describe(lib, state.model, Placement::Instance(&tile.id, &item.id)).message)?;
+                    }
                     let sharing = models.map(|m| m.for_pose(&state)).transpose();
-                    if let Ok(Some(model)) = sharing {
+                    if let Some(g) = glass.filter(|g| g.only) {
+                        quota = quota.saturating_sub(g.corners);
+                    } else if let Ok(Some(model)) = sharing {
                         quota = quota.saturating_sub(model.input_corners);
                         let bounds = instances.push(model, &state, before, lib.vertex_limit, None, 0., Some(lights))?;
                         instances.stand(model, &state);
@@ -846,7 +906,7 @@ impl<V: TileVertex> TileBuild<V> {
                 for i in (before..vertices.len()).step_by(3) { self.stretches.push(i + 3, vertices[i].need()); }
             }
             let end = vertices.len() + instances.corners;
-            if end + wires.len() > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
+            if end + wires.len() + instances.glass_corners() > lib.vertex_limit { return Err(GEOMETRY_LIMIT.into()); }
             if before < vertices.len() {
                 let offset = instances.corners;
                 extend_blocks(blocks, before + offset, end, |a, b| {
@@ -882,7 +942,17 @@ fn extend_blocks(blocks: &mut Vec<Bounds>, mut at: usize, end: usize,
 }
 
 impl Library {
-    pub fn build(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
+    pub fn build(scene: Scene) -> Result<(Self, Vec<Tile>)> {
+        let (lib, tiles) = Self::registry(scene)?;
+        for (name, glass) in &lib.glazing {
+            if let Some(why) = glass.problems.first() {
+                return Err(why.describe(&lib, name, Placement::Model).message);
+            }
+        }
+        Ok((lib, tiles))
+    }
+
+    fn registry(mut scene: Scene) -> Result<(Self, Vec<Tile>)> {
         if let Some(floor) = &scene.sea_floor { floor.check()?; }
         if scene.format != FORMAT || scene.generator != GENERATOR {
             return Err("unsupported format or generator".into());
@@ -907,6 +977,12 @@ impl Library {
         for (id, model) in &scene.models {
             let blades = model.parts.iter().filter(|p| matches!(p.shape, Shape::Blade)).count();
             if blades == 0 && model.reach.is_none() { continue; }
+            if model.parts.iter().any(|p| matches!(p.shape, Shape::Blade) && effects.glass.contains_key(&p.material)) {
+                continue;
+            }
+            if model.parts.iter().any(|p| effects.sky_visibility.contains_key(&p.material)) {
+                return Err(format!("skyVisibility cannot be used on blades in {id}"));
+            }
             let Some(far) = model.reach.filter(|r| (1.0..=255.0).contains(r) && blades == model.parts.len()
                 && model.distant.is_none() && model.parts.iter().all(|p| plain(&p.material))) else {
                 return Err(format!("invalid blades in {id}"));
@@ -920,7 +996,8 @@ impl Library {
             let mut parts = Vec::with_capacity(model.parts.len());
             for p in model.parts {
                 if !scene.materials.contains_key(&p.material) || !positive(p.size)
-                    || !(1..=64).contains(&p.repeat) || !valid_facets(&p) || !p.taper.is_finite() || p.taper < 0.
+                    || !(1..=64).contains(&p.repeat) || (!effects.glass.contains_key(&p.material) && !valid_facets(&p))
+                    || !p.taper.is_finite() || p.taper < 0.
                     || !Vec3::from(p.center).is_finite() || !p.yaw.is_finite() || !p.tilt.is_finite()
                     || p.sides.is_some_and(|n| !matches!(p.shape, Shape::Stem) || !(3..=32).contains(&n))
                     || p.flare.is_some_and(|f| !matches!(p.shape, Shape::Stem) || !(0.0..=2.0).contains(&f)) {
@@ -930,7 +1007,9 @@ impl Library {
             }
             models.insert(id, parts);
         }
-        let lib = Self { seed: scene.seed, sea_floor: scene.sea_floor, materials: scene.materials, models, distant, reach, effects, vertex_limit: MAX_VERTICES };
+        let mut lib = Self { seed: scene.seed, sea_floor: scene.sea_floor, materials: scene.materials, models,
+            glazing: BTreeMap::new(), distant, reach, effects, vertex_limit: MAX_VERTICES };
+        lib.glazing = glass::Glazing::build(&lib);
         Ok((lib, scene.tiles))
     }
 
@@ -982,6 +1061,8 @@ impl Library {
     }
 
     pub fn has_bark(&self) -> bool { self.models.values().flatten().any(|p| self.is_bark(&p.spec.material)) }
+
+    pub fn has_sky_visibility(&self) -> bool { !self.effects.sky_visibility.is_empty() }
 
     pub fn rare(&self, tile: &Tile) -> Rare {
         let finish = |id: &str| self.effects.surfaces.get(id).copied().unwrap_or_default();
@@ -1055,7 +1136,7 @@ impl Library {
                 Shape::Frustum => 96,
                 Shape::Crown => 192,
                 Shape::Card => 6,
-                Shape::Facets => 3 * part.spec.triangles.as_ref().unwrap().len(),
+                Shape::Facets => 3 * part.spec.triangles.as_ref().map_or(0, Vec::len),
                 Shape::Blade => if part.spec.taper == 0. { 3 } else { 9 },
                 Shape::Stem => 6 * stem_sides(&part.spec) * (stem_rows(&part.spec).len() - 1),
             };
@@ -1099,15 +1180,24 @@ impl Library {
         out.clear();
         if let Some((_, instances)) = &mut batches { instances.clear(); }
         let mut stretches = Stretches::default();
+        let mut glass_corners = 0usize;
         for i in frame.ordered_actors(dynamics)?.into_values() {
             let a = &frame.actors[i];
-            let mut state = InstanceState::from(a);
-            state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
+            let mut state = InstanceState::actor(a, dynamics);
+            if V::DRAWN && self.has_glass() {
+                if let Some(g) = self.glazing(state.model) {
+                    glass_corners += g.corners;
+                    if glass_corners + out.len() + batches.as_ref().map_or(0, |(_, b)| b.corners) > MAX_VERTICES {
+                        return Err(GEOMETRY_LIMIT.into());
+                    }
+                    if g.only { state.validate()?; continue; }
+                }
+            }
             let signals = dynamics.and_then(|data| data.signals.get(&a.id));
             let refusal = if let Some((models, instances)) = &mut batches {
                 match models.for_pose(&state) {
                     Ok(model) => {
-                        instances.push(model, &state, out.len(), MAX_VERTICES, signals, frame.seconds, lights.as_deref_mut())?;
+                        instances.push(model, &state, out.len(), MAX_VERTICES - glass_corners, signals, frame.seconds, lights.as_deref_mut())?;
                         if let Some((offsets, poses)) = &mut relative { poses.push(offsets[i]); }
                         continue;
                     }
@@ -1129,7 +1219,7 @@ impl Library {
                 self.append(out, state, signals, frame.seconds, lights.as_deref_mut(), refusal)?;
             }
             for i in (before..out.len()).step_by(3) { stretches.push(i + 3, out[i].need()); }
-            if out.len() + batches.as_ref().map_or(0, |(_, i)| i.corners) > MAX_VERTICES {
+            if glass_corners + out.len() + batches.as_ref().map_or(0, |(_, i)| i.corners) > MAX_VERTICES {
                 return Err(GEOMETRY_LIMIT.into());
             }
         }
@@ -1154,13 +1244,16 @@ impl Library {
             });
         }
         let world = state.world();
-        self.visit_parts(state.model, world, |p, transform, triangles, outward| {
+        self.visit_parts(state.model, world, V::DRAWN, |p, transform, triangles, outward| {
             let color = if p.fixed_color { Vec3::ONE } else { Vec3::from(state.tint) };
             let (effect, emitter) = self.effect(&p.material, signals, seconds);
             let before = out.len();
             let (mat, bark) = (&self.materials[&p.material], self.is_bark(&p.material));
             for (index, &corners) in triangles.iter().enumerate() {
                 Face { part: p, transform, corners, index, outward, bark, variant: self.variant(&p.material), reach: 0. }.add(out, mat, color, effect)?;
+            }
+            if let Some(&fraction) = self.effects.sky_visibility.get(&p.material) {
+                for v in &mut out[before..] { v.sky(mat.roughness, fraction, None); }
             }
             if let (Some(e), Some(sources)) = (emitter, lights.as_deref_mut()) {
                 if e.reach > 0. && e.radiance != [0.; 3] && effect[3] & 1 != 0 && out.len() > before {
@@ -1172,18 +1265,17 @@ impl Library {
         })
     }
 
-    fn visit_parts(&self, model: &str, world: Mat4,
+    fn visit_parts(&self, model: &str, world: Mat4, opaque: bool,
                    mut visit: impl FnMut(&Part, Mat4, &[[Vec3; 3]], Vec3) -> Result<()>) -> Result<()> {
         let parts = self.models.get(model).ok_or("unknown model")?;
         let cards = || parts.iter().map(|p| &p.spec).filter(|p| matches!(p.shape, Shape::Card));
         let middle = cards().map(|p| p.center[2]).sum::<f32>() / cards().count().max(1) as f32;
         for part in parts {
             let p = &part.spec;
+            if opaque && self.effects.glass.contains_key(&p.material) { continue; }
             let triangles = part.triangles.get_or_init(|| unit_triangles(p));
             for j in 0..p.repeat {
-                let angle = p.yaw + TAU * j as f32 / p.repeat as f32;
-                let transform = world * Mat4::from_rotation_z(angle) * Mat4::from_translation(p.center.into())
-                    * Mat4::from_rotation_y(p.tilt) * Mat4::from_scale(p.size.into());
+                let (transform, angle) = part_transform(world, p, j);
                 let [x, y, z] = p.center;
                 let outward = Mat4::from_rotation_z(angle).transform_vector3(Vec3::new(x, y, z - middle));
                 visit(p, transform, triangles, world.transform_vector3(outward))?;

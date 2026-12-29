@@ -90,6 +90,21 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     cards: { leaf: deciduous([[0.7, 0.4, 0.1]]) },
   };
   scene.packs.push(await packSource(JSON.stringify(woods)));
+  const shelter: Pack = {
+    format: 1, id: 'shelter', version: '1',
+    materials: {
+      pane: { color: [0.8, 0.9, 1], roughness: 0.1, metallic: 0 },
+      bench: { color: [0.4, 0.2, 0.1], roughness: 0.8, metallic: 0 },
+    },
+    glass: { pane: 0.94 }, skyVisibility: { bench: 0.35 },
+    models: { shelter: model([
+      part('box', 'bench', [0, 0, 0.5], [2, 0.6, 0.1]),
+      part('facets', 'pane', [0, 0.4, 1], [1, 1, 1], {
+        triangles: [[[-1,0,-1],[1,0,-1],[1,0,1]], [[-1,0,-1],[1,0,1],[-1,0,1]]],
+      }),
+    ]) },
+  };
+  scene.packs.push(await packSource(JSON.stringify(shelter)));
   const planted = new Tiles(100);
   planted.plant('maple', [0, 0, 0], sunAt({ latitude: 0.9, tilt: 0, hour: 9 }).azimuth, [1, 1, 1]);
   scene.tiles.push(...planted.list('woods'));

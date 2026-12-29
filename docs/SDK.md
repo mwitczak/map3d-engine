@@ -147,8 +147,8 @@ name to reproduce a selection.
 ## Surface finishes
 
 The optional `finishes` dictionary assigns procedural detail to material IDs
-in the same pack. A higher-priority material replaces its finish, emission
-and weather settings together. Materials without a finish keep their solid
+in the same pack. A higher-priority material replaces its finish, emission,
+weather and optical settings together. An unmarked material keeps its solid
 colour. Finishes affect shading only. They leave the triangle count, picking
 and the 11-float output of `bake` unchanged.
 
@@ -170,7 +170,8 @@ get dark frames and few curtains. At night rooms differ in brightness and in the
 colour of their lamps, and a few are cold. All this follows from the place of a
 window, so it stays the same from frame to frame. The painted arch keeps the
 rectangular silhouette and shadow. Windows of models, such as those of a
-tram, keep a plain pane.
+tram, keep a plain opaque pane. For a view through the window, use
+[glass facets](#glass-and-light-under-a-roof).
 
 `tiles` draws interlocking tiles of 0.42 by 0.34 m with two rolls each. The rolls
 run on from row to row, the joints alternate and each row shades the one below.
@@ -323,6 +324,70 @@ derived from the canonical facade batch. The CPU mixes that key, the scene
 seed and the panel ordinal. Keep panel order stable within a batch. When
 a pixel spans more than one window, all panes show the average light. `bake`
 returns the four corners of each panel in the colour of the wall.
+
+### Glass and light under a roof
+
+These two optional pack maps work independently, with either camera depth
+mode. Use material IDs from the same pack and numbers from 0 to 1. The
+winning material in pack priority order supplies both settings, including
+their absence.
+
+```js
+const pack = {
+  format: 1, id: 'cab', version: '1',
+  materials: {
+    pane: { color: [0.84, 0.95, 1], roughness: 0.08, metallic: 0 },
+    seat: { color: [0.31, 0.64, 0.8], roughness: 0.78, metallic: 0 },
+  },
+  glass: { pane: 0.94 },
+  skyVisibility: { seat: 0.35 },
+  models: { windshield: { parts: [{
+    shape: 'facets', material: 'pane', center: [0, 1, 1.5], size: [2, 1, 1],
+    yaw: 0, tilt: 0, repeat: 1, taper: 1,
+    triangles: [
+      [[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5]],
+      [[-0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]],
+    ],
+  }] } },
+};
+scene.packs.push(await packSource(JSON.stringify(pack)));
+```
+
+Use one planar `facets` part per opening in a tile instance or actor.
+Supply a single layer of triangles. Both faces draw, so duplicating the back
+face doubles the effect. Use plain materials without finishes, emitters or
+leaf cards. The pane reflects the sky with a Fresnel factor that starts at
+4% head-on and rises towards grazing angles. Transmission controls how much
+of the remaining light comes through from the scene, with the balance in
+the material colour lit by the sky. Actor tint applies unless `fixedColor`
+is set. Even at 1 the reflection remains.
+
+`skyVisibility` scales diffuse sky fill, wall bounce and indirect light on
+plain solids, including simple tile meshes. It leaves direct sunlight, spots,
+local lamps and specular highlights in place. A value of 1 keeps the original
+packing. Lower values store visibility and roughness in eight bits each.
+Use separate materials for sheltered and exposed surfaces. Blades, wires,
+window grids, blended meshes and meshes with creases have their own shading.
+
+- Panes blend back to front by centre depth, then by placement ID, with tile instances before actors on an ID tie, then by part and repeat order.
+- Split intersecting panes into separately sortable parts.
+- Each pane tests every opaque depth sample and leaves depth unchanged.
+- Panes cast no shadows and do not receive shadow maps.
+- Mirror views omit panes, and the pane itself reflects only the sky.
+- Light probes see through panes and receive no light from them.
+- Live depth of field follows the opaque hit or the sky behind the pane.
+- Stills blend panes in each aperture sample before accumulation.
+- The sun veil sees the transmitted fraction of the solar disc in both air modes.
+- The low tier keeps authored panes and sky visibility, so omit pane parts to save the pass.
+- Panes follow the placed model across distance changes and stay visible through cutaways.
+- Particles and spray draw before glass, even when they are closer to the camera.
+- Glass has no refraction, rain shelter or wet interior treatment.
+
+The renderer blends visible panes in one pass into resolved HDR before
+bloom and exposure. It keeps a reusable buffer with 20 bytes per visible
+corner, rounded up to a power of two within the device limit. The pass and
+buffer are unnecessary when the scene has no panes. CPU `bake` keeps the
+original triangles and material values.
 
 ### Leaf cards
 
@@ -1618,14 +1683,18 @@ try {
 } finally { meter.dispose(); }
 ```
 
-`validate()` lists every model omitted from shared storage, even unused ones,
-in UTF-8 name order. `validate(tiles)` appends problems for each tile in input
+`validate()` lists invalid panes and models refused shared storage, even
+unused ones, in UTF-8 name order. A valid glass-only model needs no shared
+storage. `validate(tiles)` appends problems for each tile in input
 order. A sharing `warning` means each placement needs separate mesh vertices.
 An `error` prevents use of the affected model or placement. Cut-out cards
 and blades cannot expand this way. An ordinary unmasked card can.
 
-| Sharing code | Values for the first occurrence |
+| Geometry code | Values for the first occurrence |
 |---|---|
+| `nonPlanarGlass` | `material`, zero-based `part`, one-based `triangle` in the part and its maximum `deviation` from the plane of the largest triangle, above `tolerance` in metres. |
+| `unsupportedGlass` | `material`, zero-based `part` and `reason`, such as a solid shape, invalid facets or emission. |
+| `glassMesh` | `material` and `meshId`. Place a model with planar facets instead of assigning glass to a tile mesh. |
 | `windowWithoutStandIn` | Window `material` and zero-based `part`. A `distant` link in either direction allows sharing. |
 | `sharedModelBudget` | `neededBytes`, `usedBytes`, `totalBytes`. Models reserve input corners in name order up to 8 MiB. A discarded model keeps its reservation. `sharedModelBytes` counts stored vertices. |
 | `degenerateModel` | One-based `triangle` in part and repeat order where construction stopped. |
@@ -1635,11 +1704,17 @@ and blades cannot expand this way. An ordinary unmasked card can.
 | `trianglePrecision` | Scaled `thinnestHeight` must exceed `requiredHeight` in metres. The threshold uses the largest absolute coordinate (`maxCoordinate`) plus `extent`. `distance` is the Euclidean distance from the origin. |
 
 Within each tile, each `modelId` and `code` has a `count` and up to three
-`instanceIds` in UTF-8 order. Equal mesh errors give the first `meshId`.
+`instanceIds` in UTF-8 order. Pane errors also group by part.
+Equal mesh errors give the first `meshId`.
 An unreadable tile gives `invalidTile` with its zero-based `tileIndex` and
 `tileId` when available. Checks continue with the next tile. Each tile has
 the meter's own vertex limit. The renderer checks ownership across tiles
 and live budgets. `measure` and `measureParts` still stop at the first error.
+
+Static panes count towards `logicalCorners`, `modelCorners` and the tile
+vertex limit. Only the opaque portion can add shared poses or contacts.
+`gpuBytes` describes resident tile buffers and excludes the per-view pane
+buffer. Draw ranges exclude the separate glass pass.
 
 ## Editing tiles
 
@@ -2256,29 +2331,33 @@ Negate the pitch as well.
 
 The [vehicle interior example](../examples/vehicle-interior/scene.js) places
 the camera on the front actor with `attach`. The two sections share a pivot.
-The street and the cabin use one camera with `closeView`, open windows and
+The street and the cabin use one camera with `closeView`, fourteen panes and
 a 4 m near shadow range. The vehicle moves at 8 m/s and the camera turns forward between
 1 and 2 seconds. Set `?t=1` to pause as the post passes behind the rail.
-Choose a moment with `?view=rail`, `frame`, `outside`, `kerb`, `shadow`, `tunnel`,
+Choose a moment with `?view=rail`, `frame`, `pane`, `outside`, `kerb`, `shadow`, `floor`, `tunnel`,
 `signs` or `offset`. The last two show overlapping signs 1 km away and the
 same ride translated 8,192 m north. Use the comparison menu to hide the
-cabin or the post. Playback uses automatic exposure. Pausing fixes exposure
+cabin, post or panes, or restore full sky fill on the seats and floor.
+Playback uses automatic exposure. Pausing fixes exposure
 for direct comparisons.
 
 With Playwright and a matching WebAssembly build, run
 `node scripts/weather-chromium.mjs --vehicle` to check both depth modes.
-The default reports sign order and rail drift. With `closeView`, the nearer
+The pictures compare post visibility, pane colour, two panes seen from
+either side, sunlit and shaded seats, and floor brightness. The suite also
+reports sign order and rail drift. With `closeView`, the nearer
 sign must win in both feature orders at all 24 distances, and the rail
 must move by less than 0.25 pixels after translating the scene.
 
 Add `--intel --bench` to measure GPU timestamps at 1920 × 1080 on medium.
-A shows the street, B adds the cabin and C also enables `closeView`.
-After an unmeasured ABC pass, the benchmark runs all six orders of A, B
-and C. Each block discards 16 frames, holds still for 16 and moves for
-120. The JSON pairs corresponding frames within each triplet. For each
-difference, `gpuSpanMs.medianOfMediansMs` gives the median of the six
-paired block medians. A spread over 5% in any variant's block medians
-raises its `driftFlag`. Add `--long` to repeat the six orders three times.
+A shows the street, B adds the cabin with sheltered seats and floor,
+C enables `closeView` and D adds panes to C. After an unmeasured ABCD
+pass, the benchmark runs ABDC, BCAD, CDBA and DACB. Each block discards
+16 frames, holds still for 16 and moves for 120. The JSON pairs matching
+frames within each sequence. Read `pairedDMinusC.gpuSpanMs.medianOfMediansMs`
+for the median of four block medians of paired GPU span differences.
+A spread over 5% in any variant's block medians raises its `driftFlag`.
+Add `--long` to repeat the four sequences three times.
 
 ### Strobes
 

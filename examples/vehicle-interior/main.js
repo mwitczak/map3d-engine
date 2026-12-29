@@ -16,8 +16,9 @@ const ui = viewer('Vehicle interior', {
       .map(([id, { label }]) => `<option value="${id}">${label}</option>`).join('')}</select>
     <select id="layers" aria-label="Compare" data-icon="layers">
       <option value="all">All</option><option value="street">No cabin</option><option value="cabin">No post</option>
+      <option value="open">No panes</option><option value="bright">Full sky fill</option>
     </select>`,
-  help: 'Choose a moment or drag the time slider to pause. Hide the cabin or post to compare. Space plays or pauses. R restarts the ride.',
+  help: 'Choose a moment or drag the time slider to pause. Hide the cabin, post or panes, or restore full sky fill. Space plays or pauses. R restarts the ride.',
   filename: () => 'vehicle-' + view + '-' + seconds.toFixed(3) + '.png',
 });
 const slider = document.querySelector('#time'), clock = document.querySelector('#clock');
@@ -31,7 +32,7 @@ runPage(document.querySelector('canvas'), {
   continuous: () => running,
   setup({ renderer, request }) {
     function load() {
-      renderer.load(scene(view));
+      renderer.load(scene(view, { panes: layers.value !== 'open', shade: layers.value !== 'bright' }));
       if (layers.value === 'cabin') renderer.removeTile('post');
     }
     function link() {

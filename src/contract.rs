@@ -496,6 +496,12 @@ contract!(PackInput {
     cards: BTreeMap<String, CardStyle>,
     #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
     window_grids: BTreeMap<String, WindowGrid>,
+    /// Transmission at a model's two-sided glass facets, from zero to one.
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    glass: BTreeMap<String, f64>,
+    /// Fraction of sky fill and indirect light reaching a plain solid.
+    #[serde(default, deserialize_with = "unique", skip_serializing_if = "BTreeMap::is_empty")]
+    sky_visibility: BTreeMap<String, f64>,
 });
 
 named_record!(Moon { azimuth: f32, elevation: f32, strength: f32 });

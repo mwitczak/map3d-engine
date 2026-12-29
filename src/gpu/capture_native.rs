@@ -127,34 +127,56 @@ fn close_view_depth_probe_accepts_both_sample_counts() {
 #[test]
 #[ignore = "needs a GPU"]
 fn close_view_depth_at_every_sample_and_across_capture() {
+    let text = serde_json::json!({
+        "format":1,"id":"glass","version":"1","glass":{"blue":0.65},
+        "materials":{"blue":{"color":[0.05,0.2,1],"roughness":0,"metallic":0}},
+        "models":{"sheet":{"parts":[{"shape":"facets","material":"blue","center":[0,0,0],
+            "size":[1,1,1],"yaw":0,"tilt":0,"repeat":1,"taper":0,"triangles":[
+                [[-1,0,-1],[1,0,-1],[1,0,1]],[[-1,0,-1],[1,0,1],[-1,0,1]]
+            ]}]}}
+    }).to_string();
+    let glass = crate::Source { sha256: crate::content_hash(&text), text, priority: 0 };
     let scene = serde_json::from_value(serde_json::json!({
-        "format":1, "generator":1, "seed":11, "packs":[],
+        "format":1, "generator":1, "seed":11, "packs":[glass],
         "materials":{"red":{"color":[1,0,0],"roughness":1,"metallic":0}},
         "models":{"rail":{"parts":[{"shape":"box","material":"red","center":[0,0.04,0],
             "size":[0.12,0.08,0.16],"yaw":0,"tilt":0,"repeat":1,"taper":1}]}},
         "tiles":[{"id":"base","instances":[],"meshes":[{"id":"post","material":"red",
             "vertices":[[8192.3,2,-0.4],[8192.7,2,-0.4],[8192.7,2,0.4],[8192.3,2,0.4]],"indices":[0,1,2,0,2,3]}]}]
     })).unwrap();
-    let frame = serde_json::json!({
+    let mut frame = serde_json::json!({
         "tick":1,"seconds":0,"camera":{"eye":[8192.0003,0,0],"target":[8192.0003,1,0],"up":[0,0,1],
             "near":0.03,"far":6000,"focus":1,"blur":0,"fovY":std::f32::consts::FRAC_PI_2},
         "actors":[{"id":"rail","model":"rail","at":[8191.9128,0.35,0],"scale":[1,1,1],"tint":[1,1,1],"yaw":0},
             {"id":"expanded","model":"rail","at":[8192.0003,0.55,0],"scale":[1,1,100],"tint":[1,1,1],"yaw":0}]
     });
-    let view = crate::packed::close_view(&frame.to_string()).unwrap();
-    let frame = serde_json::from_value(frame).unwrap();
     let size = extent(128, 64).unwrap();
     let mut engine = setup_depth(scene, size, 512, true, Depth::Reversed);
+    let open = crate::packed::close_view(&frame.to_string()).unwrap();
+    let bare = live_view(&mut engine, &serde_json::from_value(frame.clone()).unwrap(), Some(&open));
+    check_hits(&engine);
+    assert_eq!(engine.glass.as_ref().unwrap().bytes(), 0);
+    frame["actors"].as_array_mut().unwrap().push(serde_json::json!({
+        "id":"glass","model":"sheet","at":[8192.0003,0.2,0],"scale":[1,1,1],"tint":[1,1,1],"yaw":0
+    }));
+    let view = crate::packed::close_view(&frame.to_string()).unwrap();
+    let frame = serde_json::from_value(frame).unwrap();
     let before = live_view(&mut engine, &frame, Some(&view));
+    assert!(before != bare);
+    let bytes = engine.glass.as_ref().unwrap().bytes();
+    assert!(bytes >= 6 * 20);
     assert_eq!(engine.poses.poses.len(), 1);
     assert!(!engine.actors.is_empty());
     check_hits(&engine);
     let mut job = Job::begin(&mut engine, frame.clone(), Options::new(16, 5), Some(view.clone())).unwrap();
+    assert!(engine.glass.is_none());
     let (fence, _) = job.sample(&mut engine).unwrap();
     read(&engine.device, &fence, 4);
+    assert!(engine.glass.as_ref().unwrap().bytes() >= 6 * 20);
     check_hits(&engine);
     job.end(&mut engine);
     assert_eq!(engine.samples, 4);
+    assert_eq!(engine.glass.as_ref().unwrap().bytes(), bytes);
     assert!(live_view(&mut engine, &frame, Some(&view)) == before);
     check_hits(&engine);
     engine.reconfigure(size, 1, FORMAT, false).unwrap();

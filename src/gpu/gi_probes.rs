@@ -135,6 +135,7 @@ struct Grid {
 
 #[derive(Clone, Copy)]
 pub(super) struct Inputs<'a> {
+    pub sky: bool,
     pub camera: &'a Buffer,
     pub shadows: [&'a TextureView; 4],
     pub blank: &'a TextureView,
@@ -172,7 +173,7 @@ fn entry(binding: u32, buffer: &Buffer) -> BindGroupEntry<'_> {
 impl Tracer {
     fn new(device: &Device, probes: &Probes, inputs: Inputs) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("probes"), source: ShaderSource::Wgsl(source().into()),
+            label: Some("probes"), source: ShaderSource::Wgsl(source(inputs.sky).into()),
         });
         let cells = VOXELS.as_uvec3().element_product() as u64;
         let storage = |label, bytes| buffer(device, label, cells * bytes, BufferUsages::STORAGE);
@@ -244,7 +245,10 @@ fn scene_group(device: &Device, pipeline: &RenderPipeline, probes: &Probes, inpu
         inputs.lights, inputs.light_cells, probes, inputs.detail, inputs.optics, &[entry(23, counters)], super::Reads::All)
 }
 
-fn source() -> String { super::overlay::after_world(include_str!("../gi_trace.wgsl")) }
+fn source(sky: bool) -> String {
+    let world = super::world_source(super::Depth::Forward, sky);
+    [world.as_ref(), include_str!("../gi_trace.wgsl")].concat()
+}
 
 pub(super) struct Probes {
     grid: Buffer,
@@ -555,8 +559,13 @@ mod tests {
     #[test]
     fn the_shader_is_valid_and_agrees_on_the_layout() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let module = naga::front::wgsl::parse_str(&source()).unwrap();
-        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        let parse = |sky| {
+            let module = naga::front::wgsl::parse_str(&source(sky)).unwrap();
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+            module
+        };
+        let module = parse(false);
+        parse(true);
         let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
             naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("ProbeGrid") => Some(*span),
             _ => None,
@@ -564,7 +573,7 @@ mod tests {
         assert_eq!(span, Some(size_of::<Grid>() as u32));
         for line in [format!("VOXELS = vec3i({}, {}, {})", VOXELS.x, VOXELS.y, VOXELS.z),
             format!("PROBES = vec3i({}, {}, {})", PROBES.x, PROBES.y, PROBES.z), format!("COUNTERS = {COUNTERS}u")] {
-            assert!(source().contains(&line), "{line}");
+            assert!(source(false).contains(&line), "{line}");
         }
     }
 }

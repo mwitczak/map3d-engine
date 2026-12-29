@@ -4,7 +4,7 @@ import { attach } from '../kit/index.js';
 import { localImports } from '../scripts/local-imports.mjs';
 import { sdk } from './support/wasm.mjs';
 
-localImports('kit');
+localImports('kit', 'engine');
 const { frameAt, moments, scene } = await import('../examples/vehicle-interior/scene.js');
 const world = scene();
 const parts = world.models.front.parts;
@@ -18,15 +18,73 @@ function rayAtX({ eye, target }, x) {
   return eye.map((v, i) => v + t * (target[i] - v));
 }
 
-test('the street, signs, post and both vehicle models validate at both origins', async () => {
-  for (const view of ['rail', 'offset']) {
-    const source = scene(view);
+test('the street, signs, post and both vehicle models validate at both origins and in the comparison views', async () => {
+  for (const [view, options] of [['rail'], ['offset'], ['pane', { panes: false }], ['floor', { shade: false }]]) {
+    const source = scene(view, options);
     const meter = await sdk.createGeometryMeter(source);
     try {
       const instances = moment(view).actors.map(({ tint, ...pose }) => ({ ...pose, variation: 0 }));
       assert.deepEqual(meter.validate([...source.tiles, { id: 'poses', instances, meshes: [] }]), []);
     } finally { meter.dispose(); }
   }
+});
+
+test('opening the windows removes only the fourteen panes and full sky fill keeps the same colours', async () => {
+  const open = scene('ride', { panes: false }), bright = scene('ride', { shade: false });
+  const [roof, glazing] = await Promise.all(world.packs.map(source => sdk.readPack(source)));
+  assert.deepEqual(glazing.glass, { pane: 0.94 });
+  assert.deepEqual(roof.skyVisibility, { cushion: 0.55, floor: 0.25 });
+  assert.deepEqual(open.packs, [world.packs[0]]);
+  assert.deepEqual(open.tiles, world.tiles);
+  assert.deepEqual(open.materials, world.materials);
+  assert.deepEqual(bright.packs, [world.packs[1]]);
+  assert.deepEqual(bright.materials, { ...world.materials, ...roof.materials });
+  assert.deepEqual(bright.models, world.models);
+  for (const [name, { parts }] of Object.entries(world.models)) {
+    const panes = parts.filter(p => p.material === 'pane');
+    assert.equal(panes.length, 7);
+    for (const p of panes) {
+      assert.equal(p.shape, 'facets');
+      assert.equal(p.triangles.length, 2);
+      assert(p.triangles.flat().every(v => v[p.center[0] ? 0 : 1] === 0));
+    }
+    assert.deepEqual(open.models[name].parts, parts.filter(p => p.material !== 'pane'));
+  }
+});
+
+test('a pane error identifies the model part and groups the affected tile placements', async () => {
+  const cab = structuredClone(world.models.front);
+  const index = cab.parts.findIndex(p => p.material === 'pane' && p.center[0] > 0);
+  cab.parts[index].triangles[1][2][0] += 0.1;
+  const meter = await sdk.createGeometryMeter({ ...world, models: { cab } });
+  try {
+    const instances = ['b', 'a', 'd', 'c'].map((id, i) => ({
+      id, model: 'cab', at: [0, 10 * i, 0], yaw: 0, scale: [1, 1, 1], variation: 0,
+    }));
+    const packed = sdk.packTile({ id: 'depot', meshes: [], instances });
+    const problems = meter.validate([packed]);
+    assert.equal(problems.length, 2);
+    for (const p of problems) {
+      assert.deepEqual([p.code, p.severity, p.modelId, p.material, p.part], ['nonPlanarGlass', 'error', 'cab', 'pane', index]);
+      assert(p.deviation > p.tolerance && p.tolerance > 0);
+    }
+    const [model, tile] = problems;
+    assert.equal(model.tileId, undefined);
+    assert.deepEqual([tile.tileIndex, tile.tileId, tile.count, tile.instanceIds], [0, 'depot', 4, ['a', 'b', 'c']]);
+    assert.throws(() => meter.measure(packed), e => String(e) === tile.message);
+  } finally { meter.dispose(); }
+});
+
+test('the material maps preserve the CPU geometry of placed cabins', async () => {
+  const instances = moment('rail').actors.map(({ tint, ...pose }) => ({ ...pose, variation: 0 }));
+  const cab = { ...world, tiles: [{ id: 'poses', instances, meshes: [] }] };
+  const packs = await Promise.all(world.packs.map(({ text }) => {
+    const { glass, skyVisibility, ...plain } = JSON.parse(text);
+    return sdk.packSource(JSON.stringify(plain));
+  }));
+  const before = await sdk.bake({ ...cab, packs });
+  assert(before.length > 0);
+  assert.deepEqual(await sdk.bake(cab), before);
 });
 
 test('each moment replays from seconds, with identical cameras and light when the cabin is hidden', async () => {
@@ -85,7 +143,20 @@ test('the post is 5 cm beyond the window and lies on the rail, jamb and outside 
   }
 });
 
-test('the sun ray from the seat crosses the open window and the post', () => {
+test('the post is visible through a side pane beside the rail', () => {
+  const { camera, actors: [front] } = moment('pane');
+  samePoint(camera.target, [1.38, 8, camera.eye[2]]);
+  const rail = parts.find(p => p.material === 'rail'), center = attach(front, rail.center);
+  assert(rayAtX(camera, center[0])[1] - center[1] > rail.size[1]);
+  const pane = parts.find(p => p.material === 'pane' && p.center[0] > 0 && p.center[1] > 0);
+  const at = attach(front, pane.center);
+  near(at[0] - camera.eye[0], 1.8);
+  near(camera.target[0] - 0.05 - at[0], 0.05);
+  const hit = rayAtX(camera, at[0]);
+  for (const axis of [1, 2]) assert(Math.abs(hit[axis] - at[axis]) < pane.size[axis] / 2);
+});
+
+test('the sun ray from the seat crosses the window and the post', () => {
   const { camera, dynamics: { environment }, actors: [front] } = moment('shadow');
   const cushion = parts.find(p => p.material === 'cushion' && p.center[1] > 0 && p.size[2] < 0.2);
   const top = attach(front, cushion.center);
@@ -97,6 +168,18 @@ test('the sun ray from the seat crosses the open window and the post', () => {
   const height = x => top[2] + (x - top[0]) * Math.tan(environment.sunElevation);
   assert(height(1.16) > 1.11 && height(1.28) < 2.22);
   assert(height(1.38) < 2.8);
+});
+
+test('the body shades the floor between the seats', () => {
+  const { camera, dynamics: { environment }, actors: [front] } = moment('floor');
+  const floor = parts.find(p => p.material === 'floor');
+  const wall = parts.find(p => p.material === 'body' && p.center[0] > 1.2);
+  const [x, y, z] = camera.target;
+  near(z, attach(front, floor.center)[2] + floor.size[2] / 2);
+  const at = attach(front, wall.center);
+  assert(Math.abs(y - at[1]) < wall.size[1] / 2);
+  const height = z + (at[0] - x) * Math.tan(environment.sunElevation);
+  assert(Math.abs(height - at[2]) < wall.size[2] / 2);
 });
 
 test('the eye reaches the tunnel portal at three seconds on the 6 km road', () => {

@@ -11,6 +11,7 @@ struct Live {
     cutaway: Pipelines,
     air: Air,
     overlay: Overlay,
+    glass: Option<Box<glass::Layer>>,
     plants: Option<foliage::LivePlants>,
     moving: Streams,
     lights: [Buffer; 2],
@@ -55,7 +56,7 @@ impl Live {
             detail: &e.detail,
             optics: &optics,
         };
-        let shader = world_shader(device, e.depth);
+        let shader = world_shader(device, e.depth, e.pipeline.rare().sky);
         let build = |cutaway| {
             let mut pipeline = Pipelines::new(
                 device,
@@ -87,6 +88,7 @@ impl Live {
             cutaway: replace(&mut e.cutaway, cutaway),
             air: replace(&mut e.air, air),
             overlay: take(&mut e.overlay),
+            glass: e.glass.take(),
             plants,
             moving: replace(&mut e.moving, Streams::reserve(device, "capture actors", 4)),
             lights: [e.light_data.clone(), e.light_cells.clone()],
@@ -125,6 +127,7 @@ impl Live {
         e.cutaway = self.cutaway;
         e.air = self.air;
         e.overlay = self.overlay;
+        e.glass = self.glass;
         if let (Some(live), Some(plants)) = (self.plants, &mut e.plants) {
             plants.restore(live);
         }
@@ -240,6 +243,7 @@ impl Job {
         let t = &e.targets;
         let mut bytes = PIXELS * (8 + 4 + 16 + 4 + 4) + self.shot.counter.size();
         bytes += t.veil.state.size() + e.overlay.instance_bytes() + e.timer.as_ref().map_or(0, Timer::buffer_bytes);
+        bytes += e.glass.as_ref().map_or(0, |g| g.bytes());
         bytes += e.moving.buffer.size()
             + self.live.detail.added_bytes(&e.detail)
             + e.shadows.added_bytes(&self.live.shadows);

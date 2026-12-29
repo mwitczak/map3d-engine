@@ -1,4 +1,4 @@
-import { limitFrame, tierRendererOptions } from '@map3d/engine';
+import { limitFrame, packSource, tierRendererOptions } from '@map3d/engine';
 import { projectPoint, viewProjection } from '@map3d/kit';
 import { frameAt, moments, scene } from '../examples/vehicle-interior/scene.js';
 import { check, makeCanvas, pixelReader, withRenderer } from './scenes/browser.js';
@@ -6,7 +6,8 @@ import { validTimings } from './scenes/timers.js';
 
 const params = new URL(import.meta.url).searchParams;
 const benchmark = params.has('--bench');
-const viewport = { width: 1920, height: 1080 }, world = scene();
+const viewport = { width: 1920, height: 1080 };
+const world = scene('ride', { panes: false }), glazed = scene();
 export const result = {
   browser: navigator.userAgent, benchmark, tier: 'medium', seed: world.seed,
   ...viewport, missingQueries: 0,
@@ -27,39 +28,114 @@ function patch({ camera, pixels }, point, halfWidth, halfHeight) {
   return colors;
 }
 
-async function occlusion(renderer, image) {
-  const views = ['rail', 'frame', 'outside', 'kerb'];
+const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+function strips(image) {
+  const shot = image('shadow');
+  const sample = (x, y) => mean(patch(shot, [x, y, 0.89], 3, 3).map(luma));
+  return [-0.15, 0, 0.15].map(dy => mean([0.47, 0.53, 0.59, 0.65, 0.71].map(x => sample(x, 8 + dy))));
+}
+
+function floorLuma(image) {
+  const shot = image('floor');
+  return mean(patch(shot, shot.camera.target, 6, 6).map(luma));
+}
+
+async function occlusion(renderer, image, source) {
+  renderer.load(source);
+  const views = ['rail', 'frame', 'outside', 'kerb', 'pane'];
   function sample() {
-    return views.map(view => [true, false].map(cabin => {
-      const shot = image(view, cabin);
-      return patch(shot, [1.38, 8, shot.camera.eye[2]], view === 'outside' ? 3 : 7, 10);
-    }));
-  }
-  function strips() {
-    const shot = image('shadow');
-    const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    const sample = (x, y) => mean(patch(shot, [x, y, 0.89], 3, 3).map(luma));
-    return [-0.15, 0, 0.15].map(dy => mean([0.47, 0.53, 0.59, 0.65, 0.71].map(x => sample(x, 8 + dy))));
+    const patches = {};
+    for (const view of views) {
+      const halfWidth = view === 'pane' ? 48 : view === 'outside' ? 3 : 7;
+      patches[view] = [true, false].map(cabin => {
+        const shot = image(view, cabin);
+        return patch(shot, [1.38, 8, shot.camera.eye[2]], halfWidth, 10);
+      });
+    }
+    return patches;
   }
   const red = sample();
-  const withPost = strips();
-  const post = world.tiles.find(t => t.id === 'post');
+  const withPost = strips(image), floor = floorLuma(image);
+  const post = source.tiles.find(t => t.id === 'post');
   await renderer.replaceTile({ ...post, meshes: post.meshes.map(m => ({ ...m, material: 'body' })) });
   const teal = sample();
   const postColorChange = {};
-  views.forEach((view, i) => {
-    const [withCabin, withoutCabin] = red[i].map((colors, j) => difference(colors, teal[i][j]));
+  for (const view of views) {
+    const [withCabin, withoutCabin] = red[view].map((colors, j) => difference(colors, teal[view][j]));
     postColorChange[view] = { withCabin, withoutCabin };
     check(withoutCabin > 12, 'Post missing from the control view ' + view + ': ' + withoutCabin);
-    check(view === 'kerb' ? withCabin > 12 : withCabin < 1,
+    check(view === 'kerb' || view === 'pane' ? withCabin > 12 : withCabin < 1,
       'Unexpected post visibility in ' + view + ': ' + withCabin);
-  });
+  }
 
   check(renderer.removeTile('post'), 'Missing post tile');
-  const withoutPost = strips();
+  const withoutPost = strips(image);
   const gain = withoutPost.map((v, i) => v - withPost[i]);
   check(gain[1] > 4 + Math.max(0, gain[0], gain[2]), 'Expected a local shadow on the cushion, gains ' + gain);
-  return { postColorChange, seatLuma: { withPost, withoutPost, gain } };
+  const mask = red.pane[0].map((rgb, i) => distance(rgb, teal.pane[0][i]) > 12);
+  const count = mask.filter(Boolean).length;
+  check(count > mask.length / 4 && count < mask.length * 3 / 4, 'Expected both edges of the post, pixels ' + count);
+  return { postColorChange, seatLuma: { withPost, withoutPost, gain }, floor, mask, pane: red.pane[0], rail: red.rail[0] };
+}
+
+function comparePanes(open, closed) {
+  const edges = open.mask.filter((v, i) => v !== closed.mask[i]).length;
+  const post = sample => sample.pane.filter((_, i) => open.mask[i]);
+  const tint = difference(post(open), post(closed)), rail = difference(open.rail, closed.rail);
+  const seat = Math.max(...['withPost', 'withoutPost'].flatMap(key =>
+    open.seatLuma[key].map((v, i) => Math.abs(v - closed.seatLuma[key][i]))));
+  const floor = Math.abs(open.floor - closed.floor);
+  const changes = { tint, rail, seat, floor, changedMaskPixels: edges };
+  check(tint > 1 && Math.max(rail, seat, floor) < 1 && edges <= 20, 'Unexpected pane changes ' + JSON.stringify(changes));
+  return changes;
+}
+
+function compareFill(renderer, image, closed) {
+  const shaded = { floor: closed.floor, shadow: closed.seatLuma.withPost[1], sun: closed.seatLuma.withoutPost[1] };
+  renderer.load(scene('ride', { shade: false }));
+  const floor = floorLuma(image), shadow = strips(image)[1];
+  check(renderer.removeTile('post'), 'Missing post for full sky fill');
+  const full = { floor, shadow, sun: strips(image)[1] };
+  const light = { shaded, full };
+  check(full.floor - shaded.floor > 6 && full.shadow - shaded.shadow > 8 && full.sun > full.shadow + 4 &&
+    shaded.sun > 0.9 * full.sun && shaded.sun < full.sun + 1, 'Unexpected cabin light ' + JSON.stringify(light));
+  return light;
+}
+
+async function twoPanes(renderer, read) {
+  const pane = glazed.models.front.parts.find(p => p.material === 'pane' && p.center[0] > 0);
+  const panel = material => ({ parts: [{ ...pane, material, center: [0, 0, 0] }] });
+  const tint = color => ({ color, roughness: 0.08, metallic: 0 });
+  const pack = await packSource(JSON.stringify({
+    format: 1, id: 'panes', version: '1', models: { amber: panel('amber'), blue: panel('blue') },
+    materials: { amber: tint([1, 0.6, 0.15]), blue: tint([0.15, 0.6, 1]) },
+    glass: { amber: 0.55, blue: 0.55 },
+  }));
+  renderer.load({ ...world, packs: [pack], materials: {}, models: {}, tiles: [] });
+  function sample(side, left, right) {
+    const frame = frameAt(0, 'ride', { cabin: false, autoExposure: false });
+    frame.camera.eye = [2 * side, 0, 1.64];
+    frame.camera.target = [0, 0, 1.64];
+    frame.dynamics.environment.sunAzimuth = 0;
+    for (const [i, model] of [left, right].entries()) if (model) {
+      frame.actors.push({ id: 'pane/' + i, model, at: [i - 0.5, 0, 1.64], yaw: 0, scale: [1, 1, 1], tint: [1, 1, 1] });
+    }
+    check(renderer.draw(limitFrame('medium', frame)), 'Missing pane picture');
+    return patch({ camera: frame.camera, pixels: read() }, frame.camera.target, 8, 8);
+  }
+  const sky = sample(-1), amber = sample(-1, 'amber'), blue = sample(-1, null, 'blue');
+  const pair = sample(-1, 'amber', 'blue'), same = sample(-1, 'amber', 'amber');
+  const changes = {
+    first: difference(sky, amber), second: difference(amber, same),
+    tint: difference(amber, blue), stackedTint: difference(same, pair),
+    addBlue: difference(amber, pair), addAmber: difference(blue, pair),
+    opposite: difference(same, sample(1, 'amber', 'amber')),
+    mirrored: difference(pair, sample(1, 'blue', 'amber')),
+  };
+  check(Math.min(changes.first, changes.second, changes.tint, changes.stackedTint, changes.addBlue, changes.addAmber) > 2 &&
+    Math.max(changes.opposite, changes.mirrored) < 1, 'Unexpected pane blend ' + JSON.stringify(changes));
+  return changes;
 }
 
 async function signOrder(renderer, image) {
@@ -135,13 +211,18 @@ async function pictures({ renderer, canvas, closeView }) {
     if (json) check(serialized, 'Expected JSON frame serialization for ' + view);
     return { camera: frame.camera, pixels: read() };
   }
-  renderer.load(world);
-  const visibility = await occlusion(renderer, image);
+  const closed = await occlusion(renderer, image, glazed);
+  const fill = compareFill(renderer, image, closed);
+  const blend = await twoPanes(renderer, read);
+  const open = await occlusion(renderer, image, world);
+  const glass = { postColorChange: closed.postColorChange, seatLuma: closed.seatLuma,
+    changes: comparePanes(open, closed), fill, blend };
   const signs = await signOrder(renderer, image);
   if (closeView) check(signs.verdicts === 48 && !signs.ambiguous &&
     signs.farSignInFront.nearFirst === 0 && signs.farSignInFront.farFirst === 0,
     'Expected the near sign in front in both orders ' + JSON.stringify(signs));
-  return { ...visibility, signs, railDrift: railDrift(renderer, image, closeView) };
+  return { postColorChange: open.postColorChange, seatLuma: open.seatLuma,
+    glass, signs, railDrift: railDrift(renderer, image, closeView) };
 }
 
 const next = () => new Promise(requestAnimationFrame);
@@ -167,7 +248,7 @@ function summarize(rows, baseline) {
 
 async function block({ renderer, device, canvas }, variant, measured) {
   const previous = renderer.frameLog().at(-1)?.frame ?? 0;
-  renderer.load(world);
+  renderer.load(variant === 'D' ? glazed : world);
   const count = warm + stationary + moving;
   for (let k = 0; k < count; k++) {
     if (k) await next();
@@ -205,7 +286,7 @@ function drift(blocks) {
 
 function compare(groups, phase) {
   const blocks = variant => groups.map(group => group[variant][phase]);
-  const street = blocks('A'), cabin = blocks('B'), close = blocks('C');
+  const street = blocks('A'), cabin = blocks('B'), close = blocks('C'), glass = blocks('D');
   function paired(subject, baseline) {
     const summary = summarize(subject.flat(), baseline.flat());
     const span = metrics.gpuSpanMs;
@@ -216,26 +297,28 @@ function compare(groups, phase) {
     return summary;
   }
   return {
-    A: summarize(street.flat()), B: summarize(cabin.flat()), C: summarize(close.flat()),
+    A: summarize(street.flat()), B: summarize(cabin.flat()), C: summarize(close.flat()), D: summarize(glass.flat()),
     pairedBMinusA: paired(cabin, street), pairedCMinusB: paired(close, cabin), pairedCMinusA: paired(close, street),
+    pairedDMinusC: paired(glass, close), pairedDMinusB: paired(glass, cabin), pairedDMinusA: paired(glass, street),
     lastAMinusFirstA: summarize(street.at(-1), street[0]),
-    control: drift(street), cabin: drift(cabin), closeView: drift(close),
+    control: drift(street), cabin: drift(cabin), closeView: drift(close), glass: drift(glass),
   };
 }
 
 async function measure(standard, close) {
   const repeats = params.has('--long') ? 3 : 1;
-  const warmup = 'ABC', order = ['ABC', 'BCA', 'CAB', 'ACB', 'CBA', 'BAC'];
-  result.protocol = { A: 'street', B: 'cabin', C: 'cabin with closeView',
+  const warmup = 'ABCD', order = ['ABDC', 'BCAD', 'CDBA', 'DACB'];
+  result.protocol = { A: 'street', B: 'cabin', C: 'cabin with closeView', D: 'cabin with closeView and panes',
     warmup, order, repeats, warm, stationary, moving, stepSeconds, unit: 'ms' };
   result.comparisons = [];
   const { vendor, architecture, description, device: id, isFallbackAdapter } = result.adapter;
   if (!result.timestamps || vendor?.toLowerCase() !== 'intel' || isFallbackAdapter ||
       /swiftshader|llvmpipe|software/i.test([architecture, description, id].join(' '))) return;
   function play(variant, measured) {
-    standard.canvas.hidden = variant === 'C';
-    close.canvas.hidden = variant !== 'C';
-    return block(variant === 'C' ? close : standard, variant, measured);
+    const precise = variant === 'C' || variant === 'D';
+    standard.canvas.hidden = precise;
+    close.canvas.hidden = !precise;
+    return block(precise ? close : standard, variant, measured);
   }
   for (const variant of warmup) await play(variant, false);
   for (let i = 0; i < repeats; i++) {

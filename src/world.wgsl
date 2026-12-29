@@ -97,6 +97,7 @@ fn direction(e: vec2f) -> vec3f {
 fn meshSurface(p: vec3f, n: vec2f, color: vec4f, params: vec2f, effect: vec4u) -> Surface {
     var s = surfaceAt(p, direction(n), color.rgb, params, effect);
     let code = u32(round(color.a * 255.0));
+    if (MATERIAL_SKY && code == 248u) { return shelteredSurface(s); }
     if (code < 32u) {
         let counts = vec2f(f32(effect.x & 15u), f32(effect.x >> 4u));
         let share = vec2f(effect.yz) / 255.0;
@@ -161,6 +162,14 @@ fn surfaceAt(p: vec3f, n: vec3f, color: vec3f, params: vec2f, effect: vec4u) -> 
         vec4u(effect.xyz, withVariant(effect.w, packed & 255u)), uv);
 }
 
+fn shelteredSurface(input: Surface) -> Surface {
+    var s = input;
+    let packed = u32(round(s.params.x * 65535.0));
+    s.params.x = f32(packed >> 8u) / 255.0;
+    s.effect.w |= (255u - (packed & 255u)) << 16u;
+    return s;
+}
+
 fn linearColor(color: vec3f) -> vec3f {
     if (view.display.z > 0.0) {
         return select(pow((color + vec3f(0.055)) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
@@ -202,6 +211,11 @@ fn placed(p: vec3f, n: vec2f,
     let normal = normalize(rotated(q, direction(n) / scale));
     let code = u32(round(color.a * 255.0));
     let rgb = select(color.rgb * (vec3f(tint.xyz) / 65535.0), color.rgb, (code & 1u) != 0u);
+    if (MATERIAL_SKY && (code & 254u) == 194u) {
+        var sheltered = surfaceAt(position, normal, rgb, params, effect);
+        sheltered.uv = vec2f(select(-1.0, -2.0, (tint.w & 32768u) != 0u));
+        return shelteredSurface(sheltered);
+    }
     let channel = (code >> 1u) & 7u;
     var material = effect;
     if (channel != 0u) {
@@ -1799,12 +1813,13 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
     var crease = 1.0;
     if (wallSurfaces) { crease = creaseLight(away); }
     let around = aroundWalls(s.p, n);
+    let diffuse = skyAlbedo(s, material.color);
     let sunPart = directional(material, n, fuzz) * ((1.0 - 0.3 * shade) * sunny * mix(1.0, crease, 0.4));
-    let wallPart = around.rgb * material.color * (1.0 - material.params.y);
+    let wallPart = around.rgb * diffuse * (1.0 - material.params.y);
     var glow = vec3f(s.effect.xyz) * (8.0 / 255.0) * select(1.0, view.direct.w, (flags & 1u) != 0u) * lit;
     if (panel || single) { glow = windowGlow; }
     if (bark || creased || isBlend(s)) { glow = vec3f(0); }
-    let fill = probeFill(s.p, n, surfaceSky(n)) * material.color * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
+    let fill = probeFill(s.p, n, surfaceSky(n)) * diffuse * eitherShade((1.0 - 0.75 * shade) * crease, around.a);
     let eye = normalize(view.eye.xyz - s.p);
     let air = cameraAir(s.p, -eye);
     let local = localLight(material, n, wet, slick) * ((1.0 - 0.3 * shade) * mix(1.0, crease, 0.6));
@@ -1833,7 +1848,7 @@ fn shaded(input: Surface, front: bool, area: Footprint) -> Shaded {
             reflected = amount * mix(sky, ground.rgb, ground.a);
         }
     }
-    return Shaded(sunPart + reflected + sheen + wallPart, fill, local, glow, material.color * around.a, air.w, air.rgb);
+    return Shaded(sunPart + reflected + sheen + wallPart, fill, local, glow, diffuse * around.a, air.w, air.rgb);
 }
 
 fn litColor(light: Shaded) -> vec4f {

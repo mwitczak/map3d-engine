@@ -4,6 +4,9 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "code", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum GeometryProblem {
+    NonPlanarGlass { part: usize, triangle: usize, deviation: f64, tolerance: f64 },
+    UnsupportedGlass { part: usize, reason: &'static str },
+    GlassMesh,
     WindowWithoutStandIn { part: usize },
     SharedModelBudget { needed_bytes: u64, used_bytes: u64, total_bytes: u64 },
     DegenerateModel { triangle: usize },
@@ -67,12 +70,17 @@ impl GeometryProblem {
 
     pub(super) fn describe(self, lib: &Library, model: &str, at: Placement) -> GeometryDiagnostic {
         let material = match self {
-            Self::WindowWithoutStandIn { part } | Self::TiltedWindow { part, .. } =>
+            Self::WindowWithoutStandIn { part } | Self::TiltedWindow { part, .. }
+            | Self::NonPlanarGlass { part, .. } | Self::UnsupportedGlass { part, .. } =>
                 Some(lib.models[model][part].spec.material.clone()),
             _ => None,
         };
         let window = material.as_deref().unwrap_or_default();
         let reason = match self {
+            Self::NonPlanarGlass { part, triangle, deviation, tolerance } =>
+                format!("glass material {window}, part {part} is not planar at triangle {triangle} (deviation {deviation} m, tolerance {tolerance} m)"),
+            Self::UnsupportedGlass { part, reason } =>
+                format!("cannot draw glass material {window}, part {part}: {reason}"),
             Self::WindowWithoutStandIn { .. } =>
                 format!("window material {window} requires a distant model link for sharing"),
             Self::SharedModelBudget { needed_bytes, used_bytes, total_bytes } =>
@@ -89,7 +97,7 @@ impl GeometryProblem {
             Self::InvalidTransform => "invalid transform or tint".into(),
             Self::InvalidGeometry => "invalid geometry".into(),
             Self::InvalidFeatureId => "invalid feature ID".into(),
-            Self::TileVertexLimit { .. } | Self::InvalidTile | Self::InvalidMesh => unreachable!(),
+            Self::TileVertexLimit { .. } | Self::InvalidTile | Self::InvalidMesh | Self::GlassMesh => unreachable!(),
         };
         let (prefix, tile_id, instance_ids) = match at {
             Placement::Model => (String::new(), None, Vec::new()),

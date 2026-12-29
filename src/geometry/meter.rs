@@ -78,14 +78,23 @@ impl GeometryMeter {
     pub fn materials(&self) -> &std::collections::BTreeMap<String, crate::Material> { &self.lib.materials }
 
     pub fn new(scene: Scene) -> Result<Self> {
-        let (lib, _) = Library::build(scene)?;
+        let (lib, _) = Library::registry(scene)?;
         let (models, vertices) = Models::build(&lib);
         Ok(Self { lib, models, shared_model_bytes: size_of_val(&vertices[..]) })
     }
 
-    /// Models omitted from shared storage, in registry order, including unused models.
+    /// Invalid panes and models omitted from shared storage, including unused models.
     pub fn validate_models(&self) -> Vec<GeometryDiagnostic> {
-        self.models.skipped.iter().map(|(name, why)| why.describe(&self.lib, name, Placement::Model)).collect()
+        let mut reports: Vec<_> = self.models.skipped.iter()
+            .map(|(name, why)| why.describe(&self.lib, name, Placement::Model)).collect();
+        let skipped = reports.len();
+        for (name, glass) in &self.lib.glazing {
+            reports.extend(glass.problems.iter().map(|why| why.describe(&self.lib, name, Placement::Model)));
+        }
+        if skipped > 0 && reports.len() > skipped {
+            reports.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+        }
+        reports
     }
 
     /// Check a tile in isolation. Group repeated failures by model and cause in feature ID order.
@@ -116,27 +125,37 @@ impl GeometryMeter {
             previous = Some(id);
             match feature {
                 Feature::Mesh(i) => {
-                    let mut report = |why, message: &str| {
+                    let mut report = |why, message: &str, material: Option<&str>| {
                         let cause = message.strip_suffix(id).and_then(|s| s.strip_suffix(" in ")).unwrap_or(message);
                         if let Some(&index) = mesh_groups.get(cause) {
                             reports[index].count += 1;
                         } else {
                             mesh_groups.insert(cause.to_owned(), reports.len());
-                            reports.push(tile_error(why, Some(id), message));
+                            let mut issue = tile_error(why, Some(id), message);
+                            issue.material = material.map(str::to_owned);
+                            reports.push(issue);
                         }
                     };
-                    if invalid_id { report(Problem::InvalidFeatureId, "invalid feature ID"); }
+                    if invalid_id { report(Problem::InvalidFeatureId, "invalid feature ID", None); }
+                    if let Some((material, reason)) = self.lib.glass_mesh(&tile.meshes[i]) {
+                        report(Problem::GlassMesh, &reason, Some(material));
+                        continue;
+                    }
                     let mut build = TileBuild::<GpuVertex>::empty(vec![feature], Vec::new(), tile.meshes[i].indices.len());
                     match build.expand(&self.lib, tile, usize::MAX, None) {
                         Ok(_) => corners = corners.saturating_add(build.output.count()),
                         Err(e) if e == GEOMETRY_LIMIT => corners = limit + 1,
-                        Err(e) => report(Problem::InvalidMesh, &e),
+                        Err(e) => report(Problem::InvalidMesh, &e, None),
                     }
                 }
                 Feature::Instance(i) => {
                     let item = &tile.instances[i];
                     let mut report = |why: Problem| {
-                        let key = (item.model.as_str(), std::mem::discriminant(&why));
+                        let pane = match why {
+                            Problem::NonPlanarGlass { part, .. } | Problem::UnsupportedGlass { part, .. } => Some(part),
+                            _ => None,
+                        };
+                        let key = (item.model.as_str(), std::mem::discriminant(&why), pane);
                         if let Some(&index) = groups.get(&key) {
                             let group: &mut GeometryDiagnostic = &mut reports[index];
                             group.count += 1;
@@ -154,6 +173,18 @@ impl GeometryMeter {
                     if state.validate().is_err() {
                         report(if state.model.is_empty() { Problem::UnknownModel } else { Problem::InvalidTransform });
                         continue;
+                    }
+                    if let Some(glass) = self.lib.glazing(&item.model) {
+                        if !glass.problems.is_empty() {
+                            for &problem in &glass.problems { report(problem); }
+                            continue;
+                        }
+                        if let Err(why) = glass.bounds(state.world()) {
+                            report(why);
+                            continue;
+                        }
+                        corners = corners.saturating_add(glass.corners);
+                        if glass.only { continue; }
                     }
                     match self.models.check_pose(&state, &mut report) {
                         Ok(model) => corners = corners.saturating_add(model.range.len()),
@@ -233,7 +264,7 @@ impl super::TileGeometry<GpuVertex> {
         let gpu_bytes = crate::gpu::tile_size(g.vertices.len(), g.wires.len(), instances);
         TileCost {
             logical_corners: g.count(), triangles: g.count() / 3, mesh_corners: g.vertices.len(), wire_corners: g.wires.len(),
-            model_corners: instances.corners, poses: instances.poses.len(), contacts: instances.feet.len(),
+            model_corners: instances.corners + instances.glass_corners(), poses: instances.poses.len(), contacts: instances.feet.len(),
             panels: g.vertices.iter().filter(|v| v.color[3] < 32).count() / 6, gpu_bytes, ranges,
         }
     }

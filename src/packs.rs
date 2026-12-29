@@ -44,6 +44,23 @@ pub fn read_pack(source: &Source) -> Result<PackInput> {
             })
     });
     if !materials_ok || !models_ok { return Err("nonfinite pack number".into()); }
+    for (field, map) in [("glass", &pack.glass), ("skyVisibility", &pack.sky_visibility)] {
+        for (id, value) in map {
+            if id.is_empty() || !pack.materials.contains_key(id) {
+                return Err(format!("{field}: unknown material {id} in pack {}", pack.id));
+            }
+            if !(0.0..=1.0).contains(value) {
+                return Err(format!("{field} for material {id} must be in [0, 1], got {value}"));
+            }
+        }
+    }
+    for id in pack.sky_visibility.keys() {
+        if pack.glass.contains_key(id) || pack.finishes.contains_key(id) || pack.cards.contains_key(id)
+            || pack.lighting.as_ref().is_some_and(|l| l.emitters.contains_key(id))
+            || pack.rail.as_ref().is_some_and(|r| r.wire == *id) {
+            return Err(format!("skyVisibility requires a plain solid material, got {id}"));
+        }
+    }
     if let Some(s) = &pack.streets {
         for id in [&s.road, &s.sidewalk, &s.kerb, &s.lane, &s.crossing].into_iter().chain(&s.cycleway) {
             if id.is_empty() || !pack.materials.contains_key(id) {
@@ -265,6 +282,8 @@ pub fn read_region(source: &Source, name: &str) -> Result<Region> {
 
 #[derive(Default)]
 pub(crate) struct Effects {
+    pub glass: BTreeMap<String, u8>,
+    pub sky_visibility: BTreeMap<String, u8>,
     pub emitters: BTreeMap<String, Emitter>,
     pub surfaces: BTreeMap<String, u8>,
     pub wires: BTreeSet<String>,
@@ -318,11 +337,14 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
             for id in weather.snow { *flags.entry(id).or_default() |= 4; }
         }
         let mut leaves = pack.cards;
+        let (mut glass, mut sky) = (pack.glass, pack.sky_visibility);
         for (id, value) in pack.materials {
             let wire_flag = pack_wires.remove(&id);
             let effect = (emitters.remove(&id), flags.remove(&id), leaves.remove(&id), wire_flag, barks.remove(&id), variants.remove(&id));
+            let byte = |v: f64| (v * 255.).round() as u8;
+            let optical = (glass.remove(&id).map(byte), sky.remove(&id).filter(|v| *v < 1.).map(byte));
             if id.is_empty() || scene.materials.contains_key(&id) ||
-                materials.insert((source.priority, id), (value, effect)).is_some() {
+                materials.insert((source.priority, id), (value, effect, optical)).is_some() {
                 return Err("material conflict".into());
             }
         }
@@ -340,7 +362,9 @@ pub(crate) fn resolve_with(scene: &mut Scene, mut inspect: impl FnMut(&Source, &
     }
     let mut effects = Effects::default();
     let mut leafy = BTreeMap::new();
-    for ((_, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant))) in materials {
+    for ((_, id), (m, (emitter, flags, leaves, is_wire, is_bark, variant), (glass, sky))) in materials {
+        if let Some(t) = glass { effects.glass.insert(id.clone(), t); } else { effects.glass.remove(&id); }
+        if let Some(f) = sky { effects.sky_visibility.insert(id.clone(), f); } else { effects.sky_visibility.remove(&id); }
         if is_bark { effects.barks.insert(id.clone()); } else { effects.barks.remove(&id); }
         match variant {
             Some(v) => effects.variants.insert(id.clone(), v),

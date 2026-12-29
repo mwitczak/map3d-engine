@@ -63,6 +63,7 @@ use detail::Detail;
 mod gi_probes;
 use gi_probes::{GiProbes, Probes};
 mod overlay;
+mod glass;
 mod particles;
 use overlay::Overlay;
 pub(crate) use streams::VertexUpload;
@@ -123,6 +124,7 @@ pub(crate) struct Engine {
     light_cells: Buffer,
     city: city::City,
     overlay: Overlay,
+    glass: Option<Box<glass::Layer>>,
     gi: GiProbes,
     detail: Detail,
     plants: Option<Plants>,
@@ -133,15 +135,17 @@ pub(crate) mod source;
 use source::WORLD;
 pub(crate) use source::depth_shader;
 
-fn world_source(depth: Depth) -> std::borrow::Cow<'static, str> {
-    match depth {
-        Depth::Forward => WORLD.into(),
-        Depth::Reversed => depth.shader([WORLD, include_str!("actors.wgsl")].concat()),
-    }
+fn world_source(depth: Depth, sky: bool) -> std::borrow::Cow<'static, str> {
+    if !sky && depth == Depth::Forward { return WORLD.into(); }
+    let actors = if depth == Depth::Reversed { include_str!("actors.wgsl") } else { "" };
+    let (base, response) = if sky {
+        (WORLD.strip_suffix(include_str!("sky_default.wgsl")).expect("sky response"), include_str!("sky_visibility.wgsl"))
+    } else { (WORLD, "") };
+    depth.shader([base, response, actors].concat())
 }
 
-fn world_shader(device: &Device, depth: Depth) -> ShaderModule {
-    device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(world_source(depth)) })
+fn world_shader(device: &Device, depth: Depth, sky: bool) -> ShaderModule {
+    device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(world_source(depth, sky)) })
 }
 
 const CLOUD_SPEED: f32 = 0.006;
@@ -578,7 +582,7 @@ impl Engine {
     pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool,
                shadow_sizes: ShadowSizes, depth: Depth) -> Result<Self> {
         if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-        let shader = world_shader(&device, depth);
+        let shader = world_shader(&device, depth, false);
         let lens = lens_pipeline(&device, format, samples, indirect, depth);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
@@ -619,7 +623,7 @@ impl Engine {
             device, queue, pipeline, camera, size, samples, depth, scene: None, actors: Vec::new(), poses: Instances::default(),
             actor_offsets: Vec::new(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, city: city::City::default(),
-            overlay: Overlay::default(), gi, detail, plants: None,
+            overlay: Overlay::default(), glass: None, gi, detail, plants: None,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
             vertex_limit: crate::geometry::MAX_VERTICES, timer: None, frames: 0, ranges: crate::FrameRanges::default(),
             draw_tile_prefix: String::new(),
@@ -634,7 +638,7 @@ impl Engine {
         let split = self.indirect.is_some();
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-            let shader = world_shader(&self.device, self.depth);
+            let shader = world_shader(&self.device, self.depth, self.pipeline.rare().sky);
             let mirrors = mirrored(&self.reflections, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
@@ -718,10 +722,10 @@ impl Engine {
     fn support(&mut self, [cutouts, wires, blades]: [bool; 3], rare: Rare) {
         let need_cutouts = cutouts && !self.pipeline.has_cutouts();
         let need_wires = wires && !self.pipeline.has_wires();
-        let need_rare = self.pipeline.rare().or(rare) != self.pipeline.rare();
+        let need_rare = self.pipeline.rare().for_scene(rare) != self.pipeline.rare();
         let need_blades = blades && !self.pipeline.has_blades();
         if !(need_cutouts || need_wires || need_rare || need_blades) { return; }
-        let shader = world_shader(&self.device, self.depth);
+        let shader = world_shader(&self.device, self.depth, rare.sky);
         let mirrors = mirrored(&self.reflections, &self.blank);
         let inputs = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
@@ -783,6 +787,9 @@ impl Engine {
             })?;
             store.commit(pending)?;
         }
+        let sky = store.library.has_sky_visibility();
+        if sky != self.pipeline.rare().sky { self.gi.forget_optics(); }
+        self.rare_tiles.set(Rare { sky, ..self.rare_tiles.get() });
         let rare = self.rare_tiles.get().or(Rare { bark: store.library.has_bark(), ..Rare::default() }).dry();
         self.support([models.any_cutout(), store.library.has_wires(), models.any_blades()], rare);
         let styles = store.library.card_styles();
@@ -795,6 +802,7 @@ impl Engine {
         if let Some(meter) = &mut self.meter { meter.restart(); }
         self.targets.veil.unbind();
         self.shared = shared;
+        if !store.library.has_glass() { self.glass = None; }
         self.scene = Some(store);
         self.ocean = None;
         self.terrain = terrain::Terrain::default();
@@ -1061,7 +1069,7 @@ impl Engine {
         }
         for (i, (level, slot)) in [(level, &mut self.mirror), (wet_level, &mut self.wet_mirror)].into_iter().enumerate() {
             if level.is_none() || slot.is_some() { continue; }
-            let shader = world_shader(&self.device, self.depth);
+            let shader = world_shader(&self.device, self.depth, self.pipeline.rare().sky);
             let maps = self.shadows.maps();
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
@@ -1330,6 +1338,7 @@ impl Engine {
         }
         let mut probes = ranges.probes.iter_mut();
         drawn[Part::Probes as usize] = self.gi.draw(&self.device, &self.queue, &mut encoder, &uniforms, gi_probes::Inputs {
+            sky: self.pipeline.rare().sky,
             camera: &self.camera, shadows: self.shadows.maps(), blank: &self.blank, detail: &self.detail, optics: &self.optics,
             grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
         }, timer, |pass, pipeline, vp| {
@@ -1403,6 +1412,12 @@ impl Engine {
         }
         self.city.draw(&self.device, &mut encoder, self.samples, self.depth, &self.camera, &self.light_data, &self.light_cells,
             &self.optics, &self.targets, &uniforms, scene, &view_clip);
+        if scene.library.has_glass() {
+            let camera = glass::Camera { clip: &view_clip, eye: c.eye.into(), pupil, forward, close };
+            let mut layer = self.glass.take().unwrap_or_default();
+            layer.draw(self, &mut encoder, camera, frame, dynamics, uniforms.disc[1])?;
+            self.glass = Some(layer);
+        }
         if veil[3] > 0. {
             self.targets.veil.draw(&mut encoder, timer.and_then(|t| t.compute(Part::SunVeil, true, true)));
             drawn[Part::SunVeil as usize] = true;
@@ -1478,8 +1493,8 @@ mod tests {
     #[test]
     fn the_world_with_retroreflective_surfaces_is_valid() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for depth in [Depth::Forward, Depth::Reversed] {
-            let source = world_source(depth);
+        for (depth, sky) in [Depth::Forward, Depth::Reversed].into_iter().flat_map(|d| [(d, false), (d, true)]) {
+            let source = world_source(depth, sky);
             let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
             for name in ["vsActor", "vsActorModel", "vsActorLeaves", "vsActorBlades"] {
@@ -1504,13 +1519,13 @@ mod tests {
     fn shaders_that_extend_the_world_never_share_a_binding() {
         let sources = [WORLD, include_str!("gi_trace.wgsl"), include_str!("volumetrics.wgsl"), include_str!("clouds.wgsl"),
             include_str!("decals.wgsl"), include_str!("particles.wgsl"), include_str!("foliage.wgsl"), include_str!("canopy.wgsl"),
-            include_str!("city.wgsl")];
+            include_str!("city.wgsl"), include_str!("glass.wgsl")];
         let mut used = std::collections::BTreeSet::new();
         for line in sources.iter().flat_map(|s| s.lines()) {
             let Some(rest) = line.trim_start().strip_prefix("@group(0) @binding(") else { continue };
             assert!(used.insert(rest.split(')').next().unwrap().parse::<u32>().unwrap()), "{line}");
         }
-        assert!((0..20).chain(22..40).chain(42..44).chain(60..68).eq(used));
+        assert!((0..20).chain(22..40).chain(42..44).chain(60..69).eq(used));
     }
 
     /// WGSL requires parentheses when mixing shifts with other bitwise operators.

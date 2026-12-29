@@ -8,6 +8,7 @@ pub(crate) static WORLD: &str = concat!(
     include_str!("../optics/common.wgsl"),
     include_str!("../optics/sheets.wgsl"),
     include_str!("../air/analytic.wgsl"),
+    include_str!("../sky_default.wgsl"),
 );
 
 pub(crate) const LENS: &str = concat!(include_str!("../view.wgsl"), include_str!("../camera_depth.wgsl"), include_str!("../lens.wgsl"));

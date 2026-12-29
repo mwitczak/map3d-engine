@@ -244,7 +244,7 @@ impl Pipelines {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), ground: None, model: create("vsModel", &layouts(false, Kind::Model)),
             cutout: None, wire: None, blades: None, cover: 0., shadow: false, actors: None, relative: false,
-            style: Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true } },
+            style: Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true, sky: false } },
         }
     }
 
@@ -275,13 +275,15 @@ impl Pipelines {
     }
 
     pub fn support_rare(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs, rare: Rare) {
-        let rare = self.style.rare.or(rare);
+        let rare = self.style.rare.for_scene(rare);
         if self.style.rare == rare || self.shadow { return; }
         let bark = rare.bark != self.style.rare.bark;
+        let sky = rare.sky != self.style.rare.sky;
         let land = Rare { bark, ..rare } != Rare { bark, ..self.style.rare };
         self.style.rare = rare;
+        if sky { self.mesh = Self::create(device, shader, inputs, self.style, Kind::Mesh, self.relative); }
         if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground, self.relative)); }
-        if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model, self.relative); }
+        if bark || sky { self.model = Self::create(device, shader, inputs, self.style, Kind::Model, self.relative); }
         if let Some(actors) = &mut self.actors { actors.support_rare(device, shader, inputs, rare); }
     }
 
@@ -480,7 +482,7 @@ mod tests {
         });
         let kind = Kind::Mesh;
         let rare = Rare::default();
-        let all = Rare { bark: true, logs: true, rock: true, weather: true };
+        let all = Rare { bark: true, logs: true, rock: true, weather: true, sky: false };
         assert_eq!(kind.constants(rare), kind.constants(all));
         eprintln!("MAP3D-CONSTANTS {:?}", kind.constants(rare));
         let compile = |samples, indirect, cutaway, hollow| {

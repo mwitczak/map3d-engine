@@ -293,6 +293,10 @@ export interface Pack {
   cards?: Record<string, CardStyle>;
   /** Reference a named glazing grid with a `<grid>/<wall material>` mesh material. */
   windowGrids?: Record<string, WindowGrid>;
+  /** Transmission in [0, 1] for planar, two-sided model facets, by material ID. */
+  glass?: Record<string, number>;
+  /** Sky fill and indirect light on plain solids, by material ID, from 0 to 1 (default 1). */
+  skyVisibility?: Record<string, number>;
 }
 export interface Source {
   text: string;
@@ -1161,6 +1165,9 @@ export type GeometryDiagnostic = {
   /** Up to three IDs in UTF-8 order. */
   instanceIds: string[];
 } & (
+  | { code: 'nonPlanarGlass'; material: string; part: number; triangle: number; deviation: number; tolerance: number }
+  | { code: 'unsupportedGlass'; material: string; part: number; reason: string }
+  | { code: 'glassMesh'; material: string; meshId: string }
   | { code: 'windowWithoutStandIn'; material: string; part: number }
   | { code: 'sharedModelBudget'; neededBytes: number; usedBytes: number; totalBytes: number }
   | { code: 'degenerateModel'; triangle: number }

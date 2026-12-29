@@ -1122,6 +1122,26 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(!error, `Surface detail passes validation at ${name}: ${error?.message}`);
   });
 }
+const panel = material => ({ parts: [{
+  shape: 'facets', material, center: [0, 0, 0], size: [1, 1, 1], yaw: 0, tilt: 0, repeat: 1, taper: 1,
+  triangles: [[[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5]], [[-0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]]],
+}] });
+const white = { color: [0.8, 0.8, 0.8], roughness: 1, metallic: 0 };
+const glazing = await packSource(JSON.stringify({
+  format: 1, id: 'glazing', version: '1', models: { sheet: panel('pane'), board: panel('white'), filter: panel('filter') },
+  materials: { white, sheltered: white, filter: white, pane: { ...white, color: [0.6, 0.85, 1] } },
+  glass: { pane: 0.7, filter: 0 }, skyVisibility: { sheltered: 0 },
+}));
+const place = (id, model, x, y, width, height) => ({ id, model, at: [x, y, 1.5], yaw: 0, scale: [width, 1, height] });
+const patches = ['white', 'sheltered'].map((material, i) => {
+  const x = i ? 4.5 : -4.5;
+  return { id: material, material, indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[x - 1, 0, 0], [x + 1, 0, 0], [x + 1, 0, 3], [x - 1, 0, 3]] };
+});
+const panes = { format: 1, generator: 1, seed: 1, packs: [glazing], materials: {}, models: {}, tiles: [
+  { id: 'wall', meshes: patches, instances: [{ ...place('rail', 'board', 0, -4, 0.8, 4), variation: 0 }] },
+  { id: 'left', meshes: [], instances: [{ ...place('fixed', 'sheet', -1.4, -2, 2.8, 4), yaw: Math.PI, variation: 0 }] },
+] };
 canvas.width = 320;
 canvas.height = 180;
 const forward = new Map();
@@ -1134,9 +1154,9 @@ for (const closeView of [false, true]) {
     for (const samples of [1, 4]) {
       target.setSamples(samples);
       const name = `${samples}× with closeView=${closeView}`;
-      const image = (effects = {}, more = {}) => {
+      const image = (effects = {}, more = {}, actors = []) => {
         const dynamics = { version: 1, signals: {}, environment, effects: { sky: 1, tilt: 0, ...effects }, ...more };
-        check(target.draw({ tick: 0, seconds: 0, camera, actors: [], dynamics }) && target.samples === samples, 'Draw at ' + name);
+        check(target.draw({ tick: 0, seconds: 0, camera, actors, dynamics }) && target.samples === samples, 'Draw at ' + name);
         return pixels();
       };
       const compare = (effect, plain, data, minimum) => {
@@ -1149,6 +1169,39 @@ for (const closeView of [false, true]) {
           check(delta < Math.max(20, area / 20), `${key} differs from forward depth at ${delta} pixels`);
         }
       };
+      const lamp = { environment: { ...environment, sunElevation: -0.5, daylight: 0, night: 1 },
+        lights: [{ at: [0, 15, 3], radiance: [8, 6, 4], reach: 12, kind: 'downlight' }] };
+      function glassPictures() {
+        target.load(panes);
+        const right = { ...place('right', 'sheet', 1.4, -2, 2.8, 4), tint: [1, 1, 1] };
+        const sign = { ...place('sign', 'board', 0, 1, 5, 2), tint: [1, 0, 0] };
+        const glazed = actor => image({}, { tilts: { right: [0.1, 0] } }, [actor, right]);
+        const red = glazed(sign), green = glazed({ ...sign, tint: [0, 1, 0] });
+        check(target.removeTile('left'), 'Missing glass tile at ' + name);
+        const open = image({}, {}, [sign]);
+        compare('glass', open, red, 4000);
+        const change = i => Math.max(...[0, 1, 2].map(c => Math.abs(red[i + c] - open[i + c])));
+        for (const side of [-1, 1]) {
+          const i = middle + 4 * side * 40;
+          check(change(i) > 4, 'Pane missing over the sign at ' + name);
+          check(red[i] > green[i] + 8 && green[i + 1] > red[i + 1] + 8, 'Sign hidden by the pane at ' + name);
+          check(change(i - 4 * canvas.width * 40) > 4, 'Pane missing over the sky at ' + name);
+          check(change(middle + 4 * side * 8) <= 1, 'Pane visible through the rail at ' + name);
+        }
+        const shade = middle + 4 * 110;
+        check(open[middle - 4 * 110] > open[shade] + 20, 'Missing sky attenuation at ' + name);
+        const spot = { at: [4.5, -1, 1.5], kind: 'spot', direction: [0, 1, 0], radiance: [4, 4, 4], reach: 3 };
+        check(image({}, { environment: lamp.environment, lights: [spot] })[shade] > open[shade] + 40,
+          'Spotlight lost under shelter at ' + name);
+        if (samples === 1) {
+          const sun = { environment: { ...environment, sunAzimuth: 0.16 } };
+          const air = closeView ? { volumetrics: { density: 0.005 } } : {};
+          const veil = actors => changed(image(air, sun, actors), image({ ...air, sunVeil: 1 }, sun, actors), 1);
+          const filter = { ...place('screen', 'filter', 1.5, -2, 3, 5), tint: [1, 1, 1] };
+          check(veil([]) > 100 && veil([filter]) === 0, 'Solar signal behind a closed filter at ' + name);
+        }
+      }
+      if (samples === 4) glassPictures();
       const scene = boards([0.9, 0.05, 0.05]);
       target.load(scene);
       const sharp = image();
@@ -1162,8 +1215,6 @@ for (const closeView of [false, true]) {
       compare('soft particle', sharp, soft, 100);
       check(changed(sharp, spark(1)) === 0 && spark(-1)[middle + 1] > soft[middle + 1] + 4,
         'The particle should fade against the board at ' + name);
-      const lamp = { environment: { ...environment, sunElevation: -0.5, daylight: 0, night: 1 },
-        lights: [{ at: [0, 15, 3], radiance: [8, 6, 4], reach: 12, kind: 'downlight' }] };
       compare('volumetric light', image({}, lamp), image({ volumetrics: { density: 0.005 } }, lamp), 200);
       const points = { cityLights: {} };
       check(changed(image({}, lamp), image(points, lamp)) === 0, 'Lamp visible through the board at ' + name);
@@ -1178,6 +1229,7 @@ for (const closeView of [false, true]) {
       compare('clouds', sky, image({}, { environment: { ...environment, clouds: { cover: 1, storm: 1 } } }), 1000);
       const ocean = { open: { windEN: [28, 0], significantHeight: 0.5, peakPeriod: 2 } };
       compare('ocean', sky, image({ ocean, mirror: 0 }), 5000);
+      if (samples === 1) glassPictures();
     }
     const error = await device.popErrorScope();
     check(!error, error?.message);

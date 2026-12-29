@@ -1,13 +1,16 @@
+import { packSource } from '@map3d/engine';
 import { Shapes, attach, axle, frame, model, part, stageFrame, step } from '@map3d/kit';
 
 export const duration = 5;
 export const moments = {
   ride: { label: 'Ride', time: 0 },
   frame: { label: 'Window frame', time: 0.88 },
+  pane: { label: 'Through the pane', time: 0.94 },
   rail: { label: 'Grab rail', time: 1 },
   outside: { label: 'Behind the body', time: 1 },
   kerb: { label: 'From the kerb', time: 1 },
   shadow: { label: 'Seat shadow', time: 0.96 },
+  floor: { label: 'Shaded floor', time: 0.96 },
   tunnel: { label: 'Tunnel entry', time: 3 },
   signs: { label: 'Signs at 1 km', time: 0 },
   offset: { label: 'Cabin at 8,192 m', time: 1 },
@@ -24,7 +27,6 @@ const materials = {
   steel: paint([0.42, 0.52, 0.55], 0.4, 0.6),
   rubber: paint([0.1, 0.13, 0.17]),
   rail: paint([1, 0.72, 0.05], 0.36),
-  cushion: paint([0.31, 0.64, 0.8]),
   post: paint([0.96, 0.13, 0.08]),
   road: paint([0.31, 0.34, 0.4]),
   stone: paint([0.67, 0.68, 0.67]),
@@ -32,8 +34,27 @@ const materials = {
   slate: paint([0.21, 0.32, 0.44]),
   leaf: paint([0.32, 0.55, 0.33]),
 };
+const interior = { cushion: paint([0.31, 0.64, 0.8]), floor: paint([0.26, 0.3, 0.36]) };
+const [roof, glazing] = await Promise.all([
+  packSource(JSON.stringify({
+    format: 1, id: 'interior', version: '1', models: {}, materials: interior,
+    skyVisibility: { cushion: 0.55, floor: 0.25 },
+  })),
+  packSource(JSON.stringify({
+    format: 1, id: 'glazing', version: '1', models: {},
+    materials: { pane: paint([0.84, 0.95, 1], 0.08) }, glass: { pane: 0.94 },
+  })),
+]);
 
 const box = (material, center, size) => part('box', material, center, size);
+const jambs = [-2.92, -0.59, 1.19, 2.92];
+
+function pane(center, width, height, across = false) {
+  const corner = (u, z) => across ? [u, 0, z] : [0, u, z];
+  const a = corner(-0.5, -0.5), b = corner(0.5, -0.5), c = corner(0.5, 0.5), d = corner(-0.5, 0.5);
+  return part('facets', 'pane', center, across ? [width, 1, height] : [1, width, height],
+    { triangles: [[a, b, c], [a, c, d]] });
+}
 
 function seat(x, y) {
   return [
@@ -44,20 +65,22 @@ function seat(x, y) {
   ];
 }
 
-function section(front) {
+function section(front, panes) {
   const end = front ? 1 : -1;
   return model([
-    box('rubber', [0, 0, 0.36], [2.4, 6, 0.14]),
+    box('floor', [0, 0, 0.36], [2.4, 6, 0.14]),
     box('enamel', [0, 0, 2.45], [2.56, 6, 0.18]),
     box('body', [0, end * 2.95, 0.74], [2.4, 0.1, 0.62]),
     box('rubber', [0, end * 2.95, 1.06], [2.4, 0.1, 0.07]),
+    panes && pane([0, end * 2.95, 1.7275], 2.4, 1.265, true),
     sides.map(k => [
       box('body', [k * 1.24, 0, 0.865], [0.08, 6, 0.37]),
       box('body', [k * 1.24, end * -0.725, 0.51], [0.08, 4.55, 0.34]),
       box('body', [k * 1.24, end * 2.665, 0.51], [0.08, 0.67, 0.34]),
       box('enamel', [k * 1.22, 0, 1.08], [0.12, 6, 0.06]),
       box('body', [k * 1.24, 0, 2.29], [0.08, 6, 0.14]),
-      [-2.92, -0.59, 1.19, 2.92].map(y => box('enamel', [k * 1.24, y, 1.665], [0.08, 0.14, 1.11])),
+      jambs.map(y => box('enamel', [k * 1.24, y, 1.665], [0.08, 0.14, 1.11])),
+      panes && jambs.slice(1).map((y, i) => pane([k * 1.28, (jambs[i] + y) / 2, 1.665], y - jambs[i] - 0.14, 1.11)),
       axle('rubber', [k * 1.13, end * 1.94, 0.35], 0.7, 0.23),
       axle('steel', [k * 1.26, end * 1.94, 0.35], 0.36, 0.04),
       box(front ? 'enamel' : 'post', [k * 0.89, end * 3, 0.75], [0.28, 0.05, 0.14]),
@@ -67,7 +90,7 @@ function section(front) {
     part('frustum', 'rail', [-0.17, 0.3, 1.395], [0.044, 0.044, 1.93]),
     [0.48, 2.31].map(z => part('frustum', 'steel', [-0.17, 0.3, z], [0.065, 0.065, 0.1])),
     front && [
-      box('rubber', [0, -half, 0.36], [2.24, 0.76, 0.14]),
+      box('floor', [0, -half, 0.36], [2.24, 0.76, 0.14]),
       box('rubber', [0, -half, 2.42], [2.24, 0.76, 0.12]),
       sides.map(k => Array.from({ length: 7 }, (_, i) =>
         box('rubber', [k * (1.09 + i % 2 * 0.06), -half + (i - 3) * 0.11, 1.395], [0.09, 0.11, 1.93]))),
@@ -104,7 +127,7 @@ function street(at) {
   return { id: 'street', meshes: shapes.meshes('street'), instances: [] };
 }
 
-export function scene(view = 'ride') {
+export function scene(view = 'ride', { panes = true, shade = true } = {}) {
   const at = frame([0, origin(view), 0], 0), post = new Shapes();
   post.box('post', at, [1.38, 8, 1.4], [0.1, 0.1, 2.8]);
   const signs = [['body', 10, 7], ['post', 16, 5]].map(([material, w, h], i) => {
@@ -113,8 +136,9 @@ export function scene(view = 'ride') {
       vertices: [at(-w, y, 10 - h), at(w, y, 10 - h), at(w, y, 10 + h), at(-w, y, 10 + h)] };
   });
   return {
-    format: 1, generator: 1, seed: 42, packs: [], materials,
-    models: { front: section(true), rear: section(false) },
+    format: 1, generator: 1, seed: 42, packs: [shade && roof, panes && glazing].filter(Boolean),
+    materials: shade ? materials : { ...materials, ...interior },
+    models: { front: section(true, panes), rear: section(false, panes) },
     tiles: [street(at), { id: 'post', meshes: post.meshes('post'), instances: [] },
       { id: 'signs', meshes: signs, instances: [] }],
   };
@@ -138,6 +162,8 @@ function camera(view, seconds, front) {
   if (view === 'signs') return { eye: [0, 100 + speed * seconds, 10], target: [0, 1100, 10] };
   const eye = attach(front, passenger);
   if (view === 'shadow') return { eye, target: attach(front, [0.65, 0.62, 0.89]) };
+  if (view === 'floor') return { eye, target: attach(front, [0.55, 1.35, 0.43]) };
+  if (view === 'pane') return { eye, target: [1.38, 8, eye[2]] };
   const turn = view === 'frame' ? Math.atan2(0.96, 1.9) : step(1, 2, seconds) * Math.PI / 2;
   return { eye, target: [eye[0] + Math.cos(turn), eye[1] + Math.sin(turn), eye[2]] };
 }
