@@ -1,4 +1,4 @@
-<!-- picture 01-sea: Waves breaking on a long Baltic beach beside a small town -->
+<img src="https://github.com/user-attachments/assets/3312bcd0-0d9b-4792-b6c0-9dda2e249cdd" alt="Waves breaking on a long Baltic beach beside a small town">
 
 # Map3D Engine
 
@@ -7,35 +7,33 @@
 Give it a map. It grows the forest, builds the streets, brings in the weather
 and turns on the lights when the sun goes down.
 
+A Rust and WebGPU engine with a JavaScript SDK. You need a browser with WebGPU.
+
 ## The same island, four seasons
 
-<!-- picture 02-four-seasons: One forest island in spring, summer, autumn and winter -->
+<img src="https://github.com/user-attachments/assets/e6b36bfa-c23f-4798-9329-52c1cccbeb23" alt="One forest island in spring, summer, autumn and winter">
 
 ## Weather you can feel
 
-| <!-- picture 03-mountains-dawn: Mist between mountain ridges at dawn --> | <!-- picture 04-mountains-winter: Snow on a mountain slope above a lake --> |
+| <img src="https://github.com/user-attachments/assets/0a44bbf9-8cbf-4157-b4cd-2708e82f98eb" alt="Mist between mountain ridges at dawn"> | <img src="https://github.com/user-attachments/assets/7a53a7dd-66ab-4346-b5df-ed66a53e36b4" alt="Low sun on a rough sea beside a long beach"> |
 |---|---|
-| Mist fills the valleys at dawn. | Snow settles on the slopes. |
-
-| <!-- picture 05-lake-mist: A forest shore reflected in a misty lake --> | <!-- picture 06-sea-dusk: Low sun on a rough sea --> |
-|---|---|
-| A still lake mirrors the trees. | A gale builds the waves. |
+| Mist fills the valleys at dawn. | A gale builds the waves. |
 
 ## Streets after dark
 
-<!-- picture 07-city-night: A city street lit by lamps at night -->
+<img src="https://github.com/user-attachments/assets/0b0cb539-d1c0-4b3c-b2e0-62148e3f1f62" alt="A city junction lit by street lamps at night">
 
 Every lamp lights its own piece of the street.
 
 ## Start anywhere
 
-<!-- picture 08-city-day: An old market square seen from above -->
+<img src="https://github.com/user-attachments/assets/53d9f314-a37a-4fe5-88df-bec0f11ce337" alt="An old market square seen from above">
 
 Search for a town. Its streets and houses rise from the map.
 
 ## Real or imagined
 
-| <!-- picture 09-village-avenue: A road between autumn trees --> | <!-- picture 10-island: A toy-like island with a railway and a lighthouse --> |
+| <img src="https://github.com/user-attachments/assets/5c92bff4-21b0-41fe-9fe8-dd4e1607c42e" alt="A road between autumn trees"> | <img src="https://github.com/user-attachments/assets/c32384ec-9fe5-45de-b53c-74ceb7372157" alt="A toy-like island with a railway and a lighthouse"> |
 |---|---|
 | A country road in October. | An island that exists nowhere else. |
 
@@ -52,4 +50,4 @@ Building something with it? Start with the [guide](docs/SDK.md).
 
 ---
 
-<sub>Every picture above comes straight from the engine. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Heights and buildings in Poland: [GUGiK](https://www.geoportal.gov.pl/).</sub>
+<sub>Every picture above comes straight from the engine. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Heights and buildings in Poland: [GUGiK](https://www.geoportal.gov.pl/). Heights in the market square picture: [Mapzen Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).</sub>
