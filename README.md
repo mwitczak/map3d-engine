@@ -21,13 +21,6 @@ A Rust and WebGPU engine with a JavaScript SDK. You need a browser with WebGPU.
 |---|---|
 | Mist fills the valleys at dawn.<br><sub>Połonina Caryńska, Bieszczady Mountains, Poland</sub> | A gale builds the waves.<br><sub>Jastarnia, Baltic Sea, Poland</sub> |
 
-## Streets after dark
-
-<img src="https://github.com/user-attachments/assets/0b0cb539-d1c0-4b3c-b2e0-62148e3f1f62" alt="A city junction lit by street lamps at night"><br>
-<sub>Kościelna Street, Jeżyce, Poznań, Poland</sub>
-
-Every lamp lights its own piece of the street.
-
 ## Start anywhere
 
 <img src="https://github.com/user-attachments/assets/53d9f314-a37a-4fe5-88df-bec0f11ce337" alt="An old market square seen from above"><br>
