@@ -59,7 +59,7 @@ mod tests {
             eye: [0., 0., 2.], target: [0., 1., 2.], fov_y: std::f32::consts::FRAC_PI_2,
             ..frame.camera
         };
-        let vp = super::super::matrix(&camera, 2.).unwrap();
+        let vp = super::super::matrix(&camera, 2., None, crate::gpu::Depth::Forward).unwrap();
         let size = super::super::extent(800, 400).unwrap();
         let project = |c: &Camera| Opening::project(c, vp, size, 200.);
         assert_eq!(project(&camera).info, [0.; 4]);

@@ -1,4 +1,4 @@
-use crate::gpu::{attachment, depth_shader, HDR};
+use crate::gpu::{attachment, depth_shader, Depth, HDR};
 use crate::gpu::source::{PLAIN, PROBED};
 use std::ops::Range;
 use wgpu::*;
@@ -15,6 +15,7 @@ struct Fill {
 }
 
 pub(crate) struct Indirect {
+    depth: Depth,
     samples: u32,
     plain: Fill,
     probed: Option<Fill>,
@@ -42,9 +43,9 @@ fn half(size: Extent3d) -> Extent3d {
     Extent3d { width: size.width.div_ceil(2), height: size.height.div_ceil(2), ..size }
 }
 
-fn shader(device: &Device, source: &'static str, samples: u32) -> ShaderModule {
+fn shader(device: &Device, source: &'static str, samples: u32, depth: Depth) -> ShaderModule {
     device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("indirect"), source: ShaderSource::Wgsl(depth_shader(source, samples)),
+        label: Some("indirect"), source: ShaderSource::Wgsl(depth.shader(depth_shader(source, samples))),
     })
 }
 
@@ -98,10 +99,10 @@ impl Fill {
 }
 
 impl Indirect {
-    pub fn new(device: &Device, samples: u32) -> Self {
-        let shader = shader(device, PLAIN, samples);
+    pub fn new(device: &Device, samples: u32, depth: Depth) -> Self {
+        let shader = shader(device, PLAIN, samples, depth);
         Self {
-            samples, plain: Fill::new(device, &shader, samples), probed: None,
+            depth, samples, plain: Fill::new(device, &shader, samples), probed: None,
             gather: pass(device, &shader, samples, "gather", &[HDR]),
         }
     }
@@ -116,7 +117,7 @@ impl Indirect {
     pub fn provide_probes(&mut self, device: &Device, camera: &Buffer, hdr: &TextureView, depth: &TextureView,
                           targets: &mut Targets, probes: &[BindGroupEntry], sky: &BindGroupEntry) {
         if targets.probed.is_some() { return; }
-        let fill = self.probed.get_or_insert_with(|| Fill::new(device, &shader(device, PROBED, self.samples), self.samples));
+        let fill = self.probed.get_or_insert_with(|| Fill::new(device, &shader(device, PROBED, self.samples, self.depth), self.samples));
         let bindings: Vec<_> = probes.iter().chain([sky]).cloned().collect();
         targets.probed = Some(fill.groups(device, camera, [hdr, depth, &targets.surface, &targets.geometry, &targets.gathered], &bindings));
     }

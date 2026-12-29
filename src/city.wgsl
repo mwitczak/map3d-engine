@@ -93,16 +93,12 @@ fn spreadPoint(i: u32, at: vec3f, clip: vec4f, energy: vec3f, core: f32, window:
     return spreadPoint(i, center, clip, energy, core, true);
 }
 
-fn cityDistance(d: f32) -> f32 {
-    return view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
-}
-
 fn pointVisible(pixel: vec2i, z: f32) -> f32 {
     let p = clamp(pixel, vec2i(0), vec2i(textureDimensions(cityDepth)) - 1);
     let slack = 0.30 + min(1.7, z / view.eye.w);
     var visible = 0.0;
     for (var j = 0; j < CITY_SAMPLES; j++) {
-        let hit = cityDistance(textureLoad(cityDepth, p, j));
+        let hit = cameraDistance(cameraSample(cityDepth, p, j));
         visible += smoothstep(z - 1.6 * slack, z - slack, hit);
     }
     return visible / f32(CITY_SAMPLES);
@@ -227,11 +223,11 @@ fn cloudReturn(ray: vec3f, limit: f32) -> vec3f {
 }
 
 @fragment fn cityAir(@builtin(position) pixel: vec4f) -> @location(0) vec4f {
-    let depth = textureLoad(cityDepth, vec2i(pixel.xy), 0);
-    let sky = depth >= 1.0;
+    let depth = cameraSample(cityDepth, vec2i(pixel.xy), 0);
+    let sky = cameraSky(depth);
     let sight = viewRay(pixel.xy);
     let ray = normalize(sight);
-    let limit = select(cityDistance(depth) * length(sight), CLOUD_RANGE, sky);
+    let limit = select(cameraDistance(depth) * length(sight), CLOUD_RANGE, sky);
     let steps = 2u * u32(view.city.x);
     let cloud = cloudReturn(ray, limit);
     if (sky) { return vec4f((cityDome(ray, steps) + cloud) * view.direct.w, 0); }

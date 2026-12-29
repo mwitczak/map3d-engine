@@ -33,7 +33,7 @@ fn moving_strips_publish_only_complete_shadows_and_a_lower_deck_preserves_the_ze
     let (device, queue) = pollster::block_on(super::super::request_device(&adapter, false)).unwrap();
     let draw = |o: &mut Optics, m: &Medium, v: &View| {
         let mut enc = device.create_command_encoder(&Default::default());
-        o.draw(&queue, &mut enc, v, Some(m), &Default::default(), [4.7, 4.35, 3.8], None, &mut [false; PARTS]);
+        o.draw(&queue, &mut enc, v, Some(m), &Default::default(), [4.7, 4.35, 3.8], false, None, &mut [false; PARTS]);
         queue.submit([enc.finish()]);
     };
     let mut view = View {

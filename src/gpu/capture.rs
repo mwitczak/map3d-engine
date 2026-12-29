@@ -50,9 +50,9 @@ impl Options {
         Vec2::new(halton(index, x, self.seed), halton(index, y, self.seed))
     }
 
-    fn camera(self, index: u32, c: &Camera, size: Extent3d) -> (Vec3, Vec2) {
+    fn camera(self, index: u32, c: &Camera, size: Extent3d, direction: Option<Vec3>) -> (Vec3, Vec2, Vec3) {
         let eye = Vec3::from(c.eye);
-        let forward = (Vec3::from(c.target) - eye).normalize();
+        let forward = direction.unwrap_or_else(|| (Vec3::from(c.target) - eye).normalize());
         let right = forward.cross(Vec3::from(c.up)).normalize();
         let up = right.cross(forward);
         let dimensions = Vec2::new(size.width as f32, size.height as f32);
@@ -61,10 +61,15 @@ impl Options {
         let tangent = (0.5 * c.fov_y).tan();
         let focal = self.sensor_height_m / (2. * tangent);
         let aperture = disc(self.pair(index, 5, 7)) * (focal / (2. * self.f_number));
-        let shifted = eye + right * aperture.x + up * aperture.y;
-        let moved = shifted - eye;
+        let (shifted, moved) = if direction.is_some() {
+            let moved = right * aperture.x + up * aperture.y;
+            (eye + moved, moved)
+        } else {
+            let shifted = eye + right * aperture.x + up * aperture.y;
+            (shifted, shifted - eye)
+        };
         let plane = dimensions * (c.focus * tangent / dimensions.y);
-        (shifted, pixel - Vec2::new(moved.dot(right), moved.dot(up)) / plane)
+        (shifted, pixel - Vec2::new(moved.dot(right), moved.dot(up)) / plane, moved)
     }
 }
 
@@ -159,8 +164,8 @@ impl Shot {
         }
     }
 
-    pub fn camera(&self, c: &Camera, size: Extent3d) -> (Vec3, Vec2) {
-        self.options.camera(self.index, c, size)
+    pub fn camera(&self, c: &Camera, size: Extent3d, direction: Option<Vec3>) -> (Vec3, Vec2, Vec3) {
+        self.options.camera(self.index, c, size, direction)
     }
 
     pub fn sun(&self, direction: Vec3) -> Vec3 {
@@ -344,12 +349,17 @@ mod tests {
         let half = 7. * 0.5_f32.tan();
         let size = Vec2::new(1920., 1080.);
         for n in 1..=opts.samples {
-            let (origin, shift) = opts.camera(n, &camera, SIZE);
+            let (origin, shift, moved) = opts.camera(n, &camera, SIZE, None);
             let target = origin.truncate() + shift * size * (half / size.y);
             let pixel = (opts.pair(n, 2, 3) - Vec2::splat(0.5)) * Vec2::new(1., -1.);
             assert!(target.distance(Vec2::new(3., 1.) + pixel * (2. * half / size.y)) < 1e-6);
-            assert_eq!(opts.camera(n, &camera, SIZE), (origin, shift));
-            assert_ne!(opts.camera(n + 1, &camera, SIZE), (origin, shift));
+            assert_eq!(opts.camera(n, &camera, SIZE, None), (origin, shift, moved));
+            assert_ne!(opts.camera(n + 1, &camera, SIZE, None), (origin, shift, moved));
+            let distant = Camera { eye: [8195., 8193., 0.], target: [8195., 8193., -5.], ..camera.clone() };
+            let (_, a, pupil) = opts.camera(n, &camera, SIZE, Some(Vec3::NEG_Z));
+            let (_, b, other) = opts.camera(n, &distant, SIZE, Some(Vec3::NEG_Z));
+            assert_eq!((a, pupil), (b, other));
+            assert!((pupil.truncate() + a * size * (half / size.y)).distance(pixel * (2. * half / size.y)) < 1e-6);
             assert!(disc(opts.pair(n, 11, 13)).length() <= 1.);
         }
     }

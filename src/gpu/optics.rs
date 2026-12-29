@@ -233,12 +233,13 @@ impl Optics {
         medium: Option<&Medium>,
         terrain: &super::terrain::Terrain,
         source: [f32; 3],
+        cut: bool,
         timer: Option<&Timer>,
         drawn: &mut [bool; PARTS],
     ) {
         let (Some(m), Some(p)) = (medium, &mut self.passes) else { return };
         let plan =
-            self.schedule.prepare(self.quality, view, m, terrain.transform, terrain.receiver_z(view.eye), source);
+            self.schedule.prepare(self.quality, view, m, terrain.transform, terrain.receiver_z(view.eye), source, cut);
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&plan.state));
         let mut run = |part: Part, steps: &[&Step]| {
             for (i, step) in steps.iter().enumerate() {

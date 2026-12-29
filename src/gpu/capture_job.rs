@@ -37,8 +37,8 @@ impl Live {
     fn suspend(e: &mut Engine, enclosed: bool) -> Self {
         let device = &e.device;
         let split = e.indirect.is_some();
-        let lens = lens_pipeline(device, FORMAT, 1, split);
-        let indirect = split.then(|| Indirect::new(device, 1));
+        let lens = lens_pipeline(device, FORMAT, 1, split, e.depth);
+        let indirect = split.then(|| Indirect::new(device, 1, e.depth));
         let optics = optics::Optics::new(device, 0);
         let targets = Targets::new(device, SIZE, &lens, &e.camera, 1, indirect.as_ref(), &optics);
         let gi = GiProbes::new(device);
@@ -55,13 +55,13 @@ impl Live {
             detail: &e.detail,
             optics: &optics,
         };
-        let shader = world_shader(device);
+        let shader = world_shader(device, e.depth);
         let build = |cutaway| {
             let mut pipeline = Pipelines::new(
                 device,
                 &shader,
                 inputs,
-                Style { samples: 1, indirect: split, cutaway, hollow: false, rare: e.pipeline.rare() },
+                Style { samples: 1, depth: e.depth, indirect: split, cutaway, hollow: false, rare: e.pipeline.rare() },
             );
             if e.pipeline.has_cutouts() {
                 pipeline.support_cutouts(device, &shader, inputs);
@@ -75,7 +75,7 @@ impl Live {
             pipeline
         };
         let (pipeline, cutaway) = (build(false), build(true));
-        let air = Air::new(device, &shader, &e.camera, e.shadows.maps()[3], HDR, 1, split, &optics);
+        let air = Air::new(device, &shader, &e.camera, e.shadows.maps()[3], HDR, 1, split, &optics, e.depth);
         let plants = e.plants.as_mut().map(|p| p.suspend(device, split));
         Self {
             size: replace(&mut e.size, SIZE),
@@ -162,11 +162,12 @@ pub(crate) struct Job {
     live: Live,
     shot: Shot,
     frame: Frame,
+    close: Option<CloseView>,
     dynamics: Option<FrameDynamics>,
 }
 
 impl Job {
-    pub fn begin(e: &mut Engine, input: crate::FrameInput, options: Options) -> Result<Self> {
+    pub fn begin(e: &mut Engine, input: crate::FrameInput, options: Options, close: Option<CloseView>) -> Result<Self> {
         if e.scene.is_none() {
             return Err("load a scene first".into());
         }
@@ -177,7 +178,8 @@ impl Job {
             return Err("invalid capture options".into());
         }
         let (mut frame, mut dynamics) = input.into_parts();
-        validate_frame(&frame, dynamics.as_ref())?;
+        if e.depth != Depth::camera(close.is_some()) { return Err("camera depth mode mismatch".into()); }
+        validate_view(&frame, dynamics.as_ref(), close.as_ref())?;
         frame.camera.blur = 0.;
         if let Some(fx) = dynamics.as_mut().and_then(|d| d.effects.as_mut()) {
             fx.auto_exposure = None;
@@ -197,6 +199,7 @@ impl Job {
             shot,
             live,
             frame,
+            close,
             dynamics,
         })
     }
@@ -229,7 +232,7 @@ impl Job {
         shot.index += 1;
         shot.jitter = halton(shot.index, 17, shot.options.seed);
         e.queue.write_buffer(&shot.counter, 0, bytemuck::cast_slice(&[shot.index, SIZE.width]));
-        e.render(&self.frame, self.dynamics.as_ref(), &shot.view, Some(shot))?;
+        e.render(&self.frame, self.dynamics.as_ref(), &shot.view, Some(shot), self.close.as_ref())?;
         Ok((shot.readback.clone(), shot.index == shot.samples))
     }
 

@@ -19,7 +19,7 @@ export async function photograph(canvas: HTMLCanvasElement, scene: Scene, signal
   const { width, height, ratio } = tierCanvasSize('ultra', 3840, 2160);
   Object.assign(canvas, { width, height });
   const options = tierRendererOptions('ultra');
-  const renderer = await createRenderer(canvas, { ...options, clamp1080p: options.clamp1080p, timings: true });
+  const renderer = await createRenderer(canvas, { ...options, clamp1080p: options.clamp1080p, timings: true, closeView: true });
   try {
     renderer.load(scene);
     const terrain: WeatherTerrain = { centerEN: [0, 0], spanM: 4000, heights: new Float32Array(512 ** 2) };
@@ -217,7 +217,8 @@ export async function draw(canvas: HTMLCanvasElement, pack: string) {
     const seen = renderer.foliageStats();
     if (seen && seen.plants !== count && (await unpackFoliage(bytes)).plants.length !== count) throw new Error('lost plants');
     frame.dynamics!.environment!.atmosphere = look().atmosphere;
-    const streamer = createTileStreamer({ canvas, scene, foliage: { manifest: plants, open: async (role, asset) => new Uint8Array(role === 'A' ? asset.bytes : 0) }, buildTile: () => wood });
+    const streamer = createTileStreamer({ canvas, scene, rendererOptions: { closeView: true },
+      foliage: { manifest: plants, open: async (role, asset) => new Uint8Array(role === 'A' ? asset.bytes : 0) }, buildTile: () => wood });
     streamer.dispose();
   }
   detach();

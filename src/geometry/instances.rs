@@ -535,6 +535,37 @@ mod tests {
     }
 
     #[test]
+    fn close_view_preserves_sorted_poses_and_expands_relative_to_the_eye() {
+        let (lib, _) = Library::build(fixture()).unwrap();
+        let (models, _) = Models::build(&lib);
+        let mut frame: Frame = serde_json::from_str(include_str!("../../fixtures/frame.json")).unwrap();
+        let pupil = Vec3::new(0.00015, 0., -0.0002);
+        let mut collect = |x: f64| {
+            frame.camera.eye = [x as f32, 0., 0.];
+            frame.camera.target = [x as f32, 1., 0.];
+            let positions = [[x + 0.125 + 1. / 8192., 0.35, 0.], [x - 255. / 4096., 0.5, 0.], [x + 1. / 4096., 0.75, 0.]];
+            frame.actors = ["z", "m", "a"].into_iter().zip(positions).map(|(id, at)| Actor {
+                id: id.into(), model: "tower".into(), at: at.map(|p| p as f32), tint: [1.; 3], yaw: 0.,
+                scale: if id == "m" { [1., 1., 70.] } else { [1.; 3] },
+            }).collect();
+            let view = crate::CloseView::new([x, 0., 0.], [x, 1., 0.], positions);
+            let (mut vertices, mut instances, mut offsets) = (Vec::new(), Instances::default(), Vec::new());
+            lib.moving_actors(&frame, None, &mut vertices, None, (&models, &mut instances),
+                              Some((&view, pupil, &mut offsets))).unwrap();
+            assert_eq!(instances.poses.len(), 2);
+            assert!(!vertices.is_empty());
+            assert_eq!(offsets.len(), instances.poses.len() + vertices.len());
+            for (draw, input) in [2, 0].into_iter().enumerate() {
+                assert_eq!(instances.poses[draw].at, frame.actors[input].at);
+                assert_eq!(Vec3::from(offsets[draw]), Vec3::from(view.actor_offsets[input]) - pupil);
+            }
+            assert!(vertices.iter().all(|v| (v.position[0] - x as f32).abs() < 2.));
+            offsets
+        };
+        assert_eq!(collect(0.), collect(8192.));
+    }
+
+    #[test]
     fn mixed_draws_keep_feature_order_and_cover_boundary_instances_once() {
         assert_eq!(std::mem::size_of::<Pose>(), 48);
         let (lib, mut tiles) = Library::build(fixture()).unwrap();
@@ -753,7 +784,7 @@ mod tests {
             scale: [1e20; 3], tint: [1.; 3] });
         let mut instances = Instances::default();
         assert_eq!(lib.collect_actors(&frame, None, &mut Vec::<GpuVertex>::new(), None,
-            Some((&models, &mut instances))).err(), Some(expected));
+            Some((&models, &mut instances)), None).err(), Some(expected));
         tile.instances[0].scale = [1.; 3];
         tile.instances[0].at = [1e10; 3];
         let gpu = sliced(&lib, tile, &models).unwrap();

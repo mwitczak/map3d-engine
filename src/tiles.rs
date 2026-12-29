@@ -15,6 +15,16 @@ pub(crate) struct Frustum {
 }
 
 impl Frustum {
+    pub fn camera(clip: Mat4, depth: crate::gpu::Depth) -> Self {
+        let mut f = Self::new(clip);
+        if depth == crate::gpu::Depth::Reversed {
+            f.planes.swap(4, 5);
+            let scale = f.planes[5].truncate().length();
+            if scale > 0. { f.planes[5] /= scale; }
+        }
+        f
+    }
+
     pub fn new(clip: Mat4) -> Self {
         let [x, y, z, w] = std::array::from_fn(|i| clip.row(i));
         Self {

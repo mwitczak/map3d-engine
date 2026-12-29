@@ -1,7 +1,7 @@
 import { createRenderer, limitFrame, tierCanvasSize, tierRendererOptions } from '../sdk/index.js';
 import { scene, frame, terrain } from './scenes/weather.js';
 import { validTimings } from './scenes/timers.js';
-import { check, pixelReader } from './scenes/browser.js';
+import { check, pixelReader, withRenderer } from './scenes/browser.js';
 
 const params = new URL(import.meta.url).searchParams;
 const benchmark = params.has('--bench');
@@ -50,7 +50,7 @@ function difference(a, b, top = 0, bottom = 1) {
   return sum * 4 / (3 * (end-start));
 }
 
-function smoke(renderer, tier) {
+function smoke(renderer, tier, reference) {
   const volume = tier === 'ultra';
   const state = (mode, k = 0, site) => limitFrame(tier, frame(mode, volume ? 'volume' : 'fast', k, site));
   const { width, height } = canvas, pixels = pixelReader(canvas);
@@ -71,6 +71,7 @@ function smoke(renderer, tier) {
   let previous = clouds;
   for (let k = 1; k <= 4; k++) {
     const current = image(state('cumulus', k));
+    if (volume && k === 1) reference.moving = current;
     motion.push(difference(previous, current));
     previous = current;
   }
@@ -95,6 +96,7 @@ function smoke(renderer, tier) {
   const dry = state('overcast');
   dry.dynamics.environment.medium.mist = [];
   const noMist = image(dry);
+  if (volume) Object.assign(reference, { clear, clouds, fog, noMist });
   const extinction = difference(fog, noMist, 0.51, 0.73);
   check(extinction > 0.5, 'Mist did not attenuate the distant roofs');
   const bank = state('overcast');
@@ -147,6 +149,57 @@ function smoke(renderer, tier) {
   check(difference(clear, legacy) > 0.1, 'V1 control did not change the sky');
   check(difference(clear, image(state('clear'))) < 0.1, 'V2 failed to resume after V1');
   return { tier, bytes, motion, frozen, skyDelta, shade, drift, replay, extinction, terrainDelta, up, down };
+}
+
+async function checkCloseWeather(options, reference) {
+  await withRenderer(canvas, { ...options, closeView: true }, async (renderer, device) => {
+    const info = adapterInfo(device.adapterInfo);
+    check(JSON.stringify(info) === JSON.stringify(result.adapter), 'Different adapters between camera modes');
+    device.pushErrorScope('validation');
+    renderer.load(world);
+    renderer.setWeatherTerrain(ground);
+    const pixels = pixelReader(canvas);
+    const state = (mode, k = 0) => limitFrame('ultra', frame(mode, 'volume', k));
+    for (const samples of [4, 1]) {
+      renderer.setSamples(samples);
+      const label = ` with closeView at ${samples}×`;
+      const image = f => {
+        check(renderer.draw(f) && renderer.samples === samples, 'Missing weather frame' + label);
+        return pixels();
+      };
+      const clear = image(state('clear'));
+      const clouds = image(state('cumulus')), moving = image(state('cumulus', 1));
+      const bytes = memory(renderer, true);
+      check(bytes.depthBytes > 0 && bytes.fogGridBytes > 0, 'Missing volume depth or fog grid' + label);
+      check(difference(clear, clouds, 0, 0.41) > 0.5, 'Missing clouds' + label);
+      check(difference(clouds, moving) < 10, 'Unstable cloud history' + label);
+      const rewind = state('cumulus');
+      rewind.dynamics.environment.medium.reset = true;
+      check(difference(clouds, image(rewind)) < 0.1, 'Cloud history survived a seek' + label);
+      const dry = state('overcast'), fog = image(dry);
+      dry.dynamics.environment.medium.mist = [];
+      const noMist = image(dry);
+      check(difference(fog, noMist, 0.51, 0.73) > 0.5, 'Missing mist over roofs' + label);
+      dry.dynamics.particles = [{ at: [0, 5, 13.8], size: 1.5, color: [6, 0, 0], blend: 'additive' }];
+      check(difference(noMist, image(dry)) > 0.1, 'Missing foreground particle' + label);
+      if (samples === 4) for (const [name, data] of Object.entries({ clear, clouds, moving, fog, noMist })) {
+        const delta = difference(reference[name], data);
+        check(delta < 0.5, `${name} differs from forward depth by ${delta}${label}`);
+      }
+      const metered = (k, compensation, reset) => {
+        const f = state('clear', k);
+        f.dynamics.effects.autoExposure = { minEv: -8, maxEv: 8, compensation };
+        f.dynamics.environment.medium.reset = reset;
+        return image(f);
+      };
+      const dim = metered(0, -3, true), held = metered(0, 0, false);
+      const adapting = metered(1, 0, false), fresh = metered(1, 0, true);
+      check(difference(dim, held) < 0.1 && difference(held, fresh) > 1 &&
+        difference(held, adapting) < difference(adapting, fresh), 'Expected gradual adaptation until a reset' + label);
+    }
+    const error = await device.popErrorScope();
+    check(!error, error?.message);
+  });
 }
 
 function stats(values) {
@@ -261,6 +314,7 @@ function paired(tier, mode, blocks) {
 }
 
 for (const tier of ['medium', 'ultra']) {
+  const reference = {};
   const options = tierRendererOptions(tier);
   if (!benchmark) Object.assign(options, {
     shadowSize: 512, nearShadowSize: 512, spotShadowSize: 256, indirectLight: false,
@@ -303,7 +357,7 @@ for (const tier of ['medium', 'ultra']) {
         console.log('Weather comparison', JSON.stringify({ tier, mode, gpu: weather.gpu, overhead, controlDrift }));
       }
     } else {
-      const record = smoke(renderer, tier);
+      const record = smoke(renderer, tier, reference);
       if (tier === 'medium') {
         renderer.load(await scene('meadow'));
         renderer.setWeatherTerrain(terrain('meadow'));
@@ -319,6 +373,7 @@ for (const tier of ['medium', 'ultra']) {
     renderer.dispose();
     await device.lost;
   }
+  if (!benchmark && tier === 'ultra') await checkCloseWeather(options, reference);
 }
 canvas.remove();
 if (result.missingQueries) console.warn('Incomplete GPU timings', result.missingQueries);

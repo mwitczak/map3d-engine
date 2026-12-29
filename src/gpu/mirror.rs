@@ -72,10 +72,10 @@ impl Mirror {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
         let inputs = Inputs { camera: &camera, ..world };
-        let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, indirect: false, cutaway: false, hollow, rare });
+        let mut pipeline = Pipelines::new(device, shader, inputs, Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow, rare });
         if cutouts { pipeline.support_cutouts(device, shader, inputs); }
         if wires { pipeline.support_wires(device, shader, inputs); }
-        let air = Air::new(device, shader, &camera, shelter, HDR, 1, false, world.optics);
+        let air = Air::new(device, shader, &camera, shelter, HDR, 1, false, world.optics, super::Depth::Forward);
         let index = layer.index;
         let (scratch, depth) = match &layer.reflections.scratch {
             Some((color, depth)) => (Some(color.clone()), depth.clone()),

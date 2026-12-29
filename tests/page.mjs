@@ -224,11 +224,11 @@ test('continuous rendering respects a pixel budget and waits for submitted work'
 
 test('tier defaults accept overrides, and device loss stops all later draws', async () => {
   const b = browser(), error = new Error('device lost');
-  const page = b.start({ tier: 'medium', rendererOptions: { samples: 4 } });
+  const page = b.start({ tier: 'medium', rendererOptions: { samples: 4, closeView: true } });
   await setImmediate();
   const { width, height } = tierCanvasSize('medium', 800, 450, 2);
   assert.deepEqual([b.canvas.width, b.canvas.height], [width, height]);
-  assert.deepEqual(b.renderer.options, { ...tierRendererOptions('medium'), samples: 4 });
+  assert.deepEqual(b.renderer.options, { ...tierRendererOptions('medium'), samples: 4, closeView: true });
   await b.tick();
   assert.equal(b.frames.size, 1);
   b.lose(error);

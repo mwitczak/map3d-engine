@@ -66,9 +66,9 @@ pub(super) struct Targets {
 }
 
 impl Volumetrics {
-    pub fn new(device: &Device, samples: u32) -> Self {
+    pub fn new(device: &Device, samples: u32, depth: super::Depth) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("volumetrics"), source: ShaderSource::Wgsl(source(samples).into()),
+            label: Some("volumetrics"), source: ShaderSource::Wgsl(depth.shader(source(samples))),
         });
         let constants = [("depthSamples".into(), f64::from(samples))].into();
         let pass = |name, blend| device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -217,9 +217,8 @@ mod tests {
     #[test]
     fn the_shaders_are_valid_and_match_the_uploaded_settings() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for samples in [1, 4] {
-            let source = source(samples);
-            assert_eq!(source.matches("texture_depth_multisampled_2d").count(), usize::from(samples == 4));
+        for (samples, source) in [1, 4].into_iter().flat_map(|n| crate::gpu::Depth::variants(source(n)).map(|s| (n, s))) {
+            assert_eq!(source.matches("texture_depth_multisampled_2d").count(), 2 * usize::from(samples == 4));
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             let span = module.types.iter().find_map(|(_, ty)| match &ty.inner {
                 naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Volume") => Some(*span),

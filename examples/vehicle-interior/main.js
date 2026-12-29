@@ -27,6 +27,7 @@ ui.playing(running);
 
 runPage(document.querySelector('canvas'), {
   tier: 'medium',
+  rendererOptions: { closeView: true },
   continuous: () => running,
   setup({ renderer, request }) {
     function load() {

@@ -82,6 +82,11 @@ pub fn unpack_tile(bytes: &[u8]) -> crate::Result<Tile> {
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn unpack_frame(json: &str, values: &[f32]) -> crate::Result<crate::FrameInput> {
+    frame_values(json, values, |v| v)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn frame_values<T: Copy>(json: &str, values: &[T], narrow: impl Fn(T) -> f32) -> crate::Result<crate::FrameInput> {
     use crate::{Actor, Camera, Cutaway, FrameDynamics, FrameInput};
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -99,15 +104,62 @@ pub(crate) fn unpack_frame(json: &str, values: &[f32]) -> crate::Result<crate::F
     if data.len() % 10 != 0 || data.len() / 10 != header.actors.len() {
         return Err("invalid actor buffer".into());
     }
+    let point = |p: &[T]| [narrow(p[0]), narrow(p[1]), narrow(p[2])];
     let camera = Camera {
-        eye: [c[0], c[1], c[2]], target: [c[3], c[4], c[5]], up: [c[6], c[7], c[8]],
-        fov_y: c[9], near: c[10], far: c[11], focus: c[12], blur: c[13], cutaway: header.cutaway,
+        eye: point(c), target: point(&c[3..]), up: point(&c[6..]),
+        fov_y: narrow(c[9]), near: narrow(c[10]), far: narrow(c[11]), focus: narrow(c[12]),
+        blur: narrow(c[13]), cutaway: header.cutaway,
     };
     let actors = header.actors.into_iter().zip(data.chunks_exact(10)).map(|([id, model], a)| Actor {
-        id, model, at: [a[0], a[1], a[2]], yaw: a[3],
-        scale: [a[4], a[5], a[6]], tint: [a[7], a[8], a[9]],
+        id, model, at: point(a), yaw: narrow(a[3]), scale: point(&a[4..]), tint: point(&a[7..]),
     }).collect();
     Ok(FrameInput { tick: header.tick, seconds: header.seconds, camera, actors, dynamics: header.dynamics })
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn unpack_precise(json: &str, values: &[f64]) -> crate::Result<(crate::FrameInput, crate::CloseView)> {
+    let (c, data) = values.split_at_checked(14).ok_or("incomplete camera")?;
+    let at = |v: &[f64]| [v[0], v[1], v[2]];
+    let close = crate::CloseView::new(at(c), at(&c[3..]), data.chunks_exact(10).map(at));
+    let frame = frame_values(json, values, |v| v as f32)?;
+    Ok((frame, close))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn close_view(json: &str) -> crate::Result<crate::CloseView> {
+    #[derive(Deserialize)]
+    struct Camera { eye: [f64; 3], target: [f64; 3] }
+    #[derive(Deserialize)]
+    struct Actor { at: [f64; 3] }
+    #[derive(Deserialize)]
+    struct Positions { camera: Camera, actors: Vec<Actor> }
+
+    let Positions { camera, actors } = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(crate::CloseView::new(camera.eye, camera.target, actors.into_iter().map(|a| a.at)))
+}
+
+#[cfg(test)]
+#[test]
+fn close_view_packed_and_json_poses_subtract_before_narrowing() {
+    let eye = 8192.0001220703125;
+    let target = 8192.000244140625;
+    let actor = 8192.0003662109375;
+    let data = [eye, 0., 0., target, 0., 0., 0., 0., 1., 1., 0.03, 6000., 1., 0.,
+                actor, 1., 0., 0., 1., 1., 1., 1., 1., 1.];
+    let header = r#"{"tick":0,"seconds":0,"actors":[["a","tower"]]}"#;
+    let json = serde_json::json!({
+        "tick": 0, "seconds": 0,
+        "camera": {"eye": [eye,0,0], "target": [target,0,0], "up": [0,0,1],
+            "fovY": 1, "near": 0.03, "far": 6000, "focus": 1, "blur": 0},
+        "actors": [{"id":"a","model":"tower","at":[actor,1,0],"yaw":0,"scale":[1,1,1],"tint":[1,1,1]}]
+    }).to_string();
+    let (frame, view) = unpack_precise(header, &data).unwrap();
+    assert_eq!(frame.camera.eye, frame.camera.target);
+    assert_eq!(frame.camera.eye[0], frame.actors[0].at[0]);
+    assert_eq!(view.direction, [1. / 8192., 0., 0.]);
+    assert_eq!(view.actor_offsets, [[1. / 4096., 1., 0.]]);
+    assert_eq!(close_view(&json).unwrap(), view);
+    for len in [0, 13, 14, 23] { assert!(unpack_precise(header, &data[..len]).is_err()); }
 }
 
 #[cfg(test)]

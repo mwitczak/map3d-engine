@@ -21,12 +21,12 @@ override depthSamples: i32 = 1;
 fn full() -> vec2i { return vec2i(textureDimensions(hdr)); }
 
 fn linearDepth(d: f32) -> f32 {
-    if (d >= 1.0) { return 0.0; }
-    return view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
+    if (cameraSky(d)) { return 0.0; }
+    return cameraDistance(d);
 }
 
 fn distanceAt(p: vec2i) -> f32 {
-    return linearDepth(textureLoad(depth, clamp(p, vec2i(0), full() - vec2i(1)), 0));
+    return linearDepth(cameraSample(depth, clamp(p, vec2i(0), full() - vec2i(1)), 0));
 }
 
 fn surfaceDepth(p: vec2i) -> vec2f {
@@ -34,7 +34,7 @@ fn surfaceDepth(p: vec2i) -> vec2f {
     var covered = select(0, 1, z > 0.0);
     var sameSurface = true;
     for (var i = 1; i < depthSamples; i++) {
-        let other = linearDepth(textureLoad(depth, p, i));
+        let other = linearDepth(cameraSample(depth, p, i));
         covered += select(0, 1, other > 0.0);
         sameSurface = sameSurface && abs(z - other) <= 0.05 + 1.5 * z / view.eye.w;
     }

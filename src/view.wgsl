@@ -47,3 +47,29 @@ struct View {
     upward: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
+
+const REVERSED_DEPTH: bool = false;
+
+fn reversedDepth() -> bool {
+    return REVERSED_DEPTH && view.extra.w == 0.0;
+}
+
+fn skyDepth() -> f32 {
+    return select(1.0, 0.0, reversedDepth());
+}
+
+fn cameraSky(d: f32) -> bool {
+    return select(d >= 1.0, d <= 0.0, reversedDepth());
+}
+
+fn cameraAhead(z: f32, d: f32) -> bool {
+    return select(z <= d, z >= d, reversedDepth());
+}
+
+fn cameraDivisor(d: f32) -> f32 {
+    return view.lens.x + select(1.0 - d, d, reversedDepth()) * (view.lens.y - view.lens.x);
+}
+
+fn cameraDistance(d: f32) -> f32 {
+    return view.lens.x * view.lens.y / cameraDivisor(d);
+}

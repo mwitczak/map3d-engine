@@ -33,9 +33,9 @@ fn texture(device: &Device, size: u32) -> TextureView {
     }).create_view(&Default::default())
 }
 
-pub(super) fn middle(c: &Camera) -> Vec3 {
+pub(super) fn middle(c: &Camera, forward: Vec3) -> Vec3 {
     let eye = Vec3::from(c.eye);
-    let ahead = (Vec3::from(c.target) - eye).normalize_or_zero() * AHEAD;
+    let ahead = forward * AHEAD;
     let snap = |v: f32, step: f32| (v / step).round() * step;
     Vec3::new(snap(eye.x + ahead.x, STEP), snap(eye.y + ahead.y, STEP), snap(eye.z, 32.))
 }
@@ -142,7 +142,8 @@ mod tests {
         for i in 0..200 {
             let [x, y] = [i as f32 * 1.7 - 90., 60. - i as f32 * 0.9];
             let (s, c) = (i as f32 * 0.37).sin_cos();
-            let at = middle(&camera([x, y, 5.], [x + 50. * c, y + 50. * s, 4.]));
+            let view = camera([x, y, 5.], [x + 50. * c, y + 50. * s, 4.]);
+            let at = middle(&view, (Vec3::from(view.target) - Vec3::from(view.eye)).normalize());
             for turn in [-0.7f32, 0., 0.7] {
                 let (ts, tc) = (i as f32 * 0.37 + turn).sin_cos();
                 let far = Vec3::new(x + 120. * tc, y + 120. * ts, 0.);

@@ -1046,6 +1046,11 @@ export function createRenderer(
     clamp1080p?: boolean;
     samples?: 1 | 4;
     indirectLight?: boolean;
+    /**
+     * Use reversed camera depth for live views and stills. Compute actor offsets from the eye
+     * in double precision before upload. Static tiles keep f32 positions. Default false.
+     */
+    closeView?: boolean;
     /** Width of the square shadow map in pixels, 512..8192. Default 1536. */
     shadowSize?: number;
     /** Width of the map for `nearShadowRange` in pixels, 512..8192. Default `shadowSize`, but at most 2048. */

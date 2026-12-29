@@ -15,8 +15,8 @@ const PI = 3.141593;
 fn lastPixel() -> vec2i { return vec2i(textureDimensions(sceneDepth)) - vec2i(1); }
 
 fn depthAt(p: vec2i) -> f32 {
-    let d = textureLoad(sceneDepth, min(p, lastPixel()), 0);
-    return view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
+    let d = cameraSample(sceneDepth, min(p, lastPixel()), 0);
+    return cameraDistance(d);
 }
 
 fn visibleSlab(p: vec2i, path: vec2f) -> f32 {
@@ -25,9 +25,9 @@ fn visibleSlab(p: vec2i, path: vec2f) -> f32 {
     let scale = length(viewRay(vec2f(q) + 0.5));
     var count = 0.0;
     for (var i = 0; i < depthSamples; i++) {
-        let d = textureLoad(sceneDepth, q, i);
-        let hit = scale * view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
-        count += select(clamp((hit - path.x) / (path.y - path.x), 0.0, 1.0), 1.0, d >= 1.0);
+        let d = cameraSample(sceneDepth, q, i);
+        let hit = scale * view.lens.x * view.lens.y / cameraDivisor(d);
+        count += select(clamp((hit - path.x) / (path.y - path.x), 0.0, 1.0), 1.0, cameraSky(d));
     }
     return count / f32(depthSamples);
 }

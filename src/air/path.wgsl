@@ -32,12 +32,8 @@ fn pathRay(uv: vec2f) -> vec3f {
     return wx.rays[0].xyz + n.x * wx.rays[1].xyz + n.y * wx.rays[2].xyz;
 }
 
-fn hitZ(d: f32) -> f32 {
-    return view.lens.x * view.lens.y / (view.lens.x + (1.0-d) * (view.lens.y-view.lens.x));
-}
-
 fn rayDistance(d: f32, scale: f32) -> f32 {
-    return select(hitZ(d)*scale, FULL_SKY, d >= 1.0);
+    return select(cameraDistance(d)*scale, FULL_SKY, cameraSky(d));
 }
 
 fn horizonDistance(ray: vec3f) -> f32 {
@@ -57,7 +53,7 @@ fn horizonDistance(ray: vec3f) -> f32 {
         let p = min(origin + vec2i(k & 1, k >> 1u), vec2i(flight.size.xy) - 1);
         let scale = length(pathRay((vec2f(p)+0.5)/vec2f(flight.size.xy)));
         for (var i = 0; i < SAMPLES; i++) {
-            let d = rayDistance(textureLoad(hitDepth, p, i), scale);
+            let d = rayDistance(cameraSample(hitDepth, p, i), scale);
             limits = vec2f(min(limits.x,d), max(limits.y,d));
         }
     }
@@ -217,16 +213,16 @@ fn gridAir(uv: vec2f, ray: vec3f, d: f32) -> vec4f {
 }
 
 fn airContact(p: vec2i, d: f32) -> f32 {
-    if (flight.wind.z == 0.0 || d >= 1.0) { return 1.0; }
-    let z = hitZ(d);
+    if (flight.wind.z == 0.0 || cameraSky(d)) { return 1.0; }
+    let z = cameraDistance(d);
     let radius = clamp(view.eye.w / z, 2.0, 12.0);
     let hi = vec2i(flight.size.xy) - 1;
     var occlusion = 0.0;
     var dir = vec2f(1,0);
     for (var i = 0; i < 4; i++) {
         let o = vec2i(round(dir*radius));
-        let a = z - hitZ(textureLoad(hitDepth,clamp(p+o,vec2i(0),hi),0));
-        let b = z - hitZ(textureLoad(hitDepth,clamp(p-o,vec2i(0),hi),0));
+        let a = z - cameraDistance(cameraSample(hitDepth,clamp(p+o,vec2i(0),hi),0));
+        let b = z - cameraDistance(cameraSample(hitDepth,clamp(p-o,vec2i(0),hi),0));
         let weight = 1.0 - smoothstep(1.5, 5.0, max(abs(a),abs(b)));
         occlusion += weight * smoothstep(0.04, 0.85, a+b);
         dir = vec2f(dir.x-dir.y,dir.x+dir.y)*0.707107;

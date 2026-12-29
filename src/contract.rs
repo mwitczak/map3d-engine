@@ -134,6 +134,24 @@ contract!(Camera {
 contract!(Actor { id: String, model: String, at: Point, yaw: f32, scale: Point, tint: Point });
 contract!(Frame { tick: u32, seconds: f32, camera: Camera, actors: Vec<Actor> });
 
+/// Camera-relative data for a frame rendered with reversed depth.
+/// Keep the corresponding world coordinates in the frame for lighting and culling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloseView {
+    /// Camera target minus eye, in world axes.
+    pub direction: Point,
+    /// Actor origin minus eye, in the same order as `Frame::actors`.
+    pub actor_offsets: Vec<Point>,
+}
+
+impl CloseView {
+    /// Subtract the eye before converting the differences to single precision.
+    pub fn new(eye: [f64; 3], target: [f64; 3], actors: impl IntoIterator<Item = [f64; 3]>) -> Self {
+        let relative = |p: [f64; 3]| std::array::from_fn(|i| (p[i] - eye[i]) as f32);
+        Self { direction: relative(target), actor_offsets: actors.into_iter().map(relative).collect() }
+    }
+}
+
 // Serde's derived struct readers also accept positional arrays. Wire extensions require named fields.
 macro_rules! named_record {
     ($(#[$attr_struct:meta])* $name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
@@ -1077,11 +1095,11 @@ pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: 
 
 impl Frame {
     pub(crate) fn ordered_actors(&self, dynamics: Option<&FrameDynamics>)
-        -> crate::Result<BTreeMap<&str, &Actor>> {
+        -> crate::Result<BTreeMap<&str, usize>> {
         if !self.seconds.is_finite() || self.seconds < 0. { return Err("invalid time".into()); }
         let mut actors = BTreeMap::new();
-        for actor in &self.actors {
-            if actor.id.is_empty() || actors.insert(actor.id.as_str(), actor).is_some() {
+        for (index, actor) in self.actors.iter().enumerate() {
+            if actor.id.is_empty() || actors.insert(actor.id.as_str(), index).is_some() {
                 return Err("invalid actor ID".into());
             }
         }

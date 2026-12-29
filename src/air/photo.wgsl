@@ -96,7 +96,7 @@ fn photoRay(pixel: vec2f, depth: f32) -> PhotoRay {
     if (view.extra.w == 0.0) {
         let direction = pathRay(pixel / vec2f(flight.size.xy));
         let ray = normalize(direction);
-        let d = select(hitZ(depth) * length(direction), horizonDistance(ray), depth >= 1.0);
+        let d = select(cameraDistance(depth) * length(direction), horizonDistance(ray), cameraSky(depth));
         return PhotoRay(wx.eye.xyz, ray, d);
     }
     let uv = pixel * view.weather.drift.xy * 0.5;
@@ -106,7 +106,7 @@ fn photoRay(pixel: vec2f, depth: f32) -> PhotoRay {
         return PhotoRay(view.eye.xyz, ray, 0.0);
     }
     let start = view.eye.xyz + ray * entry;
-    if (depth >= 1.0) { return PhotoRay(start, ray, FULL_SKY); }
+    if (cameraSky(depth)) { return PhotoRay(start, ray, FULL_SKY); }
     let a = view.vp * vec4f(start, 1.0);
     let b = view.vp * vec4f(ray, 0.0);
     let lengthM = (depth * a.w - a.z) / max(b.z - depth * b.w, 1e-8);
@@ -120,11 +120,11 @@ fn photoOverlay(clip: vec4f) -> vec4f {
 
 @fragment fn resolvePhoto(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(pos.xy);
-    let depth = textureLoad(hitDepth, pixel, 0);
+    let depth = cameraSample(hitDepth, pixel, 0);
     let segment = photoRay(pos.xy,depth);
     let mirror = view.extra.w > 0.0;
     if (mirror && segment.lengthM == 0.0) { return vec4f(0); }
-    let sky = depth >= 1.0;
+    let sky = cameraSky(depth);
     let turn = fract(grain(pos.xy) + flight.drift.z);
     let path = photoPath(segment.start,segment.ray,segment.lengthM,sky,turn);
     var color = path.rgb;

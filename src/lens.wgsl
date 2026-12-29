@@ -16,13 +16,8 @@ override halfContact: bool = false;
 fn bound(p: vec2i) -> vec2i {
     return clamp(p, vec2i(0), vec2i(textureDimensions(depth)) - vec2i(1));
 }
-fn distanceFromDepth(d: f32) -> f32 {
-    let near = view.lens.x;
-    let far = view.lens.y;
-    return near * far / (near + (1.0-d)*(far-near));
-}
 fn distanceAt(p: vec2i) -> f32 {
-    return distanceFromDepth(textureLoad(depth, bound(p), 0));
+    return cameraDistance(cameraSample(depth, bound(p), 0));
 }
 
 fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
@@ -42,18 +37,18 @@ fn ambientOcclusion(p: vec2i, z: f32) -> f32 {
 
 @fragment fn contactPass(@builtin(position) p: vec4f) -> @location(0) f32 {
     let at = vec2i(p.xy) * 2;
-    let d = textureLoad(depth, at, 0);
-    if (d >= 1.0) { return 1.0; }
-    return ambientOcclusion(at, distanceFromDepth(d));
+    let d = cameraSample(depth, at, 0);
+    if (cameraSky(d)) { return 1.0; }
+    return ambientOcclusion(at, cameraDistance(d));
 }
 
 fn contactAt(p: vec2i, d: f32) -> f32 {
-    if (!contact || view.grade.w >= 2.0 || d >= 1.0) { return 1.0; }
+    if (!contact || view.grade.w >= 2.0 || cameraSky(d)) { return 1.0; }
     if (halfContact) {
         let coord = (vec2f(p) + vec2f(1)) / (2.0 * vec2f(textureDimensions(contactMap)));
         return textureSampleLevel(contactMap, linearClamp, coord, 0.0).r;
     }
-    return ambientOcclusion(p, distanceFromDepth(d));
+    return ambientOcclusion(p, cameraDistance(d));
 }
 
 fn aperture(p: vec2i, z: f32) -> vec3f {
@@ -132,8 +127,8 @@ fn agx(color: vec3f) -> vec3f {
 }
 
 fn gathered(p: vec2i) -> vec3f {
-    let d = textureLoad(depth, p, 0);
-    let z = distanceFromDepth(d);
+    let d = cameraSample(depth, p, 0);
+    let z = cameraDistance(d);
     var x: vec3f;
     if (view.lens.w > 0.0) { x = aperture(p, z); }
     else { x = textureLoad(hdr, p, 0).rgb; }

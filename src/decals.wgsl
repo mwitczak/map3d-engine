@@ -18,7 +18,8 @@ struct DecalSurface {
     let p = center.xyz + across.xyz * corner.x + along.xyz * corner.y;
     let sight = view.eye.xyz - p;
     let away = length(sight);
-    let lift = min(center.w + 2.4e-7 * away * away / view.lens.x, 0.5 * away);
+    let bias = select(2.4e-7 * away * away / view.lens.x, 2.4e-7 * away, reversedDepth());
+    let lift = min(center.w + bias, 0.5 * away);
     let extent = vec2f(length(across.xyz), length(along.xyz));
     return DecalSurface(view.vp * vec4f(p + sight * (lift / max(away, 0.0001)), 1), p, corner * extent, extent,
         normalize(cross(across.xyz, along.xyz)), vec4f(linearColor(color.rgb), color.a), vec2f(across.w, along.w));

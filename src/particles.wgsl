@@ -42,8 +42,8 @@ fn puffLight(p: vec3f, n: vec3f, color: vec3f) -> vec3f {
 fn puff(p: Puff) -> vec4f {
     var amount = p.alpha * (1.0 - smoothstep(0.0, 1.0, dot(p.corner, p.corner)));
     if (p.look.x > 0.0) {
-        let d = textureLoad(sceneDepth, vec2i(p.clip.xy), 0);
-        let behind = view.lens.x * view.lens.y / (view.lens.x + (1.0 - d) * (view.lens.y - view.lens.x));
+        let d = cameraSample(sceneDepth, vec2i(p.clip.xy), 0);
+        let behind = cameraDistance(d);
         amount *= clamp((behind - p.look.z) / p.look.x, 0.0, 1.0);
     }
     return vec4f(p.color * amount, select(amount, 0.0, p.look.y > 0.0));

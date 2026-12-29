@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { sdk } from './support/wasm.mjs';
 
@@ -7,6 +7,49 @@ const base = JSON.parse(readFileSync(new URL('../fixtures/dynamic.json', import.
 const withEffects = effects => ({ ...base, dynamics: { ...base.dynamics, effects } });
 const withLights = lights => ({ ...base, dynamics: { ...base.dynamics, lights } });
 const spot = { at: [0, 0, 1], radiance: [6, 5, 4], reach: 40, kind: 'spot', direction: [0, 1, -0.1] };
+
+function shaderFiles(dir, prefix = '') {
+  const files = [];
+  for (const entry of readdirSync(new URL(prefix, dir), { withFileTypes: true })) {
+    const path = prefix + entry.name;
+    if (entry.isDirectory()) files.push(...shaderFiles(dir, path + '/'));
+    if (entry.name.endsWith('.wgsl')) {
+      const source = readFileSync(new URL(path, dir), 'utf8');
+      files.push([path, source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ')]);
+    }
+  }
+  return files;
+}
+
+function directReads(files) {
+  const camera = new Set();
+  const forward = new Set(['shadowMap', 'nearShadowMap', 'spotShadowMap', 'shelterMap', 'map']);
+  for (const [file, code] of files) {
+    assert.doesNotMatch(code, /=\s*texture_depth_/, file);
+    for (const [, name] of code.matchAll(/(\w+)\s*:\s*texture_depth_\w+/g)) {
+      if (file === 'world.wgsl' && forward.has(name)) continue;
+      if (file === 'camera_depth.wgsl' && name === 'image') continue;
+      camera.add(name);
+    }
+  }
+  const reads = [];
+  for (const [file, code] of files) {
+    for (const [, name] of code.matchAll(/\btexture(?:Load|Sample\w*|Gather\w*)\s*\(\s*(?:\(\s*)*(\w+)/g)) {
+      if (camera.has(name)) reads.push([file, name]);
+    }
+  }
+  return reads;
+}
+
+test('all camera depth reads go through cameraSample, including shaders split across files', () => {
+  const sources = shaderFiles(new URL('../src/', import.meta.url));
+  assert.ok(sources.some(([name]) => name === 'gpu/ocean/spray.wgsl'));
+  assert.deepEqual(directReads(sources), []);
+  assert.deepEqual(directReads([
+    ['new.wgsl', 'var newDepth: texture_depth_multisampled_2d;'],
+    ['read.wgsl', 'let d = textureLoad( \n newDepth, p, 0);'],
+  ]), [['read.wgsl', 'newDepth']]);
+});
 
 test('frames without a near cascade stay valid, and the near range is a checked option', async () => {
   for (const effects of [{}, { shadowRange: 180 }, { shadowRange: 180, softShadows: 1 }, { nearShadowRange: 40 },

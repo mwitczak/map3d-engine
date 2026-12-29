@@ -28,7 +28,8 @@ pub(super) fn outside(settings: Option<&crate::CityLights>) -> [f32; 4] {
 }
 
 fn source(samples: u32) -> String {
-    let points = super::depth_shader(include_str!("../city.wgsl"), samples);
+    const SOURCE: &str = concat!(include_str!("../camera_depth.wgsl"), include_str!("../city.wgsl"));
+    let points = super::depth_shader(SOURCE, samples);
     if samples == 1 { super::overlay::after_world(&points) }
     else { super::overlay::after_world(&points.replace("const CITY_SAMPLES = 1;", "const CITY_SAMPLES = 4;")) }
 }
@@ -59,9 +60,9 @@ struct Pass {
 }
 
 impl Pass {
-    fn new(device: &Device, samples: u32) -> Self {
+    fn new(device: &Device, samples: u32, depth: super::Depth) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("city lights"), source: ShaderSource::Wgsl(source(samples).into()),
+            label: Some("city lights"), source: ShaderSource::Wgsl(depth.shader(source(samples))),
         });
         let positions = VertexBufferLayout {
             array_stride: 36, step_mode: VertexStepMode::Instance,
@@ -167,11 +168,11 @@ impl City {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&mut self, device: &Device, encoder: &mut CommandEncoder, samples: u32,
+    pub fn draw(&mut self, device: &Device, encoder: &mut CommandEncoder, samples: u32, depth: super::Depth,
                 camera: &Buffer, lights: &Buffer, cells: &Buffer, optics: &super::Optics, targets: &super::Targets,
                 view: &super::View, scene: &TileStore<TileBuffer>, clip: &Frustum) {
         if view.city[0] == 0. { return; }
-        if self.pass.as_ref().is_none_or(|p| p.samples != samples) { self.pass = Some(Pass::new(device, samples)); }
+        if self.pass.as_ref().is_none_or(|p| p.samples != samples) { self.pass = Some(Pass::new(device, samples, depth)); }
         let pipelines = self.pass.as_ref().unwrap();
         let optics = optics.entries();
         let group = |pipeline: &RenderPipeline, extra: &[BindGroupEntry]| {
@@ -228,8 +229,7 @@ mod tests {
     #[test]
     fn city_shaders_accept_single_and_multisampled_depth() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for samples in [1, 4] {
-            let shader = source(samples);
+        for shader in [1, 4].into_iter().flat_map(|samples| crate::gpu::Depth::variants(source(samples))) {
             let module = naga::front::wgsl::parse_str(&shader).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }

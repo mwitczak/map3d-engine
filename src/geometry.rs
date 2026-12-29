@@ -1070,15 +1070,37 @@ impl Library {
     #[cfg(test)]
     fn actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<Vertex>,
               lights: Option<&mut Vec<Light>>) -> Result<()> {
-        self.collect_actors(frame, dynamics, out, lights, None)
+        self.collect_actors(frame, dynamics, out, lights, None, None)
     }
 
-    pub fn collect_actors<V: TileVertex>(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<V>,
-                  mut lights: Option<&mut Vec<Light>>, mut batches: Option<(&Models, &mut Instances)>) -> Result<()> {
+    pub fn moving_actors(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<GpuVertex>,
+                         lights: Option<&mut Vec<Light>>, batches: (&Models, &mut Instances),
+                         close: Option<(&crate::CloseView, Vec3, &mut Vec<Point>)>) -> Result<()> {
+        let Some((view, pupil, offsets)) = close else {
+            return self.collect_actors(frame, dynamics, out, lights, Some(batches), None);
+        };
+        offsets.clear();
+        self.collect_actors(frame, dynamics, out, lights, Some(batches), Some((&view.actor_offsets, offsets)))?;
+        let eye = Vec3::from(frame.camera.eye);
+        for vertex in out {
+            let p = Vec3::from(vertex.position);
+            offsets.push(vertex.position);
+            vertex.position = (p + eye).to_array();
+        }
+        if pupil != Vec3::ZERO {
+            for p in offsets { *p = (Vec3::from(*p) - pupil).to_array(); }
+        }
+        Ok(())
+    }
+
+    fn collect_actors<V: TileVertex>(&self, frame: &Frame, dynamics: Option<&FrameDynamics>, out: &mut Vec<V>,
+                  mut lights: Option<&mut Vec<Light>>, mut batches: Option<(&Models, &mut Instances)>,
+                  mut relative: Option<(&[Point], &mut Vec<Point>)>) -> Result<()> {
         out.clear();
         if let Some((_, instances)) = &mut batches { instances.clear(); }
         let mut stretches = Stretches::default();
-        for a in frame.ordered_actors(dynamics)?.into_values() {
+        for i in frame.ordered_actors(dynamics)?.into_values() {
+            let a = &frame.actors[i];
             let mut state = InstanceState::from(a);
             state.tilt = dynamics.and_then(|data| data.tilts.get(&a.id).copied());
             let signals = dynamics.and_then(|data| data.signals.get(&a.id));
@@ -1086,13 +1108,26 @@ impl Library {
                 match models.for_pose(&state) {
                     Ok(model) => {
                         instances.push(model, &state, out.len(), MAX_VERTICES, signals, frame.seconds, lights.as_deref_mut())?;
+                        if let Some((offsets, poses)) = &mut relative { poses.push(offsets[i]); }
                         continue;
                     }
                     Err(why) => Some((why, Placement::Actor(&a.id))),
                 }
             } else { None };
             let before = out.len();
-            self.append(out, state, signals, frame.seconds, lights.as_deref_mut(), refusal)?;
+            if let Some((offsets, _)) = &relative {
+                state.validate()?;
+                state.at = offsets[i];
+                let first = lights.as_ref().map_or(0, |v| v.len());
+                self.append(out, state, signals, frame.seconds, lights.as_deref_mut(), refusal)?;
+                if let Some(sources) = &mut lights {
+                    for lamp in &mut sources[first..] {
+                        for (v, eye) in lamp.position.iter_mut().zip(frame.camera.eye) { *v += eye; }
+                    }
+                }
+            } else {
+                self.append(out, state, signals, frame.seconds, lights.as_deref_mut(), refusal)?;
+            }
             for i in (before..out.len()).step_by(3) { stretches.push(i + 3, out[i].need()); }
             if out.len() + batches.as_ref().map_or(0, |(_, i)| i.corners) > MAX_VERTICES {
                 return Err(GEOMETRY_LIMIT.into());
@@ -1786,7 +1821,7 @@ mod tests {
             "camera": { "eye": [0, -9, 3], "target": [0, 0, 1], "up": [0, 0, 1], "fovY": 0.8, "near": 0.1, "far": 100, "focus": 9, "blur": 0 },
             "actors": [{ "id": "t", "model": "tram", "at": [0, 0, 0], "yaw": 0.4, "scale": [1, 2, 1], "tint": [1, 1, 1] }] })).unwrap();
         let mut moving = Vec::<GpuVertex>::new();
-        library.collect_actors(&frame, None, &mut moving, None, None).unwrap();
+        library.collect_actors(&frame, None, &mut moving, None, None, None).unwrap();
         assert!(!moving.is_empty() && moving.iter().all(|v| v.color[3] == 255));
     }
 

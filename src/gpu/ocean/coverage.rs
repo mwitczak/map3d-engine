@@ -51,7 +51,7 @@ fn whitecaps_survive_filtering_and_replay() {
                     "depth":[200,200,200,200],"exposure":[0,1,0,1]}
     }"#).unwrap();
     let (library, _) = Library::build(scene).unwrap();
-    let mut water = Water::new(&device, &queue, &library, 1, false);
+    let mut water = Water::new(&device, &queue, &library, 1, false, crate::gpu::Depth::Forward);
     let src = overlay::after_world(&[DATA, SURFACE, PROBE].concat());
     let shader = device.create_shader_module(ShaderModuleDescriptor {
         label: Some("ocean coverage"), source: ShaderSource::Wgsl(src.into()),

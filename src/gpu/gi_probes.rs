@@ -308,6 +308,11 @@ impl GiProbes {
         self.weather = None;
     }
 
+    pub fn cut(&mut self) {
+        self.restart();
+        self.frames = 0;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn plan(&mut self, queue: &Queue, settings: Option<&Settings>, camera: &Camera, view: &View,
                 lights: &[Light], medium: Option<&crate::Medium>, irradiance_changed: bool) {

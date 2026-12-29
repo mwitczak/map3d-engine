@@ -148,6 +148,7 @@ pub(super) struct Inputs<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Style {
+    pub depth: super::Depth,
     pub samples: u32,
     pub indirect: bool,
     pub cutaway: bool,
@@ -157,13 +158,15 @@ pub(super) struct Style {
 
 #[derive(Clone)]
 pub(super) struct Pipelines {
+    actors: Option<Box<Self>>,
+    relative: bool,
     mesh: Pipeline,
     ground: Option<Pipeline>,
     model: Pipeline,
     cutout: Option<Pipeline>,
     wire: Option<Pipeline>,
     blades: Option<Pipeline>,
-    pub cover: f32,
+    cover: f32,
     shadow: bool,
     style: Style,
 }
@@ -216,38 +219,59 @@ fn layouts(shadow: bool, kind: Kind) -> Vec<VertexBufferLayout<'static>> {
 
 impl Pipelines {
     pub fn new(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style) -> Self {
-        let create = |kind| Self::create(device, shader, inputs, style, kind);
+        let mut set = Self::build(device, shader, inputs, style, false);
+        if style.depth == super::Depth::Reversed && !style.cutaway && !set.shadow {
+            set.actors = Some(Box::new(Self::build(device, shader, inputs, style, true)));
+        }
+        set
+    }
+
+    fn build(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, relative: bool) -> Self {
+        let create = |kind| Self::create(device, shader, inputs, style, kind, relative);
         let shadow = inputs.shadows.is_none();
-        Self { mesh: create(Kind::Mesh), ground: (!shadow).then(|| create(Kind::Ground)), model: create(Kind::Model), cutout: None, wire: None, blades: None, cover: 0., shadow, style }
+        Self { mesh: create(Kind::Mesh), ground: (!shadow).then(|| create(Kind::Ground)), model: create(Kind::Model),
+            cutout: None, wire: None, blades: None, cover: 0., shadow, style, actors: None, relative }
+    }
+
+    pub fn moving(&self) -> &Self { self.actors.as_deref().unwrap_or(self) }
+
+    pub fn set_cover(&mut self, cover: f32) {
+        self.cover = cover;
+        if let Some(actors) = &mut self.actors { actors.cover = cover; }
     }
 
     pub fn custom(create: impl Fn(&'static str, &[VertexBufferLayout]) -> Pipeline) -> Self {
         Self {
             mesh: create("vs", &layouts(false, Kind::Mesh)), ground: None, model: create("vsModel", &layouts(false, Kind::Model)),
-            cutout: None, wire: None, blades: None, cover: 0., shadow: false,
-            style: Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true } },
+            cutout: None, wire: None, blades: None, cover: 0., shadow: false, actors: None, relative: false,
+            style: Style { samples: 1, depth: super::Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare { bark: true, logs: true, rock: true, weather: true } },
         }
     }
 
     pub fn with_groups(&self, group: impl Fn(&RenderPipeline) -> BindGroup) -> Self {
         let copy = |(pipeline, _): &Pipeline| (pipeline.clone(), group(pipeline));
-        Self { mesh: copy(&self.mesh), ground: self.ground.as_ref().map(copy), model: copy(&self.model), cutout: None, wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style }
+        Self { mesh: copy(&self.mesh), ground: self.ground.as_ref().map(copy), model: copy(&self.model), cutout: None, wire: None,
+            blades: None, cover: 0., shadow: self.shadow, style: self.style, actors: None, relative: false }
     }
 
     pub fn support_cutouts(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
         if self.cutout.is_none() {
-            self.cutout = Some(Self::create(device, shader, inputs, self.style, Kind::Cutout));
+            self.cutout = Some(Self::create(device, shader, inputs, self.style, Kind::Cutout, self.relative));
+            if let Some(actors) = &mut self.actors { actors.support_cutouts(device, shader, inputs); }
         }
     }
 
     pub fn support_wires(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
         if self.wire.is_none() && !self.shadow {
-            self.wire = Some(Self::create(device, shader, inputs, self.style, Kind::Wire));
+            self.wire = Some(Self::create(device, shader, inputs, self.style, Kind::Wire, false));
         }
     }
 
     pub fn support_blades(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs) {
-        if self.blades.is_none() { self.blades = Some(Self::create(device, shader, inputs, self.style, Kind::Blades)); }
+        if self.blades.is_none() {
+            self.blades = Some(Self::create(device, shader, inputs, self.style, Kind::Blades, self.relative));
+            if let Some(actors) = &mut self.actors { actors.support_blades(device, shader, inputs); }
+        }
     }
 
     pub fn support_rare(&mut self, device: &Device, shader: &ShaderModule, inputs: Inputs, rare: Rare) {
@@ -256,8 +280,9 @@ impl Pipelines {
         let bark = rare.bark != self.style.rare.bark;
         let land = Rare { bark, ..rare } != Rare { bark, ..self.style.rare };
         self.style.rare = rare;
-        if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground)); }
-        if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model); }
+        if land { self.ground = Some(Self::create(device, shader, inputs, self.style, Kind::Ground, self.relative)); }
+        if bark { self.model = Self::create(device, shader, inputs, self.style, Kind::Model, self.relative); }
+        if let Some(actors) = &mut self.actors { actors.support_rare(device, shader, inputs, rare); }
     }
 
     pub fn without_cutouts(self) -> Self { Self { cutout: None, ..self } }
@@ -271,6 +296,7 @@ impl Pipelines {
     pub fn rare(&self) -> Rare { self.style.rare }
 
     pub fn bind(&mut self, device: &Device, inputs: Inputs) {
+        if let Some(actors) = &mut self.actors { actors.bind(device, inputs); }
         for ((pipeline, group), kind) in [(&mut self.mesh, Kind::Mesh), (&mut self.model, Kind::Model)].into_iter()
             .chain(self.ground.as_mut().map(|p| (p, Kind::Ground)))
             .chain(self.cutout.as_mut().map(|p| (p, Kind::Cutout)))
@@ -284,6 +310,7 @@ impl Pipelines {
         let copy = |(pipeline, _): &Pipeline, kind| (pipeline.clone(), Self::caster_group(device, pipeline, camera, cards, kind));
         Self {
             mesh: copy(&self.mesh, Kind::Mesh), ground: None, model: copy(&self.model, Kind::Model),
+            actors: None, relative: false,
             cutout: self.cutout.as_ref().map(|p| copy(p, Kind::Cutout)), wire: None, blades: None, cover: 0., shadow: self.shadow, style: self.style,
         }
     }
@@ -332,11 +359,25 @@ impl Pipelines {
         (entry, fragment)
     }
 
-    fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind) -> Pipeline {
+    fn create(device: &Device, shader: &ShaderModule, inputs: Inputs, style: Style, kind: Kind, relative: bool) -> Pipeline {
         let shadow = inputs.shadows.is_none();
-        let (entry, fragment) = Self::stages(shadow, style, kind);
-        let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment,
-            kind, &layouts(shadow, kind));
+        let (mut entry, fragment) = Self::stages(shadow, style, kind);
+        let mut buffers = layouts(shadow, kind);
+        if relative {
+            entry = match kind {
+                Kind::Mesh | Kind::Ground => "vsActor",
+                Kind::Model => "vsActorModel",
+                Kind::Cutout => "vsActorLeaves",
+                Kind::Blades => "vsActorBlades",
+                Kind::Wire => unreachable!(),
+            };
+            buffers.push(VertexBufferLayout {
+                array_stride: POSITION as u64,
+                step_mode: if matches!(kind, Kind::Mesh | Kind::Ground) { VertexStepMode::Vertex } else { VertexStepMode::Instance },
+                attributes: &const { vertex_attr_array![9 => Float32x3] },
+            });
+        }
+        let pipeline = super::world_pipeline(device, shader, style, shadow, entry, fragment, kind, &buffers);
         let group = Self::group(device, &pipeline, inputs, kind);
         (pipeline, group)
     }
@@ -368,8 +409,8 @@ impl Pipelines {
         let mut active = None;
         let near = |b: &Bounds| passage.is_some_and(|(_, p)| p.meets(b));
         let draws = items.into_iter().flat_map(|(streams, instances, range, inside)|
-            instances.draws(range, visible, near, eye, self.cover).map(move |(draw, near)| (streams, draw, near || inside)));
-        for (streams, draw, cut) in draws {
+            instances.draws(range, visible, near, eye, self.cover).map(move |(draw, near)| (streams, instances, draw, near || inside)));
+        for (streams, instances, draw, cut) in draws {
             let set = passage.filter(|_| cut).map_or(self, |(set, _)| set);
             let kind = match draw {
                 Draw::Ground(_) if self.ground.is_some() => Kind::Ground,
@@ -398,6 +439,11 @@ impl Pipelines {
                     streams.bind(pass, narrow);
                 } else {
                     pass.set_vertex_buffer(if narrow { 1 } else { 2 }, streams.buffer.slice(streams.poses()..));
+                }
+                if self.relative {
+                    let poses = instances.poses.len();
+                    let start = size(streams.vertices, poses) + if mesh { (poses * POSITION) as u64 } else { 0 };
+                    pass.set_vertex_buffer(if mesh { 2 } else { 3 }, streams.buffer.slice(start..));
                 }
                 active = Some(binding);
             }
@@ -438,7 +484,7 @@ mod tests {
         assert_eq!(kind.constants(rare), kind.constants(all));
         eprintln!("MAP3D-CONSTANTS {:?}", kind.constants(rare));
         let compile = |samples, indirect, cutaway, hollow| {
-            let style = Style { samples, indirect, cutaway, hollow, rare };
+            let style = Style { samples, depth: gpu::Depth::Forward, indirect, cutaway, hollow, rare };
             let (vertex, fragment) = Pipelines::stages(false, style, kind);
             let pass = if hollow { "mirror" } else { "main" };
             let id = format!("{pass}/{samples}/{}", fragment.unwrap());

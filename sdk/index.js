@@ -71,7 +71,7 @@ function encodePoses(frame, data) {
   if (!lens.every(Number.isFinite)) return;
   const length = actors.length;
   const count = 14 + length * 10;
-  if (data.length < count) data = new Float32Array(Math.max(count, data.length * 2));
+  if (data.length < count) data = new data.constructor(Math.max(count, data.length * 2));
   if (!writePoint(data, 0, c.eye) || !writePoint(data, 3, c.target) || !writePoint(data, 6, c.up)) return;
   data.set(lens, 9);
   const names = new Array(length);
@@ -327,7 +327,7 @@ export function runPage(canvas, options) {
 }
 
 export async function createRenderer(canvas, {
-  onDeviceLost, onWarning, samples = 1, indirectLight = false, displayPeak = 1,
+  onDeviceLost, onWarning, samples = 1, indirectLight = false, closeView = false, displayPeak = 1,
   tileBudgetBytes = 0, uploadBudgetMs = 0, scheduleUpload, onUploadEnd, shadowSize = 1536,
   nearShadowSize = Math.min(shadowSize, 2048), spotShadowSize = 1024,
   vertexLimit = 6_000_000, timings = false, clamp1080p = false, drawTilePrefix = '',
@@ -337,6 +337,7 @@ export async function createRenderer(canvas, {
   checkPeak(displayPeak);
   checkSamples(samples);
   if (typeof indirectLight !== 'boolean') throw new TypeError('Expected indirectLight to be true or false');
+  if (typeof closeView !== 'boolean') throw new TypeError('Expected closeView to be true or false');
   if (!Number.isInteger(shadowSize) || shadowSize < 512 || shadowSize > 8192)
     throw new RangeError('Expected shadowSize in 512..8192');
   if (!Number.isInteger(nearShadowSize) || nearShadowSize < 512 || nearShadowSize > 8192)
@@ -370,7 +371,8 @@ export async function createRenderer(canvas, {
   canvases.add(canvas);
   let renderer;
   try {
-    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings, nearShadowSize, spotShadowSize);
+    renderer = await open(canvas, samples, indirectLight, tileBudgetBytes, extended(), shadowSize, vertexLimit, timings,
+      nearShadowSize, spotShadowSize, closeView);
     if (drawTilePrefix) renderer.draw_tile_prefix(drawTilePrefix);
   } catch (error) {
     canvases.delete(canvas);
@@ -397,7 +399,7 @@ export async function createRenderer(canvas, {
   const photos = photoMode(live, canvas, PARTS, frame => warn?.(frame, facts.current, true));
   const pending = new Map();
   let loads = 0;
-  let poseBuffer = new Float32Array(14);
+  let poseBuffer = closeView ? new Float64Array(14) : new Float32Array(14);
   async function update(labels, build, replace, { signal, sliceMs } = {}, add) {
     const current = live();
     if (sliceMs !== undefined && (!Number.isFinite(sliceMs) || sliceMs <= 0))
@@ -646,9 +648,13 @@ export async function createRenderer(canvas, {
         activeSamples = samples;
         activePeak = hdr && supported ? displayPeak : 1;
         const entered = performance.now();
-        const drawn = packed
-          ? current.draw_packed(json, packed.data.subarray(0, packed.count), activePeak)
-          : current.draw(json, activePeak);
+        let drawn;
+        if (packed) {
+          const poses = packed.data.subarray(0, packed.count);
+          drawn = closeView ? current.draw_precise(json, poses, activePeak) : current.draw_packed(json, poses, activePeak);
+        } else {
+          drawn = current.draw(json, activePeak);
+        }
         if (drawn) log?.frame(began, performance.now() - entered);
         if (drawn) warn?.(requested, facts.current);
         return drawn;

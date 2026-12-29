@@ -116,7 +116,8 @@ pub struct CanvasRenderer {
 #[wasm_bindgen]
 pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
                   tile_budget_bytes: u32, extended: bool, shadow_size: u32,
-                  vertex_limit: u32, timings: bool, near_shadow_size: u32, spot_shadow_size: u32) -> Result<CanvasRenderer, JsValue> {
+                  vertex_limit: u32, timings: bool, near_shadow_size: u32, spot_shadow_size: u32,
+                  close_view: bool) -> Result<CanvasRenderer, JsValue> {
     let instance = Instance::new(&InstanceDescriptor {
         backends: Backends::BROWSER_WEBGPU, ..Default::default()
     });
@@ -131,7 +132,7 @@ pub async fn open(canvas: HtmlCanvasElement, samples: u32, indirect_light: bool,
     let standard = config.format;
     if extended { config.format = gpu::HDR; }
     let mut engine = gpu::Engine::new(device, queue, config.format, size, samples, indirect_light,
-        gpu::ShadowSizes { far: shadow_size, near: near_shadow_size, spot: spot_shadow_size })?;
+        gpu::ShadowSizes { far: shadow_size, near: near_shadow_size, spot: spot_shadow_size }, gpu::Depth::camera(close_view))?;
     engine.tile_budget_bytes = u64::from(tile_budget_bytes);
     engine.vertex_limit = vertex_limit as usize;
     if timings { engine.measure(); }
@@ -322,16 +323,26 @@ impl CanvasRenderer {
     }
 
     pub fn draw(&mut self, json: &str, peak: f32) -> Result<bool, JsValue> {
-        self.present(decode_frame(json)?, peak)
+        let close = self.close_view(json)?;
+        self.present(decode_frame(json)?, close.as_ref(), peak)
     }
 
     pub fn draw_packed(&mut self, header: &str, poses: &[f32], peak: f32) -> Result<bool, JsValue> {
-        self.present(crate::packed::unpack_frame(header, poses)?, peak)
+        self.present(crate::packed::unpack_frame(header, poses)?, None, peak)
+    }
+
+    pub fn draw_precise(&mut self, header: &str, poses: &[f64], peak: f32) -> Result<bool, JsValue> {
+        let (input, close) = crate::packed::unpack_precise(header, poses)?;
+        self.present(input, Some(&close), peak)
     }
 }
 
 impl CanvasRenderer {
-    fn present(&mut self, input: FrameInput, peak: f32) -> Result<bool, JsValue> {
+    fn close_view(&self, json: &str) -> Result<Option<crate::CloseView>, JsValue> {
+        Ok((self.engine.depth == gpu::Depth::Reversed).then(|| crate::packed::close_view(json)).transpose()?)
+    }
+
+    fn present(&mut self, input: FrameInput, close: Option<&crate::CloseView>, peak: f32) -> Result<bool, JsValue> {
         if !(1.0..=8.0).contains(&peak) { return Err("invalid display peak".into()); }
         self.engine.display_peak = peak;
         let (frame, dynamics) = input.into_parts();
@@ -340,7 +351,7 @@ impl CanvasRenderer {
             || self.surface.configure(&self.engine.device, &self.config),
         )? else { return Ok(false); };
         if image.suboptimal { self.configured = false; }
-        self.engine.draw(&frame, dynamics.as_ref(), &image.texture.create_view(&Default::default()))?;
+        self.engine.draw(&frame, dynamics.as_ref(), &image.texture.create_view(&Default::default()), close)?;
         image.present();
         Ok(true)
     }
@@ -418,12 +429,13 @@ fn measurements(rows: Vec<gpu::Measured>) -> Vec<f64> {
 impl CanvasRenderer {
     pub fn begin_capture(&mut self, input: &str, options: &str) -> Result<Promise, JsValue> {
         if self.capture.is_some() { return Err("capture already active".into()); }
+        let close = self.close_view(input)?;
         let input = decode_frame(input)?;
         let options = json(options)?;
         let device = self.engine.device.clone();
         device.push_error_scope(ErrorFilter::OutOfMemory);
         device.push_error_scope(ErrorFilter::Validation);
-        let job = gpu::capture::Job::begin(&mut self.engine, input, options);
+        let job = gpu::capture::Job::begin(&mut self.engine, input, options, close);
         let validation = device.pop_error_scope();
         let memory = device.pop_error_scope();
         self.capture = Some(job?);

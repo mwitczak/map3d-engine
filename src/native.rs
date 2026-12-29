@@ -13,7 +13,7 @@ fn gpu_step<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
 
 #[allow(clippy::too_many_arguments)]
 fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>, size: Extent3d, stride: u32,
-            samples: u32, indirect_light: bool) -> Result<Buffer> {
+            samples: u32, indirect_light: bool, close: Option<&crate::CloseView>) -> Result<Buffer> {
     let height = size.height;
     let instance = Instance::default();
     let adapter = pollster::block_on(gpu::adapter(&instance, None))?;
@@ -29,7 +29,8 @@ fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: 
         let _ = report.set(format!("GPU error: {error}"));
     }));
     let check = || failure.get().map_or(Ok(()), |error| Err(error.clone()));
-    let mut engine = gpu::Engine::new(device, queue, format, size, samples, indirect_light, gpu::ShadowSizes::default())?;
+    let mut engine = gpu::Engine::new(device, queue, format, size, samples, indirect_light,
+        gpu::ShadowSizes::default(), gpu::Depth::camera(close.is_some()))?;
     check()?;
     match planting {
         None => engine.load(scene)?,
@@ -44,7 +45,7 @@ fn readback(scene: Scene, planting: Option<&Planting>, frame: &Frame, dynamics: 
         dimension: TextureDimension::D2, format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC, view_formats: &[],
     });
-    engine.draw(frame, dynamics, &texture.create_view(&Default::default()))?;
+    engine.draw(frame, dynamics, &texture.create_view(&Default::default()), close)?;
     check()?;
     let buffer = engine.device.create_buffer(&BufferDescriptor {
         label: Some("readback"), size: u64::from(stride) * u64::from(height),
@@ -115,11 +116,22 @@ pub struct Planting<'a> {
 /// Rendering with plants supports one or four samples.
 pub fn save_planted_image(
     scene: Scene, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
-    ImageOptions { width, height, indirect_light }: ImageOptions, samples: u32, file: impl Write,
+    options: ImageOptions, samples: u32, file: impl Write,
+) -> Result<()> {
+    save_image_with_view(scene, planting, frame, dynamics, options, samples, None, file)
+}
+
+/// Render a PNG with one or four samples. Providing a close view enables reversed
+/// camera depth and eye-relative actor positions. Static geometry retains f32 world coordinates.
+#[allow(clippy::too_many_arguments)]
+pub fn save_image_with_view(
+    scene: Scene, planting: Option<Planting>, frame: &Frame, dynamics: Option<&FrameDynamics>,
+    ImageOptions { width, height, indirect_light }: ImageOptions, samples: u32,
+    close: Option<&crate::CloseView>, file: impl Write,
 ) -> Result<()> {
     let size = gpu::extent(width, height)?;
     let stride = (width * 4).div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buffer = gpu_step(|| readback(scene, planting.as_ref(), frame, dynamics, size, stride, samples, indirect_light))?;
+    let buffer = gpu_step(|| readback(scene, planting.as_ref(), frame, dynamics, size, stride, samples, indirect_light, close))?;
     let data = gpu_step(|| Ok(buffer.slice(..).get_mapped_range()))?;
     let mut png = png::Encoder::new(file, width, height);
     png.set_color(png::ColorType::Rgba);

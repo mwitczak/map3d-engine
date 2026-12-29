@@ -77,14 +77,14 @@ fn volumePath(uv: vec2f, ray: vec3f, d: f32, sky: bool) -> vec4f {
 
 fn atDepth(uv: vec2f, v: vec3f, z: f32) -> vec4f {
     let r = normalize(v);
-    let sky = z>=1.0;
-    let d = select(hitZ(z)*length(v),horizonDistance(r),sky);
+    let sky = cameraSky(z);
+    let d = select(cameraDistance(z)*length(v),horizonDistance(r),sky);
     return volumePath(uv,r,d,sky);
 }
 
 fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
     let path = atDepth(uv,v,z);
-    if (z >= 1.0) { return path; }
+    if (cameraSky(z)) { return path; }
     let c = textureLoad(litImage,p,0).rgb;
     return vec4f(path.rgb+path.a*airContact(p,z)*c,0);
 }
@@ -92,21 +92,23 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
 @fragment fn resolveOne(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let uv = pos.xy / vec2f(flight.size.xy);
     let p = vec2i(pos.xy);
-    return singleColor(p,uv,pathRay(uv),textureLoad(hitDepth,p,0));
+    return singleColor(p,uv,pathRay(uv),cameraSample(hitDepth,p,0));
 }
 
 @fragment fn resolveFour(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let uv = pos.xy / vec2f(flight.size.xy);
     let p = vec2i(pos.xy);
     let v = pathRay(uv);
-    let depth = vec4f(textureLoad(hitDepth,p,0),textureLoad(hitDepth,p,1),
-                      textureLoad(hitDepth,p,2),textureLoad(hitDepth,p,3));
+    let depth = vec4f(cameraSample(hitDepth,p,0),cameraSample(hitDepth,p,1),
+                      cameraSample(hitDepth,p,2),cameraSample(hitDepth,p,3));
     let lo = min(min(depth.x,depth.y),min(depth.z,depth.w));
     let hi = max(max(depth.x,depth.y),max(depth.z,depth.w));
-    if (lo==hi || (hi<1.0 && hitZ(hi)-hitZ(lo)<0.01)) {
+    let ends = select(vec2f(lo,hi),vec2f(hi,lo),reversedDepth());
+    if (lo==hi || (!cameraSky(ends.y) && cameraDistance(ends.y)-cameraDistance(ends.x)<0.01)) {
         return singleColor(p,uv,v,dot(depth,vec4f(0.25)));
     }
-    let coverage = dot(select(vec4f(0),vec4f(0.25),depth<vec4f(1)),vec4f(1));
+    let covered = depth != vec4f(skyDepth());
+    let coverage = dot(select(vec4f(0),vec4f(0.25),covered),vec4f(1));
     var direct = vec3f(0);
     var throughput = 0.0;
     var disc = 0.0;
@@ -117,10 +119,10 @@ fn singleColor(p: vec2i, uv: vec2f, v: vec3f, z: f32) -> vec4f {
         let z = depth[i];
         if (z!=last) {
             path = atDepth(uv,v,z);
-            if (z < 1.0) { path.w *= airContact(p,z); }
+            if (!cameraSky(z)) { path.w *= airContact(p,z); }
             last = z;
         }
-        if (z >= 1.0) {
+        if (cameraSky(z)) {
             disc += path.w;
             sum += path.rgb;
             continue;

@@ -32,9 +32,9 @@ fn smaller(size: Extent3d, by: u32) -> Extent3d {
 }
 
 impl Focus {
-    pub fn new(device: &Device, samples: u32, indirect: bool) -> Self {
+    pub fn new(device: &Device, samples: u32, indirect: bool, depth: super::Depth) -> Self {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("focus"), source: ShaderSource::Wgsl(depth_shader(super::source::FOCUS, samples)),
+            label: Some("focus"), source: ShaderSource::Wgsl(depth.shader(depth_shader(super::source::FOCUS, samples))),
         });
         let constants = [("contact".into(), f64::from(!indirect)), ("halfContact".into(), f64::from(!indirect && samples == 1)),
             ("depthSamples".into(), f64::from(samples))].into();

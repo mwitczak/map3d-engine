@@ -101,10 +101,16 @@ fn weather_replay_and_transfer() {
 #[test]
 #[ignore = "needs a GPU"]
 fn cancel_reflected_capture_keeps_live_light_and_cloud_history() {
+    for depth in [Depth::Forward, Depth::Reversed] {
+        cancel_reflected_capture(depth);
+    }
+}
+
+fn cancel_reflected_capture(depth: Depth) {
     use serde_json::json;
     let size = extent(192, 108).unwrap();
     let scene = serde_json::from_str(include_str!("../../../fixtures/hello.json")).unwrap();
-    let mut e = setup(scene, size, 512, true);
+    let mut e = setup_depth(scene, size, 512, true, depth);
     let mut input = serde_json::to_value(state(json!({
         "quality": "volume", "seed": 153,
         "layers": [{ "kind": "cumulus", "baseZ": 220, "topZ": 580, "cover": 0.32, "tau": 5 }],
@@ -115,13 +121,14 @@ fn cancel_reflected_capture_keeps_live_light_and_cloud_history() {
     input["dynamics"]["effects"] = json!({
         "sky": 1, "agx": true, "mirror": -0.5, "wetMirror": 0, "reflections": 1, "giProbes": true
     });
+    let close = (depth == Depth::Reversed).then(|| crate::packed::close_view(&input.to_string()).unwrap());
     let frame = serde_json::from_value(input).unwrap();
-    let before = live(&mut e, &frame);
+    let before = live_view(&mut e, &frame, close.as_ref());
     let bytes = e.weather_memory();
     assert_eq!(bytes[6], 0, "reuse the hardware resolve after indirect lighting");
     let hdr = e.targets.hdr.clone();
     assert!(e.gi.active() && e.mirror.is_some() && e.wet_mirror.is_some());
-    let mut job = Job::begin(&mut e, frame.clone(), Options::new(16, 3)).unwrap();
+    let mut job = Job::begin(&mut e, frame.clone(), Options::new(16, 3), close.clone()).unwrap();
     let (buffer, last) = job.sample(&mut e).unwrap();
     assert!(!last);
     read(&e.device, &buffer, 4);
@@ -131,7 +138,7 @@ fn cancel_reflected_capture_keeps_live_light_and_cloud_history() {
     assert_eq!(e.weather_memory(), bytes);
     assert_eq!(e.targets.hdr, hdr);
     assert_eq!((e.size, e.samples, e.frames), (size, 4, 1));
-    assert_eq!(mae(&before, &live(&mut e, &frame)), 0.0, "capture changed the held live sample");
+    assert_eq!(mae(&before, &live_view(&mut e, &frame, close.as_ref())), 0.0, "capture changed the held live sample");
 }
 
 #[test]

@@ -110,7 +110,7 @@ fn group(device: &Device, pipeline: &RenderPipeline, camera: &Buffer, shelter: O
 }
 
 impl Air {
-    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, shelter: &TextureView, format: TextureFormat, samples: u32, split: bool, optics: &Optics) -> Self {
+    pub fn new(device: &Device, shader: &ShaderModule, camera: &Buffer, shelter: &TextureView, format: TextureFormat, samples: u32, split: bool, optics: &Optics, depth: crate::gpu::Depth) -> Self {
         let color = ColorTargetState {
             format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL,
         };
@@ -146,8 +146,8 @@ impl Air {
             Layer { pipeline, group }
         };
         Self {
-            sky: layer("horizon", if split { "skySplit" } else { "skyColor" }, CompareFunction::LessEqual),
-            precipitation: layer("fall", if split { "dropSplit" } else { "dropColor" }, CompareFunction::Less),
+            sky: layer("horizon", if split { "skySplit" } else { "skyColor" }, depth.nearer_equal()),
+            precipitation: layer("fall", if split { "dropSplit" } else { "dropColor" }, depth.nearer()),
         }
     }
 

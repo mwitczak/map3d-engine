@@ -1,5 +1,5 @@
 use super::{decals, particles, HDR};
-use crate::{indirect, Camera, FrameDynamics};
+use crate::{indirect, FrameDynamics};
 use wgpu::*;
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,7 @@ struct Bound {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Style {
+    pub depth: super::Depth,
     pub samples: u32,
     pub indirect: bool,
 }
@@ -52,7 +53,7 @@ pub(super) struct Recipe<'a> {
 impl Recipe<'_> {
     pub fn pipeline(self, device: &Device, style: Style) -> RenderPipeline {
         let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(self.label), source: ShaderSource::Wgsl(self.source.as_ref().into()),
+            label: Some(self.label), source: ShaderSource::Wgsl(style.depth.shader(self.source)),
         });
         let color = ColorTargetState { format: HDR, blend: Some(self.blend), write_mask: ColorWrites::ALL };
         let surface = ColorTargetState { format: indirect::SURFACE, write_mask: ColorWrites::COLOR, ..color.clone() };
@@ -72,7 +73,7 @@ impl Recipe<'_> {
             primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float, depth_write_enabled: false,
-                depth_compare: CompareFunction::LessEqual, stencil: Default::default(), bias: Default::default(),
+                depth_compare: style.depth.nearer_equal(), stencil: Default::default(), bias: Default::default(),
             }),
             multisample: MultisampleState { count: style.samples, ..Default::default() }, multiview: None, cache: None,
         })
@@ -155,7 +156,7 @@ impl Overlay {
         self.particles.groups = None;
     }
 
-    pub fn prepare(&mut self, device: &Device, queue: &Queue, camera: &Camera, dynamics: Option<&FrameDynamics>,
+    pub fn prepare(&mut self, device: &Device, queue: &Queue, camera: (glam::Vec3, glam::Vec3), dynamics: Option<&FrameDynamics>,
                    style: Style, inputs: Inputs) -> Content {
         decals::collect(dynamics.map_or(&[], |d| &d.decals), &mut self.marks);
         particles::collect(dynamics.map_or(&[], |d| &d.particles), camera, &mut self.puffs);
@@ -196,11 +197,11 @@ mod tests {
     #[test]
     fn overlay_shaders_are_valid_for_both_depth_formats() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        for source in [decals::source(), particles::source(1), particles::source(4)] {
+        for source in [decals::source(), particles::source(1), particles::source(4)].into_iter().flat_map(crate::gpu::Depth::variants) {
             let module = naga::front::wgsl::parse_str(&source).unwrap();
             Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         }
-        assert_eq!(particles::source(4).matches("texture_depth_multisampled_2d").count(), 1);
+        assert_eq!(particles::source(4).matches("texture_depth_multisampled_2d").count(), 2);
         assert!(!particles::source(1).contains("texture_depth_multisampled_2d"));
     }
 }

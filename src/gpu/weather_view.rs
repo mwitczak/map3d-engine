@@ -19,8 +19,8 @@ fn pixels(size: Extent3d) -> u64 {
 }
 
 fn source(samples: u32, still: bool) -> String {
-    let code = [
-        WORLD,
+    const AIR: &str = concat!(
+        include_str!("../camera_depth.wgsl"),
         include_str!("../optics/volume.wgsl"),
         include_str!("../air/path.wgsl"),
         include_str!("../air/clouds.wgsl"),
@@ -28,15 +28,14 @@ fn source(samples: u32, still: bool) -> String {
         include_str!("../air/photo.wgsl"),
         include_str!("../particles.wgsl"),
         include_str!("../air/overlay.wgsl"),
-    ]
-    .join("\n");
+    );
+    let code = [WORLD, &super::depth_shader(AIR, samples)].concat();
     let code =
         if still { code.replace("return volumePath(uv,ray,d,false);", "return photoOverlay(clip);") } else { code };
     if samples == 1 {
         return code;
     }
-    code.replace("hitDepth: texture_depth_2d", "hitDepth: texture_depth_multisampled_2d")
-        .replace("const SAMPLES = 1;", "const SAMPLES = 4;")
+    code.replace("const SAMPLES = 1;", "const SAMPLES = 4;")
 }
 
 fn read(binding: u32, view: &TextureView) -> BindGroupEntry<'_> {
@@ -273,10 +272,10 @@ pub(super) struct WeatherView {
 }
 
 impl WeatherView {
-    fn new(device: &Device, size: Extent3d, samples: u32, still: bool) -> Self {
+    fn new(device: &Device, size: Extent3d, samples: u32, still: bool, depth: super::Depth) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("weather view"),
-            source: ShaderSource::Wgsl(source(samples, still).into()),
+            source: ShaderSource::Wgsl(depth.shader(source(samples, still))),
         });
         let terrain = device.create_texture(&TextureDescriptor {
             label: Some("bare earth"),
@@ -508,7 +507,7 @@ impl Engine {
             }
         }
         if quality >= 2 && self.weather.is_none() {
-            self.weather = Some(WeatherView::new(&self.device, self.size, self.samples, quality == 3));
+            self.weather = Some(WeatherView::new(&self.device, self.size, self.samples, quality == 3, self.depth));
             self.targets.volumetrics = None;
             self.volumetrics = None;
             self.upload_terrain();
@@ -598,8 +597,8 @@ mod tests {
 
     #[test]
     fn all_weather_views_fit_portable_texture_limits() {
-        for (samples, still) in [(1, false), (4, false), (1, true)] {
-            let code = source(samples, still);
+        for code in [(1, false), (4, false), (1, true)].into_iter()
+            .flat_map(|(samples, still)| crate::gpu::Depth::variants(source(samples, still))) {
             let shader = naga::front::wgsl::parse_str(&code).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
             let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&shader).unwrap();
             let flight = shader.types.iter().find(|(_, t)| t.name.as_deref() == Some("Flight")).unwrap().1;

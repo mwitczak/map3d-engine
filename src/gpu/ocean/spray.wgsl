@@ -71,8 +71,8 @@ struct Spray {
 }
 
 @fragment fn sprayColor(s: Spray) -> @location(0) vec4f {
-    let d = textureLoad(sprayDepth,vec2i(s.clip.xy),0);
-    let behind = view.lens.x*view.lens.y / (view.lens.x + (1.0-d)*(view.lens.y-view.lens.x));
+    let d = cameraSample(sprayDepth,vec2i(s.clip.xy),0);
+    let behind = cameraDistance(d);
     let clear = saturate((behind - 1.0/s.clip.w) / s.shape.x);
     let shell = 1.0-smoothstep(0.02,1.0,dot(s.corner,s.corner));
     let q = s.corner + s.shape.zw;

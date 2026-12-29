@@ -1231,8 +1231,9 @@ The browser uses one sample per pixel by default. Pass
 `createRenderer(canvas, { samples: 4 })` for smoother geometry and
 precipitation edges. Four samples add about 39 MiB of color and depth
 storage at 1280 × 720. The setting persists across resizes. The lens
-uses resolved color and one depth sample. Shadow maps and native PNG
-output use a single sample. Other sample counts are rejected.
+uses resolved color and one depth sample. Shadow maps and `save_png` use a
+single sample. Native `save_planted_image` and `save_image_with_view` accept
+one or four. Other sample counts are rejected.
 
 With one sample, the default contact shading uses a half-width, half-height
 visibility texture, about 225 KiB at 1280 × 720. Four samples use full-size
@@ -1243,6 +1244,46 @@ setting on the next draw with a nonzero canvas size. `renderer.samples`
 reports the active count. Switching recreates scene pipelines and render
 targets, so use it for user preferences or sustained changes in device
 load. The device, tile buffers and pending edits survive the switch.
+
+### Close views of actors
+
+Use `createRenderer(canvas, { closeView: true })` when the camera rides on
+an actor or a near plane of a few centimetres must coexist with distant
+geometry. The default is `false`. For `runPage` and the canvas form of
+`createTileStreamer`, pass `rendererOptions: { closeView: true }`. The
+streamer reuses it on device recovery. The setting stays with the renderer
+across sample changes, resizes and `renderer.capture`.
+
+The main camera and stills map the near plane to 1 and the far plane to 0
+in the floating-point depth buffer. Keep supplying positive `near` and
+`far` distances in metres. The kit's projection and label helpers keep
+their usual convention. Shadows, shelter and reflections keep forward depth.
+
+Supply the original JavaScript numbers for `camera.eye`, `camera.target`
+and each actor's `at`. The renderer subtracts the eye in double precision
+before rounding the direction and offsets to f32. Coordinates already
+rounded to f32 cannot regain that precision. Static tiles, lighting,
+culling and reflections still use f32 world positions. The standalone
+`validateFrame` and `validate_frame` functions check the f32 frame, so keep
+the target distinct from the eye at that precision when using them.
+The packed pose buffer uses twice as many bytes. Each shared actor pose
+or expanded actor vertex adds 12 bytes to the GPU upload.
+
+Continuous motion keeps exposure adaptation. With `closeView`, a camera
+cut, a backwards seek, a time gap over 0.25 s or `medium.reset` restarts
+exposure, cloud, probe and sun veil history together. Stills use fixed
+exposure and preserve the live histories.
+
+For native PNG output, keep the world coordinates in `Frame`. Build
+`CloseView` from the original f64 positions in the order of `frame.actors`.
+
+```rust
+let view = CloseView::new(eye, target, actor_positions);
+save_image_with_view(scene, None, &frame, dynamics, options, 4, Some(&view), file)?;
+```
+
+The second argument accepts the same optional planting as
+`save_planted_image`. Passing `None` for the view selects forward depth.
 
 ### Optics and colour
 
@@ -2215,8 +2256,8 @@ Negate the pitch as well.
 
 The [vehicle interior example](../examples/vehicle-interior/scene.js) places
 the camera on the front actor with `attach`. The two sections share a pivot.
-The street and the cabin use one camera, with open windows and a 4 m near
-shadow range. The vehicle moves at 8 m/s and the camera turns forward between
+The street and the cabin use one camera with `closeView`, open windows and
+a 4 m near shadow range. The vehicle moves at 8 m/s and the camera turns forward between
 1 and 2 seconds. Set `?t=1` to pause as the post passes behind the rail.
 Choose a moment with `?view=rail`, `frame`, `outside`, `kerb`, `shadow`, `tunnel`,
 `signs` or `offset`. The last two show overlapping signs 1 km away and the
@@ -2225,13 +2266,19 @@ cabin or the post. Playback uses automatic exposure. Pausing fixes exposure
 for direct comparisons.
 
 With Playwright and a matching WebAssembly build, run
-`node scripts/weather-chromium.mjs --vehicle` for picture checks and the
-measurements of rail drift and of sign order at 24 distances. Add `--intel --bench` to time one
-A/B/B/A sequence at 1920 × 1080 on medium with GPU timestamps. Each block
-warms up for 16 frames, holds still for 60 and moves for 240. A omits the
-actors and B includes them. The JSON pairs frames by position in the sequence
-and flags a change over 5% between the two A medians for GPU span.
-`--long` repeats the sequence three times.
+`node scripts/weather-chromium.mjs --vehicle` to check both depth modes.
+The default reports sign order and rail drift. With `closeView`, the nearer
+sign must win in both feature orders at all 24 distances, and the rail
+must move by less than 0.25 pixels after translating the scene.
+
+Add `--intel --bench` to measure GPU timestamps at 1920 × 1080 on medium.
+A shows the street, B adds the cabin and C also enables `closeView`.
+After an unmeasured ABC pass, the benchmark runs all six orders of A, B
+and C. Each block discards 16 frames, holds still for 16 and moves for
+120. The JSON pairs corresponding frames within each triplet. For each
+difference, `gpuSpanMs.medianOfMediansMs` gives the median of the six
+paired block medians. A spread over 5% in any variant's block medians
+raises its `driftFlag`. Add `--long` to repeat the six orders three times.
 
 ### Strobes
 

@@ -53,9 +53,29 @@ struct Reduction {
     group: BindGroup,
 }
 
+#[derive(Clone, Copy)]
+struct Previous {
+    sample: Sample,
+    tick: u32,
+    range: [f32; 2],
+    visible: bool,
+}
+
+impl Previous {
+    fn advance(self, old: Option<Self>, reset: bool, coupled: bool) -> (f32, bool) {
+        let step = old.map_or(1., |prev| self.sample.step(prev.sample));
+        let restart = coupled && (reset || step == 1. ||
+            old.is_some_and(|prev| self.tick < prev.tick || self.range != prev.range));
+        let open = if !self.visible { 0. }
+            else if reset || restart || old.is_none_or(|prev| !prev.visible) { 1. }
+            else { step };
+        (open, restart)
+    }
+}
+
 pub(super) struct Veil {
     pub state: Buffer,
-    last: Option<Sample>,
+    last: Option<Previous>,
     reduction: Option<Reduction>,
 }
 
@@ -73,20 +93,20 @@ impl Veil {
         self.reduction = None;
     }
 
-    pub fn follow(&mut self, frame: &Frame, sun: Vec3, medium: Option<&Medium>, active: bool) -> f32 {
-        if !active {
+    pub fn follow(&mut self, frame: &Frame, forward: Vec3, sun: Vec3, medium: Option<&Medium>,
+                  active: bool, coupled: bool) -> (f32, bool) {
+        if !active && !coupled {
             self.last = None;
-            return 0.;
+            return (0., false);
         }
         let camera = &frame.camera;
         let eye = Vec3::from(camera.eye);
         let sample = Sample {
-            seconds: frame.seconds, eye, forward: (Vec3::from(camera.target) - eye).normalize(),
+            seconds: frame.seconds, eye, forward,
             sun, fov: camera.fov_y, medium: medium.map(|m| (m.seed, m.sample_index, m.time_s)),
         };
-        let old = self.last.replace(sample);
-        if medium.is_some_and(|m| m.reset) { return 1.; }
-        old.map_or(1., |prev| sample.step(prev))
+        let current = Previous { sample, tick: frame.tick, range: [camera.near, camera.far], visible: active };
+        current.advance(self.last.replace(current), medium.is_some_and(|m| m.reset), coupled)
     }
 
     pub fn bind(&mut self, device: &Device, camera: &Buffer, color: &TextureView) {
@@ -155,6 +175,22 @@ mod tests {
             Sample { medium: None, ..b }] {
             assert_eq!(c.step(a), 1.);
         }
+    }
+
+    #[test]
+    fn close_view_cuts_also_restart_history_when_the_sun_is_hidden() {
+        let sample = Sample { seconds: 1., eye: Vec3::ZERO, forward: Vec3::Y, sun: Vec3::Z, fov: 1., medium: None };
+        let old = Previous { sample, tick: 20, range: [0.03, 6000.], visible: false };
+        let next = Previous { sample: Sample { seconds: 1.04, eye: Vec3::Y, ..sample }, tick: 21, ..old };
+        assert_eq!(next.advance(Some(old), false, true), (0., false));
+        assert_eq!(next.advance(Some(old), true, true), (0., true));
+        for cut in [Previous { tick: 0, ..next }, Previous { range: [0.1, 200.], ..next },
+            Previous { sample: Sample { seconds: 1.3, ..sample }, ..next },
+            Previous { sample: Sample { forward: Vec3::X, ..next.sample }, ..next }] {
+            assert_eq!(cut.advance(Some(old), false, true), (0., true));
+            assert_eq!(cut.advance(Some(old), false, false), (0., false));
+        }
+        assert_eq!(Previous { visible: true, ..next }.advance(Some(old), false, true), (1., false));
     }
 
     #[test]

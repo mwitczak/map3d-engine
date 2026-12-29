@@ -1,11 +1,11 @@
 fn foreground(clip: vec4f, softness: f32) -> f32 {
     var visibility = 0.0;
     for (var i=0;i<SAMPLES;i++) {
-        let d = textureLoad(hitDepth,vec2i(clip.xy),i);
-        if (clip.z<=d) {
+        let d = cameraSample(hitDepth,vec2i(clip.xy),i);
+        if (cameraAhead(clip.z,d)) {
             var part = 1.0;
-            if (softness>0.0 && d<1.0) {
-                part = clamp((hitZ(d)-hitZ(clip.z))/softness,0.0,1.0);
+            if (softness>0.0 && !cameraSky(d)) {
+                part = clamp((cameraDistance(d)-cameraDistance(clip.z))/softness,0.0,1.0);
             }
             visibility += part;
         }
@@ -17,7 +17,7 @@ fn detailPath(clip: vec4f) -> vec4f {
     let uv = clip.xy / vec2f(flight.size.xy);
     let direction = pathRay(uv);
     let ray = normalize(direction);
-    let d = hitZ(clip.z)*length(direction);
+    let d = cameraDistance(clip.z)*length(direction);
     return volumePath(uv,ray,d,false);
 }
 

@@ -1,4 +1,4 @@
-use crate::{geometry::{GpuVertex, Library, Rare, TileBuild}, tiles::{Casters, Frustum, Passage, TileStore}, Camera, Frame, FrameDynamics, Result, Scene};
+use crate::{geometry::{GpuVertex, Library, Rare, TileBuild}, tiles::{Casters, Frustum, Passage, TileStore}, Camera, CloseView, Frame, FrameDynamics, Result, Scene};
 use crate::bloom::{self, Bloom};
 use crate::indirect::{self, Indirect};
 use crate::lighting::{self, Light, LightGrid, GRID_CELLS};
@@ -19,6 +19,8 @@ pub(crate) fn geometry_size(count: usize, wires: usize, poses: usize, contacts: 
 }
 
 pub(crate) mod capture;
+mod depth;
+pub(crate) use depth::Depth;
 mod optics;
 pub(crate) use optics::Optics;
 mod weather_view;
@@ -68,6 +70,7 @@ pub(crate) use streams::VertexUpload;
 pub(crate) struct Engine {
     pub device: Device,
     pub queue: Queue,
+    pub(crate) depth: Depth,
     pipeline: Pipelines,
     cutaway: Pipelines,
     camera: Buffer,
@@ -111,6 +114,7 @@ pub(crate) struct Engine {
     pub models: Models,
     shared: Streams,
     actors: Vec<GpuVertex>,
+    actor_offsets: Vec<crate::Point>,
     poses: Instances,
     moving_lights: Vec<Light>,
     moving: Streams,
@@ -127,9 +131,17 @@ pub(crate) struct Engine {
 pub(crate) const HDR: TextureFormat = TextureFormat::Rgba16Float;
 pub(crate) mod source;
 use source::WORLD;
+pub(crate) use source::depth_shader;
 
-fn world_shader(device: &Device) -> ShaderModule {
-    device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(WORLD.into()) })
+fn world_source(depth: Depth) -> std::borrow::Cow<'static, str> {
+    match depth {
+        Depth::Forward => WORLD.into(),
+        Depth::Reversed => depth.shader([WORLD, include_str!("actors.wgsl")].concat()),
+    }
+}
+
+fn world_shader(device: &Device, depth: Depth) -> ShaderModule {
+    device.create_shader_module(ShaderModuleDescriptor { label: Some("world"), source: ShaderSource::Wgsl(world_source(depth)) })
 }
 
 const CLOUD_SPEED: f32 = 0.006;
@@ -337,25 +349,32 @@ fn cutaway(c: &Camera) -> Result<[f32; 4]> {
     Ok(center.extend(area.radius).to_array())
 }
 
-fn matrix(c: &Camera, aspect: f32) -> Result<Mat4> {
+fn matrix(c: &Camera, aspect: f32, close: Option<&CloseView>, depth: Depth) -> Result<Mat4> {
     let (eye, target, up) = (Vec3::from(c.eye), Vec3::from(c.target), Vec3::from(c.up));
     if !(c.near > 0. && c.far > c.near && c.far.is_finite() &&
         c.fov_y > 0. && c.fov_y < std::f32::consts::PI && c.focus > 0. &&
         c.focus.is_finite() && (0.0..=24.0).contains(&c.blur)) {
         return Err("invalid camera range".into());
     }
-    let direction = (target-eye).try_normalize().ok_or("invalid camera target")?;
+    if !eye.is_finite() || !target.is_finite() { return Err("invalid camera target".into()); }
+    let direction = close.map_or_else(|| target - eye, |v| Vec3::from(v.direction))
+        .try_normalize().ok_or("invalid camera target")?;
     let up = up.try_normalize().ok_or("invalid camera up")?;
     if direction.cross(up).length_squared() < 1e-8 { return Err("parallel camera up".into()); }
-    let view = Mat4::look_at_rh(eye, target, up);
-    let matrix = Mat4::perspective_rh(c.fov_y, aspect, c.near, c.far) * view;
+    let view = if close.is_some() { Mat4::look_to_rh(eye, direction, up) }
+        else { Mat4::look_at_rh(eye, target, up) };
+    let mut projection = Mat4::perspective_rh(c.fov_y, aspect, c.near, c.far);
+    if depth == Depth::Reversed {
+        projection.z_axis.z = c.near / (c.far - c.near);
+        projection.w_axis.z = c.near * (c.far / (c.far - c.near));
+    }
+    let matrix = projection * view;
     if !matrix.is_finite() { return Err("invalid camera matrix".into()); }
     Ok(matrix)
 }
 
-fn pyramid(c: &Camera, aspect: f32) -> [Vec3; 5] {
+fn pyramid(c: &Camera, aspect: f32, forward: Vec3) -> [Vec3; 5] {
     let eye = Vec3::from(c.eye);
-    let forward = (Vec3::from(c.target) - eye).normalize();
     let right = forward.cross(Vec3::from(c.up)).normalize();
     let up = right.cross(forward);
     let y = (0.5 * c.fov_y).tan();
@@ -365,10 +384,24 @@ fn pyramid(c: &Camera, aspect: f32) -> [Vec3; 5] {
 
 /// Check a frame without a scene or GPU. Model lookup and device limits apply at draw time.
 pub fn validate_frame(frame: &Frame, dynamics: Option<&FrameDynamics>) -> Result<()> {
-    matrix(&frame.camera, 1.)?;
+    validate_view(frame, dynamics, None)
+}
+
+fn validate_view(frame: &Frame, dynamics: Option<&FrameDynamics>, close: Option<&CloseView>) -> Result<()> {
+    matrix(&frame.camera, 1., close, Depth::camera(close.is_some()))?;
+    check_offsets(frame, close)?;
     cutaway(&frame.camera)?;
-    for a in frame.ordered_actors(dynamics)?.into_values() {
-        crate::geometry::InstanceState::from(a).validate()?;
+    for i in frame.ordered_actors(dynamics)?.into_values() {
+        crate::geometry::InstanceState::from(&frame.actors[i]).validate()?;
+    }
+    Ok(())
+}
+
+fn check_offsets(frame: &Frame, close: Option<&CloseView>) -> Result<()> {
+    if let Some(view) = close {
+        if view.actor_offsets.len() != frame.actors.len() || !view.actor_offsets.iter().flatten().all(|v| v.is_finite()) {
+            return Err("invalid close view actor offsets".into());
+        }
     }
     Ok(())
 }
@@ -392,12 +425,6 @@ pub(crate) async fn request_device(adapter: &Adapter, timings: bool) -> Result<(
         .await.map_err(|e| e.to_string())
 }
 
-pub(crate) fn depth_shader(source: &'static str, samples: u32) -> std::borrow::Cow<'static, str> {
-    // The last textureLoad argument selects the mip level for depth textures and the sample for MSAA depth.
-    if samples == 1 { source.into() }
-    else { source.replace("texture_depth_2d", "texture_depth_multisampled_2d").into() }
-}
-
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Finish {
     graded: bool,
@@ -410,30 +437,30 @@ struct Lens {
     finish: Option<(Finish, RenderPipeline)>,
 }
 
-fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool) -> Lens {
+fn lens_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool, depth: Depth) -> Lens {
     let half = !indirect && samples == 1;
     Lens {
-        photo: photo_pipeline(device, format, samples, indirect, Finish::default()),
-        contact: half.then(|| lens_pass(device, samples, "contactPass", TextureFormat::R8Unorm, Default::default())),
+        photo: photo_pipeline(device, format, samples, indirect, depth, Finish::default()),
+        contact: half.then(|| lens_pass(device, samples, depth, "contactPass", TextureFormat::R8Unorm, Default::default())),
         finish: None,
     }
 }
 
-fn photo_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool, finish: Finish) -> RenderPipeline {
+fn photo_pipeline(device: &Device, format: TextureFormat, samples: u32, indirect: bool, depth: Depth, finish: Finish) -> RenderPipeline {
     let entry = match (format.is_srgb(), finish.graded) {
         (true, false) => "linearOutput", (false, false) => "encodedOutput",
         (true, true) => "linearGraded", (false, true) => "encodedGraded",
     };
     let contact = !indirect && !finish.focused;
-    lens_pass(device, samples, entry, format, PipelineCompilationOptions {
+    lens_pass(device, samples, depth, entry, format, PipelineCompilationOptions {
         constants: &[("contact".into(), f64::from(contact)), ("halfContact".into(), f64::from(contact && samples == 1))].into(),
         ..Default::default()
     })
 }
 
-fn lens_pass(device: &Device, samples: u32, entry: &str, format: TextureFormat, options: PipelineCompilationOptions) -> RenderPipeline {
+fn lens_pass(device: &Device, samples: u32, depth: Depth, entry: &str, format: TextureFormat, options: PipelineCompilationOptions) -> RenderPipeline {
     let post = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some("lens"), source: ShaderSource::Wgsl(depth_shader(source::LENS, samples)),
+        label: Some("lens"), source: ShaderSource::Wgsl(depth.shader(depth_shader(source::LENS, samples))),
     });
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some(entry), layout: None,
@@ -483,7 +510,7 @@ fn world_pipeline(device: &Device, shader: &ShaderModule, style: Style, shadow: 
         primitive: PrimitiveState { cull_mode: (hollow && !cutout && !wire).then_some(Face::Front), ..Default::default() },
         depth_stencil: Some(DepthStencilState {
             format: TextureFormat::Depth32Float, depth_write_enabled: !wire,
-            depth_compare: CompareFunction::Less, stencil: Default::default(),
+            depth_compare: style.depth.nearer(), stencil: Default::default(),
             bias: if shadow { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } }
                 else { Default::default() },
         }),
@@ -537,11 +564,11 @@ fn storage_buffer(device: &Device, label: &'static str, bytes: u64) -> Buffer {
 }
 
 fn depth_pass<'a>(encoder: &'a mut CommandEncoder, label: &str, colors: &[Option<RenderPassColorAttachment>],
-                  depth: &TextureView, timestamp_writes: Option<RenderPassTimestampWrites>) -> RenderPass<'a> {
+                  depth: &TextureView, order: Depth, timestamp_writes: Option<RenderPassTimestampWrites>) -> RenderPass<'a> {
     encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some(label), color_attachments: colors,
         depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-            view: depth, depth_ops: Some(Operations { load: LoadOp::Clear(1.), store: StoreOp::Store }),
+            view: depth, depth_ops: Some(Operations { load: LoadOp::Clear(order.clear()), store: StoreOp::Store }),
             stencil_ops: None,
         }), timestamp_writes, occlusion_query_set: None,
     })
@@ -549,10 +576,10 @@ fn depth_pass<'a>(encoder: &'a mut CommandEncoder, label: &str, colors: &[Option
 
 impl Engine {
     pub fn new(device: Device, queue: Queue, format: TextureFormat, size: Extent3d, samples: u32, indirect: bool,
-               shadow_sizes: ShadowSizes) -> Result<Self> {
+               shadow_sizes: ShadowSizes, depth: Depth) -> Result<Self> {
         if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-        let shader = world_shader(&device);
-        let lens = lens_pipeline(&device, format, samples, indirect);
+        let shader = world_shader(&device, depth);
+        let lens = lens_pipeline(&device, format, samples, indirect, depth);
         let camera = device.create_buffer(&BufferDescriptor {
             label: Some("camera"), size: std::mem::size_of::<View>() as u64, mapped_at_creation: false,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
@@ -576,20 +603,21 @@ impl Engine {
             camera: &camera, shadows: Some(shadows.maps()), mirrors: &blank,
             cards: &cards, grids: &grids, lights: &light_data, light_cells: &light_cells, probes: &gi.probes, detail: &detail, optics: &optics,
         };
-        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, indirect, cutaway, hollow: false, rare: Rare::default() });
+        let pipelines = |cutaway| Pipelines::new(&device, &shader, inputs, Style { samples, depth, indirect, cutaway, hollow: false, rare: Rare::default() });
         let (pipeline, cutaway) = (pipelines(false), pipelines(true));
         let shadow = Pipelines::new(&device, &shader, Inputs { shadows: None, ..inputs },
-            Style { samples: 1, indirect: false, cutaway: false, hollow: false, rare: Rare::default() });
+            Style { samples: 1, depth: Depth::Forward, indirect: false, cutaway: false, hollow: false, rare: Rare::default() });
         let split = indirect;
-        let indirect = split.then(|| Indirect::new(&device, samples));
-        let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split, &optics);
+        let indirect = split.then(|| Indirect::new(&device, samples, depth));
+        let air = Air::new(&device, &shader, &camera, shadows.maps()[3], HDR, samples, split, &optics, depth);
         Ok(Self {
             targets: Targets::new(&device, size, &lens, &camera, samples, indirect.as_ref(), &optics), moving: Streams::new(&device, "actors", 0, 4),
             shared: Streams::new(&device, "models", 0, 0), models: Models::default(),
             shadow, cutaway, shadows, blank, cards, grids, reflections: None, mirror: None, wet_mirror: None, rare_tiles: Cell::default(), sheltered: None, lens, format, bloom: None, focus: None, meter: None, lut: None, volumetrics: None, display_peak: 1.,
             air, optics, terrain: terrain::Terrain::default(), weather: None, ocean: None,
             indirect,
-            device, queue, pipeline, camera, size, samples, scene: None, actors: Vec::new(), poses: Instances::default(),
+            device, queue, pipeline, camera, size, samples, depth, scene: None, actors: Vec::new(), poses: Instances::default(),
+            actor_offsets: Vec::new(),
             moving_lights: Vec::new(), light_grid: LightGrid::default(), light_data, light_cells, city: city::City::default(),
             overlay: Overlay::default(), gi, detail, plants: None,
             tile_bytes: Rc::new(Cell::new(0)), tile_budget_bytes: 0,
@@ -606,7 +634,7 @@ impl Engine {
         let split = self.indirect.is_some();
         if samples_changed {
             if !matches!(samples, 1 | 4) { return Err("expected 1 or 4 samples".into()); }
-            let shader = world_shader(&self.device);
+            let shader = world_shader(&self.device, self.depth);
             let mirrors = mirrored(&self.reflections, &self.blank);
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
@@ -617,7 +645,7 @@ impl Engine {
             let rare = self.pipeline.rare();
             let blades = self.pipeline.has_blades();
             let pipelines = |cutaway| {
-                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, indirect: split, cutaway, hollow: false, rare });
+                let mut set = Pipelines::new(&self.device, &shader, inputs, Style { samples, depth: self.depth, indirect: split, cutaway, hollow: false, rare });
                 if leaves { set.support_cutouts(&self.device, &shader, inputs); }
                 if wires { set.support_wires(&self.device, &shader, inputs); }
                 if blades { set.support_blades(&self.device, &shader, inputs); }
@@ -625,8 +653,8 @@ impl Engine {
             };
             self.pipeline = pipelines(false);
             self.cutaway = pipelines(true);
-            self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split, &self.optics);
-            self.indirect = split.then(|| Indirect::new(&self.device, samples));
+            self.air = Air::new(&self.device, &shader, &self.camera, self.shadows.maps()[3], HDR, samples, split, &self.optics, self.depth);
+            self.indirect = split.then(|| Indirect::new(&self.device, samples, self.depth));
             if let Some(plants) = &mut self.plants { plants.resample(&self.device, samples, split); }
             self.samples = samples;
             self.ocean = None;
@@ -634,7 +662,7 @@ impl Engine {
             self.volumetrics = None;
         }
         if samples_changed || output_changed {
-            self.lens = lens_pipeline(&self.device, format, samples, split);
+            self.lens = lens_pipeline(&self.device, format, samples, split, self.depth);
             self.format = format;
         }
         if samples_changed || size != self.size {
@@ -693,7 +721,7 @@ impl Engine {
         let need_rare = self.pipeline.rare().or(rare) != self.pipeline.rare();
         let need_blades = blades && !self.pipeline.has_blades();
         if !(need_cutouts || need_wires || need_rare || need_blades) { return; }
-        let shader = world_shader(&self.device);
+        let shader = world_shader(&self.device, self.depth);
         let mirrors = mirrored(&self.reflections, &self.blank);
         let inputs = Inputs {
             camera: &self.camera, shadows: Some(self.shadows.maps()), mirrors,
@@ -736,7 +764,7 @@ impl Engine {
         library.vertex_limit = self.vertex_limit;
         let (models, vertices) = Models::build(&library);
         let plants = foliage.map(|(foliage, assets)|
-            Plants::new(&self.device, &self.queue, foliage, assets, &library, &models, self.samples, self.indirect.is_some())).transpose()?;
+            Plants::new(&self.device, &self.queue, foliage, assets, &library, &models, self.samples, self.indirect.is_some(), self.depth)).transpose()?;
         let mut store = TileStore::empty(library);
         let mut shared = Streams::new(&self.device, "models", vertices.len(), 0);
         shared.write(&self.queue, &vertices, &[])?;
@@ -866,11 +894,11 @@ impl Engine {
         if finish == Finish::default() { return; }
         let indirect = self.indirect.is_some();
         if self.lens.finish.as_ref().is_none_or(|(f, _)| *f != finish) {
-            self.lens.finish = Some((finish, photo_pipeline(&self.device, self.format, self.samples, indirect, finish)));
+            self.lens.finish = Some((finish, photo_pipeline(&self.device, self.format, self.samples, indirect, self.depth, finish)));
             self.targets.finish = None;
         }
         if finish.focused && self.targets.focus.is_none() {
-            let focus = self.focus.get_or_insert_with(|| Focus::new(&self.device, self.samples, indirect));
+            let focus = self.focus.get_or_insert_with(|| Focus::new(&self.device, self.samples, indirect, self.depth));
             let (color, t) = (self.targets.color(), &self.targets);
             let visibility = t.contact.as_ref().map_or(color, |(map, _)| map);
             self.targets.focus = Some(focus.targets(&self.device, self.size, &self.camera, color, &t.depth, visibility));
@@ -926,7 +954,7 @@ impl Engine {
     }
 
     fn prepare_volumetrics(&mut self, settings: &volumetrics::Settings) {
-        let passes = self.volumetrics.get_or_insert_with(|| Volumetrics::new(&self.device, self.samples));
+        let passes = self.volumetrics.get_or_insert_with(|| Volumetrics::new(&self.device, self.samples, self.depth));
         passes.write(&self.queue, settings);
         if self.targets.volumetrics.is_some() { return; }
         let maps = self.shadows.maps();
@@ -960,20 +988,26 @@ impl Engine {
         ranges
     }
 
-    pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView) -> Result<()> {
-        self.render(frame, dynamics, output, None)
+    pub fn draw(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView,
+                close: Option<&CloseView>) -> Result<()> {
+        self.render(frame, dynamics, output, None, close)
     }
 
-    fn render(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView, capture: Option<&capture::Shot>) -> Result<()> {
+    fn render(&mut self, frame: &Frame, dynamics: Option<&FrameDynamics>, output: &TextureView,
+              capture: Option<&capture::Shot>, close: Option<&CloseView>) -> Result<()> {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let aspect = self.size.width as f32 / self.size.height as f32;
-        let nominal = matrix(&frame.camera, aspect)?;
-        let mut vp = nominal;
         let c = &frame.camera;
-        let (eye, shift) = capture.map_or((Vec3::from(c.eye), glam::Vec2::ZERO), |shot| shot.camera(c, self.size));
-        if capture.is_some() {
-            vp = Mat4::from_translation((-shift).extend(0.)) * vp * Mat4::from_translation(Vec3::from(c.eye) - eye);
-        }
+        if self.depth != Depth::camera(close.is_some()) { return Err("camera depth mode mismatch".into()); }
+        check_offsets(frame, close)?;
+        let nominal = matrix(c, aspect, close, self.depth)?;
+        let forward = nominal.row(3).truncate();
+        let (eye, shift, pupil) = capture.map_or((Vec3::from(c.eye), glam::Vec2::ZERO, Vec3::ZERO),
+            |shot| shot.camera(c, self.size, close.map(|_| forward)));
+        let jitter = |vp: Mat4| if capture.is_some() {
+            Mat4::from_translation((-shift).extend(0.)) * vp * Mat4::from_translation(-pupil)
+        } else { vp };
+        let vp = jitter(nominal);
         let medium = dynamics.and_then(FrameDynamics::medium);
         let quality = medium.map_or(0, |m| {
             if capture.is_some() { 3 } else if m.quality == crate::WeatherQuality::Volume { 2 } else { 1 }
@@ -983,8 +1017,8 @@ impl Engine {
         self.moving_lights.clear();
         let night_active = environment.is_some_and(|e| e.night > 0.);
         let sources = night_active.then_some(&mut self.moving_lights);
-        scene.library.collect_actors(frame, dynamics, &mut self.actors, sources,
-                                     Some((&self.models, &mut self.poses)))?;
+        scene.library.moving_actors(frame, dynamics, &mut self.actors, sources, (&self.models, &mut self.poses),
+                                    close.map(|view| (view, pupil, &mut self.actor_offsets)))?;
         let mut beam = None;
         if night_active {
             if let Some(explicit) = dynamics.map(|d| &d.lights) {
@@ -1007,14 +1041,9 @@ impl Engine {
         let table = self.lut.as_ref().filter(|_| fx.lut > 0.).map_or(0, |l| l.size);
         let finish = Finish { graded: table > 0 || fx.auto_exposure.is_some(), focused: bokeh.is_some() };
         self.prepare_finish(finish, fx.auto_exposure.is_some());
-        (self.pipeline.cover, self.cutaway.cover) = (fx.ground_cover, fx.ground_cover);
+        self.pipeline.set_cover(fx.ground_cover);
+        self.cutaway.set_cover(fx.ground_cover);
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
-        if let Some(meter) = &mut self.meter {
-            match &fx.auto_exposure {
-                Some(options) => meter.follow(&self.queue, options, frame.seconds),
-                None => meter.restart(),
-            }
-        }
         let mut rebind = fx.surface_detail && self.detail.bake(&self.device, &self.queue);
         rebind |= fx.ground_contact > 0. && self.detail.roots.provide(&self.device);
         let enclosed = fx.wall_shelter > 0. || fx.wall_bounce > 0.;
@@ -1032,7 +1061,7 @@ impl Engine {
         }
         for (i, (level, slot)) in [(level, &mut self.mirror), (wet_level, &mut self.wet_mirror)].into_iter().enumerate() {
             if level.is_none() || slot.is_some() { continue; }
-            let shader = world_shader(&self.device);
+            let shader = world_shader(&self.device, self.depth);
             let maps = self.shadows.maps();
             let inputs = Inputs {
                 camera: &self.camera, shadows: Some(maps), mirrors: &self.blank,
@@ -1074,10 +1103,13 @@ impl Engine {
         let scene = self.scene.as_ref().ok_or("load a scene first")?;
         let light = sun_projection(center, sun, radius, radius, sizes.far);
         let beam = beam.map(|source| spot_projection(&source, sizes.spot));
-        let roots = (fx.ground_contact > 0.).then(|| roots::middle(c));
+        let roots = (fx.ground_contact > 0.).then(|| roots::middle(c, forward));
         let focal_pixels = self.size.height as f32 * 0.5 / (0.5 * c.fov_y).tan();
-        let reflected = level.map(|level| mirror::view(vp, level));
-        let wet_view = wet_level.map(|level| mirror::ground_view(vp, level, c.eye[2]));
+        let mirror_vp = if close.is_some() && (level.is_some() || wet_level.is_some()) {
+            jitter(matrix(c, aspect, close, Depth::Forward)?)
+        } else { vp };
+        let reflected = level.map(|level| mirror::view(mirror_vp, level));
+        let wet_view = wet_level.map(|level| mirror::ground_view(mirror_vp, level, c.eye[2]));
         let everything = Casters::default();
         let seconds = medium.map_or(frame.seconds, |m| (m.time_s % 86_400.) as f32);
         let mut weather = Weather::new(environment, seconds, sky.background, scene.library.weather_seeds(), self.size, fx.precipitation);
@@ -1090,7 +1122,16 @@ impl Engine {
             && environment.is_none_or(|e| e.sun_elevation > 0.) {
             sun_veil::project(nominal, sky.direction, fx.sun_veil)
         } else { [0.; 4] };
-        let open = self.targets.veil.follow(frame, sky.direction, medium, veil[3] > 0.);
+        let (open, restart) = self.targets.veil.follow(frame, forward, sky.direction, medium, veil[3] > 0.,
+                                                      close.is_some() && capture.is_none());
+        if restart {
+            if let Some(weather) = &mut self.weather { weather.reset(); }
+            self.gi.cut();
+        }
+        if let Some(meter) = &mut self.meter {
+            if restart || fx.auto_exposure.is_none() { meter.restart(); }
+            if let Some(options) = &fx.auto_exposure { meter.follow(&self.queue, options, frame.seconds); }
+        }
         if veil[3] > 0. {
             let t = &mut self.targets;
             let color = t.weathered.as_ref().or_else(|| t.indirect.as_ref().map(|i| &i.composed)).unwrap_or(&t.hdr);
@@ -1155,25 +1196,30 @@ impl Engine {
                 wall_light: [[0.; 4]; 2], veil: [0.; 4], ..uniforms
             }));
         }
-        let bytes = streams::size(self.actors.len(), self.poses.poses.len());
+        let end = streams::size(self.actors.len(), self.poses.poses.len());
+        let bytes = end + size_of_val(self.actor_offsets.as_slice()) as u64;
         let limit = self.device.limits().max_buffer_size;
         if bytes > limit { return Err("actors exceed GPU buffer limit".into()); }
         if bytes > self.moving.buffer.size() {
             self.moving = Streams::reserve(&self.device, "actors", streams::capacity(bytes, limit));
         }
         self.moving.write(&self.queue, &self.actors, &self.poses.poses)?;
-        let content = self.overlay.prepare(&self.device, &self.queue, c, dynamics,
-            overlay::Style { samples: self.samples, indirect: self.indirect.is_some() }, overlay::Inputs {
+        if !self.actor_offsets.is_empty() {
+            self.queue.write_buffer(&self.moving.buffer, end, bytemuck::cast_slice(&self.actor_offsets));
+        }
+        let ahead = close.map_or_else(|| Vec3::from(c.target) - Vec3::from(c.eye), |v| Vec3::from(v.direction));
+        let content = self.overlay.prepare(&self.device, &self.queue, (c.eye.into(), ahead), dynamics,
+            overlay::Style { samples: self.samples, depth: self.depth, indirect: self.indirect.is_some() }, overlay::Inputs {
                 camera: &self.camera, shadows: self.shadows.maps(), depth: &self.targets.depth,
                 mirrors: mirrored(&self.reflections, &self.blank),
                 grids: &self.grids, lights: &self.light_data, light_cells: &self.light_cells,
                 probes: &self.gi.probes, detail: &self.detail, optics: &self.optics,
             });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.optics.draw(&self.queue, &mut encoder, &uniforms, medium, &self.terrain, source, timer, &mut drawn);
+        self.optics.draw(&self.queue, &mut encoder, &uniforms, medium, &self.terrain, source, restart, timer, &mut drawn);
         if let Some(settings) = &fx.ocean {
             let ocean = self.ocean.get_or_insert_with(|| ocean::Water::new(
-                &self.device, &self.queue, &scene.library, self.samples, self.indirect.is_some()));
+                &self.device, &self.queue, &scene.library, self.samples, self.indirect.is_some(), self.depth));
             ocean.bind(&self.device, &self.camera, self.shadows.maps(), mirrored(&self.reflections, &self.blank),
                 [&self.light_data, &self.light_cells], &self.optics);
             ocean.prepare(&self.queue, &mut encoder, &uniforms, settings);
@@ -1213,7 +1259,7 @@ impl Engine {
         }
         let count = 1 + usize::from(self.indirect.is_some());
         let (colors, continued) = (&colors[..count], &continued[..count]);
-        let view_clip = Frustum::new(vp);
+        let view_clip = Frustum::camera(vp, self.depth);
         let light_clip = Frustum::new(light);
         let mut shadows = Vec::with_capacity(4);
         if sunny {
@@ -1223,7 +1269,7 @@ impl Engine {
             let low = low.min(self.poses.bounds.min.z);
             let high = high.max(self.poses.bounds.max.z);
             let slack = 0.02 * radius;
-            let casters = |light: &Mat4, margin| Casters::new(pyramid(c, aspect), low - slack, high + slack, light, margin);
+            let casters = |light: &Mat4, margin| Casters::new(pyramid(c, aspect, forward), low - slack, high + slack, light, margin);
             shadows.push((&self.shadow, &self.shadows.far, light_clip, casters(&light, 8. / resolution), Some(eye), Some(Side::Far)));
             if let (Some(near), Some(target)) = (&near, &self.shadows.near) {
                 target.write(&self.queue, &uniforms, near.light);
@@ -1265,14 +1311,14 @@ impl Engine {
             let visible = |b: &crate::geometry::Bounds| clip.meets(b) && casters.include(b);
             let counts = set.draw_around(pass, &self.shared, scene.sorted(clip, casters, passage.map(|(_, p)| p))
                 .map(|(tile, range, near)| (&tile.streams, &tile.instances, range, near)), visible, eye, passage);
-            if eye.is_some() { set.draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye); }
+            if eye.is_some() { set.moving().draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye); }
             counts
         };
         let last = shadows.len();
         for (i, (casters, map, clip, included, eye, side)) in shadows.iter().enumerate() {
             drawn[Part::Shadow as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Shadow, i == 0, i + 1 == last));
-            let mut pass = depth_pass(&mut encoder, "shadow", &[], map, times);
+            let mut pass = depth_pass(&mut encoder, "shadow", &[], map, Depth::Forward, times);
             let counts = geometry(&mut pass, casters, None, clip, included, *eye);
             match side {
                 Some(Side::Far) => ranges.far_shadow = counts,
@@ -1303,7 +1349,7 @@ impl Engine {
         {
             drawn[Part::Scene as usize] = true;
             let times = timer.and_then(|t| t.pass(Part::Scene, true, !overlay || self.indirect.is_some()));
-            let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, times);
+            let mut pass = depth_pass(&mut encoder, "geometry", colors, &self.targets.depth, self.depth, times);
             if let Some(plants) = &self.plants { plants.draw(&mut pass, Side::Scene, &self.shared); }
             ranges.main = geometry(&mut pass, &self.pipeline, passage, &view_clip, &everything, Some(eye));
             if let Some((ocean, _)) = self.ocean.as_ref().zip(fx.ocean.as_ref()) { ocean.draw(&mut pass); }
@@ -1355,7 +1401,7 @@ impl Engine {
         if let Some((ocean, _)) = self.ocean.as_mut().zip(fx.ocean.as_ref()) {
             ocean.draw_spray(&self.device, &mut encoder, &self.camera, &self.optics, &self.targets);
         }
-        self.city.draw(&self.device, &mut encoder, self.samples, &self.camera, &self.light_data, &self.light_cells,
+        self.city.draw(&self.device, &mut encoder, self.samples, self.depth, &self.camera, &self.light_data, &self.light_cells,
             &self.optics, &self.targets, &uniforms, scene, &view_clip);
         if veil[3] > 0. {
             self.targets.veil.draw(&mut encoder, timer.and_then(|t| t.compute(Part::SunVeil, true, true)));
@@ -1432,18 +1478,25 @@ mod tests {
     #[test]
     fn the_world_with_retroreflective_surfaces_is_valid() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let module = naga::front::wgsl::parse_str(WORLD).unwrap();
-        Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+        for depth in [Depth::Forward, Depth::Reversed] {
+            let source = world_source(depth);
+            let module = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+            for name in ["vsActor", "vsActorModel", "vsActorLeaves", "vsActorBlades"] {
+                assert_eq!(module.entry_points.iter().any(|e| e.name == name), depth == Depth::Reversed);
+            }
+        }
     }
 
     #[test]
     fn multisampled_depth_is_readable_in_the_lens_pass() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
         for (source, samples) in [source::LENS, source::PLAIN, source::PROBED, source::FOCUS].into_iter().flat_map(|s| [(s, 1), (s, 4)]) {
-            let source = depth_shader(source, samples);
-            assert_eq!(source.contains("texture_depth_multisampled_2d"), samples == 4);
-            let module = naga::front::wgsl::parse_str(&source).unwrap();
-            Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+            for source in Depth::variants(depth_shader(source, samples)) {
+                assert_eq!(source.contains("texture_depth_multisampled_2d"), samples == 4);
+                let module = naga::front::wgsl::parse_str(&source).unwrap();
+                Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
+            }
         }
     }
 

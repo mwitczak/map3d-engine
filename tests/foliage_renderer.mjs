@@ -29,6 +29,7 @@ const frameOf = (view, env = {}, effects = {}, camera = {}, car = [-60, -59]) =>
   },
 });
 const corners = [[-256, -256], [0, -256], [-256, 0], [0, 0], [-512, 256], [-256, 256]];
+const reference = new Map();
 
 for (const [name, { source, manifest, open }] of Object.entries(sets)) for (const samples of name === 'outback' ? [1] : [1, 4]) {
   const label = `${name} at ${samples}x: `, ok = (value, what) => check(value, label + what);
@@ -94,6 +95,7 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     renderer.removeTile(packed.id);
     tiles.forEach(({ tile }) => renderer.removeTile(tile.id));
     const clear = carAt([2, -44]), alone = carAt([-2, -56]);
+    if (name === 'trees-pl') reference.set(samples, { full, wood, clear, alone, tiles, packed });
     await Promise.all(tiles.map(({ tile }) => renderer.addTile(tile)));
     ok(behind < clear * 0.75 && front > alone * 0.9, `The hedge hides a car behind it, not one before it: ${behind} of ${clear}, ${front} of ${alone}`);
     ok(differs(full, show('drive')) === 0, 'The land is as before');
@@ -115,6 +117,33 @@ for (const [name, { source, manifest, open }] of Object.entries(sets)) for (cons
     ok(renderer.foliageStats().plants === 0 && renderer.tileMemory().liveBytes === empty, 'Nothing stays behind');
   });
 }
+
+await withRenderer(canvas, { closeView: true }, async (renderer, device) => {
+  const { source, manifest, open } = sets['trees-pl'];
+  device.pushErrorScope('validation');
+  await renderer.loadWithFoliage(sceneOf([ownPack, plainPack, source]), manifest, open);
+  const { tiles, packed } = reference.get(1);
+  await Promise.all(tiles.map(({ tile }) => renderer.addTile(tile)));
+  for (const samples of [1, 4]) {
+    const { full, wood, clear, alone } = reference.get(samples);
+    const label = ` with closeView at ${samples}×`;
+    renderer.setSamples(samples);
+    const image = (view, car) => {
+      check(renderer.draw(frameOf(view, {}, {}, {}, car)) && renderer.samples === samples, 'Draw ' + view + label);
+      return pixels();
+    };
+    check(differs(full, image('drive'), 6) < 1500, 'Near plants changed' + label);
+    check(differs(wood, image('edge'), 6) < 1500, 'Distant plants changed' + label);
+    await renderer.addTile(packed);
+    const empty = image('hedge', null);
+    const front = differs(empty, image('hedge', [-2, -56]), 6);
+    const behind = differs(empty, image('hedge', [2, -44]), 6);
+    check(behind < clear * 0.75 && front > alone * 0.9, 'Incorrect hedge occlusion' + label);
+    renderer.removeTile(packed.id);
+  }
+  const error = await device.popErrorScope();
+  check(!error, error?.message);
+});
 
 {
   const { source, manifest, open } = sets['trees-pl'];

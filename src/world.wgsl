@@ -91,6 +91,10 @@ fn direction(e: vec2f) -> vec3f {
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec2f,
               @location(2) color: vec4f, @location(3) params: vec2f,
               @location(4) effect: vec4u) -> Surface {
+    return meshSurface(p, n, color, params, effect);
+}
+
+fn meshSurface(p: vec3f, n: vec2f, color: vec4f, params: vec2f, effect: vec4u) -> Surface {
     var s = surfaceAt(p, direction(n), color.rgb, params, effect);
     let code = u32(round(color.a * 255.0));
     if (code < 32u) {
@@ -167,6 +171,13 @@ fn linearColor(color: vec3f) -> vec3f {
 fn rotated(q: vec4f, v: vec3f) -> vec3f {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
+}
+
+fn actorClip(offset: vec3f) -> vec4f {
+    let clip = view.vp * vec4f(offset, 0);
+    let near = view.lens.x;
+    let far = view.lens.y;
+    return vec4f(clip.xy, clip.z + near * (far / (far - near)), clip.w);
 }
 
 @vertex fn shadowModel(@location(0) p: vec3f, @location(5) at: vec3f,
@@ -1967,11 +1978,18 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
                     @location(4) effect: vec4u, @location(5) at: vec3f,
                     @location(6) scale: vec3f, @location(7) q: vec4f,
                     @location(8) tint: vec4u) -> Leaf {
+    return leafSurface(p, n, color, params, effect, at, scale, q, tint, vec4f(0));
+}
+
+fn leafSurface(p: vec3f, n: vec2f, color: vec4f, params: vec2f, effect: vec4u,
+               at: vec3f, scale: vec3f, q: vec4f, tint: vec4u, offset: vec4f) -> Leaf {
     let style = (effect.w >> 3u) - CARDS;
     let own = (u32(round(color.a * 255.0)) & 1u) != 0u;
     let rgb = select(color.rgb * (vec3f(tint.xyz) / 65535.0), color.rgb, own);
     var open = vec3f(1, 1, 0);
-    let place = swayed(rotated(q, p * scale) + at, at, style, params.x);
+    let local = rotated(q, p * scale);
+    let sway = swayDelta(local + at, at, style, params.x);
+    let place = local + at + sway;
     let tree = plant(at);
     var normal = normalize(rotated(q, direction(n)));
     if (view.volume.z > 0.0 && effect.y > 0u) {
@@ -1986,7 +2004,9 @@ fn wireOutput(w: WireSurface, front: bool) -> vec4f {
         let outward = rotated(q, inside / (size.yyz * scale)) * size.y * scale.x;
         normal = normalize(mix(normal, 0.35 * normal + outward, view.volume.z) + vec3f(0, 0, 0.0001));
     }
-    return Leaf(view.vp * vec4f(place, 1), place, normal, linearColor(rgb), params, effect, tree, open, cardSeed(n));
+    var clip = view.vp * vec4f(place, 1);
+    if (REVERSED_DEPTH && offset.w > 0.0) { clip = actorClip(offset.xyz + local + sway); }
+    return Leaf(clip, place, normal, linearColor(rgb), params, effect, tree, open, cardSeed(n));
 }
 
 struct Leaf {
@@ -2039,22 +2059,22 @@ fn gust(at: vec2f) -> f32 {
     return mottling(run * vec2f(0.055, 0.03)) + 0.4 * mottling(run * 0.16);
 }
 
-fn swayed(p: vec3f, at: vec3f, style: u32, tip: f32) -> vec3f {
+fn swayDelta(p: vec3f, at: vec3f, style: u32, tip: f32) -> vec3f {
     let wind = view.weather.drift.w;
-    if (wind <= 0.0) { return p; }
+    if (wind <= 0.0) { return vec3f(0); }
     let time = view.extra.z;
     let high = clamp(p.z - at.z, 0.0, 30.0);
     if (u32(cards[style].form.x) == BLADES) {
         let wave = sin(time * 1.3 + at.x * 0.07 + at.y * 0.05) + 0.4 * sin(time * 3.7 + p.x + p.z);
         let lean = wind * (0.25 + 0.7 * gust(at.xy) + 0.05 * wave) * high * min(1.0, 0.35 + 0.4 * high);
-        return p + vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.2));
+        return vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.2));
     }
     let reach = 1.0 - smoothstep(110.0, 160.0, distance(at, view.eye.xyz));
-    if (tip * reach <= 0.0) { return p; }
+    if (tip * reach <= 0.0) { return vec3f(0); }
     let caught = tip * reach * high / (high + 4.0) * mix(0.3, 1.0, fullness(style, plant(at)));
     let flutter = 0.24 * sin(time * 2.9 + dot(p, vec3f(0.9, 0.7, 1.1)));
     let lean = 0.34 * wind * caught * (0.4 + 1.1 * mottling((p.xy - gustTravel() * time) * 0.09) + flutter);
-    return p + lean * vec3f(windAxis(), -0.35);
+    return lean * vec3f(windAxis(), -0.35);
 }
 
 struct LeafShadow {
@@ -2071,7 +2091,7 @@ struct LeafShadow {
                         @location(6) scale: vec3f, @location(7) q: vec4f) -> LeafShadow {
     var place = rotated(q, p * scale) + at;
     let tag = effect.w >> 3u;
-    if (cardShape(tag) == BLADES) { place = swayed(place, at, tag - CARDS, params.x); }
+    if (cardShape(tag) == BLADES) { place += swayDelta(place, at, tag - CARDS, params.x); }
     return LeafShadow(view.lightVP * vec4f(place, 1), params, tag, plant(at), cardSeed(n));
 }
 
@@ -2372,6 +2392,11 @@ struct Blade {
                     @location(4) effect: vec4u, @location(5) at: vec3f,
                     @location(6) scale: vec3f, @location(7) q: vec4f,
                     @location(8) tint: vec4u) -> Blade {
+    return bladeSurface(p, n, color, params, effect, at, scale, q, tint, vec4f(0));
+}
+
+fn bladeSurface(p: vec3f, n: vec2f, color: vec4f, params: vec2f, effect: vec4u,
+                at: vec3f, scale: vec3f, q: vec4f, tint: vec4u, offset: vec4f) -> Blade {
     let own = f32(effect.y) / 255.0;
     let away = distance(view.eye.xyz, at);
     let reach = f32(effect.x) * view.shelter.y * (0.62 + 0.38 * own);
@@ -2381,16 +2406,20 @@ struct Blade {
     let high = max(p.z * scale.z, 0.0) * grown * (1.0 - 0.45 * snow);
     let up = rotated(q, vec3f(0, 0, 1));
     let across = direction(n);
-    var place = rotated(q, vec3f(p.xy * scale.xy, min(p.z * scale.z, 0.0) + high - 0.06 * (1.0 - grown))) + at;
+    let local = rotated(q, vec3f(p.xy * scale.xy, min(p.z * scale.z, 0.0) + high - 0.06 * (1.0 - grown)));
+    var place = local + at;
     let half = f32(effect.z) * 0.001;
     let least = 0.45 * away / view.eye.w * smoothstep(0.0, 0.004, half);
-    place += rotated(q, across) * (sign(params.y - 0.5) * max(0.0, least - half));
+    let widen = rotated(q, across) * (sign(params.y - 0.5) * max(0.0, least - half));
+    place += widen;
+    var bend = vec3f(0);
     let wind = view.weather.drift.w;
     if (wind > 0.0) {
         let run = place.xy - view.extra.z * select(vec2f(2.4, 0.7),gustTravel()*0.5,view.grade.w>0.0);
         let push = 0.35 + 0.9 * gust(at.xy) + 0.35 * mottling(run * 0.8) + 0.12 * sin(view.extra.z * 3.7 + own * 21.0 + at.x);
         let lean = wind * push * high * params.x * (1.0 - 0.7 * snow);
-        place += vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.05));
+        bend = vec3f(windAxis() * lean, -0.4 * lean * lean / max(high, 0.05));
+        place += bend;
     }
     let random = unpack4x8unorm(scrambled((effect.y * 0x9e3779b9u) ^ bitcast<u32>(at.x) ^ (bitcast<u32>(at.y) << 7u)));
     let finish = tagOf(withOwnVariant(effect.w, 0u));
@@ -2422,7 +2451,9 @@ struct Blade {
     let clear = air.w;
     let split = view.shelter.z > 0.0;
     let light = direct + around.rgb * shade * open + localLight(s, normal, 0.0, 0.0) + select(fill, vec3f(0), split);
-    return Blade(view.vp * vec4f(place, 1), mix(air.rgb, light, clear), place, vec4f(shade * open * around.a * clear, normal.z * 0.5 + 0.5));
+    var clip = view.vp * vec4f(place, 1);
+    if (REVERSED_DEPTH && offset.w > 0.0) { clip = actorClip(offset.xyz + local + widen + bend); }
+    return Blade(clip, mix(air.rgb, light, clear), place, vec4f(shade * open * around.a * clear, normal.z * 0.5 + 0.5));
 }
 
 @fragment fn shadeBlades(b: Blade) -> @location(0) vec4f { return vec4f(b.color, 1); }
@@ -2443,7 +2474,7 @@ fn cutBlade(b: Blade) { cutout(Surface(b.clip, b.p, vec3f(0), vec3f(0), vec2f(0)
 
 @vertex fn horizon(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i<<1u)&2u), f32(i&2u));
-    return vec4f(p*2.0-vec2f(1), 1, 1);
+    return vec4f(p*2.0-vec2f(1), skyDepth(), 1);
 }
 
 fn viewRay(pixel: vec2f) -> vec3f {

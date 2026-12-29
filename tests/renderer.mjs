@@ -1,6 +1,6 @@
 import { createGeometryMeter, createLut, createRenderer, packSource, packTile, validateFrame } from '@map3d/engine';
 import { validTimings } from './scenes/timers.js';
-import { check, makeCanvas, readPixels, withRenderer } from './scenes/browser.js';
+import { check, makeCanvas, pixelReader, readPixels, withRenderer } from './scenes/browser.js';
 
 async function rejects(action, expected) {
   try { await action(); } catch (error) {
@@ -23,6 +23,7 @@ const losses = [];
 const options = { onDeviceLost: error => losses.push(error) };
 await rejects(() => createRenderer(canvas, { samples: 2 }), /1 or 4 samples/);
 await rejects(() => createRenderer(canvas, { indirectLight: 1 }), /true or false/);
+await rejects(() => createRenderer(canvas, { closeView: 1 }), /true or false/);
 await rejects(() => createRenderer(canvas, { tileBudgetBytes: 2 ** 32 }), /tileBudgetBytes/);
 await rejects(() => createRenderer(canvas, { vertexLimit: 0 }), /vertexLimit/);
 await rejects(() => createRenderer(canvas, { drawTilePrefix: 1 }), /drawTilePrefix/);
@@ -912,6 +913,12 @@ function boards(color) {
   };
 }
 
+function changed(a, b, by = 3) {
+  let count = 0;
+  for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(k => Math.abs(a[i + k] - b[i + k]) > by)) count++;
+  return count;
+}
+
 for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, true]]) {
   const name = `${samples}x${indirectLight ? ' with indirect light' : ''}`;
   await exercise({ samples, indirectLight, timings: true }, async (finished, device) => {
@@ -924,11 +931,6 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
       return readPixels(canvas);
     };
     const furthest = (a, b) => a.reduce((most, v, i) => Math.max(most, Math.abs(v - b[i])), 0);
-    const changed = (a, b, by = 3) => {
-      let count = 0;
-      for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(k => Math.abs(a[i + k] - b[i + k]) > by)) count++;
-      return count;
-    };
     const mean = data => data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (0.75 * data.length);
     const screen = boards([0.1, 0.3, 0.1]);
     screen.tiles[0].meshes = screen.tiles[0].meshes.slice(-1);
@@ -1118,6 +1120,67 @@ for (const [samples, indirectLight] of [[1, false], [4, false], [1, true], [4, t
     check(streamed !== plain && show({}) === streamed, 'Bark arrives with a later tile at ' + name);
     const error = await device.popErrorScope();
     check(!error, `Surface detail passes validation at ${name}: ${error?.message}`);
+  });
+}
+canvas.width = 320;
+canvas.height = 180;
+const forward = new Map();
+for (const closeView of [false, true]) {
+  await exercise({ closeView, indirectLight: true, shadowSize: 512 }, async (target, device) => {
+    device.pushErrorScope('validation');
+    const camera = { eye: [0, -10, 1.5], target: [0, 0, 1.5], up: [0, 0, 1], fovY: 0.7, near: 0.03, far: 6000, focus: 10, blur: 0 };
+    const environment = { sunAzimuth: 0, sunElevation: 0.21, daylight: 1, night: 0, wetness: 0, rain: 0, snow: 0 };
+    const pixels = pixelReader(canvas), middle = 4 * (canvas.width * canvas.height / 2 + canvas.width / 2);
+    for (const samples of [1, 4]) {
+      target.setSamples(samples);
+      const name = `${samples}× with closeView=${closeView}`;
+      const image = (effects = {}, more = {}) => {
+        const dynamics = { version: 1, signals: {}, environment, effects: { sky: 1, tilt: 0, ...effects }, ...more };
+        check(target.draw({ tick: 0, seconds: 0, camera, actors: [], dynamics }) && target.samples === samples, 'Draw at ' + name);
+        return pixels();
+      };
+      const compare = (effect, plain, data, minimum) => {
+        const key = effect + ' at ' + samples + '×';
+        const area = changed(plain, data);
+        check(area > minimum, `Missing ${effect} at ${name}, changed ${area} pixels`);
+        if (!closeView) forward.set(key, data);
+        else {
+          const delta = changed(forward.get(key), data, 6);
+          check(delta < Math.max(20, area / 20), `${key} differs from forward depth at ${delta} pixels`);
+        }
+      };
+      const scene = boards([0.9, 0.05, 0.05]);
+      target.load(scene);
+      const sharp = image();
+      compare('near focus', sharp, image({ depthOfField: { focus: 10, radius: 8, farFalloff: 0.3 } }), 1000);
+      compare('far focus', sharp, image({ depthOfField: { focus: 50, radius: 8, nearFalloff: 0.3 } }), 200);
+      const decal = y => image({}, { decals: [{ at: [0, y, 1.5], normal: [0, -1, 0], width: 1, length: 1 }] });
+      compare('decal', sharp, decal(0), 200);
+      check(changed(sharp, decal(1)) === 0, 'Decal visible through the board at ' + name);
+      const spark = y => image({}, { particles: [{ at: [0, y, 1.5], size: 1.4, softness: 1, color: [0, 1, 0], blend: 'additive' }] });
+      const soft = spark(-0.25);
+      compare('soft particle', sharp, soft, 100);
+      check(changed(sharp, spark(1)) === 0 && spark(-1)[middle + 1] > soft[middle + 1] + 4,
+        'The particle should fade against the board at ' + name);
+      const lamp = { environment: { ...environment, sunElevation: -0.5, daylight: 0, night: 1 },
+        lights: [{ at: [0, 15, 3], radiance: [8, 6, 4], reach: 12, kind: 'downlight' }] };
+      compare('volumetric light', image({}, lamp), image({ volumetrics: { density: 0.005 } }, lamp), 200);
+      const points = { cityLights: {} };
+      check(changed(image({}, lamp), image(points, lamp)) === 0, 'Lamp visible through the board at ' + name);
+      const beside = { ...lamp, lights: [{ ...lamp.lights[0], at: [4, 15, 3] }] };
+      compare('city lamp', image({}, beside), image(points, beside), 4);
+      scene.tiles[0].meshes = scene.tiles[0].meshes.slice(-1);
+      target.load(scene);
+      const sky = image();
+      compare('solar veil', sky, image({ sunVeil: 1 }), 100);
+      const hidden = { environment: { ...environment, sunElevation: 0.087 } };
+      check(changed(image({}, hidden), image({ sunVeil: 1 }, hidden)) === 0, 'Sun visible through the board at ' + name);
+      compare('clouds', sky, image({}, { environment: { ...environment, clouds: { cover: 1, storm: 1 } } }), 1000);
+      const ocean = { open: { windEN: [28, 0], significantHeight: 0.5, peakPeriod: 2 } };
+      compare('ocean', sky, image({ ocean, mirror: 0 }), 5000);
+    }
+    const error = await device.popErrorScope();
+    check(!error, error?.message);
   });
 }
 check(losses.length === 1 && !context.getConfiguration(), 'Intentional disposal');

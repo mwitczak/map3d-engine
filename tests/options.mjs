@@ -1,10 +1,76 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { applyLook, limitFrame, packTile, resolveTier } from '../sdk/index.js';
+import { applyLook, createRenderer, limitFrame, packTile, resolveTier } from '../sdk/index.js';
 import { frameWarnings, sceneFacts } from '../sdk/options.js';
 
 const empty = { id: 'a', instances: [], meshes: [] };
 const frame = effects => ({ camera: { blur: 2, focus: 15 }, dynamics: { version: 1, signals: {}, effects } });
+
+test('closeView rejects non-booleans before opening a canvas', async () => {
+  for (const closeView of [0, 1, null, 'false', {}])
+    await assert.rejects(createRenderer({}, { closeView }), { name: 'TypeError', message: /closeView/ });
+});
+
+test('packed poses keep the selected precision through buffer growth and streamer recovery', async () => {
+  const wasm = new URL('../sdk/wasm/map3d_engine.js', import.meta.url);
+  const stub = `export * from "${wasm}";
+    export default async function init() {}
+    export const open = (canvas, ...args) => canvas.open(...args);`;
+  const hooks = registerHooks({
+    resolve: (name, context, next) => name === './wasm/map3d_engine.js'
+      ? { url: 'data:text/javascript,' + encodeURIComponent(stub), shortCircuit: true } : next(name, context),
+  });
+  let sdk;
+  try { sdk = await import('../sdk/index.js?poses'); }
+  finally { hooks.deregister(); }
+
+  const camera = { eye: [8192.0001, -3, 5], target: [8192.0002, -2, 5], up: [0, 0, 1],
+    fovY: 1, near: 0.03, far: 6000, focus: 1.5, blur: 0 };
+  const actor = { id: 'rail', model: 'bar', at: [8192.0003, -2, 5], yaw: 0.4, scale: [1, 2, 1], tint: [0.8, 0.5, 1] };
+  const frame = { tick: 1, seconds: 0.25, camera, actors: [actor] };
+  for (const rendererOptions of [{}, { closeView: false }, { closeView: true }]) {
+    const { closeView = false } = rendererOptions;
+    const Poses = closeView ? Float64Array : Float32Array;
+    const opens = [];
+    let drawn;
+    const canvas = {
+      getContext() { return { unconfigure() {} }; },
+      open(...args) {
+        opens.push(args.slice(-2));
+        return {
+          sync_surface: () => true, free() {},
+          [closeView ? 'draw_precise' : 'draw_packed'](header, poses, peak) {
+            drawn = [JSON.parse(header), poses, peak];
+            return true;
+          },
+          draw(json, peak) { drawn = [JSON.parse(json), peak]; return true; },
+        };
+      },
+    };
+    const streamer = sdk.createTileStreamer({ canvas, rendererOptions, buildTile: assert.fail, recoveryBackoffMs: [] });
+    const check = actors => {
+      assert.equal(streamer.draw({ ...frame, actors }), true);
+      assert.deepEqual(drawn, [
+        { tick: 1, seconds: 0.25, actors: actors.map(a => [a.id, a.model]) },
+        new Poses([...camera.eye, ...camera.target, ...camera.up, 1, 0.03, 6000, 1.5, 0,
+          ...actors.flatMap(a => [...a.at, a.yaw, ...a.scale, ...a.tint])]), 1,
+      ]);
+    };
+    try {
+      await streamer.open();
+      check([]);
+      check([actor]);
+      check([actor, { ...actor, id: 'rail-2', at: [8192.0004, -2, 5] }]);
+      check([]);
+      assert.equal(streamer.draw({ toJSON: () => frame }), true);
+      assert.deepEqual(drawn, [frame, 1]);
+      assert.equal(await streamer.handleDeviceLost(new Error('device lost')), true);
+      check([actor]);
+      assert.deepEqual(opens, [[1024, closeView], [1024, closeView]]);
+    } finally { streamer.dispose(); }
+  }
+});
 
 test('outdoor-v1 fills only missing inputs and resolves shadows before limiting', () => {
   const bare = Object.freeze({ camera: Object.freeze({ focus: 300, blur: 0 }) });

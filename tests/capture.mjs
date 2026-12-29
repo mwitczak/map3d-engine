@@ -1,6 +1,6 @@
 import { createRenderer, limitFrame, tierRendererOptions } from '@map3d/engine';
 import { validTimings } from './scenes/timers.js';
-import { check, makeCanvas, pixelReader } from './scenes/browser.js';
+import { check, makeCanvas, pixelReader, withRenderer } from './scenes/browser.js';
 
 function adapterInfo(device) {
   const { vendor, architecture, description, device: id, isFallbackAdapter } = device.adapterInfo ?? {};
@@ -89,7 +89,54 @@ const bench = query.has('bench') || query.has('--bench');
 export const result = { browser: navigator.userAgent, benchmark: bench, intel: bench || query.has('--intel'),
   missingQueries: 0, trials: [] };
 if (result.benchmark) await benchmark();
-else result.trials.push(await smoke());
+else {
+  result.trials.push(await smoke());
+  await checkClosePhoto();
+}
+
+async function checkClosePhoto() {
+  const canvas = makeCanvas(320, 180), pixels = pixelReader(canvas);
+  const paint = color => ({ color, roughness: 1, metallic: 0 });
+  const panel = (id, material, x0, x1, y) => ({
+    id, material, indices: [0, 1, 2, 0, 2, 3],
+    vertices: [[x0, y, -450], [x1, y, -450], [x1, y, 450], [x0, y, 450]],
+  });
+  const meshes = [
+    panel('a', 'red', -500, -100, 1024),
+    panel('b', 'green', -800, 800, 1024.2),
+    panel('c', 'red', 100, 500, 1024),
+  ];
+  const frame = {
+    tick: 0, seconds: 0, actors: [],
+    camera: { eye: [0, 0, 0], target: [0, 1024, 0], up: [0, 0, 1], fovY: 0.8, near: 0.03125, far: 8192, focus: 1024, blur: 0 },
+    dynamics: { version: 2, signals: {}, effects: { sky: 1 }, environment: {
+      sunAzimuth: Math.PI, sunElevation: 0.6, daylight: 1, night: 0, wetness: 0, medium: { quality: 'fast' },
+    } },
+  };
+  const verify = ({ width, height }, data) => {
+    for (const x of [width / 4, width / 2, 3 * width / 4]) {
+      const i = 4 * (width * height / 2 + x);
+      const red = data[i] - data[i + 1];
+      check(x === width / 2 ? red < -20 : red > 20, `Incorrect panel at x=${x} of ${width} with closeView`);
+    }
+  };
+  await withRenderer(canvas, { closeView: true, samples: 4, shadowSize: 512 }, async (renderer, device) => {
+    adapterInfo(device);
+    device.pushErrorScope('validation');
+    renderer.load({ format: 1, generator: 1, seed: 1, packs: [], models: {},
+      materials: { red: paint([1, 0, 0]), green: paint([0, 1, 0]) }, tiles: [{ id: 'panels', meshes, instances: [] }] });
+    const present = () => {
+      check(renderer.draw(frame) && renderer.samples === 4, 'Expected live 4× panels with closeView');
+      verify(canvas, pixels());
+    };
+    present();
+    const photo = await renderer.capture(frame, { samples: 16, format: 'rgba' });
+    verify(photo, photo.rgba);
+    present();
+    const error = await device.popErrorScope();
+    check(!error, error?.message);
+  });
+}
 
 async function smoke() {
   const scene = await (await fetch('./hello.json')).json();

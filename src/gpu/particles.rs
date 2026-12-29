@@ -1,5 +1,5 @@
 use super::overlay::{Inputs, Recipe, Style};
-use crate::{Blend, Camera, Particle};
+use crate::{Blend, Particle};
 use glam::Vec3;
 use std::borrow::Cow;
 use wgpu::*;
@@ -22,17 +22,16 @@ impl From<&Particle> for Instance {
     }
 }
 
-pub(super) fn collect(particles: &[Particle], camera: &Camera, out: &mut Vec<Instance>) {
+pub(super) fn collect(particles: &[Particle], (eye, ahead): (Vec3, Vec3), out: &mut Vec<Instance>) {
     out.clear();
     out.extend(particles.iter().filter(|p| p.alpha > 0.).map(Instance::from));
-    let eye = Vec3::from(camera.eye);
-    let ahead = Vec3::from(camera.target) - eye;
     let depth = |p: &Instance| (Vec3::from_slice(&p.center) - eye).dot(ahead);
     out.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
 }
 
 pub(super) fn source(samples: u32) -> Cow<'static, str> {
-    super::overlay::after_world(&super::depth_shader(include_str!("../particles.wgsl"), samples)).into()
+    const SOURCE: &str = concat!(include_str!("../camera_depth.wgsl"), include_str!("../particles.wgsl"));
+    super::overlay::after_world(&super::depth_shader(SOURCE, samples)).into()
 }
 
 pub(super) fn pipeline(device: &Device, style: Style) -> RenderPipeline {
@@ -89,14 +88,12 @@ mod tests {
 
     #[test]
     fn particles_are_sorted_from_back_to_front_and_ties_keep_their_order() {
-        let frame: crate::Frame = serde_json::from_str(include_str!("../../fixtures/frame.json")).unwrap();
-        let mut camera = frame.camera;
-        (camera.eye, camera.target) = ([0., -10., 2.], [0., 0., 2.]);
+        let camera = (Vec3::new(0., -10., 2.), Vec3::Y * 10.);
         let at = |y: f32, alpha: f32, blend: &str| particle(json!({ "at": [0, y, 2], "size": 1, "color": [1, 1, 1], "alpha": alpha, "blend": blend }));
         let mut out = Vec::new();
-        collect(&[at(0., 0.1, "alpha"), at(5., 0.2, "additive"), at(9., 0., "alpha"), at(0., 0.3, "additive"), at(-4., 0.4, "alpha")], &camera, &mut out);
+        collect(&[at(0., 0.1, "alpha"), at(5., 0.2, "additive"), at(9., 0., "alpha"), at(0., 0.3, "additive"), at(-4., 0.4, "alpha")], camera, &mut out);
         assert_eq!(out.iter().map(|p| p.color[3]).collect::<Vec<_>>(), [0.2, 0.1, 0.3, 0.4]);
-        collect(&[], &camera, &mut out);
+        collect(&[], camera, &mut out);
         assert!(out.is_empty());
     }
 }

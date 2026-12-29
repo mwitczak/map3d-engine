@@ -171,6 +171,8 @@ pub(crate) struct FoliageStats {
 }
 
 pub(super) struct Plants {
+    #[cfg(any(target_arch = "wasm32", test))]
+    depth: super::Depth,
     pub foliage: Foliage,
     names: Vec<String>,
     shapes: Vec<Shape>,
@@ -278,7 +280,7 @@ fn solid(device: &Device, shader: &ShaderModule) -> RenderPipeline {
 }
 const PATCH_LAYOUT: &[VertexAttribute] = &vertex_attr_array![5 => Float32x2, 6 => Uint32, 7 => Float32];
 
-fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, indirect: bool, casts: bool, hollow: bool) -> RenderPipeline {
+fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, indirect: bool, casts: bool, hollow: bool, depth: super::Depth) -> RenderPipeline {
     let vertex = match (part, casts) {
         (Part::Wood, false) => "vsWood", (Part::Spray, false) => "vsSpray", (Part::Picture | Part::DeepPicture, false) => "vsPicture",
         (Part::Canopy, false) => "vsCanopy", (Part::Canopy, true) => "shadowCanopy",
@@ -325,7 +327,7 @@ fn pipeline(device: &Device, shader: &ShaderModule, part: Part, samples: u32, in
             cull_mode: (hollow && part == Part::Wood).then_some(Face::Front), ..Default::default()
         },
         depth_stencil: Some(DepthStencilState {
-            format: TextureFormat::Depth32Float, depth_write_enabled: true, depth_compare: CompareFunction::Less, stencil: Default::default(),
+            format: TextureFormat::Depth32Float, depth_write_enabled: true, depth_compare: depth.nearer(), stencil: Default::default(),
             bias: if casts && !flat { DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0. } } else { Default::default() },
         }),
         multisample: MultisampleState { count: if casts { 1 } else { samples }, alpha_to_coverage_enabled: soft, ..Default::default() },
@@ -360,7 +362,7 @@ fn detail(stem: &Stem, sight: &Sight, pictures: bool) -> [(usize, f32, f32); 2] 
 
 impl Plants {
     pub fn new(device: &Device, queue: &Queue, foliage: Foliage, assets: Assets, library: &Library, models: &Models,
-               samples: u32, indirect: bool) -> Result<Self> {
+               samples: u32, indirect: bool, depth: super::Depth) -> Result<Self> {
         for (role, bytes) in ["A", "B", "C", "D"].into_iter().zip(assets) { foliage.manifest.atlas.verify(role, bytes)?; }
         let mut styles: Vec<FormStyle> = Vec::with_capacity(crate::foliage::MAX_FORMS);
         let mut shapes = Vec::with_capacity(foliage.forms.len());
@@ -406,8 +408,10 @@ impl Plants {
         });
         queue.write_buffer(&lattice, 0, bytemuck::cast_slice(&triangles));
         Ok(Self {
-            main: PARTS.iter().map(|p| pipeline(device, &shader, *p, samples, indirect, false, false)).collect(),
-            casters: COARSE.iter().map(|p| pipeline(device, &shader, *p, 1, false, true, false)).collect(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            depth,
+            main: PARTS.iter().map(|p| pipeline(device, &shader, *p, samples, indirect, false, false, depth)).collect(),
+            casters: COARSE.iter().map(|p| pipeline(device, &shader, *p, 1, false, true, false, super::Depth::Forward)).collect(),
             solid: solid(device, &shader), solid_group: None, order: Vec::new(),
             mirrored: [None, None], groups: Default::default(), version: [0; 2],
             arena: Rc::new(RefCell::new(Arena::new(device))), canopies: Rc::new(RefCell::new(Canopies::new(device))),
@@ -420,7 +424,7 @@ impl Plants {
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn resample(&mut self, device: &Device, samples: u32, indirect: bool) -> Set {
-        let next = PARTS.iter().map(|p| pipeline(device, &self.shader, *p, samples, indirect, false, false)).collect();
+        let next = PARTS.iter().map(|p| pipeline(device, &self.shader, *p, samples, indirect, false, false, self.depth)).collect();
         self.unbind();
         std::mem::replace(&mut self.main, next)
     }
@@ -607,7 +611,8 @@ impl Plants {
         if let Side::Water | Side::Ground = side {
             let hollow = side == Side::Ground;
             let shader = &self.shader;
-            self.mirrored[usize::from(hollow)].get_or_insert_with(|| COARSE.iter().map(|p| pipeline(device, shader, *p, 1, false, false, hollow)).collect());
+            self.mirrored[usize::from(hollow)].get_or_insert_with(|| COARSE.iter()
+                .map(|p| pipeline(device, shader, *p, 1, false, false, hollow, super::Depth::Forward)).collect());
         }
         if self.groups[side as usize].is_some() { return; }
         if self.solid_group.is_none() && side == Side::Far {

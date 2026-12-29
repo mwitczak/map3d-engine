@@ -350,7 +350,7 @@ mod tests {
         let mut dynamics = FrameDynamics::default();
         dynamics.tilts.insert("moving".into(), tilt);
         let error = meter.lib.collect_actors(&frame, Some(&dynamics), &mut Vec::<GpuVertex>::new(), None,
-            Some((&meter.models, &mut super::super::Instances::default()))).unwrap_err();
+            Some((&meter.models, &mut super::super::Instances::default())), None).unwrap_err();
         assert_eq!(error, problem["message"].as_str().unwrap().replace("tile base, instance beacon", "actor moving"));
     }
 

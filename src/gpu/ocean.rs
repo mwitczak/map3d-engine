@@ -12,7 +12,7 @@ use wgpu::{util::DeviceExt, *};
 const DATA: &str = include_str!("ocean/data.wgsl");
 const FFT: &str = include_str!("ocean/fft.wgsl");
 const SURFACE: &str = include_str!("ocean/surface.wgsl");
-const SPRAY: &str = include_str!("ocean/spray.wgsl");
+const SPRAY: &str = concat!(include_str!("../camera_depth.wgsl"), include_str!("ocean/spray.wgsl"));
 const BANDS: u32 = SPANS.len() as u32;
 const CREST_BANDS: u32 = 2;
 
@@ -258,7 +258,7 @@ fn sector(vp: glam::Mat4, segments: u32, ring: u32) -> Sector {
 }
 
 impl Water {
-    pub fn new(device: &Device, queue: &Queue, library: &Library, samples: u32, split: bool) -> Self {
+    pub fn new(device: &Device, queue: &Queue, library: &Library, samples: u32, split: bool, depth: super::Depth) -> Self {
         let map = library.sea_floor.as_ref();
         let bounded = map.is_some_and(|f| f.bounded);
         let layers = if map.is_some_and(|f| !f.exposure.is_empty()) { 2 * BANDS } else { BANDS };
@@ -339,7 +339,7 @@ impl Water {
 
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("ocean surface"),
-            source: ShaderSource::Wgsl(surface_shader(samples).into()),
+            source: ShaderSource::Wgsl(depth.shader(surface_shader(samples))),
         });
         let water =
             ColorTargetState { format: HDR, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL };
@@ -376,7 +376,7 @@ impl Water {
             depth_stencil: Some(DepthStencilState {
                 format: TextureFormat::Depth32Float,
                 depth_write_enabled: true,
-                depth_compare: CompareFunction::Less,
+                depth_compare: depth.nearer(),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -637,6 +637,8 @@ mod tests {
             [DATA, FFT].concat(),
             surface_shader(1),
             surface_shader(4),
+            crate::gpu::Depth::Reversed.shader(surface_shader(1)).into_owned(),
+            crate::gpu::Depth::Reversed.shader(surface_shader(4)).into_owned(),
             #[cfg(not(target_arch = "wasm32"))]
             overlay::after_world(&[DATA, SURFACE, coverage::PROBE].concat()),
         ] {

@@ -21,7 +21,7 @@ fn spreadAt(p: vec2i, z: f32) -> f32 {
 fn blurred(radius: f32) -> f32 { return smoothstep(0.5, 2.0, radius); }
 
 fn litAt(p: vec2i) -> vec3f {
-    return textureLoad(hdr, p, 0).rgb * contactAt(p, textureLoad(depth, p, 0));
+    return textureLoad(hdr, p, 0).rgb * contactAt(p, cameraSample(depth, p, 0));
 }
 
 fn tapAt(i: i32) -> vec2f {
@@ -144,7 +144,7 @@ fn tapAt(i: i32) -> vec2f {
     var share = 0.0;
     var radius = 0.0;
     for (var i = 0; i < depthSamples; i++) {
-        let c = spreadAt(p, distanceFromDepth(textureLoad(depth, p, i)));
+        let c = spreadAt(p, cameraDistance(cameraSample(depth, p, i)));
         share += blurred(abs(c)) / f32(depthSamples);
         radius = max(radius, c);
     }

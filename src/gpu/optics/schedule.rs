@@ -231,6 +231,7 @@ pub(super) struct Plan {
 }
 
 impl Schedule {
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         quality: u32,
@@ -239,6 +240,7 @@ impl Schedule {
         terrain: Row,
         receiver_z: Option<f32>,
         source: [f32; 3],
+        cut: bool,
     ) -> Plan {
         let mut state = OpticalState::new(quality, view, m, terrain, source);
         let full = quality >= 2;
@@ -249,7 +251,7 @@ impl Schedule {
         let dt = m.time_s - self.time;
         let eye = Vec2::from_slice(&view.eye);
         let jump = eye.distance_squared(Vec2::from_slice(&old.eye)) > 250. * 250.;
-        let reset = first || m.reset || tick < self.tick || !(0.0..=0.25).contains(&dt) || jump;
+        let reset = first || cut || m.reset || tick < self.tick || !(0.0..=0.25).contains(&dt) || jump;
         let field = first || old.field_seed[0] != state.field_seed[0];
         let range_changed = old.field_seed[2] != state.field_seed[2];
         let noise = state.flags[1] > 0. && self.noise_seed != Some(m.seed);
@@ -387,13 +389,13 @@ mod tests {
         let (view, mut m) = fixture();
         let mut schedule = Schedule::default();
         m.extended_range = true;
-        let initial = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3]);
+        let initial = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3], false);
         assert_eq!(initial.state.field_seed[2..], [0, 0]);
         m.cloud_detail = true;
-        let fast = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3]);
+        let fast = schedule.prepare(1, &view, &m, [0.; 4], None, [1.; 3], false);
         assert_eq!(fast.state.field_seed[2..], [0, 1]);
         assert!(fast.environment.is_some() && !fast.field);
-        let volume = schedule.prepare(2, &view, &m, [0.; 4], None, [1.; 3]);
+        let volume = schedule.prepare(2, &view, &m, [0.; 4], None, [1.; 3], false);
         assert_eq!(volume.state.field_seed[2..], [1, 0]);
     }
 
@@ -401,7 +403,7 @@ mod tests {
     fn extending_range_keeps_the_near_map_and_refreshes_both_distance_tables() {
         let (view, mut m) = fixture();
         let mut schedule = Schedule::default();
-        let mut plan = |m: &Medium| schedule.prepare(2, &view, m, [0.; 4], None, [1.; 3]);
+        let mut plan = |m: &Medium| schedule.prepare(2, &view, m, [0.; 4], None, [1.; 3], false);
         let normal = plan(&m);
         assert_eq!(normal.state.maps[2][2], 1. / 16000.);
         m.extended_range = true;
@@ -423,7 +425,7 @@ mod tests {
     fn refreshes_only_dirty_tables_and_advects_between_projections() {
         let (mut view, mut m) = fixture();
         let mut schedule = Schedule::default();
-        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3]);
+        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3], false);
         let a = plan(&view, &m);
         assert!(a.field && a.noise && a.air && a.sky && a.aerial);
         assert!(a.shadow.iter().all(Option::is_some));
@@ -457,12 +459,31 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_cut_restarts_cloud_shadows_and_sky_blending_without_rebuilding_the_air_tables() {
+        let (view, mut m) = fixture();
+        let mut schedule = Schedule::default();
+        let mut plan = |m: &Medium, cut| schedule.prepare(2, &view, m, [0.; 4], None, [1.; 3], cut);
+        plan(&m, false);
+        m.sample_index = 8;
+        m.layers[0].offset_en = [0.125, -0.25];
+        let moving = plan(&m, false);
+        assert!(moving.shadow.iter().all(Option::is_some));
+        assert_eq!(moving.state.blend[3], 0.25);
+        let cut = plan(&m, true);
+        assert!(cut.shadow.iter().all(Option::is_some) && cut.environment.is_some());
+        assert_eq!(cut.state.maps[0], cut.state.maps[1]);
+        assert_eq!(cut.state.maps[2], cut.state.maps[3]);
+        assert_eq!(cut.state.blend[3], 1.);
+        assert!(!cut.air && !cut.sky && !cut.aerial && !cut.noise && !cut.field);
+    }
+
+    #[test]
     fn only_a_light_change_refreshes_a_clear_hemisphere() {
         let (view, mut m) = fixture();
         m.layers.clear();
         for quality in [1, 2] {
             let mut schedule = Schedule::default();
-            let mut plan = |m: &Medium| schedule.prepare(quality, &view, m, [0.; 4], None, [1.; 3]);
+            let mut plan = |m: &Medium| schedule.prepare(quality, &view, m, [0.; 4], None, [1.; 3], false);
             assert!(plan(&m).environment.is_some());
             for _ in 0..180 {
                 m.sample_index += 1;
@@ -478,7 +499,7 @@ mod tests {
     fn projects_complete_frozen_slices_and_staggers_publication() {
         let (mut view, mut m) = fixture();
         let mut schedule = Schedule::default();
-        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3]);
+        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3], false);
         let initial = plan(&view, &m);
         let mut front = [initial.state.maps[0], initial.state.maps[2]];
         let mut rows = [0; 2];
@@ -519,7 +540,7 @@ mod tests {
     fn moving_inside_the_patch_is_free_and_a_cut_cancels_pending_strips() {
         let (mut view, mut m) = fixture();
         let mut schedule = Schedule::default();
-        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3]);
+        let mut plan = |v: &View, m: &Medium| schedule.prepare(2, v, m, [0.; 4], None, [1.; 3], false);
         let initial = plan(&view, &m);
         view.eye[0] = 100.;
         m.sample_index = 1;
@@ -555,7 +576,7 @@ mod tests {
         assert!(footprint < -11000.);
         for quality in [1, 2, 3] {
             for height in [None, Some(1000.)] {
-                let plan = Schedule::default().prepare(quality, &view, &m, [0.; 4], height, [1.; 3]);
+                let plan = Schedule::default().prepare(quality, &view, &m, [0.; 4], height, [1.; 3], false);
                 let map = plan.state.maps[0];
                 let error = (map[0] - footprint).abs();
                 assert!(error * map[2] < 0.01, "receiver missed the active map by {error} m");
@@ -572,7 +593,7 @@ mod tests {
         for quality in [1, 3] {
             let (mut view, mut m) = fixture();
             let mut s = Schedule::default();
-            let mut plan = |v: &View, m: &Medium| s.prepare(quality, v, m, [0.; 4], None, [1.; 3]);
+            let mut plan = |v: &View, m: &Medium| s.prepare(quality, v, m, [0.; 4], None, [1.; 3], false);
             plan(&view, &m);
             m.sample_index = 1;
             m.layers[0].offset_en[0] = 0.25;
@@ -598,7 +619,7 @@ mod tests {
         m.layers[0].kind = CloudKind::Closed;
         m.layers[0].cover = 1.;
         for quality in 1..=3 {
-            let plan = Schedule::default().prepare(quality, &view, &m, [0.; 4], None, [1.; 3]);
+            let plan = Schedule::default().prepare(quality, &view, &m, [0.; 4], None, [1.; 3], false);
             assert_eq!(plan.shadow, [None, None]);
             assert!(!plan.noise);
             assert!(plan.state.mean[3] < 0.003);

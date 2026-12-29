@@ -27,12 +27,16 @@ function setup() {
 
 test('capture snapshots before progress, joins delayed spans and retires once', async () => {
   const photo = setup();
-  const frame = { seconds: 1 };
+  const frame = { seconds: 1, camera: { eye: [8192.0001, 0, 1], target: [8192.0002, 1, 1] },
+    actors: [{ at: [8192.0003, 1, 1] }] };
   const updates = [];
   const result = await photo.capture(frame, {
-    format: 'rgba', onProgress(event) { frame.seconds++; updates.push(event); },
+    format: 'rgba', onProgress(event) { frame.seconds++; frame.actors[0].at[0]++; updates.push(event); },
   });
   assert.equal(photo.host.frame.seconds, 1);
+  assert.equal(photo.host.frame.camera.eye[0], 8192.0001);
+  assert.equal(photo.host.frame.camera.target[0], 8192.0002);
+  assert.equal(photo.host.frame.actors[0].at[0], 8192.0003);
   assert.deepEqual(photo.host.options, { samples: 32, seed: 0, sensorHeightM: 0.0088, fNumber: 4 });
   assert.equal(result.stats.gpuMs, 128);
   assert.equal(result.stats.peakBytes, 128);
