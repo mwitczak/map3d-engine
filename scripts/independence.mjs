@@ -31,7 +31,7 @@ assert.doesNotMatch('EPSG:2180 / width70', regional);
 const buildingPackage = JSON.parse(readFileSync('buildings-pl/package.json', 'utf8'));
 assert.deepEqual(buildingPackage.files.sort(), ['high.json', 'index.d.ts', 'index.js', 'medium.json', 'presets.json']);
 assert.deepEqual(buildingPackage.exports, { '.': { types: './index.d.ts', import: './index.js' } });
-assert.deepEqual(Object.keys(buildingPackage).sort(), ['exports', 'files', 'name', 'type', 'version']);
+assert.deepEqual(Object.keys(buildingPackage).sort(), ['exports', 'files', 'license', 'name', 'type', 'version']);
 const selector = readFileSync('buildings-pl/index.js', 'utf8');
 assert.doesNotMatch(selector, /\b(?:fetch|eval|Function|XMLHttpRequest|WebSocket|Math|for|while)\b|\bhttps?:|@fragment|@vertex/);
 assert.doesNotMatch(selector, regional);
