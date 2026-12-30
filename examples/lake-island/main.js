@@ -1,4 +1,5 @@
 import { loadScene } from '@map3d/engine';
+import { tileGroups } from '../viewer/tiles.js';
 import { run } from '../viewer/viewer.js';
 import { LENGTH, LOOP, SCENES, TURN_SECONDS, frameAt, turnAt } from './film.js';
 import { createLandscape } from './landscape.js';
@@ -22,7 +23,7 @@ run({
     const data = await (await fetch('./lake-island.json', { signal })).json();
     await say('Planting the forest…');
     const { tiles, seaFloor, ...land } = createLandscape(data);
-    await loadScene(renderer, { seed: 3, pack, seaFloor, tiles, signal });
+    await loadScene(renderer, { seed: 3, pack, seaFloor, tiles: tileGroups(tiles), signal });
     return land;
   },
 });

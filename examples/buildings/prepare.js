@@ -2,6 +2,7 @@ import { buildingRelease, compileBuildings, createBuildingStream, loadScene, pac
 import { Buildings } from '@map3d/city';
 import { screenRay } from '@map3d/kit';
 import { look, manifest, source } from '@map3d/buildings-pl';
+import { tileGroups } from '../viewer/tiles.js';
 import { ageingFor } from './ageing.js';
 import { dispatch } from './dispatch.js';
 
@@ -23,7 +24,7 @@ export async function openDistrict(renderer, architecture, tiles, { worker = fal
   const remote = worker ? dispatch(scene) : undefined;
   if (remote) signal?.addEventListener('abort', () => remote.close(), { once: true });
   try {
-    await loadScene(renderer, { ...scene, tiles, signal });
+    await loadScene(renderer, { ...scene, tiles: tileGroups(tiles), signal });
     const stream = await createBuildingStream(renderer, {
       scene: { ...scene, tiles }, Buildings, build: remote?.build, ...options,
     });

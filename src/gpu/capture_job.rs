@@ -79,6 +79,7 @@ impl Live {
         let (pipeline, cutaway) = (build(false), build(true));
         let air = Air::new(device, &shader, &e.camera, e.shadows.maps()[3], HDR, 1, split, &optics, e.depth);
         let plants = e.plants.as_mut().map(|p| p.suspend(device, split));
+        e.city.unbind();
         Self {
             size: replace(&mut e.size, SIZE),
             samples: replace(&mut e.samples, 1),

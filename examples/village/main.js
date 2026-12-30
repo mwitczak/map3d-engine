@@ -1,5 +1,6 @@
 import { loadScene } from '@map3d/engine';
 import { seasonalWorld } from '../viewer/film.js';
+import { tileGroups } from '../viewer/tiles.js';
 import { run } from '../viewer/viewer.js';
 import { LENGTH, LOOP, SCENES, frameAt } from './film.js';
 import { createLand } from './land.js';
@@ -18,7 +19,7 @@ async function open(renderer, say, fail, { signal }) {
     }
     const autumnWinter = (lastSeason === 'autumn' && season === 'winter') || (lastSeason === 'winter' && season === 'autumn');
     const upload = autumnWinter ? tiles.filter(t => t.id.startsWith('far/')) : tiles;
-    await loadScene(renderer, { mode: lastSeason === undefined ? 'add' : 'replace', tiles: upload, signal });
+    await loadScene(renderer, { mode: lastSeason === undefined ? 'add' : 'replace', tiles: tileGroups(upload), signal });
     lastSeason = season;
   }, fail);
 }

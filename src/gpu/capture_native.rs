@@ -286,6 +286,62 @@ fn cancel_and_resume_4x() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn night_capture_uses_its_own_depth_after_single_sample_live_view() {
+    use serde_json::json;
+
+    // The wall hides the center lamp. The right lamp is in front of it.
+    // Both photo positions clamp to sky in the lower right of the small live depth texture.
+    let scene = serde_json::from_value(json!({
+        "format":1, "generator":1, "seed":11, "packs":[], "models":{},
+        "materials":{"dark":{"color":[0.05,0.05,0.05],"roughness":1,"metallic":0}},
+        "tiles":[{"id":"base","instances":[],"meshes":[{"id":"wall","material":"dark",
+            "vertices":[[-10,15,-3],[10,15,-3],[10,15,3],[-10,15,3]],"indices":[0,1,2,0,2,3]}]}]
+    })).unwrap();
+    let frame: crate::FrameInput = serde_json::from_value(json!({
+        "tick":1,"seconds":0,"actors":[],
+        "camera":{"eye":[0,0,0],"target":[0,20,0],"up":[0,0,1],
+            "near":0.1,"far":100,"focus":20,"blur":0,"fovY":std::f32::consts::FRAC_PI_2},
+        "dynamics":{"version":1,"signals":{},"effects":{"cityLights":{}},
+            "environment":{"sunAzimuth":1.5,"sunElevation":-0.4,"daylight":0,"night":1,
+                "wetness":0,"rain":0,"snow":0},
+            "lights":[{"at":[0,20,0],"kind":"downlight","radiance":[8,6,4],"reach":4},
+                      {"at":[5,10,0],"kind":"downlight","radiance":[8,6,4],"reach":4}]}
+    })).unwrap();
+    let size = extent(128, 72).unwrap();
+    let mut engine = setup(scene, size, 512, false);
+    engine.reconfigure(size, 1, FORMAT, false).unwrap();
+    let lamp_red = |rgba: &[u8], size: Extent3d| {
+        let center = size.height / 2 * size.width + size.width / 2;
+        let right = center + size.height / 4;
+        [rgba[(center * 4) as usize], rgba[(right * 4) as usize]]
+    };
+    let mut capture = |clear_groups: bool| {
+        let [hidden, lit] = lamp_red(&live(&mut engine, &frame), size);
+        assert!(lit.saturating_sub(hidden) > 100, "expected only the right lamp in live view, got {hidden}, {lit}");
+        if clear_groups {
+            engine.city.unbind();
+        }
+        let mut job = Job::begin(&mut engine, frame.clone(), Options::new(16, 5), None).unwrap();
+        let rgba = loop {
+            let (buffer, last) = job.sample(&mut engine).unwrap();
+            if last {
+                break read(&engine.device, &buffer, PIXELS * 4);
+            }
+            read(&engine.device, &buffer, 4);
+        };
+        job.end(&mut engine);
+        rgba
+    };
+    let warm = capture(false);
+    let control = capture(true);
+    let [hidden, lit] = lamp_red(&control, SIZE);
+    assert!(lit.saturating_sub(hidden) > 100, "expected only the right lamp in the control, got {hidden}, {lit}");
+    assert_eq!(lamp_red(&warm, SIZE), [hidden, lit], "cached live depth changed lamp visibility");
+    assert!(warm == control, "cached live city groups changed the night photo");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn ocean_capture_keeps_the_live_4x_pipeline_separate() {
     let scene = serde_json::from_str(include_str!("../../fixtures/hello.json")).unwrap();
     let mut input: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/dynamic.json")).unwrap();

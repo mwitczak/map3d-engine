@@ -873,12 +873,6 @@ export async function loadScene(renderer, {
   }
 
   const total = Array.isArray(tiles) ? tiles.reduce((n, item) => n + (Array.isArray(item) ? item.length : 1), 0) : undefined;
-  let sourceTiles = tiles;
-  if (Array.isArray(tiles) && tiles.length > 1 && tiles.every(item => !Array.isArray(item)) && typeof renderer.replaceTiles === 'function') {
-    const batches = [];
-    for (let i = 0; i < tiles.length; i += 32) batches.push(tiles.slice(i, i + 32));
-    sourceTiles = batches;
-  }
   const packed = tile => ({ id: tile.id, packed: packTile(tile) });
   const replace = mode === 'replace';
   let completed = 0;
@@ -888,7 +882,7 @@ export async function loadScene(renderer, {
     check();
   }
   report();
-  for await (const item of sourceTiles) {
+  for await (const item of tiles) {
     check();
     if (Array.isArray(item)) {
       if (!item.length) continue;

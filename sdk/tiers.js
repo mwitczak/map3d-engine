@@ -434,6 +434,7 @@ function nearestLights(lights, [x, y, z], count) {
 function limitFrameInternal(profile, frame, ownDynamics = false) {
   const { name, effects: allowed } = profile;
   const prior = tierChanges.get(frame);
+  const implicitCover = prior?.implicitCover || (allowed.groundCover < 1 && frame.dynamics?.effects?.groundCover === undefined);
   const removed = prior ? prior.removed.slice() : [];
   const result = ownDynamics ? frame : { ...frame };
   if (!allowed.bokeh && frame.camera?.blur > 0) {
@@ -477,7 +478,6 @@ function limitFrameInternal(profile, frame, ownDynamics = false) {
       result.dynamics.lights = nearestLights(lights, frame.camera.target, allowed.maxLights);
     }
   }
-  const implicitCover = prior?.implicitCover || (allowed.groundCover < 1 && frame.dynamics?.effects?.groundCover === undefined);
   if (removed.length || implicitCover) tierChanges.set(result, { name, removed, implicitCover });
   return result;
 }

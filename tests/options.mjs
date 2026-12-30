@@ -204,6 +204,21 @@ test('warnings distinguish removed requests, missing data and replacement per re
   assert.throws(() => frameWarnings(true), /onWarning/);
 });
 
+test('the medium outdoor look applies its default ground cover cap silently without blades', () => {
+  const facts = sceneFacts().current, messages = [];
+  const view = applyLook('outdoor-v1', frame({}), { tier: 'medium', facts });
+  assert.equal(view.dynamics.effects.groundCover, 0.7);
+  frameWarnings(w => messages.push(w))(view, facts);
+  assert.deepEqual(messages, []);
+});
+
+test('the medium outdoor look still warns about explicit ground cover without blades', () => {
+  const facts = sceneFacts().current, messages = [];
+  const view = applyLook('outdoor-v1', frame({ groundCover: 0.7 }), { tier: 'medium', facts });
+  frameWarnings(({ option, cause }) => messages.push([option, cause]))(view, facts);
+  assert.deepEqual(messages, [['groundCover', 'input']]);
+});
+
 test('default grass caps and satisfied inputs produce no warnings', () => {
   const messages = [], warn = frameWarnings(w => messages.push(w));
   warn(limitFrame('medium', frame({})), sceneFacts().current);

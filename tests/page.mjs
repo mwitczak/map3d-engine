@@ -62,6 +62,54 @@ test('groups pack lazily under one renderer budget and later edits keep the head
   assert.deepEqual([renderer.loads, renderer.added, renderer.replaced], [1, 'extra', 'x']);
 });
 
+function recordAdditions() {
+  const edits = [];
+  return {
+    edits,
+    load() {},
+    async addTile({ id }) { edits.push([id]); },
+    async replaceTiles(ids, build, { add }) {
+      assert.deepEqual(add, ids);
+      edits.push(ids.map(id => build(id).id));
+    },
+  };
+}
+
+test('flat arrays report each committed tile and allow cancellation between tiles', async () => {
+  const controller = new AbortController(), renderer = recordAdditions(), progress = [];
+  await assert.rejects(loadScene(renderer, {
+    tiles: [tile('a'), tile('b'), tile('c')], signal: controller.signal,
+    onProgress({ completed, total }) {
+      progress.push([completed, total, renderer.edits.length]);
+      if (completed === 2) controller.abort();
+    },
+  }), { name: 'AbortError' });
+  assert.deepEqual(progress, [[0, 3, 0], [1, 3, 1], [2, 3, 2]]);
+  assert.deepEqual(renderer.edits, [['a'], ['b']]);
+});
+
+test('an invalid tile in a flat array leaves earlier commits in place', async () => {
+  const renderer = recordAdditions();
+  const bad = { ...tile('b'), meshes: [{ id: 'wall', material: 'brick', vertices: [[NaN, 0, 0]], indices: [] }] };
+  await assert.rejects(loadScene(renderer, { mode: 'add', tiles: [tile('a'), bad, tile('c')] }), /Invalid position in wall/);
+  assert.deepEqual(renderer.edits, [['a']]);
+});
+
+test('flat replacements of the same tile ID commit in order and the last one wins', async () => {
+  const first = tile('a'), last = tile('a'), writes = [];
+  last.meshes.push({ id: 'wall', material: 'brick', vertices: [[0, 0, 0], [1, 0, 0], [0, 0, 1]], indices: [0, 1, 2] });
+  const renderer = { async replaceTile(input) { writes.push(input); }, replaceTiles: assert.fail };
+  await loadScene(renderer, { mode: 'replace', tiles: [first, last] });
+  assert.deepEqual(writes, [{ id: 'a', packed: packTile(first) }, { id: 'a', packed: packTile(last) }]);
+});
+
+test('a nested tile array commits as one edit', async () => {
+  const renderer = recordAdditions(), progress = [];
+  await loadScene(renderer, { mode: 'add', tiles: [[tile('a'), tile('b')]], onProgress: p => progress.push(p) });
+  assert.deepEqual(renderer.edits, [['a', 'b']]);
+  assert.deepEqual(progress, [{ completed: 0, total: 2 }, { completed: 2, total: 2 }]);
+});
+
 test('cancellation stops before the next tile and closes the iterator', async () => {
   const controller = new AbortController(), { signal } = controller;
   let closed = false, loads = 0;
