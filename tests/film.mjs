@@ -2,14 +2,40 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sceneAt } from '../kit/stage.js';
 import { createFilm, seasonalWorld } from '../examples/viewer/film.js';
+import { consumeTiles } from '../examples/viewer/tiles.js';
 import { localImports } from '../scripts/local-imports.mjs';
 
-localImports('kit');
+localImports('kit', 'engine');
+const { qualityChoice, frameRates } = await import('../examples/viewer/quality.js');
 const city = await import('../examples/city/film.js');
 const lakeIsland = await import('../examples/lake-island/film.js');
 const village = await import('../examples/village/film.js');
 const player = ({ SCENES: scenes, LENGTH: scene, LOOP: loop }, query = new URLSearchParams()) =>
   createFilm({ scenes, scene, loop }, query);
+
+test('viewer presets respect valid URL overrides, saved choices and desktop defaults', () => {
+  assert.equal(qualityChoice(null, null, false), undefined);
+  assert.equal(qualityChoice(null, null, true), 'auto');
+  assert.equal(qualityChoice('low', 'high', false), 'low');
+  assert.equal(qualityChoice('auto', 'medium', true), 'auto');
+  assert.equal(qualityChoice('unknown', 'high', true), 'high');
+  assert.equal(qualityChoice('ultra', 'bad', false), undefined);
+});
+
+test('local readout uses mean frame time and the slowest one percent of draws', () => {
+  assert.match(frameRates([]), /Waiting/);
+  assert.equal(frameRates([...Array(99).fill(20), 100]), '48.1 fps mean · 10.0 fps 1% low');
+});
+
+test('a single-use tile list releases each batch before building the next one', () => {
+  const tiles = Array.from({ length: 10 }, (_, id) => ({ id }));
+  const batches = consumeTiles(tiles);
+  assert.deepEqual(batches.next().value.map(t => t.id), [0, 1, 2, 3]);
+  assert(tiles.slice(0, 4).every(t => t === undefined));
+  assert.equal(tiles[4].id, 4);
+  assert.deepEqual([...batches].map(group => group.length), [4, 2]);
+  assert.equal(tiles.length, 0);
+});
 
 test('named scenes follow the film clock, including still offsets and the loop boundary', () => {
   for (const [demo, count] of [[city, 9], [lakeIsland, 11], [village, 9]]) {

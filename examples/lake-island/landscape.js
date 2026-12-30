@@ -6,18 +6,18 @@ const terrain = ({ heights, ...grid }) => field({ ...grid, values: Float32Array.
 const GROUND_STEP = 5;
 const lakeDepth = distance => clamp(-0.22 * distance, -7, 7);
 
-function lakeFloor([halfWidth, halfHeight], shore) {
-  const columns = 1 + 2 * halfWidth / GROUND_STEP, rows = 1 + 2 * halfHeight / GROUND_STEP;
+function lakeFloor([halfWidth, halfHeight], shore, spacing) {
+  const columns = 1 + 2 * halfWidth / spacing, rows = 1 + 2 * halfHeight / spacing;
   const depth = new Array(columns * rows), exposure = new Array(depth.length);
   for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) {
-    const i = r * columns + c, d = lakeDepth(shore(c * GROUND_STEP - halfWidth, r * GROUND_STEP - halfHeight));
+    const i = r * columns + c, d = lakeDepth(shore(c * spacing - halfWidth, r * spacing - halfHeight));
     depth[i] = Math.round(d * 100) / 100;
     exposure[i] = Math.round(step(2, 7, d) * 100) / 100;
   }
-  return { origin: [-halfWidth, -halfHeight], columnStep: [GROUND_STEP, 0], columns, rows, depth, exposure, bounded: true };
+  return { origin: [-halfWidth, -halfHeight], columnStep: [spacing, 0], columns, rows, depth, exposure, bounded: true };
 }
 
-export function createLandscape(data) {
+export function createLandscape(data, compact = false) {
   const next = random(20), vary = noise(5);
   const [nx, ny] = data.near.half, [fx, fy] = data.far.half;
   const coasts = [data.island, ...data.islets];
@@ -76,7 +76,7 @@ export function createLandscape(data) {
   };
 
   const tiles = new Tiles(170), wide = new Tiles(1000);
-  const square = (x, y, size, height) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]].map(([a, b]) => [a, b, height(a, b)]);
+  const square = (x, y, w, height, h = w) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([a, b]) => [a, b, height(a, b)]);
   const known = kind => {
     const places = new Map();
     return (x, y) => {
@@ -96,7 +96,7 @@ export function createLandscape(data) {
   refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: GROUND_STEP },
     (x, y, size) => {
       const d = nearShore(x + size / 2, y + size / 2);
-      return d >= -24 && size > 1.5 && Math.abs(d) < size * 1.1;
+      return d >= -24 && size > (compact ? 2.5 : 1.5) && Math.abs(d) < size * 1.1;
     },
     (x, y, size) => {
       const cx = x + size / 2, cy = y + size / 2;
@@ -106,11 +106,13 @@ export function createLandscape(data) {
   const canopy = fromBase64(data.far.canopy), cell = data.far.cell;
   const wooded = (x, y) => canopy[clamp(Math.round((y + fy) / cell), 0, data.far.rows - 1) * data.far.columns + clamp(Math.round((x + fx) / cell), 0, data.far.columns - 1)];
   const farCover = known((x, y) => farShore(x, y) < -4 ? 'bed' : wooded(x, y) > 5 ? 'forestFloor' : vary(x / 240, y / 240) > 0 ? 'meadow' : 'grass');
-  for (let y = -fy; y < fy; y += cell) for (let x = -fx; x < fx; x += cell) {
-    const cx = x + cell / 2, cy = y + cell / 2;
+  // Double the pitch outside the inner shore without skipping a seam vertex.
+  const pitch = (p, half, edge) => compact && (p < -edge - cell || p >= edge) && p + 2 * cell <= half ? 2 * cell : cell;
+  for (let y = -fy; y < fy; y += pitch(y, fy, ny)) for (let x = -fx; x < fx; x += pitch(x, fx, nx)) {
+    const w = pitch(x, fx, nx), h = pitch(y, fy, ny), cx = x + w / 2, cy = y + h / 2;
     if (Math.abs(cx) < nx && Math.abs(cy) < ny) continue;
     if (farShore(cx, cy) < -40) continue;
-    layCell(wide.at(cx, cy), square(x, y, cell, ground), farCover);
+    layCell(wide.at(cx, cy), square(x, y, w, ground, h), farCover);
   }
 
   const list = fromBase64(data.trees, Int16Array), roofs = data.buildings, woods = ['beech1', 'beech2', 'beech3', 'oak1', 'oak2'];
@@ -126,7 +128,9 @@ export function createLandscape(data) {
     else if (patch > 0.32) model = pick < 0.75 ? 'pine' + (1 + i / 3 % 2) : pick < 0.88 ? 'spruce1' : 'birch1';
     else if (patch < -0.3) model = pick < 0.6 ? 'oak' + (1 + i / 3 % 2) : pick < 0.85 ? 'beech2' : 'birch2';
     const size = tall / TREE, broad = size * (0.88 + 0.3 * next()) * mix(1.45, 1, step(4, 18, tall));
-    tiles.plant(model, [x, y, dry - 0.2], next() * Math.PI * 2, [broad, broad, size]);
+    const yaw = next() * Math.PI * 2;
+    if (compact && d > 65 && tall < 16 && i % 2) continue;
+    tiles.plant(model, [x, y, dry - 0.2], yaw, [broad, broad, size]);
     count++;
   }
   for (let y = -ny; y < ny; y += 4) for (let x = -nx; x < nx; x += 4) {
@@ -139,7 +143,9 @@ export function createLandscape(data) {
     const px = x + (next() - 0.5) * 7, py = y + (next() - 0.5) * 7, tall = wooded(x, y);
     if (tall < 5 || (Math.abs(px) < nx && Math.abs(py) < ny) || farShore(px, py) < 5) continue;
     const patch = vary(px / 420, py / 420) + 0.2 * next(), size = clamp(tall * 0.93, 6, 34) / TREE;
-    wide.plant(patch > 0.12 ? 'grovePine' : patch > -0.15 ? 'groveBeech' : 'groveOak', [px, py, ground(px, py) - 0.5], next() * 6.28, [1.12, 1.12, size]);
+    const yaw = next() * 6.28, width = compact ? 1.48 : 1.12;
+    if (compact && (x + y) % (2 * cell)) continue;
+    wide.plant(patch > 0.12 ? 'grovePine' : patch > -0.15 ? 'groveBeech' : 'groveOak', [px, py, ground(px, py) - 0.5], yaw, [width, width, size]);
   }
 
   for (const a of reedy) {
@@ -202,8 +208,13 @@ export function createLandscape(data) {
     for (let s = -length / 2 + 0.3; s < length / 2; s += 2.6) for (const k of [-0.72, 0.72]) tiles.plant('pile', place(s, k, -0.7), 0, [1, 1, 1]);
   }
   data.buildings.forEach((ring, n) => cottage(tiles.at(...ring[0]), ring, ground, n));
+  const built = [...tiles.list('near'), ...wide.list('far')];
+  tiles.shapes.clear();
+  tiles.plants.clear();
+  wide.shapes.clear();
+  wide.plants.clear();
   return {
-    tiles: [...tiles.list('near'), ...wide.list('far')], seaFloor: lakeFloor(data.far.half, shore),
+    tiles: built, seaFloor: lakeFloor(data.far.half, shore, compact ? 10 : GROUND_STEP),
     ground, shore, count, course: course(data.island),
   };
 }

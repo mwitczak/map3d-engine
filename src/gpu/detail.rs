@@ -29,12 +29,7 @@ impl SavedDetail {
     }
 
     pub fn added_bytes(&self, detail: &Detail) -> u64 {
-        let mut bytes = detail.roots.added_bytes(&self.roots);
-        if detail.baked && !self.baked {
-            let pixels = (0..LEVELS).map(|lod| (SIZE >> lod).pow(2)).sum::<u32>();
-            bytes += u64::from(pixels) * u64::from(2 * LAYERS + NOISES) * 4;
-        }
-        bytes
+        detail.roots.added_bytes(&self.roots) + if self.baked { 0 } else { detail.material_bytes() }
     }
 
     pub fn restore(self, detail: &mut Detail) {
@@ -94,6 +89,13 @@ impl Baker<'_> {
 }
 
 impl Detail {
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn material_bytes(&self) -> u64 {
+        if !self.baked { return 0; }
+        let pixels = (0..LEVELS).map(|lod| (SIZE >> lod).pow(2)).sum::<u32>();
+        u64::from(pixels) * u64::from(2 * LAYERS + NOISES) * 4
+    }
+
     pub fn new(device: &Device, queue: &Queue) -> Self {
         let color = texture(device, SIZE, NOISES, LEVELS, TextureUsages::STORAGE_BINDING);
         let levels: Vec<_> = (0..LEVELS).map(|level| view(&color, level, Some(1))).collect();

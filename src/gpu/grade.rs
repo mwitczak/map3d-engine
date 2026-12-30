@@ -29,11 +29,18 @@ fn texels(size: u32, table: &Table) -> Result<(TextureFormat, Vec<u8>)> {
 pub(super) struct Lut {
     pub view: TextureView,
     pub size: u32,
+    #[cfg(target_arch = "wasm32")]
+    pub bytes: u64,
 }
 
 impl Lut {
     pub fn none(device: &Device) -> Self {
-        Self { view: texture(device, 1, TextureFormat::Rgba8Unorm).create_view(&Default::default()), size: 0 }
+        Self {
+            view: texture(device, 1, TextureFormat::Rgba8Unorm).create_view(&Default::default()),
+            size: 0,
+            #[cfg(target_arch = "wasm32")]
+            bytes: 4,
+        }
     }
 
     pub fn new(device: &Device, queue: &Queue, size: u32, table: Table) -> Result<Self> {
@@ -43,7 +50,12 @@ impl Lut {
         queue.write_texture(texture.as_image_copy(), &bytes, TexelCopyBufferLayout {
             offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size),
         }, texture.size());
-        Ok(Self { view: texture.create_view(&Default::default()), size })
+        Ok(Self {
+            view: texture.create_view(&Default::default()),
+            size,
+            #[cfg(target_arch = "wasm32")]
+            bytes: bytes.len() as u64,
+        })
     }
 }
 

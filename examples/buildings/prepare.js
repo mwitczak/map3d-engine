@@ -2,7 +2,7 @@ import { buildingRelease, compileBuildings, createBuildingStream, loadScene, pac
 import { Buildings } from '@map3d/city';
 import { screenRay } from '@map3d/kit';
 import { look, manifest, source } from '@map3d/buildings-pl';
-import { tileGroups } from '../viewer/tiles.js';
+import { consumeTiles, tileGroups } from '../viewer/tiles.js';
 import { ageingFor } from './ageing.js';
 import { dispatch } from './dispatch.js';
 
@@ -18,20 +18,23 @@ export async function prepare(site, pack, { preset = 'lowlands', profile = 'medi
   } finally { program.dispose(); }
 }
 
-export async function openDistrict(renderer, architecture, tiles, { worker = false, signal, ...options } = {}) {
+export async function openDistrict(renderer, architecture, tiles, { worker = false, signal, compact = false, ...options } = {}) {
   const { scene, release } = architecture;
   signal?.throwIfAborted();
   const remote = worker ? dispatch(scene) : undefined;
   if (remote) signal?.addEventListener('abort', () => remote.close(), { once: true });
   try {
-    await loadScene(renderer, { ...scene, tiles: tileGroups(tiles), signal });
+    await loadScene(renderer, { ...scene, tiles: compact ? consumeTiles(tiles) : tileGroups(tiles), signal });
     const stream = await createBuildingStream(renderer, {
-      scene: { ...scene, tiles }, Buildings, build: remote?.build, ...options,
+      scene: compact ? scene : { ...scene, tiles }, Buildings, build: remote?.build, concurrency: compact ? 1 : 2, ...options,
     });
+    const close = () => stream.dispose().catch(error => { if (!signal?.aborted) throw error; });
+    if (signal?.aborted) { await close(); signal.throwIfAborted(); }
+    signal?.addEventListener('abort', close, { once: true });
     return {
       stream,
-      update: view => stream.update(release, view),
-      async dispose() { remote?.close(); await stream.dispose(); },
+      update: view => stream.update(release, { lighting: !compact, signal, ...view }),
+      async dispose() { signal?.removeEventListener('abort', close); remote?.close(); await close(); },
     };
   } catch (error) {
     remote?.close();
@@ -56,10 +59,10 @@ export function follow(district, onError, spacing = 8) {
 }
 
 // Supply the last displayed camera. Drags over four CSS pixels do not select a building.
-export function selectBuilding(canvas, district, plans, currentCamera, show) {
+export function selectBuilding(canvas, district, plans, currentCamera, show, signal) {
   const index = new Map(plans.map(p => [p.key, p]));
   let down;
-  canvas.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+  canvas.addEventListener('pointerdown', e => { down = e.isPrimary && [e.clientX, e.clientY]; }, { signal });
   canvas.addEventListener('click', event => {
     const camera = currentCamera();
     if (!camera || !down || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 4) return;
@@ -69,5 +72,5 @@ export function selectBuilding(canvas, district, plans, currentCamera, show) {
     if (!pick) return show('');
     const plan = index.get(pick.key);
     show([pick.archetype, plan.levels + (plan.levels === 1 ? ' floor' : ' floors'), plan.roof.shape, pick.detail].join(' · '), pick);
-  });
+  }, { signal });
 }

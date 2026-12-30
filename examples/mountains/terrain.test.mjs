@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import '../../scripts/buildings/examples.mjs';
 import { sites } from './sites.js';
-import { terrain, rings, samples, pointCount } from './terrain.js';
+import { terrain, rings, phoneRings, samples, pointCount } from './terrain.js';
 import { tangent, rad, national } from './geodesy.js';
 import { grid, acrossSheets, joinSurface } from './rasters.mjs';
 import { mosaic } from './survey.mjs';
@@ -129,6 +129,43 @@ for (const key of ['karpacz','carynska']) test(key+' layout has two opposite tra
   checkMesh(synthetic(sites[key].detail && patch),small);
   assert.ok(rings.at(-1).radius>=40000);
   if (index[key]) checkMesh(load(key),rings);
+});
+
+test('phone terrain selects source deltas and cover across every ring and the forest inset', async ()=>{
+  const {origin,detail}=sites.carynska, {drop}=tangent(...origin);
+  const count=pointCount(detail), heights=Buffer.alloc(count*2), cover=new Uint8Array(count);
+  const level=(x,y)=>20000+Math.round(x/10)-Math.round(y/20)+(x+y)%31;
+  let prior=0;
+  samples((x,y,d,i)=>{
+    const h=level(x,y);
+    heights.writeUInt16LE((h-prior)&65535,i*2);
+    cover[i]=h&255;
+    prior=h;
+  },detail);
+  const mesh=terrain(origin,heights,cover,detail,rings,true);
+  assert.equal(mesh.z.length,pointCount(undefined,phoneRings));
+  assert.ok(mesh.z.length<count/2);
+  for (let i=0;i<mesh.z.length;i++) {
+    const x=mesh.x[i], y=mesh.y[i], h=level(x,y);
+    assert.equal(mesh.z[i],Math.fround(h/25-drop(x,y)));
+    assert.equal(mesh.cover[i],h&255);
+  }
+  checkMesh(mesh,phoneRings);
+  const {groundBatches}=await import('./land.js');
+  const type=new Uint8Array(mesh.z.length).fill(1), ids=new Set();
+  const land={mesh,key:'carynska',type,canopy:type,variation:type,water:[]};
+  let groups=0, faces=0;
+  for (const tiles of groundBatches(land,null,true)) {
+    groups++;
+    for (const tile of tiles) {
+      assert.ok(!ids.has(tile.id),tile.id);
+      ids.add(tile.id);
+      for (const m of tile.meshes) faces+=m.indices.length/3;
+    }
+  }
+  const {radius,step}=phoneRings.at(-1);
+  assert.equal(groups,4);
+  assert.equal(faces,2*mesh.z.length-8*radius/step-2);
 });
 
 function checkMesh(mesh,layout) {

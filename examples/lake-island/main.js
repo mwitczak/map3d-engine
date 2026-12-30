@@ -1,5 +1,5 @@
 import { loadScene } from '@map3d/engine';
-import { tileGroups } from '../viewer/tiles.js';
+import { consumeTiles, tileGroups } from '../viewer/tiles.js';
 import { run } from '../viewer/viewer.js';
 import { LENGTH, LOOP, SCENES, TURN_SECONDS, frameAt, turnAt } from './film.js';
 import { createLandscape } from './landscape.js';
@@ -18,12 +18,13 @@ run({
     if (sunVeil > 0) picture.frame.dynamics.effects.sunVeil = Math.min(1, sunVeil);
     return picture;
   },
-  async open(renderer, say, fail, { signal }) {
+  async open(renderer, say, fail, { signal, compact }) {
     await say('Reading the map…');
     const data = await (await fetch('./lake-island.json', { signal })).json();
     await say('Planting the forest…');
-    const { tiles, seaFloor, ...land } = createLandscape(data);
-    await loadScene(renderer, { seed: 3, pack, seaFloor, tiles: tileGroups(tiles), signal });
+    signal.throwIfAborted();
+    const { tiles, seaFloor, ...land } = createLandscape(data, compact);
+    await loadScene(renderer, { seed: 3, pack, seaFloor, tiles: compact ? consumeTiles(tiles) : tileGroups(tiles), signal });
     return land;
   },
 });

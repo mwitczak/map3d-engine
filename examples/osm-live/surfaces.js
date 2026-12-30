@@ -74,9 +74,10 @@ export function surfaces({ city: { Land, Streets, Tracks, Furniture, streetWear,
   const piers = { free };
   const decks = [];
   const opts = { ground, margin: MARGIN };
+  const detail = style.wear?.tier === 'low' ? 'far' : 'near';
   const joints = [...bridges, ...tunnels].flatMap(b => b.joints);
   const roads = new Streets(network, streetStyle).meshes(id + '/streets', {
-    ...opts, joints, limit: 1200000, onCrossing: plan?.onCrossing,
+    ...opts, detail, joints, limit: 1200000, onCrossing: plan?.onCrossing,
   });
   roadMaterials(network.streets, paving)(roads);
   const worn = style.wear && streetWear(roads, { ...style.wear, seed: scene.seed, limit: 1200000,

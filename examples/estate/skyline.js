@@ -45,7 +45,7 @@ function block(face, ring, floors, wall, roof, rise) {
   }
 }
 
-export function skyline(half, tileAt, seed) {
+export function skyline(half, tileAt, seed, compact) {
   const pick = random(seed + 19), woods = noise(seed + 53);
   const cover = (x, y) => {
     const patch = woods(x / 460, y / 460);
@@ -54,7 +54,7 @@ export function skyline(half, tileAt, seed) {
     return 'meadow';
   };
   const rim = new Horizon({
-    inner: [[-half, half], [half, -half]], outer: 3600, height: () => 0, cell: 75, skirt: 0, cover,
+    inner: [[-half, half], [half, -half]], outer: 3600, height: () => 0, cell: compact ? 150 : 75, skirt: 0, cover,
   }, {
     terrain: 'meadow', cover: { urban: 'urban', forest: 'forest' }, canopy: 'hedge',
   }, { seed });
@@ -66,7 +66,7 @@ export function skyline(half, tileAt, seed) {
   // Neighbours tend to follow the same street, with occasional cross
   // streets and point towers. Keep space between roofs and at the map edge.
   const occupied = new Obstacles(80), batches = new Map();
-  for (let i = 0; i < 610; i++) {
+  for (let i = 0; i < (compact ? 320 : 610); i++) {
     const angle = pick() * 2 * Math.PI, distance = half + 90 + pick() * 1740;
     const bearing = pick() * Math.PI;
     const place = frame([distance * Math.cos(angle), distance * Math.sin(angle), 0], bearing);

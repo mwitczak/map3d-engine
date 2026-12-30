@@ -1,25 +1,35 @@
-import { loadScene } from '@map3d/engine';
+import { loadScene, packTile } from '@map3d/engine';
 import { seasonalWorld } from '../viewer/film.js';
 import { tileGroups } from '../viewer/tiles.js';
 import { run } from '../viewer/viewer.js';
 import { LENGTH, LOOP, SCENES, frameAt } from './film.js';
-import { createLand } from './land.js';
+import { createLand, phoneLand } from './land.js';
 import { pack } from './pack.js';
 
-async function open(renderer, say, fail, { signal }) {
+async function open(renderer, say, fail, { signal, compact }) {
   await loadScene(renderer, { seed: 5, pack, signal });
-  const cached = new Map();
+  const live = new Set();
   let lastSeason;
   return seasonalWorld(async season => {
     signal.throwIfAborted();
-    let tiles = cached.get(season);
-    if (!tiles) {
-      tiles = createLand(season).tiles;
-      cached.set(season, tiles);
-    }
     const autumnWinter = (lastSeason === 'autumn' && season === 'winter') || (lastSeason === 'winter' && season === 'autumn');
-    const upload = autumnWinter ? tiles.filter(t => t.id.startsWith('far/')) : tiles;
-    await loadScene(renderer, { mode: lastSeason === undefined ? 'add' : 'replace', tiles: tileGroups(upload), signal });
+    if (compact) {
+      // Only IDs survive the upload. A field or a stand can cross a tile boundary
+      // in one season and leave it empty in another.
+      const stale = new Set([...live].filter(id => autumnWinter ? id.startsWith('far/') : !id.startsWith('fixed/')));
+      for (const group of phoneLand(season, { farOnly: autumnWinter, initial: lastSeason === undefined })) {
+        const byId = new Map(group.map(tile => [tile.id, tile]));
+        const ids = [...byId.keys()], add = ids.filter(id => !live.has(id));
+        await renderer.replaceTiles(ids, id => ({ id, packed: packTile(byId.get(id)) }), { add, signal });
+        signal.throwIfAborted();
+        for (const id of ids) { stale.delete(id); live.add(id); }
+      }
+      for (const id of stale) { renderer.removeTile(id); live.delete(id); }
+    } else {
+      const { tiles } = createLand(season);
+      const upload = autumnWinter ? tiles.filter(t => t.id.startsWith('far/')) : tiles;
+      await loadScene(renderer, { mode: lastSeason === undefined ? 'add' : 'replace', tiles: tileGroups(upload), signal });
+    }
     lastSeason = season;
   }, fail);
 }

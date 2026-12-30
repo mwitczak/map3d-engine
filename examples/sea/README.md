@@ -77,6 +77,15 @@ redraws on a change. The wave clock stops when the page is hidden.
 
 ## Rendering
 
+Use **More → Graphics quality** to change the live view. Phones start in
+[Auto](../../docs/SDK.md#automatic-page-quality) at up to 30 fps. They keep
+the mapped shoreline, sample the sea floor at 32 m intervals and upload
+small batches. Low uses the compact sky and ocean, Medium the balanced
+settings and High the finer ocean. The engine tier limits the effects.
+
+On desktop, without a shared quality choice, the original `?quality=`
+profiles still work. Balanced is the default.
+
 | Profile | Maximum pixel budget | Shadow map | Sampling |
 |---|---:|---:|---|
 | Compact | 1280 × 720 | 1024 | 1×, fast sky |
@@ -86,7 +95,7 @@ redraws on a change. The wave clock stops when the page is hidden.
 The pixel budget preserves the viewport aspect ratio and respects the
 display pixel ratio. All profiles use the same wave frequencies and
 mapped coastline. The harbour uses planar reflections in every profile.
-Ultra enables them at all stations. Switching quality reloads the view.
+Ultra enables them at all stations. Shared quality changes keep the current view.
 The 30 and 60 fps controls are upper limits. Actual frame rate depends on
 the device, browser, view and resolution.
 

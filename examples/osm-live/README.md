@@ -164,7 +164,9 @@ grid per loaded tile are built up.
 The worker measures packed geometry before upload. Changed neighbours
 commit together through `replaceTiles`. Old tiles are removed as they leave
 the window. The view reserves half of a 256 MiB tile buffer budget for
-replacements and limits the scene to 12 million logical corners. Individual
+replacements and limits the scene to 12 million logical corners. The compact
+phone view uses the same reserve policy with 96 MiB and six million corners.
+It simplifies facades and roads and skips building light fields. Individual
 responses over 10 MiB or 12,000 elements, and surveys that exceed geometry
 limits, show a density warning. Browser overhead, shared assets and driver
 allocations use additional memory.

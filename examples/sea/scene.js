@@ -10,8 +10,8 @@ export const profiles = {
   ultra: { samples: 4, shadowSize: 3072, pixels: 3840 * 2160 },
 };
 
-export function coastScene() {
-  const regions = [peninsula(kit), town(), mainland(kit)];
+export function coastScene(compact = false) {
+  const regions = [peninsula(kit, compact), town(), mainland(kit)];
   const merge = key => Object.assign({}, ...regions.map(r => r[key]));
   const pack = {
     id: 'example.sea', version: '1.0.0', format: 1, minEngine: '0.4.0',
@@ -29,7 +29,7 @@ export function coastScene() {
       farBeacon: { trigger: 'night', radiance: [4.6, 0.12, 0.04], reach: 0 },
     } },
   };
-  return { pack, seaFloor: shelf(), tiles: regions.flatMap(r => r.tiles) };
+  return { pack, seaFloor: shelf(compact), tiles: regions.flatMap(r => r.tiles) };
 }
 
 const rad = Math.PI / 180;

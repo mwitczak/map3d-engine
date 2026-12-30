@@ -17,6 +17,7 @@ export { buildingSite, buildingEntries } from './site.js';
 export { buildingBudget, BuildingBudgetError } from './building-builder.js';
 export { buildingDetail, buildingOverview, buildingRelease, buildingCutaway, pickBuilding, pickBuildingRay } from './building-view.js';
 export { createFrameTimer } from './timing.js';
+export { pageCapabilities } from './automatic.js';
 export { savePicture } from './capture.js';
 export {
   QUALITY_TIERS, listTiers, getTier, resolveTier, pickTier, recommendTierShift,
@@ -678,6 +679,7 @@ export async function createRenderer(canvas, {
   const api = {
     ...photos,
     get facts() { return facts.current; },
+    get uploading() { return pending.size !== 0; },
     get samples() { return activeSamples; },
     setSamples(count) {
       live();
@@ -709,6 +711,10 @@ export async function createRenderer(canvas, {
         uniformBytes, allocatedBytes, displacedBytes] = live().weather_memory();
       return { opticsBytes, terrainBytes, fogGridBytes, depthBytes, traceBytes, historyBytes, hdrBytes,
         uniformBytes, allocatedBytes, displacedBytes, netBytes: allocatedBytes - displacedBytes };
+    },
+    gpuInfo() {
+      const [knownBytes, maxTextureDimension2D, maxBufferSize, maxStorageBufferBindingSize] = live().gpu_info();
+      return { knownBytes, maxTextureDimension2D, maxBufferSize, maxStorageBufferBindingSize };
     },
     setWeatherTerrain(field) {
       const current = live();

@@ -1,4 +1,5 @@
 import { Tiles, clamp, cutLayers, frame, house, leaning, levelled, mix, noise, random, step } from '@map3d/kit';
+import { consumeTiles } from '../viewer/tiles.js';
 import { church } from './buildings.js';
 import { CROPS, FAR_CROPS, TREE } from './pack.js';
 
@@ -178,6 +179,21 @@ const fullClose = (x, y) => {
 };
 
 export function createLand(season) {
+  return generateLand(season, false).next().value;
+}
+
+export function phoneLand(season, { farOnly = false, initial = true } = {}) {
+  return generateLand(season, true, farOnly, initial);
+}
+
+function* flush(tiles, prefix) {
+  const batch = tiles.list(prefix);
+  tiles.shapes.clear();
+  tiles.plants.clear();
+  yield* consumeTiles(batch);
+}
+
+function* generateLand(season, compact, farOnly = false, initial = true) {
   const next = random(7), tiles = new Tiles(170), wide = new Tiles(1100);
   const pos = levelled3((u, v) => {
     const [x, y] = across(u + drift(u, v), v);
@@ -270,16 +286,19 @@ export function createLand(season) {
   };
 
   const fields = [];
-  for (let i = 1; i < LANES.length; i++) {
+  for (let i = 1; !farOnly && i < LANES.length; i++) {
     const [v0, v1] = [LANES[i - 1], LANES[i]];
     if (v0 === -112) continue;
     for (const strip of strips(next, v0, v1, Math.abs(v0 + v1) > 1300 ? 62 : 46)) {
       const crop = crops[strip.crop];
       fields.push({ ...strip, plan: crop });
+      // Keep individual furrows in the three low passes over the fields.
+      const detailed = v0 >= 112 && v0 < 900 && strip.to > -100 && strip.from < 300;
+      const pattern = compact && !detailed ? { ...crop, wide: 10, track: undefined } : crop;
       const v = [v0, v0 + LANE - FRINGE, v0 + LANE, v0 + LANE + 0.6, ...steps(v0 + LANE + 0.6, v1 - LANE - 0.6, 10).slice(1), v1 - LANE, v1 - LANE + FRINGE, v1];
       const edges = [strip.from + strip.margin, strip.to - strip.margin, v0 + LANE, v1 - LANE];
       const fringe = (u, w) => clamp(1 - Math.max(edges[0] - u, u - edges[1], edges[2] - w, w - edges[3]) / FRINGE);
-      for (const [a, b, material, left, right] of rows(strip, crop)) {
+      for (const [a, b, material, left, right] of rows(strip, pattern)) {
         for (const [u0, u1] of steps(a, b, 10).slice(1).map((to, n, all) => [n ? all[n - 1] : a, to])) {
           const at = u => b === a ? left : mix(left, right, (u - a) / (b - a));
           for (let j = 1; j < v.length; j++) {
@@ -290,11 +309,12 @@ export function createLand(season) {
         }
       }
     }
+    if (compact) yield* flush(tiles, 'near/fields/' + i);
   }
 
   const meadow = crops.meadow;
   const sides = [30, 40, 50, 60, 70, 80, 90, 100, 110, 112];
-  for (let u = -NEAR.u; u < NEAR.u; u += 5) {
+  for (let u = -NEAR.u; !farOnly && u < NEAR.u; u += 5) {
     const profile = at => {
       const w = 1.9 + 0.5 * Math.sin(at / 23) + pond(at);
       const bank = [[-w - 6, 0.9], [-w - 1.6, 0.55], [-w, -0.02], [-w * 0.55, -0.9], [w * 0.55, -0.9], [w, -0.02], [w + 1.6, 0.55], [w + 6, 0.9]];
@@ -314,37 +334,43 @@ export function createLand(season) {
     }
     tiles.at(a[4][0], a[4][1]).polygon('water', [a[3], b[3], b[6], a[6]].map(([x, y]) => [x, y, 0]));
   }
-  bridge(tiles);
+  if (!farOnly) {
+    bridge(tiles);
+    if (compact) yield* flush(tiles, 'near/bank');
+  }
 
-  const size = 40, LIMIT = 5200, far = FAR_CROPS[season];
-  const farCols = 2 * LIMIT / size + 1;
+  // Keep the 40 m grid along the field boundary so the two surfaces still meet.
+  const LIMIT = 5200, far = FAR_CROPS[season], axis = [];
+  for (let p = -LIMIT; p <= LIMIT; p += compact && (p < -1280 || p >= 1280) ? 80 : 40) axis.push(p);
+  const farCols = axis.length;
   const farX = new Float64Array(farCols * farCols);
   const farY = new Float64Array(farCols * farCols);
   const farZ = new Float64Array(farCols * farCols);
   for (let r = 0; r < farCols; r++) {
-    const b = -LIMIT + r * size;
+    const b = axis[r];
     const off = r * farCols;
     for (let c = 0; c < farCols; c++) {
-      const a = -LIMIT + c * size;
+      const a = axis[c];
       const [x, y] = across(a, b);
       farX[off + c] = x;
       farY[off + c] = y;
       farZ[off + c] = height(x, y);
     }
   }
-  const farCorner = (a, b) => {
-    const idx = ((b + LIMIT) / size) * farCols + ((a + LIMIT) / size);
+  const farCorner = (i, j) => {
+    const a = axis[i], b = axis[j], idx = j * farCols + i;
     const dip = Math.abs(a) <= NEAR.u + 1 && b >= NEAR.south - 1 && b <= NEAR.north + 1 ? 0.25 : 0;
     return [farX[idx], farY[idx], farZ[idx] - dip, 0];
   };
-  for (let v = -LIMIT; v < LIMIT; v += size) for (let u = -LIMIT; u < LIMIT; u += size) {
+  for (let r = 0; r + 1 < farCols; r++) for (let col = 0; col + 1 < farCols; col++) {
+    const u = axis[col], v = axis[r];
     if (u >= -NEAR.u && u < NEAR.u && v >= NEAR.south && v < NEAR.north) continue;
-    const c = [u + size / 2, v + size / 2], block = Math.floor(v / 440), shift = 1000 * bend(block * 7.3, 3);
+    const c = [(u + axis[col + 1]) / 2, (v + axis[r + 1]) / 2], block = Math.floor(v / 440), shift = 1000 * bend(block * 7.3, 3);
     const lot = Math.floor((c[0] + shift) / (block % 2 ? 80 : 120)), n = Math.abs(Math.floor(9973 * bend(lot * 3.7 + 0.5, block * 5.1 + 0.5)));
-    const c0 = farCorner(u, v), c1 = farCorner(u + size, v), c2 = farCorner(u + size, v + size), c3 = farCorner(u, v + size);
+    const c0 = farCorner(col, r), c1 = farCorner(col + 1, r), c2 = farCorner(col + 1, r + 1), c3 = farCorner(col, r + 1);
     const on = (s, t) => [0, 1, 2, 3].map(i => mix(mix(c0[i], c1[i], s), mix(c3[i], c2[i], s), t));
     const mid = on(0.5, 0.5);
-    const parts = Math.abs(road(mid[0], mid[1])) < 40 ? 16 : 1;
+    const parts = Math.abs(road(mid[0], mid[1])) < (compact ? 60 : 40) ? (compact ? 8 : 16) : 1;
     if (parts === 1) {
       lay(wide.at(c0[0], c0[1]), [c0, c1, c2, c3], far[n % far.length], 0, false);
     } else {
@@ -356,9 +382,24 @@ export function createLand(season) {
     }
   }
 
-  plantTrees({ next, tiles, wide, fields, point });
+  if (compact) {
+    yield* flush(wide, 'far');
+    if (farOnly) return;
+    if (initial) {
+      plantTrees({ next, tiles, wide, fields, point, compact });
+      yield* flush(wide, 'fixed/forest');
+      const free = settle({ next, tiles });
+      plantVerges(tiles, free);
+      yield* flush(tiles, 'fixed/village');
+    }
+    // A separate seed keeps the crop layout independent of the first season.
+    plantCrops({ next: random(809), tiles, fields, pos, compact });
+    yield* flush(tiles, 'near/crops');
+    return;
+  }
+  plantTrees({ next, tiles, wide, fields, point, compact });
   const free = settle({ next, tiles });
-  plantCrops({ next, tiles, fields, pos });
+  plantCrops({ next, tiles, fields, pos, compact });
   plantVerges(tiles, free);
   return { tiles: [...tiles.list('near'), ...wide.list('far')], fields };
 }
@@ -379,7 +420,7 @@ const planter = (next, tiles) => (model, x, y, tall, broad = 1, sink = 0.2, to =
   to.plant(model, [x, y, height(x, y) - sink], next() * 6.28, [s * broad, s * broad, s]);
 };
 
-function plantTrees({ next, tiles, wide, fields, point }) {
+function plantTrees({ next, tiles, wide, fields, point, compact }) {
   const put = planter(next, tiles);
   const one = names => names[Math.floor(next() * names.length)];
   const near = (x, y) => Math.abs(x) < 1100 && y > -900 && y < 1200;
@@ -392,7 +433,11 @@ function plantTrees({ next, tiles, wide, fields, point }) {
   for (let y = -5100; y < 5100; y += 17) for (let x = -5100; x < 5100; x += 17) {
     const px = x + next() * 14, py = y + next() * 14;
     if (near(px, py) || forest(px, py) < 3 || road(px, py) < 5) continue;
-    put(patch(px / 380, py / 380) > 0.05 ? 'grovePine' : one(['groveLinden', 'groveMaple']), px, py, 17 + 7 * next(), 1.15, 0.6, wide);
+    const model = patch(px / 380, py / 380) > 0.05 ? 'grovePine' : one(['groveLinden', 'groveMaple']);
+    const tall = 17 + 7 * next();
+    // Consume the same yaw for skipped groves so settlement positions never change.
+    if (compact && (x + y) % 34) { next(); continue; }
+    put(model, px, py, tall, compact ? 1.5 : 1.15, 0.6, wide);
   }
   for (let y = 40; y < 1310; y += 11) for (const k of [-5.4, 5.4]) {
     const x = avenue(y) + k;
@@ -501,29 +546,30 @@ function plantVerges(tiles, free) {
   }
 }
 
-function plantCrops({ next, tiles, fields, pos }) {
+function plantCrops({ next, tiles, fields, pos, compact }) {
+  const reach = compact ? 58 : NEARBY;
   const open = p => forest(p[0], p[1]) < -2 && settled(p[0], p[1]) < -2 && roadBeyond(p[0], p[1], 3.4);
   for (const { plan, from, to, v0, v1, margin } of fields) {
     if (plan.bales) for (let u = from + 9; u < to - 7; u += 15) for (let v = v0 + 14; v < v1 - 10; v += 34) {
       const p = pos(u + 3 * next(), v + 16 * next());
       if (open(p)) tiles.plant('bale', p, next() * 6.28, [1, 1, 1]);
     }
-    for (let u = from + 0.2; u < to; u += 0.42) {
+    for (let u = from + 0.2; u < to; u += compact ? 0.55 : 0.42) {
       const edge = u < from + margin || u > to - margin, model = edge ? plan.edge : plan.stand;
       if (!model) continue;
       let uNear = false;
       for (let i = 0; i < CLOSE.length; i++) if (Math.abs(CLOSE[i][0] - u) < NEARBY + 60) { uNear = true; break; }
       if (!uNear) continue;
-      for (let v = v0 + 2.6; v < v1 - 2.6; v += 1.15) {
+      for (let v = v0 + 2.6; v < v1 - 2.6; v += compact ? 1.45 : 1.15) {
         const p = pos(u + 0.3 * next(), v + next());
         let far = Infinity;
         for (let i = 0; i < CLOSE.length; i++) {
           const d = Math.hypot(p[0] - CLOSE[i][0], p[1] - CLOSE[i][1]);
           if (d < far) far = d;
         }
-        if (far > NEARBY || next() > 1.25 - far / NEARBY || !open(p)) continue;
+        if (far > reach || next() > 1.25 - far / reach || !open(p)) continue;
         const s = 0.88 + 0.24 * next();
-        tiles.plant(model, p, 1.57 + 0.5 * (next() - 0.5), [1, 1, s]);
+        tiles.plant(model, p, 1.57 + 0.5 * (next() - 0.5), compact ? [1.2, 1.2, s] : [1, 1, s]);
       }
     }
   }

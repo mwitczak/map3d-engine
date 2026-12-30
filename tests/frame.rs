@@ -26,6 +26,25 @@ fn old_and_extended_frames_share_the_same_camera_and_pose_rules() {
 }
 
 #[test]
+fn live_edge_filter_is_optional_and_independent_of_the_film_curve() {
+    use serde_json::{json, Value};
+    let mut scene: Value = serde_json::from_str(DYNAMIC).unwrap();
+    scene["dynamics"]["effects"] = json!({ "agx": true, "edgeAa": true });
+    let input: FrameInput = serde_json::from_value(scene.clone()).unwrap();
+    let encoded = serde_json::to_value(input).unwrap();
+    let effects = &encoded["dynamics"]["effects"];
+    assert_eq!(effects["edgeAa"], true);
+    assert_eq!(effects["agx"], true);
+    scene["dynamics"]["effects"] = json!({});
+    let input: FrameInput = serde_json::from_value(scene.clone()).unwrap();
+    assert!(serde_json::to_value(input).unwrap()["dynamics"]["effects"]
+        .get("edgeAa")
+        .is_none());
+    scene["dynamics"]["effects"]["edgeAa"] = json!(1);
+    assert!(serde_json::from_value::<FrameInput>(scene).is_err());
+}
+
+#[test]
 fn rejects_malformed_or_ambiguous_wire_data() {
     use serde_json::{json, Value};
     let original: Value = serde_json::from_str(DYNAMIC).unwrap();

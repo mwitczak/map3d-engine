@@ -180,9 +180,10 @@ async function build(context, tile, data, signature) {
   const { id, bounds } = tile;
   const { buildings, neighbours, regional } = await architecture(context, data, tile, signature);
   const block = new Buildings({ buildings, neighbours, streets: city.streets }, style.architecture, { seed: scene.seed });
-  const houses = block.meshes(id, { detail: 'near', limit: 1800000 });
+  const compact = style.wear?.tier === 'low';
+  const houses = block.meshes(id, { detail: compact ? 'middle' : 'near', reduction: compact ? 3 : 0, limit: 1800000 });
   const picks = pickRecords(city.buildings.filter(b => owns(bounds, anchor(b))), buildings, houses, tags, kit.bounds);
-  const light = block.light(bounds.flat(), { materials: meter.materials });
+  const light = compact ? undefined : block.light(bounds.flat(), { materials: meter.materials });
   const { meshes, instances, decals } = surfaces(context, data, tile, ground);
   const packed = engine.packTile({ id, meshes: meshes.concat(houses), instances, light, lamps: data.lamps });
   const cost = meter.measure(packed);

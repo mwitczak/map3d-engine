@@ -23,6 +23,7 @@
 [hidden], body > nav, :empty:is(output, #building, #notice, #search-state, dl, #current) { display: none !important }
 body { margin: 0 }
 body:not(.catalogue) { height: 100dvh; overflow: hidden; font-variant-numeric: tabular-nums }
+html:has(body:not(.catalogue)), body:not(.catalogue) { overscroll-behavior: none }
 body:not(.catalogue) canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
 body:not(.catalogue) canvas:active { cursor: grabbing }
 canvas.empty { opacity: 0 }
@@ -44,7 +45,9 @@ button:enabled:is(:hover, [aria-pressed=true], [aria-expanded=true]), nav a:hove
 :focus-visible { outline: 3px solid var(--accent); outline-offset: -2px; box-shadow: 0 0 0 2px white }
 canvas:focus-visible { outline-offset: -4px }
 .tools, #building, #status.map { transition: opacity .32s ease }
-.idle:not(:has(dialog[open], :is(button,input,select,a,summary):focus)) :is(.tools,#status.map) { opacity: .2 }
+@media (hover: hover) and (pointer: fine) and (min-width: 701px) {
+  .idle:not(:has(dialog[open], :is(button,input,select,a,summary):focus)) :is(.tools,#status.map) { opacity: .2 }
+}
 .bare :is(.tools, #building, #point, #peaks, #notice, #status.map), .bare:not(.loading) #progress,
 .loading :is(.tools, #building, #point, #peaks, #status.map, #notice) { visibility: hidden }
 [data-error] .tools { display: none }
@@ -135,6 +138,13 @@ progress { height: 3px; width: 100%; order: 2 }
 body > output:not(:empty)::after { content: ''; display: block; height: 2px; margin-top: 6px; background: var(--accent) }
 body:not(.loading) #progress, #notice { bottom: calc(var(--bottom) + var(--hit) + 18px) }
 #notice { pointer-events: none }
+#stats {
+  position: fixed; top: calc(var(--top) + var(--hit) + 8px); left: var(--left);
+  max-width: var(--space); padding: 7px 10px; white-space: pre-line; pointer-events: none;
+  font: 600 14px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+.loading #stats, [data-error] #stats { display: none }
+body:has(#stats) #status.map { visibility: hidden }
 .timed:not(.loading) #progress { top: calc(var(--top) + var(--hit) + 8px); left: var(--left); bottom: auto; translate: none; max-width: min(460px, var(--space)); font-size: 11px }
 #building { top: calc(var(--top) + var(--hit) + 8px); right: var(--right); max-width: min(324px, var(--space)); padding: 12px 14px; overflow-wrap: anywhere; max-height: 42dvh; overflow: auto }
 #status.map { left: var(--left); top: calc(var(--top) + var(--hit) + 5px); padding: 3px 9px; color: var(--muted); font-size: 12px }
@@ -154,8 +164,17 @@ dd { margin: 0; text-align: right }
 .marker.below::before { top: calc(-1 * var(--rise)) }
 @media (max-width: 700px), (pointer: coarse) {
   :root { --hit: 44px; --left: max(9px, env(safe-area-inset-left)); --right: max(9px, env(safe-area-inset-right)); --top: max(9px, env(safe-area-inset-top)) }
+  body:has(.credit) { --bottom: calc(46px + env(safe-area-inset-bottom)) }
+  .credit { max-width: var(--space); padding-block-start: 0 }
+  .credit a, dialog details a { display: inline-flex; align-items: center; min-height: var(--hit); min-width: var(--hit); justify-content: center }
   #dock input { width: 88px }
-  input[type=search] { font-size: 16px }
+  #dock .picker span { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+  input[type=search], dialog select, dialog input { font-size: 16px; min-height: var(--hit) }
+  button, select, dialog a, summary { touch-action: manipulation }
+  dialog { overscroll-behavior: contain }
+  #film-line { touch-action: none }
+  #dock input[type=range] { min-width: var(--hit) }
+  #title strong { flex-shrink: 1 }
 }
 @media (max-width: 700px), (max-height: 480px) {
   dialog.surface, #destinations, dialog[id$="-menu"] { inset: auto var(--right) var(--bottom) var(--left); translate: none; width: auto; max-height: min(70dvh, 100dvh - var(--top) - var(--bottom)) }
@@ -178,6 +197,10 @@ dd { margin: 0; text-align: right }
   #dock:has(#bft) input { grid-column: span 2; grid-row: 2 }
   #dock:has(#bft) span { text-align: right }
   #dock:has(#bft) button { align-self: stretch }
+  #dock:has(#time) label { display: grid; grid-template-columns: auto 1fr; min-width: 91px; gap: 0 4px; padding-top: 3px }
+  #dock:has(#time) input { grid-column: span 2; grid-row: 2 }
+  #dock:has(#time) .picker { max-width: 27vw }
+  #dock:has(#time) button { align-self: stretch }
   #dock:has(#film-line) :is(#film, .picker) { width: var(--hit); padding: 0 }
   #dock:has(#film-line) .picker { width: min(15vw, 56px) }
   #dock:has(#film-line) label { position: relative; justify-content: center; padding: 0 2px }

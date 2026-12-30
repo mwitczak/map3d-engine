@@ -4,6 +4,7 @@ import { furnitureStyle, land, TREE } from '../city/pack.js';
 import { district } from './blocks.js';
 import { broadleaf, cars, conifers, pack } from './pack.js';
 import { skyline } from './skyline.js';
+import { phoneInstances } from './phone.js';
 
 const cover = {
   ...land, terrain: 'meadow',
@@ -74,7 +75,7 @@ function plant(data, blocks, tileAt, seed) {
   return { barriers, free: ([x, y]) => occupied.free(x, y, 0.45) };
 }
 
-export async function estate(data, seed) {
+export async function estate(data, seed, compact = false) {
   const { half } = data, size = 2 * half / 3;
   const sheets = Array.from({ length: 9 }, (_, i) => ({
     id: 'estate/' + i, x: (i % 3 - 1) * size, y: (Math.floor(i / 3) - 1) * size,
@@ -82,7 +83,7 @@ export async function estate(data, seed) {
   }));
   const cell = v => Math.max(0, Math.min(2, Math.floor((v + half) / size)));
   const tileAt = (x, y) => sheets[cell(x) + 3 * cell(y)];
-  const blocks = await district(data, seed, tileAt);
+  const blocks = await district(data, seed, tileAt, compact);
   const { barriers, free } = plant(data, blocks, tileAt, seed);
   const streets = index(data.streets), crossings = index(data.crossings), areas = index(data.areas);
   const paths = index(data.paths.concat(blocks.paths));
@@ -91,7 +92,7 @@ export async function estate(data, seed) {
     lamps: data.lamps.map(at => ({ at, style: 'park' })).concat(blocks.lamps),
     benches: data.benches.map(at => ({ at })), tracks: data.tracks, barriers,
   };
-  skyline(half, tileAt, seed);
+  skyline(half, tileAt, seed, compact);
 
   function* tiles() {
     // Drop each sheet's geometry once the viewer has uploaded it.
@@ -114,6 +115,7 @@ export async function estate(data, seed) {
         meshes.push(...tracks.meshes(id + '/tram', { ground }));
         instances.push(...tracks.masts(id + '/wire', { ground, free }));
       }
+      if (compact) phoneInstances(instances);
       instances.sort((a, b) => a.model < b.model ? -1 : a.model > b.model ? 1 : 0);
       yield { id, meshes, instances, light };
     }

@@ -52,10 +52,12 @@ impl Roots {
 
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn added_bytes(&self, before: &Self) -> u64 {
-        match (&self.maker, &before.maker) {
-            (Some((_, place, _)), None) => u64::from(SIZE * SIZE * 4) + place.size(),
-            _ => 0,
-        }
+        if before.maker.is_none() { self.bytes() } else { 0 }
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn bytes(&self) -> u64 {
+        self.maker.as_ref().map_or(0, |(_, place, _)| u64::from(SIZE * SIZE * 4) + place.size())
     }
 
     pub fn forget(&mut self) { self.drawn = None; }

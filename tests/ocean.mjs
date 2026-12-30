@@ -107,6 +107,16 @@ test('each Beaufort preset has a valid spectrum and a quieter lee', async () => 
 
 test('shelf follows both banks along the peninsula, with deeper water in the basin', () => {
   const { origin, columnStep: [u, v], columns, rows, depth, exposure, bounded } = shelf();
+  const phone = shelf(true);
+  assert.deepEqual(phone.origin, origin);
+  assert.deepEqual(phone.columnStep, [2 * u, 2 * v]);
+  assert.equal(phone.columns, Math.ceil((columns - 1) / 2) + 1);
+  assert.equal(phone.rows, Math.ceil((rows - 1) / 2) + 1);
+  for (let y = 0; y < phone.rows; y += 7) for (let x = 0; x * 2 < columns; x += 11) {
+    const coarse = y * phone.columns + x, fine = 2 * (y * columns + x);
+    assert.equal(phone.depth[coarse], depth[fine]);
+    assert.equal(phone.exposure[coarse], exposure[fine]);
+  }
   assert.equal(bounded, undefined, 'the Baltic extends beyond the shelf');
   assert.ok(columns <= 2048 && rows <= 2048);
   assert.ok(depth.every(Number.isFinite) && exposure.every(Number.isFinite));

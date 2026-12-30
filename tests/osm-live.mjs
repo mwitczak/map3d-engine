@@ -8,7 +8,7 @@ import * as osm from '../osm/index.js';
 import { readDistrict } from '../examples/osm-live/district.js';
 import { terrainPose, visibleHit } from '../examples/osm-live/ground.js';
 import { windowLighting } from '../examples/osm-live/lighting.js';
-import { checkBudget, limits } from '../examples/osm-live/stream.js';
+import { checkBudget, limits, phoneLimits } from '../examples/osm-live/stream.js';
 import { coordinates, readView, viewHash } from '../examples/osm-live/location.js';
 import { age, download, fresh, geocoder, OVERPASS, retryDelay, TileQueue, TTL } from '../examples/osm-live/requests.js';
 import { deckProfile, surfaces } from '../examples/osm-live/surfaces.js';
@@ -321,6 +321,17 @@ test('both city mesh sets meet with identical edge samples, including the raised
   assert.deepEqual(borders[0], borders[1]);
 });
 
+test('compact streets build together with bridges in a phone district', async () => {
+  const { districts } = await district();
+  const ground = osm.groundFromHeights(height, west.bounds, 50);
+  const build = tier => surfaces({ kit, city, style: { ...style, wear: { tier, asphalt: 'asphalt' } }, scene: { seed: 7 } },
+    districts[0], west, ground).meshes;
+  const low = build('low'), medium = build('medium');
+  assert.ok(low.some(m => m.material === 'slab'));
+  const corners = meshes => meshes.reduce((sum, m) => sum + m.indices.length, 0);
+  assert.ok(corners(low) < corners(medium));
+});
+
 test('reject incomplete and excessive surveys before constructing any geometry', async () => {
   const read = data => readDistrict({ osm, kit }, { origin, tiles: [{ ...west, blob: new Blob([JSON.stringify(data)]) }] });
   await assert.rejects(read({ elements: [], remark: 'runtime error: timeout' }), /incomplete/);
@@ -590,6 +601,8 @@ test('terrain clearance keeps the orbit parameters intact and a ridge blocks a p
 test('budget applies to the whole replacement window before upload', () => {
   const tile = { logicalCorners: limits.vertexLimit / 4 - 1, gpuBytes: limits.tileBudgetBytes / 8 };
   checkBudget([tile, tile, tile, tile]);
+  assert.throws(() => checkBudget([tile, tile], phoneLimits), /dense/);
+  checkBudget([tile], phoneLimits);
   assert.throws(() => checkBudget([tile, tile, tile, { ...tile, gpuBytes: tile.gpuBytes + 1 }]), /dense/);
   assert.throws(() => checkBudget([tile, tile, tile, { ...tile, logicalCorners: tile.logicalCorners + 4 }]), /dense/);
 });

@@ -3,6 +3,7 @@ import { manifest, source } from '@map3d/buildings-pl';
 import { Buildings } from '@map3d/city';
 import { bounds, frame, random, Shapes, SpatialIndex } from '@map3d/kit';
 import { pack } from './pack.js';
+import { phoneDetail, phonePack } from './phone.js';
 
 const plinth = 0.32, storey = 2.8, margin = 0.25;
 
@@ -124,9 +125,9 @@ function towerWindows({ outer, layout, levels }, { attributes, axisDeg10, longCm
   }
 }
 
-export async function district(data, seed, tileAt) {
+export async function district(data, seed, tileAt, compact) {
   const regional = source('medium');
-  const packs = [regional, await packSource(JSON.stringify(pack), regional.priority + 1)];
+  const packs = [regional, await packSource(JSON.stringify(compact ? phonePack() : pack), regional.priority + 1)];
   const site = buildingSite(data, { release: data.date, frame: 'przymorze', registerStatus: 'missing', landStatus: 'missing' });
   const evidence = new Map(site.buildings.map(b => [b.key, b]));
   // A commercial podium can carry a tower. Keep the shopfronts below
@@ -161,15 +162,15 @@ export async function district(data, seed, tileAt) {
     const distance = Math.max(Math.abs(x + 50) - 340, Math.abs(y + 60 - 0.27 * x));
     const detail = distance < 190 || b.levels >= 15 ? { detail: 'middle' }
       : { detail: 'far', reduction: distance < 480 || b.levels >= 5 ? 7 : 10 };
-    tileAt(x, y).members.set(b.key, detail);
+    tileAt(x, y).members.set(b.key, compact ? phoneDetail(x, y, distance, b.levels) : detail);
   }
   const paths = [], lamps = [];
   for (const [i, wave] of data.waves.entries()) {
     const [x, y] = wave.north[Math.floor(wave.north.length / 2)], tile = tileAt(x, y);
     entries.push(slab(wave, i === 0, walks, { meshes: tile.meshes, instances: tile.instances, paths, lamps }));
-    tile.members.set(wave.key, { detail: i ? 'middle' : 'near' });
+    tile.members.set(wave.key, compact ? { detail: 'middle', reduction: i ? 5 : 2 } : { detail: i ? 'middle' : 'near' });
   }
   const buildings = new Buildings({ buildings: entries }, undefined, { seed });
-  tileAt(0, 0).light = buildings.light([-510, -235, 380, 240], { materials: program.materials });
+  if (!compact) tileAt(0, 0).light = buildings.light([-510, -235, 380, 240], { materials: program.materials });
   return { packs, buildings, entries, paths, lamps };
 }

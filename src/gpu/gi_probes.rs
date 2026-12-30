@@ -293,6 +293,19 @@ pub(super) struct GiProbes {
 }
 
 impl GiProbes {
+    #[cfg(target_arch = "wasm32")]
+    pub fn bytes(&self) -> u64 {
+        let p = PROBES.as_uvec3();
+        let mut bytes = self.probes.grid.size() + u64::from(p.x * p.y * 4 * (p.z + 2)) * 8;
+        if let Some(t) = &self.tracer {
+            bytes += t.counters.size() + t.solid.size() + t.facing.size() + t.sent.size();
+            bytes += t.views.iter().map(Buffer::size).sum::<u64>();
+            bytes += u64::from(p.element_product()) * 64;
+            bytes += u64::from(VOXELS.max_element() as u32 * DETAIL).pow(2);
+        }
+        bytes
+    }
+
     pub fn new(device: &Device) -> Self {
         Self { probes: Probes::new(device), tracer: None, tracker: None, frames: 0, step: None, weather: None }
     }

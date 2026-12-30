@@ -24,8 +24,8 @@ const play=get('#play'), peaks=get('#peaks');
 const selected=new URLSearchParams(location.search);
 const choice=(obj,name,fallback)=>Object.hasOwn(obj,selected.get(name))?selected.get(name):fallback;
 let key=choice(sites,'site','carynska'), mode=choice(weather,'weather','cumulus');
-let engine, page, show, land, renderer, current, lastPhoto, failure, view, time=0;
-let busy=true, playing=false, reset=true, last;
+let engine, page, show, land, renderer, current, lastPhoto, failure, view, session, time=0;
+let busy=true, playing=false, reset=true;
 
 for (const [value,site] of Object.entries(sites)) {
   const b=Object.assign(document.createElement('button'),{value,textContent:site.title});
@@ -41,6 +41,7 @@ function selection() {
   ui.set('weather',mode);
   selected.set('site',key);
   selected.set('weather',mode);
+  if (selected.has('tier') && ui.graphics.choice) selected.set('tier',ui.graphics.choice);
   history.replaceState(null,'','?'+selected+location.hash);
 }
 
@@ -75,7 +76,7 @@ function markers() {
   if (peaks.hidden) return;
   const width=canvas.clientWidth, height=canvas.clientHeight, nodes=[];
   for (const peak of summits(land.site,land.mesh,eye)) {
-    const point=project(peak.point,eye,view,16/9);
+    const point=project(peak.point,eye,view,canvas.width/canvas.height);
     if (!point) continue;
     const [u,v]=point;
     if (u<=0 || u>=1 || v<=0 || v>=1) continue;
@@ -124,11 +125,15 @@ function describe() {
 
 const request = () => page.request();
 
-function picture({now,resized,aspect}) {
+function picture({interval,resized,aspect}) {
   if (busy) return;
-  if (playing && last) time+=Math.min(0.2,(now-last)/1000);
-  last=now;
-  return frame(land,mode,view,time,aspect,reset||resized);
+  if (playing) time+=Math.min(0.2,interval/1000);
+  const picture=frame(land,mode,view,time,aspect,reset||resized);
+  if (session.compact) {
+    const medium=picture.dynamics.environment.medium;
+    medium.mist=medium.mist.filter(layer=>!layer.terrain);
+  }
+  return picture;
 }
 
 function home() {
@@ -138,23 +143,36 @@ function home() {
 }
 
 async function load(site,sky) {
-  if (failure || ui.capture) return;
+  const owner=session;
+  if (!owner || failure || ui.capture || owner.signal.aborted) return;
+  owner.next={site,sky};
+  if (owner.loading) return;
+  owner.loading=true;
+  const {signal,compact}=owner;
   try {
     pause();
-    const change=!land || land.key!==site;
-    const season=seasonOf(sky);
-    key=site; mode=sky; time=0; reset=true;
-    selection();
-    if (change || land.season!==season) {
-      block('Reading elevations…');
-      await new Promise(requestAnimationFrame);
-      land=await show(renderer,key,season,label=>{output.value=label+'…';},land,page.signal);
+    while (owner.next) {
+      ({site:key,sky:mode}=owner.next);
+      owner.next=undefined;
+      const change=!land || land.key!==key;
+      const season=seasonOf(mode);
+      time=0; reset=true;
+      selection();
+      if (change || land.season!==season) {
+        block('Reading elevations…');
+        if (change) land=current=undefined;
+        await new Promise(requestAnimationFrame);
+        signal.throwIfAborted();
+        const fresh=await show(renderer,key,season,label=>{output.value=label+'…';},land,signal,compact);
+        signal.throwIfAborted();
+        land=fresh;
+      }
+      if (change) home();
     }
-    if (failure || page.signal.aborted) return;
-    if (change) home();
     block('');
     request();
-  } catch (e) { if (!page.signal.aborted) fail(e); }
+  } catch (e) { if (!signal.aborted) fail(e); }
+  finally { owner.loading=false; }
 }
 
 function pan(dx,dy,zoom=1) {
@@ -196,7 +214,7 @@ get('#names').onclick=()=>{
 };
 play.onclick=()=>{
   if (playing) return pause();
-  playing=true; last=0;
+  playing=true;
   ui.playing(true);
   request();
 };
@@ -223,38 +241,51 @@ window.addEventListener('keydown',e=>{
 });
 
 try {
-  block('Checking local data…');
-  const catalogue=await loadCatalogue();
-  if (!selected.has('site') && !catalogue[key]) key=Object.keys(catalogue)[0] ?? key;
   block('Starting WebGPU…');
   engine=await import('@map3d/engine');
   ({show}=await import('./scene.js'));
-  page=engine.runPage(canvas,{
-    rendererOptions:{samples:4,shadowSize:3072,nearShadowSize:2048,vertexLimit:24_000_000,uploadBudgetMs:26},
-    size({width,ratio}) {
-      const w=16*clamp(Math.round(width*ratio/16),24,96);
-      return {width:w,height:w*9/16};
+  canvas.parentElement.classList.toggle('wide',!ui.graphics.choice);
+  page=ui.run({
+    desktop:{
+      rendererOptions:{samples:4,shadowSize:3072,nearShadowSize:2048,uploadBudgetMs:26},
+      size({width,ratio}) {
+        const w=16*clamp(Math.round(width*ratio/16),24,96);
+        return {width:w,height:w*9/16};
+      },
     },
+    rendererOptions:{vertexLimit:24_000_000},
+    loading:()=>busy,
     continuous:()=>playing && !busy,
-    async setup({renderer:gpu,signal}) {
+    async setup({renderer:gpu,signal,compact}) {
+      block('Checking local data…');
+      const catalogue=await loadCatalogue(signal);
+      signal.throwIfAborted();
+      if (!selected.has('site') && !catalogue[key]) key=Object.keys(catalogue)[0] ?? key;
+      session={signal,compact};
       renderer=gpu;
+      signal.addEventListener('abort',()=>{
+        session=land=current=renderer=undefined;
+        peaks.replaceChildren();
+        delete document.body.dataset.ready;
+      },{once:true});
       renderer.setLut(engine.createLut(32,cloudContrast));
       document.addEventListener('visibilitychange',()=>{ if (document.hidden) pause(); },{signal});
       await load(key,mode);
+      signal.throwIfAborted();
       return lookAround();
     },
     frame:picture,
     onDraw(info,input) {
       current=input;
+      if (info.requested || info.resized || reset) markers();
       reset=false;
-      markers();
+      document.body.dataset.drawn=key;
       const exposure=ui.presented(info,input);
       if (exposure) {
         pause();
         reset=true;
         return exposure;
       }
-      return canvas.getContext('webgpu').getConfiguration().device.queue.onSubmittedWorkDone();
     },
     onError:fail,
   });

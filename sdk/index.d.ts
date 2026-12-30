@@ -693,6 +693,8 @@ export interface RenderEffects {
   precipitation?: number;
   /** Stabilize thin wires and catenary lines with screen-space coverage attenuation. Default true. */
   wireAa?: boolean;
+  /** Smooth high-contrast steps in a single-sample live view without lens blur. Default false. */
+  edgeAa?: boolean;
   /** Use the AgX film curve instead of the default one. */
   agx?: boolean;
   /** Strength of the colour table from `renderer.setLut`, 0..1. Without a table it changes nothing. Default 0. */
@@ -981,7 +983,7 @@ export interface LookFacts extends Partial<SceneFacts> {
 }
 export type LookEffect = 'sky' | 'bloom' | 'sunVeil' | 'relief' | 'reflections' | 'mirror' | 'wetMirror' |
   'weatherShelter' | 'nearShadowRange' | 'softShadows' | 'groundVariation' | 'groundContact' | 'groundCover' |
-  'wallShelter' | 'wallBounce' | 'crownShading' | 'shadeTint' | 'waves' | 'wireAa' | 'cloudDepth' | 'fogGlow' |
+  'wallShelter' | 'wallBounce' | 'crownShading' | 'shadeTint' | 'waves' | 'wireAa' | 'edgeAa' | 'cloudDepth' | 'fogGlow' |
   'surfaceDetail' | 'volumetrics' | 'cityLights' | 'giProbes' | 'depthOfField' | 'autoExposure' | 'lut';
 export interface LookOptions {
   /** Default medium. */
@@ -997,6 +999,15 @@ export interface OptionWarning {
   message: string;
 }
 export interface StreamingRenderer extends Renderer {
+  /** A tile edit is in progress. */
+  readonly uploading: boolean;
+  /** Estimated live GPU payload and the limits of this device. Byte counts exclude driver overhead. */
+  gpuInfo(): {
+    knownBytes: number;
+    maxTextureDimension2D: number;
+    maxBufferSize: number;
+    maxStorageBufferBindingSize: number;
+  };
   /** Read again after scene edits or setLut. */
   readonly facts: Readonly<SceneFacts>;
   /** Copy an immutable terrain snapshot or use uniform ground with null. */
@@ -1090,22 +1101,41 @@ export function createRenderer(
     onUploadEnd?: (spentMs: number) => void;
   }
 ): Promise<StreamingRenderer>;
+export type PageTier = TierName | QualityTier | 'auto';
+export interface PageQuality {
+  /** Effective frame profile. Absent for an unprofiled page. */
+  readonly tier?: TierName;
+  readonly automatic: boolean;
+  /** Zero through seven, in order of decreasing cost. Zero for fixed profiles. */
+  readonly step: number;
+  /** Multiplier on both sides of the base drawing buffer. */
+  readonly scale: number;
+}
 export interface Page {
   /** Queue one frame. Repeated requests before the next frame coalesce. */
   request(): void;
-  /** Aborted on disposal, device loss or failure. */
+  /** Change buffer sizing, sample count and live effects without rerunning setup. */
+  setTier(value: PageTier): void;
+  /** Set a draw cap from 1 through 240. Omit the value to restore the profile default. */
+  setMaxFps(value?: number): void;
+  /** Aborted on disposal or terminal failure. Remains live across a recovery. */
   readonly signal: AbortSignal;
   dispose(): void;
 }
 export interface PageSetup extends Pick<Page, 'request' | 'signal'> {
+  /** Aborted when this renderer closes, including before a recovery. */
+  readonly signal: AbortSignal;
   renderer: StreamingRenderer;
+  quality: PageQuality;
   /** Stop the page and report a failure from asynchronous application work. */
   fail(error: unknown): void;
 }
-export interface PageFrame extends Pick<PageSetup, 'request' | 'signal' | 'renderer'> {
+export interface PageFrame extends Pick<PageSetup, 'request' | 'signal' | 'renderer' | 'quality'> {
   /** Animation timestamp and time since the preceding callback, in milliseconds. */
   now: number;
   interval: number;
+  /** In onDraw, milliseconds between eligible draws, or zero across a break. */
+  drawInterval: number;
   aspect: number;
   /** The buffer changed size since the last successful draw. */
   resized: boolean;
@@ -1118,8 +1148,16 @@ export interface PageOptions {
   /** Additional facts override the renderer snapshot for this view. */
   facts?: LookFacts | ((info: PageFrame, frame: Frame) => LookFacts);
   disable?: readonly LookEffect[];
-  /** Canvas sizing, default renderer options and frame limits. */
-  tier?: TierName | QualityTier;
+  /** Use 'auto' for device selection and adaptive resolution and effects. */
+  tier?: PageTier;
+  /** Draw cap in frames per second, 1..240. Auto defaults to 30 on phones and tablets. */
+  maxFps?: number;
+  /** Ignore intervals during application loading in addition to SDK tile uploads. */
+  loading?: () => boolean;
+  /** Reopen once at lower settings on device loss. Defaults to true for an initial 'auto' tier. */
+  recoverDevice?: boolean;
+  /** Called after closing the lost renderer and before opening its replacement. */
+  onRecover?: (error: Error) => void;
   /** Without a look, set false to use the tier only for sizing and renderer creation. */
   limitFrames?: boolean;
   rendererOptions?: Omit<NonNullable<Parameters<typeof createRenderer>[1]>, 'onDeviceLost'>;
@@ -1127,10 +1165,11 @@ export interface PageOptions {
   pixelRatio?: number;
   maxPixels?: number;
   /** Override the default buffer size given CSS dimensions and the capped ratio. */
-  size?: (input: { width: number; height: number; ratio: number }) => { width: number; height: number };
+  size?: (input: { width: number; height: number; ratio: number; quality: PageQuality }) =>
+    { width: number; height: number } | undefined;
   /** Default true. Use false for a still or a function for play and pause. */
   continuous?: boolean | (() => boolean);
-  /** Complete before the first frame. Optionally return a cleanup function. */
+  /** Called once per renderer, including on recovery. Optionally return a cleanup function. */
   setup?: (page: PageSetup) => void | (() => void) | Promise<void | (() => void)>;
   frame: (info: PageFrame) => Frame | null | undefined;
   /** Receives the frame sent to draw, after any tier limits. A promise delays the next frame. */
@@ -1726,6 +1765,8 @@ export interface DeviceCapabilities {
   deviceMemory?: number;
   hardwareConcurrency?: number;
 }
+/** Read synchronous browser hints for pickTier without requesting a GPU adapter. */
+export function pageCapabilities(win?: Window): DeviceCapabilities;
 /** Returns a deterministic initial tier for the device. */
 export function pickTier(capabilities?: DeviceCapabilities): TierName;
 /** Times over the same recent frames, in milliseconds. */

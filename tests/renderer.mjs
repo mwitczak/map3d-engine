@@ -594,6 +594,10 @@ try {
   smooth = canvas.toDataURL();
   check(smooth !== single, 'Four samples change edge coverage');
   const liveBytes = replacement.tileMemory().liveBytes;
+  const gpu = replacement.gpuInfo();
+  check(gpu.knownBytes > liveBytes && gpu.maxTextureDimension2D > 0 &&
+    gpu.maxBufferSize >= gpu.maxStorageBufferBindingSize && gpu.maxStorageBufferBindingSize > 0,
+    'Known payload includes render targets and reports usable device limits');
   await rejects(() => replacement.setSamples(2), /1 or 4 samples/);
   check(replacement.samples === 4, 'Invalid samples preserve active quality');
   replacement.setSamples(1);
@@ -603,15 +607,18 @@ try {
   canvas.width = 640;
   check(replacement.draw(frame) && replacement.samples === 1 && canvas.toDataURL() === single,
     'Resume with single sampling without reloading tiles');
+  check(replacement.gpuInfo().knownBytes < gpu.knownBytes, 'Single sampling releases the multisampled targets');
   let finish;
   const edit = replacement.replaceTiles([scene.tiles[0].id],
     () => new Promise(resolve => { finish = resolve; }));
+  check(replacement.uploading, 'Pending edits suspend quality sampling');
   replacement.setSamples(4);
   canvas.width = 803;
   dynamic.dynamics.environment.rain = 1;
   check(replacement.draw(dynamic), 'Resize and draw precipitation with multisampling');
   finish(scene.tiles[0]);
   await edit;
+  check(!replacement.uploading, 'Completed edits resume quality sampling');
   check(replacement.samples === 4 && context.getConfiguration().device === device &&
     replacement.tileMemory().liveBytes === liveBytes, 'Quality switch preserves device and tile edits');
   canvas.width = 640;

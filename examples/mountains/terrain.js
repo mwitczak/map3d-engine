@@ -6,6 +6,13 @@ export const rings = [
   [60, 10560], [120, 21120], [240, 41040],
 ].map(([step, radius]) => ({ step, radius }));
 
+// Subsets of the same measured lattice. Each boundary is divisible by the
+// next pitch, including the transition across the 15 m forest inset.
+export const phoneRings = [
+  [1, 40], [5, 180], [10, 540], [30, 1440],
+  [60, 4440], [120, 10560], [240, 41040],
+].map(([step, radius]) => ({ step, radius }));
+
 const norm = (x, y) => Math.max(Math.abs(x), Math.abs(y));
 
 const inside=(r,x,y)=>x>=r.west && x<=r.east && y>=r.south && y<=r.north;
@@ -41,10 +48,13 @@ function grid(step, west,south,east,north) {
   return {step,index,ids,id:(a,b)=>ids[index(a,b)]};
 }
 
-export function terrain(origin, heights, cover, detail, layout=rings) {
-  const count=pointCount(detail,layout);
-  if (heights.byteLength !== count*2 || cover.length !== count)
+export function terrain(origin, heights, sourceCover, sourceDetail, sourceLayout=rings, compact=false) {
+  const expected=pointCount(sourceDetail,sourceLayout);
+  if (heights.byteLength !== expected*2 || sourceCover.length !== expected)
     throw Error('Wrong grid size');
+  const detail=compact ? undefined : sourceDetail, layout=compact ? phoneRings : sourceLayout;
+  const count=compact ? pointCount(detail,layout) : expected;
+  const cover=compact ? new Uint8Array(count) : sourceCover;
   const data = new DataView(heights.buffer,heights.byteOffset,heights.byteLength);
   const x = new Int32Array(count), y = new Int32Array(count);
   const z = new Float32Array(count), spacing = new Uint8Array(count);
@@ -53,15 +63,26 @@ export function terrain(origin, heights, cover, detail, layout=rings) {
     ...grid(step,-r,-r,r,r), radius:r, inner:layout[i-1]?.radius ?? -1,
   }));
   const extra=detail && grid(detail.step,detail.west,detail.south,detail.east,detail.north);
-  let level = 0, last = 0;
-  samples((a,b,step,i) => {
-    if (level+1 < levels.length && levels[level].step !== step) ++level;
-    const g = levels[level].step===step ? levels[level] : extra;
+  let level = 0, last = 0, used = 0;
+  samples((a,b,step,source) => {
+    // Delta decoding must visit even the samples we discard.
+    last = (last+data.getInt16(source*2,true)) & 65535;
+    let g;
+    if (compact) {
+      const r=norm(a,b);
+      g=levels.find(grid=>r<=grid.radius);
+      if (a%g.step || b%g.step) return;
+      cover[used]=sourceCover[source];
+    } else {
+      if (level+1 < levels.length && levels[level].step !== step) ++level;
+      g = levels[level].step===step ? levels[level] : extra;
+    }
+    const i=used++;
     g.ids[g.index(a,b)] = i;
-    x[i] = a; y[i] = b; spacing[i] = step;
-    last = (last+data.getInt16(i*2,true)) & 65535;
+    x[i] = a; y[i] = b; spacing[i] = g.step;
     z[i] = last/25 - drop(a,b);
-  },detail,layout);
+  },sourceDetail,sourceLayout);
+  if (used!==count) throw Error('Missing samples in terrain grid');
 
   function regular(id,a,b,d,face) {
     const sw=id(a,b), se=id(a+d,b), ne=id(a+d,b+d), nw=id(a,b+d);

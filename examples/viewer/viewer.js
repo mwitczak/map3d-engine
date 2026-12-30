@@ -1,4 +1,3 @@
-import { runPage } from '@map3d/engine';
 import { SEASONS, WEATHER, attachOrbit, clamp, orbitFrom, orbitPose } from '@map3d/kit';
 import { createFilm } from './film.js';
 import { sceneControls, sceneLine } from './scenes.js';
@@ -7,7 +6,7 @@ import { climate, viewer } from './ui.js';
 const canvas = document.querySelector('canvas'), status = document.querySelector('output'), veil = document.querySelector('#veil');
 let demo, world, film, ui, line, ready;
 const url = new URL(location.href), query = url.searchParams;
-document.body.classList.toggle('timed', query.get('timings') === '1');
+document.body.classList.toggle('timed', query.get('timings') === '1' && query.get('stats') !== '1');
 
 const say = async text => { status.textContent = text; await new Promise(done => setTimeout(done, 20)); };
 
@@ -65,6 +64,7 @@ function control(signal) {
   for (const key of ['season', 'weather']) document.getElementById(key).onchange = e => { take(); film.choice[key] = e.target.value; };
   if (demo.scenes?.length) line = sceneLine(demo.scenes, i => {
     film.select(i);
+    if (query.has('tier') && ui.graphics.choice) query.set('tier', ui.graphics.choice);
     history.replaceState(history.state, '', url);
     show();
   }, signal);
@@ -92,14 +92,24 @@ export function run(options) {
   if (query.has('samples')) rendererOptions.samples = Number(query.get('samples'));
   if (query.has('shadow')) rendererOptions.shadowSize = Number(query.get('shadow'));
   if (query.has('light')) rendererOptions.indirectLight = query.get('light') === '1';
-  const timings = query.get('timings') === '1';
-  return runPage(canvas, {
-    tier: demo.tier, look: demo.look, pixelRatio: Number(query.get('ratio') ?? 1.5),
-    rendererOptions: { ...rendererOptions, vertexLimit: demo.vertexLimit, timings },
-    async setup({ renderer, signal, fail }) {
-      world = await demo.open(renderer, say, fail, { time: film.time, choice: film.choice, signal });
+  const timings = document.body.classList.contains('timed');
+  return ui.run({
+    desktop: { tier: demo.tier, rendererOptions },
+    look: demo.look, pixelRatio: Number(query.get('ratio') ?? 1.5),
+    rendererOptions: { ...(demo.vertexLimit && { vertexLimit: demo.vertexLimit }), timings },
+    loading: () => !!world?.pending,
+    async setup({ renderer, signal, fail, compact }) {
+      ready = undefined;
+      const next = await demo.open(renderer, say, fail, { time: film.time, choice: film.choice, signal, compact });
       signal.throwIfAborted();
-      return control(signal);
+      world = next;
+      const detach = control(signal);
+      return () => {
+        detach();
+        world = line = undefined;
+        document.querySelector('#film-line')?.replaceChildren();
+        document.querySelector('#scene-card')?.replaceChildren();
+      };
     },
     frame: picture,
     onDraw(info, frame) {

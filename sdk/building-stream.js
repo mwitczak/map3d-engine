@@ -302,9 +302,11 @@ export function openStream(renderer, options, builder, meter, base) {
     async dispose() {
       if (closed) return;
       closed = true;
-      await this.clear();
-      builder?.dispose();
-      meter?.dispose();
+      try { await this.clear(); }
+      finally {
+        builder?.dispose();
+        meter?.dispose();
+      }
     },
   };
 }

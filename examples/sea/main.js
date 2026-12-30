@@ -1,4 +1,3 @@
-import { runPage } from '@map3d/engine';
 import { viewer } from '../viewer/ui.js';
 import { views, profiles, frameAt } from './scene.js';
 import { compare, link, lookAround, point, readView, scenes, solar } from './controls.js';
@@ -19,15 +18,17 @@ const ui = viewer('Sea', {
   help: 'Drag to aim. Scroll or pinch to zoom. B changes shores, N looks down, C resets. Space pauses the waves.',
   filename: () => 'sea-' + state.view + '.png',
 });
-let redraw, withMoorings, then, next;
+let redraw, withMoorings;
+if (ui.graphics.phone) {
+  state.rate = 30;
+  el('rate').disabled = true;
+}
 
-function picture({ now, aspect, requested }) {
-  if (!requested && now + 1 < next) return;
-  if (state.running && then !== undefined) state.time = (state.time + Math.min(0.1, (now - then) / 1000)) % 86400;
-  then = now;
-  const interval = 1000 / state.rate;
-  next = !next || requested || next + interval < now ? now + interval : next + interval;
-  return withMoorings(frameAt(state, aspect));
+function picture({ interval, aspect, quality }) {
+  if (state.running) state.time = (state.time + Math.min(0.1, interval / 1000)) % 86400;
+  const tier = quality.tier;
+  const preset = tier === 'low' ? 'compact' : tier === 'medium' ? 'balanced' : 'ultra';
+  return withMoorings(frameAt(tier ? { ...state, quality: preset } : state, aspect));
 }
 
 const windNames = ['Calm', 'Light air', 'Light breeze', 'Gentle breeze', 'Moderate breeze', 'Fresh breeze',
@@ -40,7 +41,7 @@ function update() {
   el('solar').textContent = solar(state.hour);
   el('force').textContent = state.bft + ' Bft';
   el('force').title = windNames[state.bft];
-  for (const key of ['height', 'hour', 'bft', 'quality', 'rate', 'sky']) el(key).value = state[key];
+  for (const key of ['height', 'hour', 'bft', 'rate', 'sky']) el(key).value = state[key];
   el('hour').setAttribute('aria-valuetext', solar(state.hour));
   el('bft').setAttribute('aria-valuetext', state.bft + ', ' + windNames[state.bft]);
   el('needle').style.transform = 'rotate(' + -state.heading + 'deg)';
@@ -56,16 +57,16 @@ function update() {
 }
 
 function controls(signal) {
+  el('view').replaceChildren();
   for (const [name, group] of [['Viewpoints', views], ['Scenes with weather', scenes]]) {
     const options = document.createElement('optgroup');
     options.label = name;
     for (const [id, { label }] of Object.entries(group)) options.append(new Option(label, id));
     el('view').append(options);
   }
-  el('play').onclick = () => { state.running = !state.running; then = undefined; update(); };
+  el('play').onclick = () => { state.running = !state.running; update(); };
   el('view').onchange = e => {
     point(state, e.target.value);
-    then = undefined;
     el('destinations').close();
     update();
     canvas.focus();
@@ -76,7 +77,7 @@ function controls(signal) {
     state.tilt = state.tilt === 90 ? (state.view === 'top' ? 23 : views[state.view].tilt) : 90;
     update();
   };
-  for (const key of ['height', 'hour', 'bft', 'rate']) {
+  for (const key of ['height', 'hour', 'bft']) {
     el(key).oninput = e => { state[key] = Number(e.target.value); update(); };
   }
   el('sky').onchange = e => { state.sky = e.target.value; update(); };
@@ -87,14 +88,14 @@ function controls(signal) {
       update();
     };
   }
-  el('quality').onchange = e => {
-    state.quality = e.target.value;
-    const url = new URL(link(state, true), location.href);
-    if (state.running) url.searchParams.set('play', '1');
-    location.search = url.search;
+  el('rate').onchange = e => {
+    state.rate = Number(e.target.value);
+    page.setMaxFps(state.rate);
+    update();
   };
   el('copy').onclick = async () => {
     const url = new URL(link(state, true), location.href);
+    if (ui.graphics.choice) url.searchParams.set('tier', ui.graphics.choice);
     try {
       await navigator.clipboard.writeText(url.href);
       el('copy').textContent = 'Link copied';
@@ -105,19 +106,22 @@ function controls(signal) {
   };
 
   signal.addEventListener('abort', lookAround(canvas, state, update), { once: true });
-  document.addEventListener('visibilitychange', () => { then = undefined; }, { signal });
   update();
 }
 
 const { samples, shadowSize, pixels } = profiles[state.quality];
-runPage(canvas, {
-  maxPixels: pixels, continuous: () => state.running,
-  rendererOptions: { samples, shadowSize, vertexLimit: 12000000 },
-  async setup({ renderer, signal, request }) {
+const page = ui.run({
+  desktop: { maxPixels: pixels, rendererOptions: { samples, shadowSize } },
+  maxFps: state.rate, continuous: () => state.running,
+  rendererOptions: { vertexLimit: 12_000_000 },
+  async setup({ renderer, signal, request, compact }) {
     redraw = request;
     controls(signal);
-    withMoorings = await loadCoast(renderer, status, signal);
+    const moorings = await loadCoast(renderer, status, signal, compact);
+    signal.throwIfAborted();
+    withMoorings = moorings;
     status('Lighting the sea…');
+    return () => { withMoorings = undefined; };
   },
   frame: picture,
   onDraw(info, frame) {

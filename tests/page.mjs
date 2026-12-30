@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { limitFrame, loadScene, packSource, packTile, runPage, tierCanvasSize, tierRendererOptions } from '../sdk/index.js';
+import { getTier, limitFrame, loadScene, packSource, packTile, pageCapabilities, pickTier, runPage, tierCanvasSize, tierRendererOptions } from '../sdk/index.js';
 import { startPage } from '../sdk/page.js';
+import { framePacer, pageQuality } from '../sdk/automatic.js';
 
 const tile = id => ({ id, meshes: [], instances: [] });
 const pack = { id: 'plain', version: '1.0.0', format: 1, models: {}, materials: {} };
@@ -145,12 +146,14 @@ function browser() {
   const canvas = { ownerDocument: doc, clientWidth: 800, clientHeight: 450, width: 300, height: 150 };
   const renderer = {
     disposed: 0, skip: false,
+    setSamples(count) { this.samples = count; },
     draw(input) { draws.push(input); return !this.skip; },
     dispose() { this.disposed++; },
   };
   const create = (target, { onDeviceLost, ...options }) => {
     assert.equal(target, canvas);
     renderer.options = options;
+    renderer.samples = options.samples ?? 1;
     lost = onDeviceLost;
     return renderer;
   };
@@ -308,6 +311,7 @@ test('startup and frame errors go to the caller, including a missing WebGPU API'
   runPage(b.canvas, { frame: assert.fail, onError: error => b.errors.push(error) });
   await setImmediate();
   assert.match(b.errors[0].message, /WebGPU.*HTTPS/);
+  assert.match(b.errors[0].message, /iOS 26/);
   const c = browser();
   c.start({ frame() { throw new Error('bad input'); } });
   await setImmediate();
@@ -326,4 +330,237 @@ test('pagehide during creation disposes a late renderer before setup', async () 
   assert.equal(b.renderer.disposed, 1);
   assert.equal(b.frames.size, 0);
   assert.deepEqual(b.errors, []);
+});
+
+function phone() {
+  const b = browser();
+  Object.assign(b.win.navigator, { userAgent: 'Mozilla/5.0 (iPhone) Safari', maxTouchPoints: 5, hardwareConcurrency: 6 });
+  Object.assign(b.win, { screen: { width: 390, height: 844 }, devicePixelRatio: 3 });
+  Object.assign(b.canvas, { clientWidth: 390, clientHeight: 844 });
+  return b;
+}
+
+test('phone selection works without Client Hints, memory, timestamps or an adapter query', () => {
+  const { win } = phone();
+  const device = pageCapabilities(win);
+  assert.equal(device.mobile, true);
+  assert.equal(pickTier(device), 'low');
+  win.navigator.userAgent = '';
+  win.screen = { width: 844, height: 390 };
+  assert.equal(pageCapabilities(win).mobile, true);
+  win.screen = { width: 1024, height: 768 };
+  win.navigator.platform = 'MacIntel';
+  assert.equal(pageCapabilities(win).tablet, true);
+  win.navigator.maxTouchPoints = 0;
+  assert.equal(pageCapabilities(win).mobile, false);
+  assert.equal(pageCapabilities(win).tablet, false);
+});
+
+test('cap keeps a fractional deadline at 30, 60, 90 and 120 Hz and never draws a catch-up pair', () => {
+  for (const hz of [30, 60, 90, 120]) {
+    const pacer = framePacer(), draws = [];
+    for (let i = 0; i <= 3 * hz; i++) {
+      const time = Math.round(i * 1000 / hz);
+      if (pacer.accepts(time, 30)) draws.push(time);
+    }
+    assert.deepEqual(draws, Array.from({ length: 91 }, (_, i) => Math.round(i * 1000 / 30)));
+    assert(pacer.accepts(5010, 30));
+    assert(!pacer.accepts(5027, 30));
+    assert(pacer.accepts(5043, 30));
+    pacer.reset();
+    assert(pacer.accepts(5050, 30));
+  }
+});
+
+test('Auto scales before reducing live effects and backs off after a failed increase', () => {
+  const q = pageQuality({ mobile: true }, 'auto');
+  const sample = (ms, count) => { for (let i = 0; i < count; i++) q.sample(ms); };
+  assert.equal(q.fps, 30);
+  const initial = q.profile.effects;
+  assert(initial.wireAa && initial.groundCover > 0);
+  assert.equal(getTier('low').effects.groundCover, 0);
+  for (const scale of [0.93, 0.86, 0.79, 0.72, 0.65]) {
+    sample(50, 34);
+    assert.equal(q.state.scale, scale);
+    assert.deepEqual(q.profile.effects, initial);
+  }
+  sample(50, 34);
+  assert(q.profile.effects.groundCover < initial.groundCover && q.smooth);
+  sample(50, 160);
+  assert.equal(q.state.step, 7);
+  assert.equal(q.state.scale, 0.65);
+  assert.equal(q.smooth, false);
+  sample(1000 / 30, 600);
+  assert.equal(q.state.step, 7);
+  sample(1000 / 30, 200);
+  assert.equal(q.state.step, 6);
+  sample(50, 45);
+  assert.equal(q.state.step, 7);
+  sample(1000 / 30, 900);
+  assert.equal(q.state.step, 7);
+  sample(1000 / 30, 630);
+  assert.equal(q.state.step, 6);
+  q.select('auto', true);
+  assert.equal(q.state.step, 7);
+  assert.equal(q.state.scale, 0.65);
+});
+
+test('30 Hz power saving and a single long stall leave the phone profile alone', () => {
+  const q = pageQuality({ mobile: true }, 'auto');
+  for (let i = 0; i < 900; i++) q.sample(i === 150 ? 1600 : [33, 33, 34][i % 3]);
+  assert.deepEqual(q.state, { tier: 'low', automatic: true, step: 0, scale: 1 });
+  assert.throws(() => q.setMaxFps(0), RangeError);
+  assert.throws(() => q.setMaxFps(Infinity), RangeError);
+});
+
+test('Auto draws synchronously and advances motion by elapsed draw time at either refresh rate', async () => {
+  for (const hz of [30, 120]) {
+    const b = phone(), output = [], input = { camera: { focus: 50, blur: 3 } };
+    const page = b.start({
+      tier: 'auto', frame: () => input,
+      onDraw(info, frame) { output.push({ ...info, frame }); },
+    });
+    await setImmediate();
+    const first = b.tick(0);
+    assert.equal(output.length, 1);
+    await first;
+    for (let i = 1; i <= hz * 2; i++) await b.tick(i * 1000 / hz);
+    assert.equal(output.length, 61);
+    assert.equal(Math.round(output.reduce((sum, d) => sum + d.interval, 0)), 2000);
+    assert.equal(output[0].drawInterval, 0);
+    assert(output.every(d => d.quality.step === 0 && d.frame.dynamics.effects.edgeAa && !d.frame.camera.blur));
+    assert.equal(input.dynamics, undefined);
+    assert.equal(b.renderer.options.vertexLimit, 3_000_000);
+    assert.equal(b.renderer.options.samples, 1);
+    assert.deepEqual(b.errors, []);
+    page.dispose();
+  }
+});
+
+test('a resolved onDraw promise keeps the cap and a long capture breaks the interval', async () => {
+  const b = phone(), output = [];
+  const page = b.start({ tier: 'auto', async onDraw(info) { output.push(info); } });
+  await setImmediate();
+  for (const now of [0, 17, 33, 50, 67, 2000, 2017, 2033]) await b.tick(now);
+  assert.deepEqual(output.map(info => info.now), [0, 33, 67, 2000, 2033]);
+  assert.deepEqual(output.map(info => info.drawInterval), [0, 33, 34, 0, 33]);
+  assert.deepEqual(output.map(info => info.interval), [0, 33, 34, 0, 33]);
+  page.dispose();
+});
+
+test('loading, uploads, interrupted presentations, resize and background time are excluded', async () => {
+  const b = phone();
+  let loading = true, now = 0, seen;
+  const page = b.start({ tier: 'auto', loading: () => loading, onDraw(info) { seen = info; } });
+  await setImmediate();
+  async function frames(count, each = () => {}) {
+    for (let i = 0; i < count; i++) { each(); await b.tick(now += 50); }
+  }
+  await frames(60);
+  assert.equal(seen.drawInterval, 0);
+  loading = false;
+  b.renderer.uploading = true;
+  await frames(60);
+  b.renderer.uploading = false;
+  await frames(50, () => { b.canvas.clientWidth += 2; b.resize(); });
+  b.renderer.skip = true;
+  await frames(5);
+  b.renderer.skip = false;
+  await frames(1);
+  assert.equal(seen.drawInterval, 0);
+  b.hidden(true);
+  now += 60_000;
+  assert.equal(b.frames.size, 0);
+  b.hidden(false);
+  await frames(1);
+  assert.equal(seen.interval, 0);
+  assert.equal(seen.quality.step, 0);
+  const before = b.canvas.width;
+  await frames(36);
+  assert.equal(seen.quality.step, 1);
+  assert.equal(b.canvas.width, Math.round(before * 0.93));
+  assert.equal(b.renderer.disposed, 0);
+  page.dispose();
+});
+
+test('short streaming edits exclude both adjacent intervals but allow adaptation between edits', async () => {
+  const b = phone(), output = [];
+  const page = b.start({ tier: 'auto', onDraw(info) { output.push(info); } });
+  await setImmediate();
+  for (let i = 0; i < 50; i++) {
+    b.renderer.uploading = i % 8 === 0;
+    await b.tick(i * 50);
+  }
+  assert.equal(output.at(-1).quality.step, 1);
+  assert.equal(output[8].drawInterval, 0);
+  assert.equal(output[9].drawInterval, 0);
+  assert.equal(output[10].drawInterval, 50);
+  page.dispose();
+});
+
+test('manual tier and cap changes reuse setup, renderer and demand scheduling', async () => {
+  const b = phone();
+  let setups = 0, latest;
+  const page = b.start({ tier: 'auto', continuous: false, setup() { setups++; }, onDraw(info) { latest = info; } });
+  await setImmediate();
+  await b.tick(0);
+  assert.equal(b.frames.size, 0);
+  page.setTier('high');
+  page.setMaxFps(30);
+  await b.tick(50);
+  assert.equal(latest.quality.tier, 'high');
+  assert.equal(latest.quality.automatic, false);
+  assert.equal(b.renderer.samples, 4);
+  page.request();
+  await b.tick(67);
+  assert.equal(b.draws.length, 2);
+  await b.tick(83);
+  assert.equal(b.frames.size, 0);
+  page.setTier('auto');
+  page.setMaxFps();
+  await b.tick(150);
+  assert.equal(b.renderer.samples, 1);
+  assert.equal(latest.quality.automatic, true);
+  assert.equal(setups, 1);
+  assert.equal(b.renderer.disposed, 0);
+  assert.deepEqual(b.errors, []);
+  page.dispose();
+});
+
+test('one loss reopens at lower cost, isolates a late setup, and a second loss stops', async () => {
+  const b = phone(), signals = [], cleaned = [], recovered = [];
+  let release, step;
+  const page = b.start({
+    tier: 'auto', rendererOptions: { samples: 4, shadowSize: 4096 },
+    onRecover: error => recovered.push(error),
+    async setup({ signal, fail, quality }) {
+      signals.push(signal);
+      if (signals.length === 1) {
+        await new Promise(resolve => { release = resolve; });
+        fail(new Error('stale failure'));
+      }
+      step = quality.step;
+      return () => cleaned.push(signal);
+    },
+  });
+  await setImmediate();
+  const first = new Error('device lost'), second = new Error('lost again');
+  b.lose(first);
+  await setImmediate();
+  assert(signals[0].aborted && !signals[1].aborted && !page.signal.aborted);
+  assert.equal(step, 3);
+  assert.equal(b.renderer.options.samples, 1);
+  assert.equal(b.renderer.options.shadowSize, 1024);
+  release();
+  await setImmediate();
+  assert.deepEqual(cleaned, [signals[0]]);
+  await b.tick();
+  assert.deepEqual(b.errors, []);
+  b.lose(second);
+  assert.deepEqual(recovered, [first]);
+  assert.deepEqual(b.errors, [second]);
+  assert.deepEqual(cleaned, signals);
+  assert(page.signal.aborted && signals[1].aborted);
+  assert.equal(b.renderer.disposed, 2);
+  assert.equal(b.frames.size, 0);
 });

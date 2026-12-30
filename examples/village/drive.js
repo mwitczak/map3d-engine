@@ -1,4 +1,3 @@
-import { runPage } from '@map3d/engine';
 import { SEASONS, WEATHER, attachOrbit, orbitFrom, orbitPose } from '@map3d/kit';
 import { climate, viewer } from '../viewer/ui.js';
 import { prepare, openDistrict, selectBuilding } from '../buildings/prepare.js';
@@ -6,14 +5,14 @@ import { cameras, place } from './valley.js';
 
 export function drive(title, stops, start, preset, query) {
   const canvas = document.querySelector('canvas'), label = document.querySelector('#building');
-  document.querySelector('#view').className = 'wide';
-  let selected, orbit, loaded, pending, presented, app, district, request, fail;
+  const view = document.querySelector('#view');
+  let selected, orbit, loaded, pending, presented, app, district, request, fail, spacing;
   let driving = false, time = Number(query.get('t') ?? 3);
   const choice = { season: query.get('season') ?? 'summer', hour: Number(query.get('hour') ?? 9.1),
     weather: query.get('weather') ?? 'clear' };
   const ui = viewer(title, {
     dock: '<button id="drive"></button>' + climate(SEASONS, WEATHER),
-    help: 'Drag to orbit. Shift-drag to pan. Scroll to zoom. Select a building for details. Space starts or stops the drive. R resets.',
+    help: 'Drag to orbit. Shift-drag to pan. Scroll or pinch to zoom. Select a building for details. Space starts or stops the drive. R resets.',
     filename: () => preset + '-' + selected + '.png',
   });
 
@@ -27,6 +26,7 @@ export function drive(title, stops, start, preset, query) {
     for (const item of stops) item.setAttribute('aria-pressed', String(item === button));
     selected = button.value;
     query.set('view', selected);
+    if (query.has('tier') && ui.graphics.choice) query.set('tier', ui.graphics.choice);
     history.replaceState(null, '', '?' + query);
     ui.place(button.textContent);
     ui.busy('Opening the village…');
@@ -51,7 +51,7 @@ export function drive(title, stops, start, preset, query) {
     }
     ui.hour(choice.hour);
     document.querySelector('#hour').oninput = e => { choice.hour = e.target.valueAsNumber; ui.hour(choice.hour); request(); };
-    visit(start);
+    visit(stops.find(b => b.value === selected) ?? start);
     return attachOrbit(canvas, {
       read: () => orbit, write: value => { stop(); orbit = value; request(); },
       limits: { minPitch: 0.035, minDistance: 4, maxDistance: 1800, area: { minX: -1300, maxX: 2020, minY: -120, maxY: 165 } },
@@ -71,28 +71,42 @@ export function drive(title, stops, start, preset, query) {
     const { camera } = frame, { eye } = camera;
     const overview = eye[2] > 420;
     if (!pending && (!loaded || (loaded.orbit !== orbit && (overview || loaded.eye[2] > 420 ||
-        Math.hypot(eye[0] - loaded.eye[0], eye[1] - loaded.eye[1]) >= 8)))) {
+        Math.hypot(eye[0] - loaded.eye[0], eye[1] - loaded.eye[1]) >= spacing)))) {
       loaded = { orbit, eye };
-      pending = district.update({ focus: eye, ...(overview && { overview: { camera, aspect } }) })
-        .then(() => { pending = undefined; request(); }, fail);
+      const current = district;
+      pending = current.update({ focus: eye, ...(overview && { overview: { camera, aspect } }) })
+        .then(() => { if (current === district) { pending = undefined; request(); } }, fail);
     }
     if (!pending || driving) return frame;
   }
 
-  return runPage(canvas, {
-    tier: 'medium', look: 'outdoor-v1', size: () => ({ width: 1920, height: 1080 }),
+  view.classList.toggle('wide', !ui.graphics.choice);
+  return ui.run({
+    desktop: { tier: 'medium', size: () => ({ width: 1920, height: 1080 }) },
+    look: 'outdoor-v1', loading: () => !!pending,
     continuous: () => driving,
     async setup(page) {
-      const { renderer, signal } = page;
+      const { renderer, signal, compact } = page;
       ({ request, fail } = page);
-      app = place(preset);
-      const architecture = await prepare(app.site(), app.pack, { preset, colorLimit: 16 });
-      district = await openDistrict(renderer, architecture, app.tiles, { worker: !query.has('sync'), signal });
+      const tier = compact ? 'low' : 'medium';
+      spacing = compact ? 16 : 8;
+      const next = place(preset, tier);
+      const architecture = await prepare(next.site(), next.pack, { preset, colorLimit: 16, tier });
+      const opened = await openDistrict(renderer, architecture, next.tiles, {
+        worker: !query.has('sync'), signal, compact, limits: compact ? { sceneCorners: 3_000_000 } : undefined,
+      });
+      signal.throwIfAborted();
+      district = opened;
+      app = next;
       selectBuilding(canvas, district, architecture.plans, () => presented?.camera, text => {
         stop();
         label.textContent = text;
-      });
-      return controls();
+      }, signal);
+      const detach = controls();
+      return () => {
+        detach();
+        pending = presented = district = app = loaded = undefined;
+      };
     },
     frame: picture,
     onDraw(info, frame) {

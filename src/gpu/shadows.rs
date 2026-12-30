@@ -67,6 +67,16 @@ impl Shadows {
         [&self.far, near, spot, shelter]
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn bytes(&self) -> u64 {
+        let depth = |side: u32| 4 * u64::from(side).pow(2);
+        let mut bytes = depth(self.sizes.far) + depth(1);
+        for (map, size) in [(&self.near, self.sizes.near), (&self.spot, self.sizes.spot), (&self.shelter, SHELTER_SIZE)] {
+            if let Some(map) = map { bytes += depth(size) + map.camera.size(); }
+        }
+        bytes
+    }
+
     #[cfg(any(target_arch = "wasm32", test))]
     pub fn added_bytes(&self, before: &Self) -> u64 {
         [

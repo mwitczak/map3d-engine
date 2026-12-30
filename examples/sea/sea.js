@@ -11,8 +11,8 @@ export function seaState(bft, fine = false) {
 const bell = x => Math.exp(-x * x);
 
 /** Zero depth follows the mapped waterline. Rows run offshore. Exposure is independent of depth. */
-export function shelf() {
-  const step = 16, columns = 2048, rows = 449, firstRow = -5728;
+export function shelf(compact = false) {
+  const step = compact ? 32 : 16, columns = compact ? 1025 : 2048, rows = compact ? 225 : 449, firstRow = -5728;
   const depth = new Array(columns * rows), exposure = new Array(depth.length);
   for (let col = 0; col < columns; col++) {
     const s = seam + step * col;

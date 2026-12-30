@@ -1,20 +1,22 @@
 import { Shapes, clamp, cut, inside, noise, random, step, toSegment } from '@map3d/kit';
-import { terrain } from './terrain.js';
+import { phoneRings, terrain } from './terrain.js';
 import { sites } from './sites.js';
 import { decodeLine } from '../viewer/lines.js';
 
 const prepare='Run node examples/mountains/prepare.mjs --fetch from the repository root, then reload this page.';
 let catalogue;
 
-export async function loadCatalogue() {
-  const response=await fetch(new URL('data/index.json',import.meta.url),{cache:'no-store'});
+export async function loadCatalogue(signal) {
+  const response=await fetch(new URL('data/index.json',import.meta.url),{cache:'no-store',signal});
   if (!response.ok) throw Error(prepare);
-  catalogue=await response.json();
+  const fresh=await response.json();
+  signal?.throwIfAborted();
+  catalogue=fresh;
   return catalogue;
 }
 
-async function read(entry) {
-  const response = await fetch(new URL('data/'+entry.file,import.meta.url));
+async function read(entry,signal) {
+  const response = await fetch(new URL('data/'+entry.file,import.meta.url),{signal});
   if (!response.ok) throw Error(prepare);
   const bytes = await response.arrayBuffer();
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
@@ -24,12 +26,13 @@ async function read(entry) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function landscape(key) {
+export async function landscape(key,compact=false,signal) {
   if (!catalogue[key]?.peaks) throw Error(prepare);
   const { ground, land, map, objects, peaks } = catalogue[key];
-  const [heights, cover, vectors, tops] = await Promise.all([ground,land,map,objects].map(read));
+  const [heights, cover, vectors, tops] = await Promise.all([ground,land,map,objects].map(entry=>read(entry,signal)));
+  signal?.throwIfAborted();
   const site = { ...sites[key], peaks };
-  const mesh = terrain(site.origin,heights,cover,site.detail);
+  const mesh = terrain(site.origin,heights,cover,site.detail,undefined,compact);
   const features = JSON.parse(new TextDecoder().decode(vectors)).map(([type,id,line]) =>
     ({ type, id, points: decodeLine(line) }));
   return { key, site, mesh, features, ...surface(key,mesh,features,tops) };
@@ -276,9 +279,9 @@ export function deposits({key,mesh:{x,y,z},gradients:{east,north}}) {
   return snow;
 }
 
-function drifts(mesh,snow) {
+function drifts(mesh,snow,compact) {
   const basis=t=>[(1-t)**3/6,(4-6*t*t+3*t**3)/6,(1+3*t+3*t*t-3*t**3)/6,t**3/6];
-  const radius=18, side=249, vertices=[], indices=[], next=random(682);
+  const radius=18, side=compact?125:249, vertices=[], indices=[], next=random(682);
   function coordinate(i) {
     const t=2*(i+0.36*(next()-0.5))/(side-1)-1;
     return radius*t*(0.62+0.38*t*t);
@@ -305,7 +308,11 @@ function drifts(mesh,snow) {
   return { id:'drifts', meshes:[{id:'crust',material:'snow',vertices,indices}], instances:[] };
 }
 
-export function groundTiles(land, snow) {
+export function groundTiles(land,snow) {
+  return groundBatches(land,snow).next().value;
+}
+
+export function* groundBatches(land,snow,compact=false) {
   const { key, mesh, type, canopy, variation } = land;
   const { x, y, z, spacing } = mesh;
   const farm=key==='gladyszow', alpine=key==='karpacz';
@@ -336,7 +343,7 @@ export function groundTiles(land, snow) {
     }
     return id;
   }
-  mesh.triangles((a,b,c)=>{
+  function face(a,b,c) {
     const d = Math.max(spacing[a],spacing[b],spacing[c]);
     const j = d*4+Number(x[a]+x[b]+x[c]>0)+2*Number(y[a]+y[b]+y[c]>0);
     let tile = tiles.get(j);
@@ -360,11 +367,25 @@ export function groundTiles(land, snow) {
       tile.groups[kind]=group={ mesh:m, lookup:new Map(), kind };
     }
     group.mesh.indices.push(point(group,a),point(group,b),point(group,c));
-  });
-  const result=[...tiles.values()].map(({groups,...data})=>data);
-  if (snow && key==='carynska') result.push(drifts(mesh,snow));
+  }
+  function take() {
+    const result=[...tiles.values()].map(({groups,...data})=>data);
+    tiles.clear();
+    return result;
+  }
+  if (compact) {
+    // Both axes are grid lines at every pitch and tile IDs already encode
+    // their quadrant. Drop the vertex lookup tables before each upload.
+    const radius=phoneRings.at(-1).radius;
+    for (const y0 of [-radius,0]) for (const x0 of [-radius,0]) {
+      mesh.cellsIn(x0,y0,x0+radius,y0+radius,face);
+      yield take();
+    }
+  } else mesh.triangles(face);
+  const result=take();
+  if (snow && key==='carynska') result.push(drifts(mesh,snow,compact));
   if (land.water.length) result.push({id:'lake',meshes:land.water,instances:[]});
-  return result;
+  if (result.length) yield result;
 }
 
 export function weatherField(ground) {

@@ -268,6 +268,16 @@ impl CanvasRenderer {
 
     pub fn tile_memory(&self) -> Vec<f64> { self.engine.tile_memory() }
 
+    pub fn gpu_info(&self) -> Vec<f64> {
+        let limits = self.engine.device.limits();
+        vec![
+            self.engine.known_gpu_bytes() as f64,
+            f64::from(limits.max_texture_dimension_2d),
+            limits.max_buffer_size as f64,
+            limits.max_storage_buffer_binding_size as f64,
+        ]
+    }
+
     pub fn tile_corners(&self) -> usize { self.engine.tile_corners() }
 
     pub fn draw_tile_prefix(&mut self, prefix: String) { self.engine.draw_tile_prefix = prefix; }

@@ -142,6 +142,11 @@ fn volume(device: &Device, side: u32, slices: u32) -> Texture {
 }
 
 impl WallLight {
+    #[cfg(target_arch = "wasm32")]
+    pub fn bytes(&self) -> u64 {
+        if self.texture.is_some() { u64::from(SIDE * SIDE * SLICES) * 8 } else { 8 }
+    }
+
     pub fn new(device: &Device) -> Self {
         Self { view: volume(device, 1, 1).create_view(&Default::default()), texture: None, tracker: Tracker::default(), origin: None }
     }

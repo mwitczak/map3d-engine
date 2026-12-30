@@ -126,12 +126,37 @@ fn agx(color: vec3f) -> vec3f {
     return pow(clamp(outset * curve, vec3f(0), vec3f(1)), vec3f(2.2));
 }
 
+// Four neighbours in the existing lens pass. Leave flat surfaces and straight
+// edges alone. Weight the taps by inverse brightness to contain HDR highlights.
+fn edgeFilter(p: vec2i, center: vec3f) -> vec3f {
+    let n = textureLoad(hdr, bound(p + vec2i(0,-1)), 0).rgb;
+    let s = textureLoad(hdr, bound(p + vec2i(0, 1)), 0).rgb;
+    let e = textureLoad(hdr, bound(p + vec2i(1, 0)), 0).rgb;
+    let w = textureLoad(hdr, bound(p + vec2i(-1,0)), 0).rgb;
+    let y = vec3f(0.2126, 0.7152, 0.0722);
+    let a = dot(center, y);
+    let b = vec4f(dot(n,y), dot(s,y), dot(e,y), dot(w,y));
+    let hi = max(a, max(max(b.x,b.y), max(b.z,b.w)));
+    let lo = min(a, min(min(b.x,b.y), min(b.z,b.w)));
+    let span = hi - lo;
+    if (span < max(0.025, 0.14 * hi)) { return center; }
+    let diagonal = min(abs(b.x-b.y), abs(b.z-b.w)) / span;
+    let thin = abs(a - dot(b, vec4f(0.25))) / span;
+    let blend = max(0.56 * smoothstep(0.18, 0.8, diagonal), 0.32 * smoothstep(0.28, 0.6, thin));
+    let weights = vec4f(1) / (vec4f(0.25) + max(b, vec4f(0)));
+    let mean = (n*weights.x + s*weights.y + e*weights.z + w*weights.w) / dot(weights, vec4f(1));
+    return mix(center, mean, blend);
+}
+
 fn gathered(p: vec2i) -> vec3f {
     let d = cameraSample(depth, p, 0);
     let z = cameraDistance(d);
     var x: vec3f;
     if (view.lens.w > 0.0) { x = aperture(p, z); }
-    else { x = textureLoad(hdr, p, 0).rgb; }
+    else {
+        x = textureLoad(hdr, p, 0).rgb;
+        if ((u32(view.look.z) & 2u) != 0u) { x = edgeFilter(p, x); }
+    }
     x *= contactAt(p, d);
     if (view.effects.y > 0.0) {
         let coords = (vec2f(p) + vec2f(0.5)) / (4.0 * vec2f(textureDimensions(glow)));
@@ -155,7 +180,7 @@ fn developed(p: vec2i, light: vec3f) -> vec4f {
     let luma = dot(x, vec3f(0.2126, 0.7152, 0.0722));
     x = clamp(mix(vec3f(luma), x, view.photo.w), vec3f(0), vec3f(65504));
     var mapped = clamp(x*(2.51*x+vec3f(0.03))/(x*(2.43*x+vec3f(0.59))+vec3f(0.14)), vec3f(0), vec3f(1));
-    if (view.look.z > 0.0) { mapped = agx(x); }
+    if ((u32(view.look.z) & 1u) != 0u) { mapped = agx(x); }
     if (view.city.x > 0.0) {
         let peak = max(x.r, max(x.g, x.b));
         let white = max(mapped.r, max(mapped.g, mapped.b));

@@ -4,10 +4,32 @@ import { barycentric, triangles } from './support/triangles.mjs';
 import { localImports } from '../scripts/local-imports.mjs';
 
 localImports('kit');
-const { across, avenue, createLand, road, street, track } = await import('../examples/village/land.js');
+const { across, avenue, createLand, phoneLand, road, street, track } = await import('../examples/village/land.js');
 const { pack } = await import('../examples/village/pack.js');
 
 const lands = Object.fromEntries(['spring', 'summer', 'autumn', 'winter'].map(s => [s, createLand(s)]));
+
+test('phone season changes leave the forest and village resident and stream only changed layers', () => {
+  function collect(season, options) {
+    const ids = new Set();
+    for (const batch of phoneLand(season, options)) {
+      assert.ok(batch.length > 0 && batch.length <= 4);
+      for (const { id } of batch) {
+        assert.ok(!ids.has(id), id);
+        ids.add(id);
+      }
+    }
+    return [...ids];
+  }
+  const summer = collect('summer');
+  for (const prefix of ['near/fields/', 'near/crops/', 'fixed/village/', 'fixed/forest/', 'far/'])
+    assert.ok(summer.some(id => id.startsWith(prefix)), prefix);
+  const autumn = collect('autumn', { initial: false });
+  assert.ok(autumn.some(id => id.startsWith('near/fields/')));
+  assert.ok(!autumn.some(id => id.startsWith('fixed/')));
+  const winter = collect('winter', { initial: false, farOnly: true });
+  assert.deepEqual(winter, autumn.filter(id => id.startsWith('far/')));
+});
 
 test('the village distinguishes worn tar, woodland litter, growing rows and harvest', () => {
   assert.equal(pack.finishes.road, 'asphalt');

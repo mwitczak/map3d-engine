@@ -1295,9 +1295,85 @@ Continuous drawing is the default. A still redraws on request, resize or
 resume and retries skipped presentations. Returning `undefined` skips the
 draw. `onDraw(info, frame)` receives the frame sent to the renderer and can
 return a promise to delay the next frame.
-Drawing pauses in hidden tabs. Device loss and errors stop the page and
-call `onError`. A non-persisted `pagehide` or `page.dispose()` aborts the
-signal, calls any cleanup returned by `setup` and disposes the renderer.
+Drawing pauses in hidden tabs. A non-persisted `pagehide` or `page.dispose()`
+aborts the page and renderer signals, calls any cleanup returned by `setup`
+and disposes the renderer. Errors and unrecovered device loss stop the page
+and call `onError`.
+
+### Automatic page quality
+
+Opt in with `tier: 'auto'`. The initial profile comes from
+`pickTier(pageCapabilities())`. The hints use the browser, touch support and
+screen size. Memory, Client Hints and GPU timestamps are optional. WebGPU
+requires a secure context and a compatible browser. Use iOS 26 or later on
+iPhone.
+
+```js
+import { loadScene, runPage } from '@map3d/engine';
+
+let seconds = 0;
+const page = runPage(canvas, {
+  tier: 'auto', look: 'outdoor-v1',
+  setup: ({ renderer, signal }) =>
+    loadScene(renderer, { pack, tiles: makeTiles(), signal }),
+  loading: () => switchingScene,
+  frame({ interval, aspect }) {
+    seconds += interval / 1000;
+    return frameAt(seconds, aspect);
+  },
+  onRecover: () => showStatus('Restoring graphics…'),
+  onError: error => showStatus(String(error)),
+});
+```
+
+- Auto caps phones and tablets at 30 draws per second. Other devices use the
+  initial profile's target. Fixed tiers have no default cap. Set `maxFps` or
+  call `page.setMaxFps(fps)` with a value from 1 through 240. Calling
+  `page.setMaxFps()` restores the default. The scheduler skips early animation
+  callbacks and leaves missed frames behind. Use `interval` in milliseconds
+  for motion. Keep `frame` synchronous and avoid waiting for submitted GPU
+  work in `onDraw`.
+- `setup`, `frame` and `onDraw` receive a `quality` snapshot with `automatic`,
+  effective `tier`, `step` and linear `scale`. Step zero starts at the tier
+  size. Steps 1–5 apply 93%, 86%, 79%, 72% and 65% to both dimensions and
+  scale the lens radii. A custom `size` function receives `quality` and sets
+  the unscaled dimensions. Return `undefined` for standard sizing.
+- On the low profile Auto retains wire coverage and caps ground cover at
+  0.35. It enables `edgeAa` on single-sample views unless explicitly disabled.
+  At minimum resolution step 6 applies low effect limits with a 0.18 cover
+  cap and 16 dynamic lights. Step 7 drops the automatic edge filter, wire
+  coverage and ground cover, caps shadows at 65 m and keeps eight lights.
+  Fixed tier profiles keep their original definitions.
+- `onDraw` receives `drawInterval` in milliseconds between eligible draws.
+  Zero marks a break in the data. Hidden pages, resizes, SDK tile uploads,
+  skipped frames, pauses and a true `loading()` are excluded. The controller
+  warms up for 0.5 s, then looks for repeated late frames over at least
+  1.2 s. A regular 30 Hz callback stream meets the phone budget. A quality
+  increase needs at least 24 s of steady draws. Failed probes extend the
+  wait up to two minutes.
+- `page.setTier('low')`, for example, changes the buffer size, live effects
+  and sample count. Use `page.setTier('auto')` to resume adaptation. Neither
+  operation reloads the scene. The controller leaves the sample count alone
+  while adapting. Shadow texture sizes, indirect lighting, streaming limits
+  and authored geometry remain as configured at startup.
+- `recoverDevice` defaults to true when starting in Auto and false otherwise.
+  On the first loss the page closes the renderer, calls `onRecover(error)`,
+  creates a single-sample renderer with low shadow limits and no indirect
+  light, then calls `setup` again in Auto at step 3 or one step below the
+  previous quality, whichever costs less, down to step 7. It bypasses custom sizing
+  and caps the replacement at 30 fps. A second loss or failed recovery calls
+  `onError`. Use the per-renderer `signal` from `setup` for uploads and event
+  listeners. It aborts before recovery. `page.signal` spans both renderers.
+  Recreate single-use iterators in `setup`.
+
+In the demos, open **More → Graphics quality**. The browser remembers menu
+choices where storage is available. A valid `?tier=auto|low|medium|high`
+overrides that choice for a visit. With neither, phones and tablets start in
+Auto and computers use each demo's original preset. Phones keep the 30 fps
+cap in manual modes. Add `?stats=1` or `&stats=1` to display local statistics.
+Mean fps uses up to 600 eligible intervals. The 1% low uses the mean duration
+of the slowest 1% of those intervals. The panel samples known GPU bytes at
+draw time and shows a separate tile peak. The readout sends no telemetry.
 
 ### Outdoor look
 
@@ -1479,6 +1555,7 @@ replaces it even at radius zero, which keeps the whole image sharp.
 | `reflections` | 0 to 1, 0 | Reflected sky and local lights on water and wet surfaces |
 | `sky` | 0 to 1, 0 | V1 blend towards a directional sky with a sun or moon disc. V2 draws its physical sky even at zero. |
 | `wireAa` | Boolean, true | Keep thin overhead wires steady instead of flickering in the distance |
+| `edgeAa` | Boolean, false | Smooth high-contrast steps using four neighbours in the lens pass. Applies to single-sample live frames without lens blur. |
 | `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
 | `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
 | `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |
@@ -1969,6 +2046,15 @@ These count requested buffer sizes and explicit byte limit rejections. They
 exclude GPU allocation errors and the static vertex limit. The snapshot
 stays available after device loss until disposal.
 
+`renderer.uploading` indicates a pending tile edit. `renderer.gpuInfo()`
+reports `knownBytes`, `maxTextureDimension2D` in pixels, and `maxBufferSize`
+and `maxStorageBufferBindingSize` in bytes. These limits belong to the opened
+device. The byte estimate includes the principal render targets, shadows,
+weather, tiles, shared and moving geometry, material and ocean resources.
+Swap-chain images, pipelines, allocator overhead, temporary photo work and
+browser memory fall outside the estimate. A sampled peak can miss short
+allocations between draws.
+
 To abandon work without evicting a valid tile, pass `{ signal }` from an
 `AbortController` to `addTile` or `replaceTile`. Aborting before commit
 prevents the swap. Await settlement before reusing an upload slot. Submitted
@@ -2172,8 +2258,9 @@ streamer.draw(frame);
 ## Quality tiers
 
 A quality tier is one frozen profile with the cost limits for a class of
-hardware: `low`, `medium`, `high` and `ultra`. The application keeps its look
-and decides when to change tier. The engine never does so on its own.
+hardware. The profiles are `low`, `medium`, `high` and `ultra`. Applications
+choose a profile directly or opt into [automatic page quality](#automatic-page-quality).
+Only the page API accepts the additional value `'auto'`.
 
 ```js
 import {

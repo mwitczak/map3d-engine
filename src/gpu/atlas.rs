@@ -20,6 +20,11 @@ pub(super) fn source(depth: Depth, sky: bool) -> String {
 }
 
 impl Pages {
+    #[cfg(target_arch = "wasm32")]
+    pub fn bytes(&self) -> u64 {
+        u64::from(self.texture.size().depth_or_array_layers) * crate::atlas::ATLAS_PAGE_BYTES
+    }
+
     pub fn upload(device: &Device, queue: &Queue, raw: &[impl AsRef<[u8]>], depth: Depth, sky: bool,
                   previous: Option<&Self>) -> Option<Box<Self>> {
         if raw.is_empty() { return None; }

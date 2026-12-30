@@ -697,6 +697,42 @@ impl Engine {
              f64::from(self.budget_rejections.get())]
     }
 
+    /// Nominal payload of the main live resources. Excludes the swap chain,
+    /// pipelines, driver allocations and temporary work such as photo jobs.
+    #[cfg(target_arch = "wasm32")]
+    pub fn known_gpu_bytes(&self) -> u64 {
+        let pixels = |div: u32| u64::from(self.size.width.div_ceil(div)) * u64::from(self.size.height.div_ceil(div));
+        let t = &self.targets;
+        let samples = u64::from(self.samples);
+        let colors = 1 + if t.multisampled.is_some() { samples } else { 0 };
+        let mut bytes = pixels(1) * (8 * colors + 4 * samples) + t.veil.state.size();
+        if t.indirect.is_some() { bytes += pixels(1) * (4 * colors + 8) + pixels(2) * 32; }
+        if t.contact.is_some() { bytes += pixels(2); }
+        if t.bloom.is_some() { bytes += pixels(4) * 16; }
+        if t.focus.is_some() { bytes += pixels(1) * 8 + pixels(2) * 32 + pixels(32) * 4; }
+        if t.volumetrics.is_some() { bytes += pixels(2) * 16; }
+        if let Some(r) = &self.reflections {
+            let half = u64::from(r.size.width.div_ceil(2)) * u64::from(r.size.height.div_ceil(2));
+            bytes += half * 16;
+            for mirror in [&self.mirror, &self.wet_mirror].into_iter().flatten() {
+                bytes += mirror.camera.size();
+                if mirror.scratch.is_none() { bytes += half * 4; }
+            }
+        }
+        bytes += self.tile_bytes.get() + self.shadows.bytes() + self.weather_bytes() + self.detail.material_bytes();
+        bytes += self.detail.roots.bytes() + self.detail.wall_light.bytes() + self.gi.bytes();
+        bytes += self.shared.buffer.size() + self.moving.buffer.size() + self.overlay.instance_bytes();
+        bytes += self.camera.size() + self.light_data.size() + self.light_cells.size() + self.cards.size() + self.grids.size();
+        if let Some(timer) = &self.timer { bytes += timer.buffer_bytes(); }
+        if let Some(lut) = &self.lut { bytes += lut.bytes; }
+        if let Some(atlas) = &self.atlas { bytes += atlas.bytes(); }
+        if let Some(glass) = &self.glass { bytes += glass.bytes(); }
+        if let Some(ocean) = &self.ocean { bytes += ocean.bytes; }
+        // The foliage records are already charged to the tiles.
+        if let Some(plants) = &self.plants { bytes += plants.stats.bytes[1] + plants.stats.bytes[2]; }
+        bytes
+    }
+
     fn admit(&self, more: u64) -> Result<u64> {
         let total = self.tile_bytes.get() + more;
         if self.tile_budget_bytes > 0 && total > self.tile_budget_bytes {
@@ -1178,6 +1214,9 @@ impl Engine {
         let wall_light = if enclosed {
             self.detail.wall_light.update(&self.queue, c, [fx.wall_shelter, fx.wall_bounce], || scene.buffers().filter_map(|tile| tile.light.as_ref()))
         } else { [[0.; 4]; 2] };
+        // The lens flags share a uniform slot. The still already integrates jittered samples.
+        let edge_aa = fx.edge_aa && self.samples == 1 && capture.is_none() && bokeh.is_none();
+        let lens_flags = u8::from(fx.agx) | (u8::from(edge_aa) << 1);
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: eye.extend(focal_pixels).to_array(),
@@ -1188,7 +1227,7 @@ impl Engine {
             display: [self.display_peak, fx.warmth, u8::from(fx.srgb_input) as f32, fx.sky],
             extra: [deck.and_then(|(drift, _)| drift).unwrap_or(frame.seconds % 86_400. * CLOUD_SPEED),
                 deck.map_or(fx.clouds, |(_, cover)| cover), seconds % 86_400., 0.],
-            look: [fx.soft_shadows, fx.ground_variation, f32::from(u8::from(fx.agx)), fx.waves],
+            look: [fx.soft_shadows, fx.ground_variation, f32::from(lens_flags), fx.waves],
             volume: [f32::from(u8::from(level.is_some())), level.unwrap_or(0.), fx.crown_shading, fx.fog_glow],
             air: [if deck.is_some() { 1. } else { fx.cloud_depth }, f32::from(u8::from(fx.wire_aa)),
                 f32::from(u8::from(deck.is_some())), f32::from(u8::from(fx.surface_detail))],

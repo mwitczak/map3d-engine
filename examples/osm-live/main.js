@@ -1,4 +1,4 @@
-import { applyLook, createRenderer, pickBuildingRay, tierCanvasSize, tierRendererOptions } from '@map3d/engine';
+import { pickBuildingRay } from '@map3d/engine';
 import { attachOrbit, clamp, clearTerrain, limitOrbit, orbitPose, panOrbit, screenRay, worldToScreen } from '@map3d/kit';
 import { createProjection } from '@map3d/osm';
 import { streetDecals } from '@map3d/city';
@@ -6,7 +6,7 @@ import { frame } from '../viewer/frame.js';
 import { conditions, SEASONS, WEATHER } from '../viewer/weather.js';
 import { climate, viewer } from '../viewer/ui.js';
 import { districtScene } from './scene.js';
-import { limits, stream } from './stream.js';
+import { limits, phoneLimits, stream } from './stream.js';
 import { presets, projectionAt } from './tiles.js';
 import { terrainPose } from './ground.js';
 import { geocoder } from './requests.js';
@@ -23,12 +23,13 @@ const params = new URLSearchParams(location.search);
 const findPlace = geocoder(params.get('geocoder'));
 const orbitLimits = { minDistance: 12, maxDistance: 320, minPitch: 0.12, maxPitch: 1.53 };
 const fovY = 0.62;
-let renderer, map, orbit, projection, choice, camera, selected, request, searchMessage, hasTiles;
-let pendingFrame, animation, statusTimer, urlTimer, stopped;
+let page, map, orbit, projection, choice, camera, selected, request, searchMessage, hasTiles;
+let animated, loadingTiles, statusTimer, urlTimer, stopped = true;
 
 function status() {
   if (stopped || !map || ui.capture) return;
   const { count, info, message, loading, oldest } = map.status();
+  loadingTiles = loading;
   const note = searchMessage || message || (count ? '' : info);
   if ($('#message').textContent !== note) $('#message').textContent = note;
   if ($('#search-state').textContent !== (searchMessage || '')) $('#search-state').textContent = searchMessage || '';
@@ -44,62 +45,43 @@ function status() {
   $('#retry').hidden = !message || !!searchMessage || $('#refresh').disabled;
 }
 
-function fail(error) {
-  if (stopped) return;
-  stopped = true;
-  request?.abort();
-  clearInterval(statusTimer);
-  clearTimeout(animation);
-  map?.close();
-  renderer?.dispose();
-  $('#status').textContent = 'Map unavailable';
-  ui.fail(error);
-}
-
-function resize() {
-  const { width, height } = tierCanvasSize('medium', innerWidth, innerHeight, devicePixelRatio);
-  if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
-}
-
 function invalidate() {
-  if (!pendingFrame && !stopped) pendingFrame = requestAnimationFrame(draw);
+  if (!stopped) page.request();
 }
 
-function draw(stamp) {
-  pendingFrame = undefined;
-  clearTimeout(animation);
-  if (stopped || document.hidden || !hasTiles || ui.capture) return;
-  try {
-    resize();
-    const latitude = projection.toLatLon(orbit.target).lat * Math.PI / 180;
-    const now = conditions(choice, { latitude: Math.abs(latitude), clear: 1.6 });
-    if (latitude < 0) {
-      const reflect = angle => (3 * Math.PI - angle) % (2 * Math.PI);
-      now.environment.sunAzimuth = now.sun.azimuth = reflect(now.sun.azimuth);
-      now.environment.moon.azimuth = reflect(now.environment.moon.azimuth);
-    }
-    now.environment.puddles = 0.6 * now.environment.wetness;
-    now.environment.iceCover = choice.season === 'winter' ? 0.35 : 0;
-    const picture = frame({
-      ...terrainPose({ clearTerrain, orbitPose }, orbit, map.height),
-      aspect: canvas.width / canvas.height, fovY, near: 0.3, far: 1800,
-      blur: 2.4, now, time: stamp / 1000,
-      effects: { shadowRange: 180, wallShelter: 0.65,
-        cityLights: map.builtUp() ? { outsideLmPerM2: 0.12 } : {},
-        saturation: 1, focusBand: 0.2, vignette: 0.22, weatherShelter: 70 },
-    });
-    picture.dynamics.decals = streetDecals(map.decals, picture);
-    const view = applyLook('outdoor-v1', picture, { tier: 'medium', facts: renderer.facts });
-    if (!renderer.draw(view)) return invalidate();
-    ui.presented({ renderer, request: invalidate }, view, map.pending);
-    camera = picture.camera;
-    if (selected) {
-      const p = worldToScreen(camera, canvas.getBoundingClientRect(), selected.point);
-      $('#point').hidden = !p?.visible;
-      if (p?.visible) Object.assign($('#point').style, { left: p.x + 'px', top: p.y + 'px' });
-    }
-    if (now.environment.rain || now.environment.snow) animation = setTimeout(invalidate, 33);
-  } catch (error) { fail(error); }
+function draw({ now: stamp, aspect }) {
+  if (!hasTiles || ui.capture) return;
+  const latitude = projection.toLatLon(orbit.target).lat * Math.PI / 180;
+  const now = conditions(choice, { latitude: Math.abs(latitude), clear: 1.6 });
+  if (latitude < 0) {
+    const reflect = angle => (3 * Math.PI - angle) % (2 * Math.PI);
+    now.environment.sunAzimuth = now.sun.azimuth = reflect(now.sun.azimuth);
+    now.environment.moon.azimuth = reflect(now.environment.moon.azimuth);
+  }
+  now.environment.puddles = 0.6 * now.environment.wetness;
+  now.environment.iceCover = choice.season === 'winter' ? 0.35 : 0;
+  const picture = frame({
+    ...terrainPose({ clearTerrain, orbitPose }, orbit, map.height),
+    aspect, fovY, near: 0.3, far: 1800,
+    blur: 2.4, now, time: stamp / 1000,
+    effects: { shadowRange: 180, wallShelter: 0.65,
+      cityLights: map.builtUp() ? { outsideLmPerM2: 0.12 } : {},
+      saturation: 1, focusBand: 0.2, vignette: 0.22, weatherShelter: 70 },
+  });
+  picture.dynamics.decals = streetDecals(map.decals, picture);
+  animated = !!(now.environment.rain || now.environment.snow);
+  return picture;
+}
+
+function present(info, picture) {
+  camera = picture.camera;
+  if (selected) {
+    const p = worldToScreen(camera, canvas.getBoundingClientRect(), selected.point);
+    $('#point').hidden = !p?.visible;
+    if (p?.visible) Object.assign($('#point').style, { left: p.x + 'px', top: p.y + 'px' });
+  }
+  document.body.dataset.drawn = 'yes';
+  return ui.presented(info, picture, map.pending);
 }
 
 function inspect(hit) {
@@ -222,7 +204,8 @@ async function search(event) {
   }
 }
 
-function controls() {
+function controls(signal) {
+  places.replaceChildren();
   places.add(new Option('Custom location', ''));
   places.options[0].disabled = true;
   presets.forEach(({ name }, i) => places.add(new Option(name, String(i))));
@@ -246,16 +229,17 @@ function controls() {
   const zoom = scale => move({ ...orbit, distance: orbit.distance * scale });
   $('#closer').onclick = () => zoom(0.8);
   $('#wider').onclick = () => zoom(1.25);
-  attachOrbit(canvas, { read: () => orbit, write: move, fovY, limits: orbitLimits });
+  const detach = attachOrbit(canvas, { read: () => orbit, write: move, fovY, limits: orbitLimits });
+  signal.addEventListener('abort', detach, { once: true });
   let down;
-  canvas.addEventListener('pointerdown', e => { down = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : undefined; });
+  canvas.addEventListener('pointerdown', e => { down = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : undefined; }, { signal });
   canvas.addEventListener('click', e => {
     if (!camera || !down || !hasTiles || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
     const rect = canvas.getBoundingClientRect();
     const ray = screenRay(camera, rect, [e.clientX - rect.x, e.clientY - rect.y]);
     const hit = pickBuildingRay(map.picks(), ray, { near: camera.near, far: camera.far, projections: false });
     inspect(map.visible(hit, ray));
-  });
+  }, { signal });
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   canvas.onkeydown = e => {
     if (Object.hasOwn(arrows, e.key)) {
@@ -264,39 +248,49 @@ function controls() {
     } else if (e.key === '+') zoom(0.8);
     else if (e.key === '-') zoom(1.25);
   };
-  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('dialog[open]')) inspect(); });
-  addEventListener('hashchange', restore);
-  addEventListener('online', status);
-  addEventListener('offline', status);
-  addEventListener('resize', invalidate);
-  document.addEventListener('visibilitychange', invalidate);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && !$('dialog[open]')) inspect(); }, { signal });
+  addEventListener('hashchange', restore, { signal });
+  addEventListener('online', status, { signal });
+  addEventListener('offline', status, { signal });
 }
 
-async function start() {
-  if (!navigator.gpu || !await navigator.gpu.requestAdapter()) throw new Error('WebGPU unavailable. Use a recent WebGPU browser with hardware acceleration.');
-  resize();
-  renderer = await createRenderer(canvas, {
-    ...tierRendererOptions('medium'), ...limits, samples: 4, shadowSize: 2048, uploadBudgetMs: 4, onDeviceLost: fail,
-  });
-  const world = await districtScene();
-  renderer.load(world.scene);
-  map = stream(renderer, world, params.get('api'), () => {
-    if (selected && !map.picks().includes(selected.building)) inspect();
+page = ui.run({
+  desktop: { tier: 'medium', rendererOptions: { samples: 4, shadowSize: 2048, uploadBudgetMs: 4 } },
+  rendererOptions: ui.graphics.phone || ui.graphics.choice === 'low' ? phoneLimits : limits,
+  look: 'outdoor-v1',
+  continuous: () => animated && hasTiles && !ui.capture,
+  loading: () => loadingTiles || !!map?.pending,
+  async setup({ renderer, signal, compact }) {
+    const world = await districtScene();
+    signal.throwIfAborted();
+    if (compact) world.style.wear.tier = 'low';
+    renderer.load(world.scene);
+    map = stream(renderer, world, params.get('api'), () => {
+      if (signal.aborted) return;
+      if (selected && !map.picks().includes(selected.building)) inspect();
+      status();
+      invalidate();
+    }, params.get('heights'), () => ui.capture, compact ? phoneLimits : limits);
+    signal.addEventListener('abort', () => {
+      stopped = true;
+      request?.abort();
+      clearInterval(statusTimer);
+      clearTimeout(urlTimer);
+      canvas.onkeydown = null;
+      map.close();
+      map = camera = selected = hasTiles = animated = undefined;
+    }, { once: true });
+    stopped = false;
+    controls(signal);
+    ui.busy('');
+    restore();
     status();
-    invalidate();
-  }, params.get('heights'), () => ui.capture);
-  controls();
-  ui.busy('');
-  restore();
-  status();
-  statusTimer = setInterval(status, 1000);
-  addEventListener('pagehide', event => {
-    if (event.persisted) return;
-    stopped = true;
-    request?.abort();
-    map.close();
-    renderer.dispose();
-  });
-}
-
-start().catch(fail);
+    statusTimer = setInterval(status, 1000);
+  },
+  frame: draw,
+  onDraw: present,
+  onError(error) {
+    $('#status').textContent = 'Map unavailable';
+    ui.fail(error);
+  },
+});

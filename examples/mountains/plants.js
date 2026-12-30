@@ -204,7 +204,7 @@ function boulder(out,next,height,x,y,yaw,size,winter) {
   }
 }
 
-export function plants(land,snow,{cleared,avenues}) {
+export function plants(land,snow,{cleared,avenues},compact=false) {
   const { site, mesh, key, at, above } = land;
   const alpine = key==='karpacz', aerial=key==='gladyszow', winter=!!snow;
   const next = random(806), shoots = random(564), tiles=new Map(), { height }=mesh;
@@ -237,7 +237,9 @@ export function plants(land,snow,{cleared,avenues}) {
     if (h>0) ++surveyed;
     ++shrubs;
   }
-  for (const [from,to,spacing] of [[0,165,3.8],[165,850,4.8],[850,1710,6.45],[1710,2490,8.6],[2490,4680,12.6],[4680,6870,22]]) {
+  for (const [from,to,pitch] of [[0,165,3.8],[165,850,4.8],[850,1710,6.45],[1710,2490,8.6],[2490,4680,12.6],[4680,6870,22]]) {
+    const spreadFactor=compact && from ? (from<850 ? 1.4 : 1.95) : 1;
+    const spacing=pitch*spreadFactor;
     for (let j=-to;j<to;j+=spacing) for (let i=-to;i<to;i+=spacing) {
       const x=i+spacing*(next()*1.34-0.17), y=j+spacing*(next()*1.34-0.17), r=Math.hypot(x,y);
       if (r<from || r>=to || east*x+north*y<r*0.21-120) continue;
@@ -257,7 +259,7 @@ export function plants(land,snow,{cleared,avenues}) {
         if (shoots()>=step(gap-0.11,gap+0.15,shelter)) continue;
         const s=(r<380 ? 1 : r<850 ? 1.65 : 2.45)*scale;
         scrub(x,y,r,s,yaw);
-        const count=Math.floor((alpine?3:4)*shoots());
+        const count=Math.floor((compact && from?2:alpine?3:4)*shoots());
         for (let k=0;k<count;k++) {
           const angle=yaw+2.4*k, offset=spacing*(0.21+0.37*shoots());
           const a=x+offset*Math.cos(angle), b=y+offset*Math.sin(angle);
@@ -276,7 +278,7 @@ export function plants(land,snow,{cleared,avenues}) {
         const spread=fir ? 1 : 0.87+0.33*step(-0.3,0.39,growth)+0.24*vigour(x/11,y/14);
         const margin=edge ? 1.06+0.84*step(-0.31,0.19,density(x/32,y/47)) : 1;
         const wide=edge ? Math.min(0.39+1.23*size,width*spread*margin) : width*spread;
-        put(model,x,y,z-0.23,wide,size*(1-0.78*step(4260,6870,r)));
+        put(model,x,y,z-0.23,wide*Math.sqrt(spreadFactor),size*(1-0.78*step(4260,6870,r)));
         ++trees;
       }
     }
@@ -293,7 +295,8 @@ export function plants(land,snow,{cleared,avenues}) {
   }
   if (alpine) {
     const talus=new Shapes(), chip=random(596);
-    for (const [from,to,spacing] of [[0,70,0.98],[70,290,2.4],[290,1240,6.1],[2650,3690,11.8]]) {
+    for (const [from,to,pitch] of [[0,70,0.98],[70,290,2.4],[290,1240,6.1],[2650,3690,11.8]]) {
+      const spacing=compact && from ? pitch*1.6 : pitch;
       for (let j=-to;j<to;j+=spacing) for (let i=-to;i<to;i+=spacing) {
         const x=i+spacing*next(), y=j+spacing*next(), r=Math.hypot(x,y);
         if (r<from || r>to || east*x+north*y<r*0.56-18 || cleared(x,y,0.63)) continue;
@@ -317,6 +320,7 @@ export function plants(land,snow,{cleared,avenues}) {
   }
   if (!aerial) {
     for (const [from,to,spacing] of [[0,14,0.58],[14,31,1.14],[23,58,1.11],[58,154,1.43],[154,319,2.38]]) {
+      if (compact && from>=154) break;
       for (let j=-to;j<to;j+=spacing) for (let i=-to;i<to;i+=spacing) {
         const x=i+spacing*next(), y=j+spacing*next(), r=Math.hypot(x,y);
         if (r<from || r>=to || x*east+y*north< -15 || at(x,y)!==GRASS || cleared(x,y,0.15)) continue;

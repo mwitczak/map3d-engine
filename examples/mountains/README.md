@@ -39,7 +39,12 @@ Choose a place and a weather button. Links such as `?site=karpacz&weather=mornin
 | P or R | Toggle summits or restore the camera |
 | 1 through 8 | Noon, cumulus, mist, front, clearing, autumn, snow, dusk |
 | Play wind or Space with the canvas focused | Advance or pause the scene clock |
-| Save photo | Pause and render a 1920 × 1080 PNG. Choose 16, 32 (default) or 64 samples under More. Escape cancels |
+| Save photo | Pause and render a 1920 × 1080 PNG. Choose 16, 32 or 64 samples under More. Escape cancels |
+
+Phones use [automatic page quality](../../docs/SDK.md#automatic-page-quality).
+The camera button saves the current buffer. **More → Save photo** starts a
+separate exposure with a higher memory cost. The default photo sample count
+is 16 on phones and 32 on desktop.
 
 The first two cameras start 1.65 m and 1.68 m above ground. The third is an elevated view 270 m above a field, high enough to see the village and the ridge behind it. This is a set of fixed overlooks. Individual trees cover the viewing sector, with a guard for camera motion. The wider landscape uses aggregated cover.
 
@@ -78,7 +83,9 @@ The 1 m and 5 m rings require measured ground. Farther away, the importer prefer
 | `.objects.gz` | 1024 × 1024 cells at 4 m. Second-highest of five paired NMPT minus NMT readings in quarter metres. 255 denotes no survey |
 | `.osm.gz` | JSON array of records `[class, way ID, [dx, dy, …]]`. Accumulate decimetres east and north from zero for each way |
 
-Road widths, buildings above their footprints, mowing, species, crowns and cloud fields are illustrative. Unmapped parcels follow clearings and hedges. The atmosphere uses [volume weather](../../docs/physical-weather.md) with `medium.extendedRange` enabled, a 64 km far plane and a terrain field for local mist. The presets describe possible conditions. Snow cover follows height, grade and exposure to a westerly wind. A soft layer of drifts covers the closest grass in the winter ridge view.
+The phone geometry reads the same files, retaining the 1 m lattice within 40 m and the same outer boundary. It uses coarser rings between them, thinner distant stands and fewer snow triangles. The compact view omits terrain-following mist and Low uses fast weather.
+
+Road widths, buildings above their footprints, mowing, species, crowns and cloud fields are illustrative. Unmapped parcels follow clearings and hedges. The desktop atmosphere uses [volume weather](../../docs/physical-weather.md) with `medium.extendedRange` enabled, a 64 km far plane and a terrain field for local mist. The presets describe possible conditions. Snow cover follows height, grade and exposure to a westerly wind. A soft layer of drifts covers the closest grass in the winter ridge view.
 
 Grass clumps and the ground beneath them share a dryness field, so the colour patches continue beyond individual blades. In winter the same snow mask governs ground cover and which shrubs protrude through drifts.
 

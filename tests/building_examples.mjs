@@ -8,6 +8,35 @@ import { Buildings } from '../city/index.js';
 
 const { prepare, follow } = await import('../examples/buildings/prepare.js');
 
+test('phone estate fits the low profile including expanded poses and keeps the foreground galleries', async t => {
+  const { estate } = await import('../examples/estate/estate.js');
+  const data = JSON.parse(readFileSync(new URL('../examples/estate/estate.json', import.meta.url), 'utf8'));
+  const seed = 54, tier = engine.getTier('low');
+  const { packs, tiles } = await estate(data, seed, true);
+  const scene = { format: 1, generator: 1, seed, packs, materials: {}, models: {}, tiles: [] };
+  const meter = await engine.createGeometryMeter(scene, { atlasBudgetBytes: tier.renderer.atlasBudgetBytes });
+  let count = 0, corners = 0, bytes = 0, galleries = 0, full = 0, far = 0;
+  try {
+    for (const tile of tiles) {
+      const cost = meter.measure(tile);
+      corners += cost.logicalCorners;
+      bytes += cost.gpuBytes;
+      if (tile.meshes.some(m => m.id.includes('/blocks/' + data.waves[0].key + '/') && m.id.endsWith('/galleries'))) galleries++;
+      for (const { model } of tile.instances) if (model.startsWith('balcony-')) {
+        if (model.endsWith('-far')) far++;
+        else full++;
+      }
+      count++;
+    }
+    t.diagnostic(JSON.stringify({ corners, bytes, full, far }));
+    assert.equal(count, 9);
+    assert.equal(galleries, 1);
+    assert(full > 0 && far > full);
+    assert(corners <= tier.streaming.vertexLimit);
+    assert(bytes <= tier.streaming.memoryBudgetBytes);
+  } finally { meter.dispose(); }
+});
+
 test('the live worker packs older walls and worn streets with their mapped finishes', async () => {
   const { districtScene } = await import('../examples/osm-live/scene.js');
   const { scene, style } = await districtScene();

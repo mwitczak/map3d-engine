@@ -4,18 +4,19 @@ import { visibleHit } from './ground.js';
 
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 export const limits = { tileBudgetBytes: 256 * 1024 ** 2, vertexLimit: 12000000 };
+export const phoneLimits = { tileBudgetBytes: 96 * 1024 ** 2, vertexLimit: 6_000_000 };
 
-export function checkBudget(costs) {
+export function checkBudget(costs, budget = limits) {
   const total = field => costs.reduce((sum, c) => sum + c[field], 0);
-  if (total('logicalCorners') >= limits.vertexLimit || total('gpuBytes') > limits.tileBudgetBytes / 2)
+  if (total('logicalCorners') >= budget.vertexLimit || total('gpuBytes') > budget.tileBudgetBytes / 2)
     throw new Error(DENSE);
 }
 
-export function stream(renderer, world, service, changed, heights, exposure) {
+export function stream(renderer, world, service, changed, heights, exposure, budget = limits) {
   const { terrainHeight, createOsmStream } = osm;
   const urls = ['engine', 'osm', 'city', 'kit', 'buildings-pl'].map(name => import.meta.resolve('@map3d/' + name));
   const live = new Map();
-  let terrain, height = terrainHeight(null), pending;
+  let terrain, height = terrainHeight(null), pending, closing = false;
   const entries = () => [...live.values()];
   let decals = [];
   const tiles = createOsmStream({
@@ -23,6 +24,7 @@ export function stream(renderer, world, service, changed, heights, exposure) {
     api: service || OVERPASS, heights: heights === 'off' ? undefined : heights || TERRARIUM,
     setup: { urls, scene: world.scene, style: world.style }, changed,
     remove(id) {
+      if (closing) return;
       renderer.removeTile(id);
       live.delete(id);
       decals = entries().flatMap(t => t.decals);
@@ -35,7 +37,7 @@ export function stream(renderer, world, service, changed, heights, exposure) {
       await exposure?.();
       signal.throwIfAborted();
       const proposed = new Map(changes.map(c => [c.id, c]));
-      checkBudget(entries().filter(t => !proposed.has(t.id)).concat(changes).map(t => t.cost));
+      checkBudget(entries().filter(t => !proposed.has(t.id)).concat(changes).map(t => t.cost), budget);
       const ids = [...proposed.keys()];
       if (ids.length) {
         pending = renderer.replaceTiles(ids, id => {
@@ -44,6 +46,7 @@ export function stream(renderer, world, service, changed, heights, exposure) {
         }, { add: ids.filter(id => !live.has(id)), signal });
         try { await pending; } finally { pending = undefined; }
       }
+      signal.throwIfAborted();
       terrain = next;
       height = terrainHeight(terrain, { triangles: true });
       for (const { id, cost, picks, decals, empty, urbanShare } of changes)
@@ -65,6 +68,6 @@ export function stream(renderer, world, service, changed, heights, exposure) {
         status.message = 'No data here. Try a nearby place.';
       return status;
     },
-    close() { tiles.close(); live.clear(); decals = []; },
+    close() { closing = true; tiles.close(); live.clear(); decals = []; },
   };
 }

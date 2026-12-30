@@ -1,4 +1,5 @@
 import { savePicture } from '@map3d/engine';
+import { qualityMenu } from './quality.js';
 
 const paths = {
   layers: 'M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5',
@@ -208,6 +209,7 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
     get('retry').hidden = false;
     get('retry').onclick = () => location.reload();
   }
+  const graphics = qualityMenu(options, canvas, busy);
   function queue(samples) {
     options.close();
     pending = samples;
@@ -219,8 +221,12 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
     controller?.abort();
   }
   if (photo) {
+    if (graphics.phone) {
+      get('samples').value = '16';
+      photo.closest('.row').nextElementSibling.textContent = '1920 × 1080 PNG · Uses extra memory. Use the camera button to save the current view.';
+    }
     photo.onclick = () => queue(Number(get('samples').value));
-    save.onclick = photoOnly ? photo.onclick : () => queue(0);
+    save.onclick = photoOnly && !graphics.phone ? photo.onclick : () => queue(0);
     get('cancel').onclick = cancel;
   }
 
@@ -244,6 +250,7 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
             stage === 'preparing' ? 'Preparing photograph…' : 'Finishing photograph…';
         },
       });
+      stop.throwIfAborted();
       onPhoto?.(stats, samples);
       notice('Saved ' + name);
     } catch (error) {
@@ -271,6 +278,6 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
     savePicture(name, { canvas }).catch(error => notice(error.message)).finally(() => canSave(available));
   }
   busy(output.textContent);
-  return { set, hour, playing, busy, fail, notice, presented, canSave, get capture() { return capture; },
+  return { set, hour, playing, busy, fail, notice, presented, canSave, run: graphics.run, graphics, get capture() { return capture; },
     place: text => { get('current').textContent = text; } };
 }

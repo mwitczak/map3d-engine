@@ -140,8 +140,12 @@ function triangulate(strip, left, right) {
   }
   return faces;
 }
-const rows = stations.map(profile);
-strips.forEach((strip, i) => { strip.faces = triangulate(strip, rows[i], rows[i + 1]); });
+let rows;
+function prepareGround() {
+  if (rows) return;
+  rows = stations.map(profile);
+  strips.forEach((strip, i) => { strip.faces = triangulate(strip, rows[i], rows[i + 1]); });
+}
 
 function interpolate(strip, s, t) {
   const f = (s - strip.left) / (strip.right - strip.left);
@@ -158,6 +162,7 @@ function interpolate(strip, s, t) {
 export function ground(x, y) {
   const [s, t] = section([x, y]);
   if (s < seam - 1e-8 || s > cape + 1e-8) return -curvature(x, y) - 2;
+  prepareGround();
   const strip = stripAt(s);
   let z = interpolate(strip, s, t);
   if (z === undefined && s - strip.left < 1e-8) z = interpolate(stripAt(s - 1e-8), s, t);
@@ -314,7 +319,7 @@ function terrain(tiles, land, patches) {
   }));
 }
 
-function forest(tiles, land, { random, noise }, models, patches) {
+function forest(tiles, land, { random, noise }, models, patches, compact) {
   const next = random(751), density = noise(381);
   const tip = p => p.center[2] + 0.5 * (p.shape === 'card' ? Math.abs(Math.sin(p.tilt)) * p.size[0] : p.size[2]);
   const top = Object.fromEntries(Object.entries(models).map(([id, { parts }]) => [id, Math.max(...parts.map(tip))]));
@@ -348,7 +353,11 @@ function forest(tiles, land, { random, noise }, models, patches) {
         model = kind === 'scrub' ? 'localShrub' : 'localMarram';
         size = 1.1 + next() * 1.4;
       } else continue;
-      tiles.plant(model, [x, y, height - 0.12], next() * 2 * Math.PI, [size, size, tall ?? size]);
+      const yaw = next() * 2 * Math.PI;
+      const distant = compact && Math.abs(s) > 1450;
+      if (distant && (Math.floor(s / 10) + Math.floor(t / 10)) % 2) continue;
+      const width = distant ? size * 1.35 : size;
+      tiles.plant(model, [x, y, height - 0.12], yaw, [width, width, tall ?? size]);
     }
   }
   for (let u = -1390; u < 1390; u += 5) {
@@ -378,10 +387,11 @@ function forest(tiles, land, { random, noise }, models, patches) {
   }
 }
 
-export function peninsula(kit) {
+export function peninsula(kit, compact = false) {
+  prepareGround();
   const land = cover(kit), tiles = new kit.Tiles(500), trees = vegetation(kit);
   const patches = kit.noise(232), surface = terrain(tiles, land, patches);
-  forest(tiles, land, kit, trees.models, patches);
+  forest(tiles, land, kit, trees.models, patches, compact);
   const materials = Object.fromEntries(Object.entries(groundColors).map(([id, color]) =>
     [id, { color, roughness: id === 'localWash' ? 0.42 : 0.87, metallic: 0 }]));
   const finishes = {
@@ -390,6 +400,12 @@ export function peninsula(kit) {
   };
   const port = harbour(kit, tiles, ground, land.clear);
   const shore = beach(kit, tiles, { along, place, section, coast, beachWidth, ground }, land.clear);
+  // The interpolation mesh is only needed to place objects on the shore.
+  // Keep the coast cuts for the depth grid and rebuild heights on demand.
+  if (compact) {
+    rows = undefined;
+    for (const strip of strips) strip.faces = undefined;
+  }
   return {
     materials: { ...materials, ...port.materials, ...shore.materials },
     finishes: { ...finishes, ...port.finishes, ...shore.finishes },

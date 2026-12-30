@@ -871,6 +871,8 @@ render_effects! {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     ocean: Option<Ocean>,
     #[serde(default = "enabled")] wire_aa: bool,
+    /// Smooth high-contrast steps in a single-sample live view.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] edge_aa: bool,
     #[serde(default)] agx: bool,
     /// Surface grain, stains and pores. Textures are generated on first use.
     #[serde(default)] surface_detail: bool,
@@ -898,7 +900,7 @@ impl Default for RenderEffects {
             exposure: 0., saturation: neutral(),
             warmth: 0., vignette: 0., bloom: 0., sun_veil: 0., relief: 0., reflections: 0., sky: 0.,
             clouds: 0., cloud_depth: 0., mirror: None, shadow_range: None, near_shadow_range: None, wet_mirror: None, weather_shelter: None,
-            soft_shadows: 0., ground_variation: 0., crown_shading: 0., shade_tint: neutral(), ground_contact: 0., wall_shelter: 0., wall_bounce: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, agx: false, surface_detail: false,
+            soft_shadows: 0., ground_variation: 0., crown_shading: 0., shade_tint: neutral(), ground_contact: 0., wall_shelter: 0., wall_bounce: 0., ground_cover: neutral(), fog_glow: 0., precipitation: neutral(), waves: neutral(), wire_aa: true, edge_aa: false, agx: false, surface_detail: false,
             lut: 0., depth_of_field: None, auto_exposure: None, volumetrics: None, city_lights: None, gi_probes: None, ocean: None,
         }
     }

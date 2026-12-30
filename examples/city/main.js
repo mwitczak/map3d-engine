@@ -18,22 +18,23 @@ run({
     city.pending = city.follow(city.camera.eye);
     return result;
   },
-  async open(renderer, say, fail, { time, choice, signal }) {
+  async open(renderer, say, fail, { time, choice, signal, compact }) {
     await say('Reading the map…');
     const data = await (await fetch('./city.json', { signal })).json();
     await say('Building the city…');
-    const { tiles, ...city } = createCity(data);
+    const tier = compact ? 'low' : 'medium';
+    const { tiles, ...city } = createCity(data, tier);
     await say('Laying out the streets…');
-    const architecture = await prepare(await district(data, city.ground), pack, { preset: 'urban', ground: city.ground });
+    const architecture = await prepare(await district(data, city.ground), pack, { preset: 'urban', ground: city.ground, tier });
     const buildings = await openDistrict(renderer, architecture, tiles, {
-      worker: !query.has('sync'), signal, limits: { sceneCorners: vertexLimit },
+      worker: !query.has('sync'), signal, compact, limits: { sceneCorners: vertexLimit },
     });
-    city.follow = follow(buildings, fail);
+    city.follow = follow(buildings, fail, compact ? 16 : 8);
     await city.follow(frameAt(city, time, 1.6, choice).frame.camera.eye);
     const label = document.querySelector('#building');
     selectBuilding(document.querySelector('canvas'), buildings, architecture.plans, () => city.camera, (text, pick) => {
       label.textContent = pick ? pick.sourceKey + ' · ' + text : '';
-    });
+    }, signal);
     return city;
   },
 });
