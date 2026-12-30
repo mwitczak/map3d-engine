@@ -44,6 +44,9 @@ First time here? [Set up in a few minutes](docs/getting-started.md).
 
 Building something with it? Start with the [guide](docs/SDK.md).
 
+The code is free to use under the [MIT licence](LICENSE). Map data and files made
+from it keep the licences of their sources.
+
 ---
 
 <sub>Every picture above comes straight from the engine. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Heights and buildings in Poland: [GUGiK](https://www.geoportal.gov.pl/). Heights in the market square picture: [Mapzen Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).</sub>
