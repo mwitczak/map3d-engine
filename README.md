@@ -27,14 +27,30 @@ You need a browser with WebGPU.
 
 The OSM live example builds streets and buildings for a place you search for.
 
-## Run it on your computer
+## Quickstart
+
+You need Git, Rust with rustup, Node.js 22.15 or later and Python 3.
 
 ```sh
+git clone https://github.com/mwitczak/map3d-engine.git
+cd map3d-engine
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.100 --locked
 sh examples/web/serve.sh
 ```
 
-Then open `localhost:8080` in your browser and pick a place.
-See [getting started](docs/getting-started.md) for the setup.
+Then open `localhost:8080` and pick a demo.
+See [getting started](docs/getting-started.md) for details.
+
+Or paste this prompt into a coding agent:
+
+```text
+Clone https://github.com/mwitczak/map3d-engine and follow
+docs/getting-started.md to run the demos on my computer.
+Ask me before you install anything. When the server runs, find the
+coordinates of [YOUR TOWN] and give me the link
+http://localhost:8080/osm-live/#LATITUDE,LONGITUDE
+```
 
 To use the engine in your own page, read the [SDK guide](docs/SDK.md).
 
