@@ -1,17 +1,17 @@
 # Housing estate
 
 The film follows the long wave-shaped apartment block on Obrońców Wybrzeża
-in Przymorze, Gdańsk. Open [Housing estate](http://127.0.0.1:8080/estate/)
-with the [example server](../../docs/getting-started.md#run-the-demos).
+in Przymorze, Gdańsk. Open [Housing estate](https://map3d-demos.vercel.app/estate/) online
+or [run it on your computer](../../docs/getting-started.md#run-the-demos).
 The four shots last 12 seconds each. Use the arrow keys to change scenes
 or open a paused view.
 
 | Scene | View |
 | --- | --- |
-| [Aerial](http://127.0.0.1:8080/estate/?scene=0&t=0) | Afternoon, looking north-west over the balconies and towers |
-| [Street](http://127.0.0.1:8080/estate/?scene=1&t=0) | On the path along the north galleries |
-| [Facade](http://127.0.0.1:8080/estate/?scene=2&t=0) | Morning light on the south balconies |
-| [Night](http://127.0.0.1:8080/estate/?scene=3&t=0) | The whole block, towers and lit streets from the south-east at 21:18 |
+| [Aerial](https://map3d-demos.vercel.app/estate/?scene=0&t=0) | Afternoon, looking north-west over the balconies and towers |
+| [Street](https://map3d-demos.vercel.app/estate/?scene=1&t=0) | On the path along the north galleries |
+| [Facade](https://map3d-demos.vercel.app/estate/?scene=2&t=0) | Morning light on the south balconies |
+| [Night](https://map3d-demos.vercel.app/estate/?scene=3&t=0) | The whole block, towers and lit streets from the south-east at 21:18 |
 
 ## Map and interpretation
 
