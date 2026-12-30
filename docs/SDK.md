@@ -366,8 +366,6 @@ before loading. Exceeding either limit throws `AtlasBudgetError`.
 In Rust use `SceneInput`, `TileInput` and `MeshInput` to keep UVs. Pass
 `Some(Atlas::new(&[(digest, bytes)]))` to `save_image_with_atlas`, or `None`
 for base finishes. Set `Atlas::budget_bytes` to override the default.
-The [vehicle interior example](../examples/vehicle-interior/) generates
-both pages in code. Choose the repairs view to compare the base finishes.
 
 ### Window grids
 
@@ -2447,36 +2445,6 @@ sections of a train together and never turns it round at the end of a line. To
 run a symmetric train with its cab in front on the way back, assign the models
 to the places in reverse order and add π to their yaw when `reversed` is true.
 Negate the pitch as well.
-
-The [vehicle interior example](../examples/vehicle-interior/scene.js) places
-the camera on the front actor with `attach`. The two sections share a pivot.
-The street and the cabin use one camera with `closeView`, fourteen panes and
-a 4 m near shadow range. The vehicle moves at 8 m/s and the camera turns forward between
-1 and 2 seconds. Set `?t=1` to pause as the post passes behind the rail.
-Choose a moment with `?view=rail`, `frame`, `pane`, `outside`, `kerb`, `shadow`, `floor`, `tunnel`,
-`signs` or `offset`. The last two show overlapping signs 1 km away and the
-same ride translated 8,192 m north. Use the comparison menu to hide the
-cabin, post or panes, or restore full sky fill on the seats and floor.
-Playback uses automatic exposure. Pausing fixes exposure
-for direct comparisons.
-
-With Playwright and a matching WebAssembly build, run
-`node scripts/weather-chromium.mjs --vehicle` to check both depth modes.
-The pictures compare post visibility, pane colour, two panes seen from
-either side, sunlit and shaded seats, and floor brightness. The suite also
-reports sign order and rail drift. With `closeView`, the nearer
-sign must win in both feature orders at all 24 distances, and the rail
-must move by less than 0.25 pixels after translating the scene.
-
-Add `--intel --bench` to measure GPU timestamps at 1920 × 1080 on medium.
-A shows the street, B adds the cabin with sheltered seats and floor,
-C enables `closeView` and D adds panes to C. After an unmeasured ABCD
-pass, the benchmark runs ABDC, BCAD, CDBA and DACB. Each block discards
-16 frames, holds still for 16 and moves for 120. The JSON pairs matching
-frames within each sequence. Read `pairedDMinusC.gpuSpanMs.medianOfMediansMs`
-for the median of four block medians of paired GPU span differences.
-A spread over 5% in any variant's block medians raises its `driftFlag`.
-Add `--long` to repeat the four sequences three times.
 
 ### Strobes
 

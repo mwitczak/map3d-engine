@@ -13,7 +13,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGES = ['kit', 'city', 'osm', 'buildings-pl', 'roads-pl'];
 const EXAMPLES = [
   'viewer', 'city', 'lake-island', 'village', 'sea',
-  'vehicle-interior', 'buildings', 'mountains', 'osm-live', 'web',
+  'buildings', 'mountains', 'osm-live', 'web',
 ];
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -212,20 +212,6 @@ async function runCpuSuite() {
     };
   }
 
-  if (selected('vehicle-interior')) {
-    const { scene, frameAt } = await import('../examples/vehicle-interior/scene.js');
-    const t0 = performance.now();
-    const sc = scene('ride');
-    const buildMs = performance.now() - t0;
-    const frames = benchFrames(i => frameAt(i * 0.1, 'ride'));
-    results['vehicle-interior'] = {
-      buildMs: Number(buildMs.toFixed(1)),
-      ...frames,
-      ...benchPack(packTile, sc.tiles),
-      ...tileStats(sc.tiles),
-    };
-  }
-
   return results;
 }
 
@@ -387,7 +373,6 @@ async function launchChrome(chromePath, userDataDir) {
 
 const GPU_DEMOS = [
   { name: 'web', path: '/web/', mode: 'single', needDrawn: false },
-  { name: 'vehicle-interior', path: '/vehicle-interior/', mode: 'animated', needDrawn: false },
   { name: 'city', path: '/city/', mode: 'animated', needDrawn: true },
   { name: 'city-night', path: '/city/?scene=5', mode: 'animated', needDrawn: true },
   { name: 'lake-island', path: '/lake-island/', mode: 'animated', needDrawn: true },
