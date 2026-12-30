@@ -300,6 +300,8 @@ export interface Building {
   eaves?: boolean | number;
   /** Explicit balcony configuration overriding `ArchitectureStyle.balconyKinds`. */
   balconies?: boolean | BuildingBalconies;
+  /** On resolved layouts, join open access decks along clear faces of this role above the ground floor. */
+  gallery?: { side: 'street' | 'rear' | 'side' | 'court'; depth: number; slab: string; rail: string };
   /** Ground-floor shopfront fascia, fabric awnings, and optional night glow strip on street walls. */
   shopfront?: boolean | BuildingShopfront;
   /** Entrance canopy and front doorstep placed on the building's street entrance bay. */

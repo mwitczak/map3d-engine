@@ -22,7 +22,7 @@ export function sceneLine(scenes, select, signal) {
       image.alt = '';
       image.hidden = true;
       image.onload = () => { image.hidden = false; };
-      image.src = './scenes/' + i + '.jpg';
+      if (scenes[i].thumbnail !== false) image.src = './scenes/' + i + '.jpg';
     }
     card.replaceChildren(pictures[i], scenes[i].name);
     card.style.setProperty('--at', buttons[i].offsetLeft + buttons[i].offsetWidth / 2 - line.scrollLeft + 'px');

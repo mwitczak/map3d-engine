@@ -11,6 +11,7 @@ const text = [v => typeof v === 'string', 'text'];
 const truth = [v => typeof v === 'boolean', 'true or false'];
 const list = [Array.isArray, 'a list'];
 const object = [isObject, 'an object'];
+const identifier = [v => typeof v === 'string' && v.length > 0, 'a nonempty name'];
 const word = words => [v => words.includes(v), 'one of ' + words.join(', ')];
 const key = [isKey, 'text that is not empty or a finite number'];
 
@@ -38,6 +39,7 @@ const buildingRules = {
   cornice: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
   eaves: [v => typeof v === 'boolean' || (Number.isFinite(v) && v >= 0), 'true, false or a number that is not negative'],
   balconies: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
+  gallery: object,
   shopfront: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
   entrance: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
   roofDetails: [v => typeof v === 'boolean' || isObject(v), 'true, false or an object'],
@@ -54,6 +56,7 @@ const buildingRules = {
 const openGroundRules = { height: positive, spacing: positive, columnWidth: positive, inset: size };
 const corniceRules = { depth: positive, height: positive, belts: truth, parapet: size };
 const balconyRules = { style: word(balconyStyles), every: positiveInt, depth: positive };
+const galleryRules = { side: word(['street', 'rear', 'side', 'court']), depth: positive, slab: identifier, rail: identifier };
 const shopfrontRules = { awnings: truth, depth: positive, lit: truth };
 const entranceRules = { canopy: truth, steps: truth, width: positive, depth: positive };
 const roofDetailRules = { chimneys: truth, dormers: truth, penthouses: truth, hvac: truth, skylights: truth };
@@ -171,6 +174,11 @@ function checkBuilding(building, at, patterns) {
     fields(building.canopy, canopyRules, where, 'canopy.');
   const { levels, height, wallHeight, roof } = building;
   if (building.layout !== undefined) checkLayout(building, where, patterns);
+  if (building.gallery) {
+    fields(building.gallery, galleryRules, where, 'gallery.');
+    if (!building.layout || Object.keys(galleryRules).some(k => building.gallery[k] === undefined))
+      fail(where, 'a gallery needs a layout, side, depth, slab and rail');
+  }
   if (height !== undefined && wallHeight !== undefined) fail(where, 'give height or wallHeight, not both');
   if (levels === undefined && height === undefined && wallHeight === undefined)
     fail(where, 'levels, height or wallHeight is missing');
@@ -758,7 +766,6 @@ export function checkDeckOptions(options, tracks) {
 }
 
 const natural = [v => Number.isSafeInteger(v) && v >= 0, 'a whole number from 0'];
-const identifier = [v => typeof v === 'string' && v.length > 0, 'a nonempty name'];
 const roles = ['street', 'rear', 'end', 'side', 'court', 'party'];
 const interval = [r => isPlace(r) && r[0] >= 0 && r[1] > r[0], 'an increasing interval'];
 const layoutRules = {

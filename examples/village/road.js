@@ -1,24 +1,12 @@
-import { Tiles, axle, car, frame, model, noise, part, random, step, streetLamp, van } from '@map3d/kit';
+import { Tiles, frame, noise, part, random, step, streetLamp, van } from '@map3d/kit';
 import { streetWear } from '@map3d/city';
 import { FAR_CROPS, pack as village } from './pack.js';
+import { passenger as passengerCar } from './passenger.js';
 
 const color = (r, g, b, roughness = 0.9) => ({ color: [r, g, b], roughness, metallic: 0 });
 const carParts = { body: 'enamel', glass: 'tint', tyre: 'rubber', headlight: 'head', taillight: 'tail', trim: 'iron' };
 function passenger(style, body = carParts.body) {
-  const hatch = style === 'hatchback', sedan = style === 'sedan';
-  const w = hatch ? 1.76 : 1.82, l = hatch ? 4.05 : 4.7, h = hatch ? 1.48 : sedan ? 1.44 : 1.5;
-  const fixed = { fixedColor: true };
-  return model([
-    car({ ...carParts, style, body, width: w, length: l, height: h }).parts,
-    part('taperedBox', body, [0, -0.23, h * 0.78], [w * 0.94, 0.13, h * 0.365],
-      { taper: hatch ? 0.8 : sedan ? 0.74 : 0.84 }),
-    part('box', 'iron', [0, l / 2, h * 0.45], [w * 0.46, 0.055, 0.16], fixed),
-    [-1, 1].map(s => [
-      part('box', 'white', [0, s * (l / 2 + 0.028), 0.47], [0.52, 0.04, 0.115], fixed),
-      part('box', body, [s * w / 2, 0.53, h * 0.64], [0.23, 0.13, 0.11]),
-      [-0.3, 0.31].map(f => axle('silver', [s * (w / 2 + 0.02), f * l, h * 0.22], h * 0.26, 0.035, fixed)),
-    ]),
-  ]);
+  return passengerCar(style, { ...carParts, body, plate: 'white', hub: 'silver' });
 }
 export const pack = {
   ...village, id: 'example.valley',

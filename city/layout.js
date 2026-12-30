@@ -297,6 +297,47 @@ function decorate(d, side, floors, ground, anchorsOnly = false) {
   emitPanels(d, side, openings);
 }
 
+// A deck follows the outside of the wall. Adjacent runs share the same
+// mitre at a bend, including on the inside of a corner.
+function galleries(d, floors, { side, depth, slab, rail }) {
+  const { rings } = d.volume;
+  const runs = rings.map(() => new Map());
+  for (const f of d.layout.faces) {
+    if (f.role !== side || f.coveredIntervals.length || f.obstructions.length) continue;
+    const ring = rings[f.ring], [x, y] = ring[f.edge], [u, v] = ring[(f.edge + 1) % ring.length];
+    const length = Math.hypot(u - x, v - y);
+    runs[f.ring].set(f.edge, [(v - y) / length, (x - u) / length]);
+  }
+  for (const [k, edges] of runs.entries()) for (const [i, normal] of edges) {
+    const ring = rings[k], j = (i + 1) % ring.length;
+    const previous = edges.get((i + ring.length - 1) % ring.length), next = edges.get(j);
+    const corner = ([x, y], [a, b], [c, e]) => {
+      const step = 1 / Math.max(0.55, 1 + a * c + b * e);
+      return r => [x + r * step * (a + c), y + r * step * (b + e)];
+    };
+    const left = corner(ring[i], previous ?? normal, normal), right = corner(ring[j], normal, next ?? normal);
+    const a = left(depth), b = right(depth), back = Math.max(depth * 0.8, depth - 0.1);
+    const n = Math.min(128, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2.4));
+    for (const z of floors.slice(1)) {
+      const panel = (mat, l, r, low, high) =>
+        d.quad('galleries', mat, [...l, low], [...r, low], [...r, high], [...l, high]);
+      d.quad('galleries', slab, [...a, z], [...b, z], [...ring[j], z], [...ring[i], z]);
+      panel(slab, a, b, z - 0.16, z + 0.76);
+      panel(rail, a, b, z + 1, z + 1.07);
+      if (!previous) panel(slab, ring[i], a, z - 0.16, z + 1.07);
+      if (!next) panel(slab, b, ring[j], z - 0.16, z + 1.07);
+      if (!d.near) continue;
+      const low = z - 0.16;
+      d.quad('galleries', slab, [...ring[i], low], [...ring[j], low], [...b, low], [...a, low]);
+      panel(slab, right(back), left(back), z, z + 0.76);
+      const top = z + 0.76;
+      d.quad('galleries', slab, [...a, top], [...b, top], [...right(back), top], [...left(back), top]);
+      const at = t => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      for (let p = 0; p < n; p++) panel(rail, at(p / n), at((p + 0.035) / n), z + 0.76, z + 1);
+    }
+  }
+}
+
 export function plannedWalls(drawing, mesh, wallBottom, ground, shell) {
   const { rings, profile, building } = drawing.volume;
   const { faces, plinth, storeyHeights } = drawing.layout;
@@ -304,6 +345,7 @@ export function plannedWalls(drawing, mesh, wallBottom, ground, shell) {
   const cores = drawing.operations.some(op => op.op === 'roofBox' && !op.model);
   let height = drawing.volume.base + (building.minHeight ?? 0) + plinth;
   for (const h of storeyHeights) { floors.push(height); height += h; }
+  if (building.gallery && !drawing.far && drawing.reduction < 6) galleries(drawing, floors, building.gallery);
   for (const face of faces) {
     const side = sideOf(face, rings[face.ring], corners[face.ring], shell);
     if (face.role !== 'party' && building.windows !== false) {

@@ -34,6 +34,7 @@ link_demo() {
   echo '<body class="catalogue" style="max-width:40rem;margin:2rem auto;padding:0 1rem"><h1>Map3D Engine</h1><ul>'
   link_demo osm-live 'OSM live'
   link_demo city City
+  link_demo estate 'Housing estate'
   link_demo sea Sea
   link_demo mountains Mountains
   link_demo village Village

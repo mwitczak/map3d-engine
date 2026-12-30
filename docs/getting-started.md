@@ -18,18 +18,19 @@ examples on `localhost:8080`. The first build needs internet
 access. Leave the server running and open an address below. The linked demos
 also run online, without the server. For mountains, run
 `node examples/mountains/prepare.mjs --fetch` in the repository root before
-opening the page. The other five demos need no preparation.
+opening the page. The other demos need no preparation.
 
 | Demo | Try it | Data needed after the build |
 | --- | --- | --- |
 | OSM live (`localhost:8080/osm-live/`) | Search for a place, pan and select a building | [Live map and terrain requests](../examples/osm-live/README.md), no local extracts |
 | [City](https://map3d-demos.vercel.app/city/) | Follow a tram through the city or see [rain at night](https://map3d-demos.vercel.app/city/?hour=23&weather=rain) | [Bundled city and building observations](../examples/city/README.md) |
+| Housing estate (`localhost:8080/estate/`) | Follow the wave-shaped block in Gdańsk from the street (`?scene=1&t=0`) or see the estate at night (`?scene=3&t=0`) | [Bundled OpenStreetMap extract](../examples/estate/README.md) |
 | [Sea](https://map3d-demos.vercel.app/sea/) | Compare waves on the open sea and in a sheltered bay | Bundled coast and modelled heights. [Measured relief is optional](../examples/sea/README.md#rebuild-the-local-data) |
 | Mountains (`localhost:8080/mountains/`) | Watch clouds cross three mountain ranges | [Fetch and prepare local layers](../examples/mountains/README.md#prepare-the-data) once, about 2.07 GB of downloads |
 | [Village](https://map3d-demos.vercel.app/village/) | Watch the crops change or [drive from the farmyard](https://map3d-demos.vercel.app/village/?view=farm) | [Generated fields, villages and traffic](../examples/village/README.md) |
 | [Lake island](https://map3d-demos.vercel.app/lake-island/) | Orbit a wooded island | [Bundled map and heights](../examples/lake-island/README.md) |
 
-In the City, Lake island and Village films, click or drag on the line
+In the City, Housing estate, Lake island and Village films, click or drag on the line
 above the controls to choose a scene. Swipe on a phone or use the left and
 right arrow keys. Choosing a scene restores its camera, season, time and
 weather. The URL counts scenes from zero, so `?scene=2&t=0` pauses at the
