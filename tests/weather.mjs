@@ -98,7 +98,7 @@ test('Lake island canopy blur and peak search stop at the edge of each row', () 
   }
 });
 
-test('Lake island film and Living island cycle build valid frames', async t => {
+test('Lake island film builds valid frames', async t => {
   const lakeData = JSON.parse(readFileSync(new URL('../examples/lake-island/lake-island.json', import.meta.url), 'utf8'));
   const { createLandscape } = await import('../examples/lake-island/landscape.js');
   const { pack } = await import('../examples/lake-island/pack.js');
@@ -198,40 +198,4 @@ test('Lake island film and Living island cycle build valid frames', async t => {
     assert.deepEqual(turnAt(height, TURN_SECONDS).free.eye, eye);
   }
   assert.notDeepEqual(turnAt(20, 12, true).free.eye, turnAt(20, 12).free.eye);
-
-  const { createIsland } = await import('../examples/island/island.js');
-  const { LOOP: iLoop, frameAt: iFrameAt } = await import('../examples/island/cycle.js');
-  const island = createIsland(7);
-  for (const t of [0, 18, 40, 65, 86, iLoop]) {
-    const f = iFrameAt(island, t, 16 / 9);
-    assert.ok(f.camera.eye.every(Number.isFinite) && f.actors.length > 0);
-    assert.equal(f.dynamics.version, 1);
-  }
-  await t.test('the first gull keeps a positive wing scale at the bottom of its stroke', () => {
-    const frame = iFrameAt(island, 7 * Math.PI / 18, 16 / 9);
-    assert.ok(frame.actors.find(a => a.id === 'gull/0').scale[2] > 0);
-  });
-  await t.test('island boats and their wakes meet at the loop boundary', () => {
-    const first = iFrameAt(island, 0, 16 / 9), last = iFrameAt(island, iLoop, 16 / 9);
-    const boats = first.actors.filter(a => a.id.startsWith('boat/'));
-    assert.equal(boats.length, 5);
-    for (const { id } of boats) {
-      for (const name of [id, id.replace('boat/', 'wake/')]) {
-        const a = first.actors.find(actor => actor.id === name), b = last.actors.find(actor => actor.id === name);
-        assert.ok(a.at.every((v, i) => Math.abs(v - b.at[i]) < 1e-8), name);
-        assert.ok(Math.cos(a.yaw - b.yaw) > 1 - 1e-10, name);
-      }
-      assert.ok(first.dynamics.tilts[id].every((v, i) => Math.abs(v - last.dynamics.tilts[id][i]) < 1e-8), id);
-    }
-  });
-  await t.test('invalid island zoom leaves the camera and cloud scales finite', () => {
-    const { camera } = iFrameAt(island, 8, 16 / 9);
-    assert.ok(camera.focus > 0);
-    for (const view of [{ zoom: 0 }, { zoom: -1 }, { zoom: NaN }, { zoom: Infinity }, { turn: NaN, pitch: Infinity }]) {
-      const frame = iFrameAt(island, 8, 16 / 9, view);
-      assert.deepEqual(frame.camera, camera);
-      assert.ok(frame.actors.every(a => a.scale.every(v => Number.isFinite(v) && v > 0)));
-    }
-    assert.equal(iFrameAt(island, 8, 16 / 9, { zoom: 2 }).camera.focus, 2 * camera.focus);
-  });
 });

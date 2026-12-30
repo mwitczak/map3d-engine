@@ -39,7 +39,6 @@ link_demo() {
   link_demo mountains Mountains
   link_demo village Village
   link_demo lake-island 'Lake island'
-  link_demo island 'Living island'
   echo '</ul><p><a href="web/">First image</a> · <a href="buildings/catalogue.html">Building catalogue</a></p></body></html>'
 } > "$site/index.html"
 echo 'Open http://127.0.0.1:8080/ in a WebGPU browser.'

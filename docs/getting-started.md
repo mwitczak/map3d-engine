@@ -17,7 +17,7 @@ short TypeScript sample with TypeScript 5.8.3 via npm and serves the checkout's
 examples on [localhost](http://127.0.0.1:8080/). The first build needs internet
 access. Leave the server running and open a link below. For mountains, run
 `node examples/mountains/prepare.mjs --fetch` in the repository root before
-opening the page. The other seven demos need no preparation.
+opening the page. The other six demos need no preparation.
 
 | Demo | Try it | Data needed after the build |
 | --- | --- | --- |
@@ -28,7 +28,6 @@ opening the page. The other seven demos need no preparation.
 | [Mountains](http://127.0.0.1:8080/mountains/) | Watch clouds cross three mountain ranges | [Fetch and prepare local layers](../examples/mountains/README.md#prepare-the-data) once, about 2.07 GB of downloads |
 | [Village](http://127.0.0.1:8080/village/) | Watch the crops change or [drive from the farmyard](http://127.0.0.1:8080/village/?view=farm) | [Generated fields, villages and traffic](../examples/village/README.md) |
 | [Lake island](http://127.0.0.1:8080/lake-island/) | Orbit a wooded island | [Bundled map and heights](../examples/lake-island/README.md) |
-| [Living island](http://127.0.0.1:8080/island/) | Follow the railway and generate a new island | Generated from a seed |
 
 In the City, Lake island and Village films, click or drag on the line
 above the controls to choose a scene. Swipe on a phone or use the left and

@@ -30,9 +30,8 @@ Search for a town. Its streets and houses rise from the map.
 
 ## Real or imagined
 
-| <img src="https://github.com/user-attachments/assets/5c92bff4-21b0-41fe-9fe8-dd4e1607c42e" alt="A road between autumn trees"> | <img src="https://github.com/user-attachments/assets/c32384ec-9fe5-45de-b53c-74ceb7372157" alt="A toy-like island with a railway and a lighthouse"> |
-|---|---|
-| <sub>A fictional valley in October</sub> | <sub>An imaginary island with a working railway</sub> |
+<img src="https://github.com/user-attachments/assets/5c92bff4-21b0-41fe-9fe8-dd4e1607c42e" alt="A road between autumn trees"><br>
+<sub>A fictional valley in October</sub>
 
 ## See it for yourself
 

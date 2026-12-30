@@ -12,7 +12,7 @@ import { stripTypeScriptTypes } from 'node:module';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGES = ['kit', 'city', 'osm', 'buildings-pl', 'roads-pl'];
 const EXAMPLES = [
-  'viewer', 'city', 'island', 'lake-island', 'village', 'sea',
+  'viewer', 'city', 'lake-island', 'village', 'sea',
   'vehicle-interior', 'buildings', 'mountains', 'osm-live', 'web',
 ];
 const MIME = {
@@ -134,21 +134,6 @@ async function runCpuSuite() {
       ...frames,
       ...benchPack(packTile, city.tiles),
       ...tileStats(city.tiles),
-    };
-  }
-
-  if (selected('island')) {
-    const { createIsland } = await import('../examples/island/island.js');
-    const { frameAt } = await import('../examples/island/cycle.js');
-    const t0 = performance.now();
-    const island = createIsland(7);
-    const buildMs = performance.now() - t0;
-    const frames = benchFrames(i => frameAt(island, i * 0.5, 16 / 9, { turn: 0, pitch: 0, zoom: 1 }));
-    results.island = {
-      buildMs: Number(buildMs.toFixed(1)),
-      ...frames,
-      ...benchPack(packTile, island.tiles),
-      ...tileStats(island.tiles),
     };
   }
 
@@ -403,7 +388,6 @@ async function launchChrome(chromePath, userDataDir) {
 const GPU_DEMOS = [
   { name: 'web', path: '/web/', mode: 'single', needDrawn: false },
   { name: 'vehicle-interior', path: '/vehicle-interior/', mode: 'animated', needDrawn: false },
-  { name: 'island', path: '/island/', mode: 'animated', needDrawn: true },
   { name: 'city', path: '/city/', mode: 'animated', needDrawn: true },
   { name: 'city-night', path: '/city/?scene=5', mode: 'animated', needDrawn: true },
   { name: 'lake-island', path: '/lake-island/', mode: 'animated', needDrawn: true },
