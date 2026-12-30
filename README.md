@@ -1,4 +1,4 @@
-<img src="https://github.com/user-attachments/assets/3312bcd0-0d9b-4792-b6c0-9dda2e249cdd" alt="Waves breaking on a long Baltic beach beside a small town"><br>
+<img src="https://github.com/user-attachments/assets/5bf0a809-67f3-4516-8930-0d652eecb2e6" alt="Waves breaking on a long Baltic beach beside a small town"><br>
 <sub>Jastarnia, Hel Peninsula, Poland</sub>
 
 # Map3D Engine
@@ -12,25 +12,25 @@ A Rust and WebGPU engine with a JavaScript SDK. You need a browser with WebGPU.
 
 ## The same island, four seasons
 
-<img src="https://github.com/user-attachments/assets/e6b36bfa-c23f-4798-9329-52c1cccbeb23" alt="One forest island in spring, summer, autumn and winter"><br>
+<img src="https://github.com/user-attachments/assets/c734d00b-66b9-4d74-b070-56551effba7e" alt="One forest island in spring, summer, autumn and winter"><br>
 <sub>Bielawa Island, Lake Drawsko, Poland</sub>
 
 ## Weather you can feel
 
-| <img src="https://github.com/user-attachments/assets/0a44bbf9-8cbf-4157-b4cd-2708e82f98eb" alt="Mist between mountain ridges at dawn"> | <img src="https://github.com/user-attachments/assets/7a53a7dd-66ab-4346-b5df-ed66a53e36b4" alt="Low sun on a rough sea beside a long beach"> |
+| <img src="https://github.com/user-attachments/assets/392baa74-8d21-4174-8af5-5d978d7048b5" alt="Mist between mountain ridges at dawn"> | <img src="https://github.com/user-attachments/assets/f5bf36b5-f0f7-49ca-9d0f-194381f0b067" alt="Low sun on a rough sea beside a long beach"> |
 |---|---|
 | Mist fills the valleys at dawn.<br><sub>Połonina Caryńska, Bieszczady Mountains, Poland</sub> | A gale builds the waves.<br><sub>Jastarnia, Baltic Sea, Poland</sub> |
 
 ## Start anywhere
 
-<img src="https://github.com/user-attachments/assets/53d9f314-a37a-4fe5-88df-bec0f11ce337" alt="An old market square seen from above"><br>
+<img src="https://github.com/user-attachments/assets/8a420de7-8d20-4705-a688-295a4e22da6a" alt="An old market square seen from above"><br>
 <sub>Stary Rynek, Poznań, Poland</sub>
 
 Search for a town. Its streets and houses rise from the map.
 
 ## Real or imagined
 
-<img src="https://github.com/user-attachments/assets/5c92bff4-21b0-41fe-9fe8-dd4e1607c42e" alt="A road between autumn trees"><br>
+<img src="https://github.com/user-attachments/assets/d859dd81-5e00-4baf-9e37-62ce4d5b7d9e" alt="A road between autumn trees"><br>
 <sub>A fictional valley in October</sub>
 
 ## See it for yourself
