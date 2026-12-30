@@ -35,11 +35,13 @@ Search for a town. Its streets and houses rise from the map.
 
 ## See it for yourself
 
+**[Open the live demos](https://map3d-demos.vercel.app)**, or run them on your computer:
+
 ```sh
 sh examples/web/serve.sh
 ```
 
-Then open [localhost:8080](http://127.0.0.1:8080/) and pick a place.
+Then open `localhost:8080` in your browser and pick a place.
 First time here? [Set up in a few minutes](docs/getting-started.md).
 
 Building something with it? Start with the [guide](docs/SDK.md).

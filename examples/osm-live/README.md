@@ -19,7 +19,7 @@ Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright
 ## Open the example
 
 [Start the shared server](../../docs/getting-started.md#run-the-demos) and open
-[OSM live](http://127.0.0.1:8080/osm-live/).
+OSM live (`localhost:8080/osm-live/`).
 
 Use a secure static origin and a browser with WebGPU enabled. Serve this
 directory at `/osm-live/` alongside the existing `viewer/` and `city/`

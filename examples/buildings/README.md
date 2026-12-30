@@ -1,7 +1,7 @@
 # Building catalogue
 
 Follow the [setup instructions](../../docs/getting-started.md#run-the-demos) and open the
-[catalogue](http://127.0.0.1:8080/buildings/catalogue.html) to compare 28
+catalogue (`localhost:8080/buildings/catalogue.html`) to compare 28
 building families under the same daylight. Select a card to orbit the
 building, inspect the materials and dimensions or save a PNG.
 

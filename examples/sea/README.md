@@ -11,9 +11,9 @@ Without it the dunes, town and trees use modelled heights.
 
 ## Run
 
-[Start the shared demo server](../../docs/getting-started.md#run-the-demos) and open
-[Sea](http://127.0.0.1:8080/sea/), or follow the steps below
-for the coast alone.
+Open [Sea](https://map3d-demos.vercel.app/sea/) online,
+[run all demos on your computer](../../docs/getting-started.md#run-the-demos)
+or follow the steps below for the coast alone.
 
 Use a WebGPU browser on localhost and a current Node.js installation.
 In a source checkout, install the Rust `wasm32-unknown-unknown` target and
@@ -30,7 +30,7 @@ With the built library, start the example server from the root.
 node examples/sea/serve.mjs 8746
 ```
 
-Open [Sea](http://127.0.0.1:8746/sea/). The server binds to
+Open `localhost:8746/sea/`. The server binds to
 loopback and maps the web SDK, kit and city packages into the import map.
 No npm installation is required. A plain file URL cannot load the modules.
 
@@ -38,17 +38,17 @@ No npm installation is required. A plain file URL cannot load the modules.
 
 | View | Height | Wind at sea |
 |---|---:|---:|
-| [Both shores](http://127.0.0.1:8746/sea/?scene=shores&t=11.2) | 200 m | 5 Bft |
-| [First light over the Baltic](http://127.0.0.1:8746/sea/?scene=dawn&t=11.2) | 4 m | 5 Bft |
-| [At the waterline](http://127.0.0.1:8746/sea/?view=baltic&height=0&t=11.2) | 0 m | 5 Bft |
-| [Mirror calm in Puck Bay](http://127.0.0.1:8746/sea/?scene=still&t=11.2) | 12 m | 0 Bft |
-| [Breakers from above](http://127.0.0.1:8746/sea/?view=top&t=11.2) | 155 m | 5 Bft |
-| [Shallows](http://127.0.0.1:8746/sea/?scene=shallows&t=13) | 23 m | 5 Bft |
-| [Storm](http://127.0.0.1:8746/sea/?scene=storm&t=13) | 17 m | 10 Bft |
-| [Last light over the bay](http://127.0.0.1:8746/sea/?scene=sunset&t=11.2) | 9 m | 3 Bft |
-| [Harbour lights](http://127.0.0.1:8746/sea/?scene=night&t=11.2) | 42 m | 5 Bft |
-| [Moonlit Baltic](http://127.0.0.1:8746/sea/?scene=moon&t=11.2) | 8 m | 5 Bft |
-| [Across the bay towards Gdynia](http://127.0.0.1:8746/sea/?view=gdynia&hour=15&t=11.2) | 165 m | 5 Bft |
+| [Both shores](https://map3d-demos.vercel.app/sea/?scene=shores&t=11.2) | 200 m | 5 Bft |
+| [First light over the Baltic](https://map3d-demos.vercel.app/sea/?scene=dawn&t=11.2) | 4 m | 5 Bft |
+| [At the waterline](https://map3d-demos.vercel.app/sea/?view=baltic&height=0&t=11.2) | 0 m | 5 Bft |
+| [Mirror calm in Puck Bay](https://map3d-demos.vercel.app/sea/?scene=still&t=11.2) | 12 m | 0 Bft |
+| [Breakers from above](https://map3d-demos.vercel.app/sea/?view=top&t=11.2) | 155 m | 5 Bft |
+| [Shallows](https://map3d-demos.vercel.app/sea/?scene=shallows&t=13) | 23 m | 5 Bft |
+| [Storm](https://map3d-demos.vercel.app/sea/?scene=storm&t=13) | 17 m | 10 Bft |
+| [Last light over the bay](https://map3d-demos.vercel.app/sea/?scene=sunset&t=11.2) | 9 m | 3 Bft |
+| [Harbour lights](https://map3d-demos.vercel.app/sea/?scene=night&t=11.2) | 42 m | 5 Bft |
+| [Moonlit Baltic](https://map3d-demos.vercel.app/sea/?scene=moon&t=11.2) | 8 m | 5 Bft |
+| [Across the bay towards Gdynia](https://map3d-demos.vercel.app/sea/?view=gdynia&hour=15&t=11.2) | 165 m | 5 Bft |
 
 Press **Space** or the play button to animate the water. A paused view
 redraws on a change. The wave clock stops when the page is hidden.
@@ -66,9 +66,9 @@ redraws on a change. The wave clock stops when the page is hidden.
 - The upper right options include height and time shortcuts. Choose a
   fixed sky to compare the waves in the same sunlight. Near-surface spray
   still responds to high wind. For example, compare
-  [5](http://127.0.0.1:8746/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=5&t=13),
-  [10](http://127.0.0.1:8746/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=10&t=13)
-  and [12 Bft](http://127.0.0.1:8746/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=12&t=13).
+  [5](https://map3d-demos.vercel.app/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=5&t=13),
+  [10](https://map3d-demos.vercel.app/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=10&t=13)
+  and [12 Bft](https://map3d-demos.vercel.app/sea/?view=baltic&height=18&tilt=16&sky=fair&hour=12&bft=12&t=13).
 - **Copy still link** includes the wave time in seconds, lens, light,
   weather and quality. Remove `t` to play automatically or add `play=1`
   to continue from that exact time. **H** hides the controls. **Escape**

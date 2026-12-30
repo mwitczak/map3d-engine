@@ -1,17 +1,17 @@
 # Village
 
-[Start the local server](../../docs/getting-started.md#run-the-demos) and open
-[Village](http://127.0.0.1:8080/village/). The title menu connects a seasonal
+Open [Village](https://map3d-demos.vercel.app/village/) online or
+[run it on your computer](../../docs/getting-started.md#run-the-demos). The title menu connects a seasonal
 film with a drive through a fictional valley. Both landscapes use generated
 terrain, fields, buildings and trees. Neither needs map data or image files.
 
 ## Valley road
 
-Choose [Farmyard](http://127.0.0.1:8080/village/?view=farm), Houses, Estate,
+Choose [Farmyard](https://map3d-demos.vercel.app/village/?view=farm), Houses, Estate,
 Market or Aerial. Press **Drive** or Space to follow traffic towards town.
 Drag to orbit, Shift-drag to pan and select a building to see its family,
 floors, roof and detail level. Use **More → Road region** to compare Lowlands
-and [Foothills](http://127.0.0.1:8080/village/?view=farm&region=foothills).
+and [Foothills](https://map3d-demos.vercel.app/village/?view=farm&region=foothills).
 Both presets use the same 152 footprints. Add `&sync` to build locally
 without a worker. Choose **Seasonal film** in the title menu to return to the fields.
 

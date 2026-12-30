@@ -19,7 +19,7 @@ Use `--cache=DIR` to choose another source cache outside the checkout. Omit `--f
 ## Open the example
 
 Use the [shared demo server](../../docs/getting-started.md#run-the-demos) and open
-[Mountains](http://127.0.0.1:8080/mountains/). To run just this example from
+Mountains (`localhost:8080/mountains/`). To run just this example from
 the repository root, build the WebAssembly SDK if needed and serve the tree. The build uses the Rust `wasm32-unknown-unknown` target and a `wasm-bindgen` CLI matching the lockfile. Set `WASM_BINDGEN` to select an existing executable.
 
 ```sh
@@ -27,7 +27,7 @@ bash scripts/build-wasm.sh
 python3 -m http.server 5435 --bind 127.0.0.1
 ```
 
-Open [Mountains](http://127.0.0.1:5435/examples/mountains/) with WebGPU enabled. The import map resolves the two packages from this checkout. Only the small prepared layers are served. Keep the `.gz` files as ordinary binary responses without HTTP `Content-Encoding`. The client checks each SHA-256 before decompression.
+Open Mountains (`localhost:5435/examples/mountains/`) with WebGPU enabled. The import map resolves the two packages from this checkout. Only the small prepared layers are served. Keep the `.gz` files as ordinary binary responses without HTTP `Content-Encoding`. The client checks each SHA-256 before decompression.
 
 Choose a place and a weather button. Links such as `?site=karpacz&weather=morning` preserve both choices. **Peaks** places the labels at the projected ground samples below the recorded summit coordinates. **Data & credits** includes live geometry counts, memory counters and the derived map download.
 

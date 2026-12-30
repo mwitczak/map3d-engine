@@ -39,8 +39,8 @@ the complete sign code determine which other panels can be drawn.
 
 ## Building observations
 
-[Run the demos](../../docs/getting-started.md#run-the-demos) and open
-[City](http://127.0.0.1:8080/city/). The city uses the urban preset from
+Open [City](https://map3d-demos.vercel.app/city/) online or
+[run it on your computer](../../docs/getting-started.md#run-the-demos). The city uses the urban preset from
 `@map3d/buildings-pl` with `@map3d/city`. Select a building to see its source
 key, family, floors, roof and current detail level. Old links with
 `?buildings=urban` open the same view. Use `?sync` to build without a worker.

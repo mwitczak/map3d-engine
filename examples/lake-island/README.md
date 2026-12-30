@@ -2,9 +2,9 @@
 
 The data shows Bielawa, a forest island in Lake Drawsko, Poland, at true scale.
 
-[Run the demos](../../docs/getting-started.md#run-the-demos) and open
-[Lake island](http://127.0.0.1:8080/lake-island/) to change the season,
-time of day and weather.
+Open [Lake island](https://map3d-demos.vercel.app/lake-island/) online or
+[run it on your computer](../../docs/getting-started.md#run-the-demos) to change
+the season, time of day and weather.
 
 Compare the forest reflection in mist (`?scene=1&t=4`) and calm autumn light
 (`?scene=5&t=4`) with the whitecaps in the storm (`?scene=3&t=4`). The
