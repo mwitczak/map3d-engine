@@ -22,7 +22,7 @@ export function phoneDetail(x, y, distance, floors) {
   return { detail: 'far', reduction: keepWindows ? 7 : 10 };
 }
 
-export function phoneInstances(instances) {
+export function phoneInstances(instances, tileId) {
   let count = 0;
   for (const item of instances) {
     const { id, model, at } = item;
@@ -31,6 +31,10 @@ export function phoneInstances(instances) {
     } else if (id.startsWith('tree/') || id.startsWith('sapling/')) {
       if (!foreground(at, 42)) item.model = model.split('/')[0] + (foreground(at, 120) ? '/1' : '/2');
     } else if (id.startsWith('shrub/') && !foreground(at, 125) && Number(id.slice(6)) % 2) continue;
+    // Feature IDs determine order across the whole scene. Keep a sheet's
+    // poses together, then one contiguous run per model. The old ID still
+    // distinguishes equal models and gives each tree its own variation.
+    if (tileId) item.id = tileId + '/poses/' + item.model + ':' + id;
     instances[count++] = item;
   }
   instances.length = count;

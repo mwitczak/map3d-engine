@@ -336,7 +336,34 @@ struct Batch {
     first_pose: u32,
     preceding: u32,
     bounds: Bounds,
+    diameter_squared: f32,
+    first_group: u32,
     levels: Arc<[Level]>,
+}
+
+const PLANTS_PER_GROUP: u32 = 24;
+
+impl Batch {
+    // The nearest corner of a long stand can be beside the camera even
+    // when most of the trees are far away. Use conservative distances
+    // for small runs, then coalesce adjacent runs with the same model.
+    fn foliage(&self, groups: &[Bounds], range: Range<u32>, eye: Vec3, focal: f32, away: f32) -> Option<(usize, u32)> {
+        if away * away > self.diameter_squared * focal * focal { return None; }
+        let scale = (600. / focal).max(1.);
+        let level = |distance: f32| self.levels.partition_point(|l| l.from <= distance * scale).saturating_sub(1);
+        let first = level(away);
+        if first + 1 == self.levels.len() { return Some((first, range.end)); }
+        let mut selected = None;
+        let mut end = range.start;
+        while end < range.end {
+            let offset = (end - self.first_pose) / PLANTS_PER_GROUP;
+            let group = &groups[(self.first_group + offset) as usize];
+            let index = level(eye.distance(eye.clamp(group.min, group.max)));
+            if *selected.get_or_insert(index) != index { break; }
+            end = range.end.min(self.first_pose + (offset + 1) * PLANTS_PER_GROUP);
+        }
+        selected.map(|index| (index, end))
+    }
 }
 
 #[derive(Default)]
@@ -344,6 +371,8 @@ pub(crate) struct Instances {
     pub glass: Option<Box<glass::Windows>>,
     pub poses: Vec<Pose>,
     batches: Vec<Batch>,
+    // Poses move to the upload job. Only these small bounds remain on the CPU.
+    plant_groups: Vec<Bounds>,
     pub corners: usize,
     pub bounds: Bounds,
     pub feet: Vec<Foot>,
@@ -376,6 +405,7 @@ impl Instances {
     pub(super) fn clear(&mut self) {
         self.poses.clear();
         self.batches.clear();
+        self.plant_groups.clear();
         self.stretches.clear();
         self.corners = 0;
         self.bounds = Bounds::EMPTY;
@@ -412,17 +442,28 @@ impl Instances {
         let flags = modes(signals, seconds) | (u16::from(fixture) << 15);
         self.poses.push(Pose { at: state.at, scale: state.scale, rotation: rotation.to_array(),
             tint: state.tint.map(|c| (c * 65535.).round() as u16), flags });
-        if let Some(last) = self.batches.last_mut().filter(|last|
+        if !self.batches.last().is_some_and(|last|
             last.logical.end == start as u32 && last.model == model.range && (model.levels[0].reach.is_none() || {
                 let mut both = last.bounds;
                 both.include(bounds);
                 (both.max - both.min).max_element() < PATCH
             })) {
-            last.logical.end = end as u32;
-            last.bounds.include(bounds);
-        } else {
-            self.batches.push(Batch { logical: start as u32..end as u32, model: model.range.clone(),
-                first_pose: index, preceding: self.corners as u32, bounds, levels: model.levels.clone() });
+            self.batches.push(Batch { logical: start as u32..start as u32, model: model.range.clone(),
+                first_pose: index, preceding: self.corners as u32, bounds: Bounds::EMPTY, diameter_squared: 0.,
+                first_group: self.plant_groups.len() as u32, levels: model.levels.clone() });
+        }
+        let batch = self.batches.last_mut().unwrap();
+        batch.logical.end = end as u32;
+        batch.bounds.include(bounds);
+        if !batch.levels[0].cards.is_empty() {
+            batch.diameter_squared = batch.diameter_squared.max(extent.length_squared());
+            if batch.levels.len() > 1 {
+                if (index - batch.first_pose) % PLANTS_PER_GROUP == 0 {
+                    self.plant_groups.push(bounds);
+                } else {
+                    self.plant_groups.last_mut().unwrap().include(bounds);
+                }
+            }
         }
         self.corners += model.range.len();
         Ok(bounds)
@@ -430,6 +471,12 @@ impl Instances {
 
     pub fn draws<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
                      near: impl Fn(&Bounds) -> bool + 'a, eye: Option<Vec3>, cover: f32)
+        -> impl Iterator<Item = (Draw, bool)> + 'a {
+        self.draws_at(range, visible, near, eye, cover, None)
+    }
+
+    pub fn draws_at<'a>(&'a self, range: Range<u32>, visible: impl Fn(&Bounds) -> bool + 'a,
+                        near: impl Fn(&Bounds) -> bool + 'a, eye: Option<Vec3>, cover: f32, compact_focal: Option<f32>)
         -> impl Iterator<Item = (Draw, bool)> + 'a {
         let mut at = range.start;
         let mut i = self.batches.partition_point(|b| b.logical.end <= at);
@@ -452,10 +499,21 @@ impl Instances {
                 let start = pose(at);
                 at = range.end.min(batch.logical.end);
                 i += 1;
-                let end = pose(at);
+                let mut end = pose(at);
                 if start < end && visible(&batch.bounds) {
                     let away = eye.map_or(0., |e| e.distance(e.clamp(batch.bounds.min, batch.bounds.max)));
-                    let level = batch.levels.iter().rfind(|l| l.from <= away).unwrap_or(&batch.levels[0]);
+                    let foliage = eye.zip(compact_focal).filter(|_| !batch.levels[0].cards.is_empty());
+                    let level = if let Some((eye, focal)) = foliage {
+                        let Some((level, stop)) = batch.foliage(&self.plant_groups, start..end, eye, focal, away) else { continue };
+                        if stop < end {
+                            end = stop;
+                            at = batch.logical.start + (stop - batch.first_pose) * batch.model.len() as u32;
+                            i -= 1;
+                        }
+                        &batch.levels[level]
+                    } else {
+                        batch.levels.iter().rfind(|l| l.from <= away).unwrap_or(&batch.levels[0])
+                    };
                     let near = near(&batch.bounds);
                     if let Some(reach) = level.reach {
                         if away >= reach * cover { continue; }
@@ -679,6 +737,48 @@ mod tests {
         let [(Draw::Wood(wood, _), true), (Draw::Cutout(leaves, _), true), (Draw::Cutout(weed, _), true)] = &drawn[..] else { panic!("{drawn:?}") };
         assert!(leafy(wood).iter().all(|l| !l) && leafy(leaves).iter().chain(&leafy(weed)).all(|l| *l));
         assert_eq!(wood.len() + leaves.len() + weed.len(), gpu.count());
+    }
+
+    #[test]
+    fn compact_foliage_keeps_pose_ranges_and_culls_only_subpixel_batches() {
+        let mut scene = fixture();
+        let wood = scene.models["tower"].parts[0].clone();
+        scene.materials.insert("leaf".into(), scene.materials[&wood.material].clone());
+        let card = Part { shape: Shape::Card, material: "leaf".into(), center: [0., 0., 3.],
+            size: [4., 4., 1.], ..wood.clone() };
+        scene.models.insert("tree".into(), Model { parts: vec![wood, card.clone()],
+            distant: Some(Distant { model: "spray".into(), from: 100. }), reach: None });
+        scene.models.insert("spray".into(), Model { parts: vec![card], distant: None, reach: None });
+        let one = scene.tiles[0].instances[0].clone();
+        scene.tiles[0].meshes.clear();
+        scene.tiles[0].instances = (0..96).map(|i| Instance {
+            id: format!("tree/{i:02}"), model: "tree".into(), scale: [1.; 3],
+            at: [if (24..72).contains(&i) { 400. } else { 20. }, i as f32 * 0.1, 0.], ..one.clone()
+        }).collect();
+        let (mut lib, tiles) = Library::build(scene).unwrap();
+        lib.effects.surfaces.insert("leaf".into(), crate::cards::FIRST << 3);
+        let (models, _) = Models::build(&lib);
+        let mut gpu = sliced(&lib, &tiles[0], &models).unwrap();
+        // A streamed tile no longer owns its pose buffer after upload.
+        gpu.instances.poses.clear();
+        let end = gpu.count() as u32;
+        let draw = |range, eye, focal| gpu.instances.draws_at(range, |_| true, |_| false, Some(eye), 1., focal)
+            .map(|(draw, _)| match draw {
+                Draw::Wood(_, poses) => (true, poses),
+                Draw::Cutout(_, poses) => (false, poses),
+                other => panic!("{other:?}"),
+            }).collect::<Vec<_>>();
+        assert_eq!(draw(0..end, Vec3::ZERO, None), [(true, 0..96), (false, 0..96)]);
+        assert_eq!(draw(0..end, Vec3::ZERO, Some(700.)), [
+            (true, 0..24), (false, 0..24), (false, 24..72), (true, 72..96), (false, 72..96),
+        ]);
+        let poses = [0..end/2 + 3, end/2 + 3..end].into_iter()
+            .flat_map(|range| draw(range, Vec3::ZERO, Some(700.)))
+            .filter(|(wood, _)| !wood).flat_map(|(_, poses)| poses).collect::<Vec<_>>();
+        assert_eq!(poses, (0..96).collect::<Vec<_>>());
+        let high = Vec3::Z * 50_000.;
+        assert!(draw(0..end, high, Some(700.)).is_empty());
+        assert_eq!(draw(0..end, high, None), [(false, 0..96)]);
     }
 
     #[test]

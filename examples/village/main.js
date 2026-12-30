@@ -4,10 +4,10 @@ import { tileGroups } from '../viewer/tiles.js';
 import { run } from '../viewer/viewer.js';
 import { LENGTH, LOOP, SCENES, frameAt } from './film.js';
 import { createLand, phoneLand } from './land.js';
-import { pack } from './pack.js';
+import { pack, phonePack } from './pack.js';
 
-async function open(renderer, say, fail, { signal, compact }) {
-  await loadScene(renderer, { seed: 5, pack, signal });
+async function open(renderer, say, fail, { signal, compact, phone }) {
+  await loadScene(renderer, { seed: 5, pack: phone ? phonePack() : pack, signal });
   const live = new Set();
   let lastSeason;
   return seasonalWorld(async season => {
@@ -17,7 +17,7 @@ async function open(renderer, say, fail, { signal, compact }) {
       // Only IDs survive the upload. A field or a stand can cross a tile boundary
       // in one season and leave it empty in another.
       const stale = new Set([...live].filter(id => autumnWinter ? id.startsWith('far/') : !id.startsWith('fixed/')));
-      for (const group of phoneLand(season, { farOnly: autumnWinter, initial: lastSeason === undefined })) {
+      for (const group of phoneLand(season, { phone, farOnly: autumnWinter, initial: lastSeason === undefined })) {
         const byId = new Map(group.map(tile => [tile.id, tile]));
         const ids = [...byId.keys()], add = ids.filter(id => !live.has(id));
         await renderer.replaceTiles(ids, id => ({ id, packed: packTile(byId.get(id)) }), { add, signal });

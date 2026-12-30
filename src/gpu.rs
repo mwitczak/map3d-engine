@@ -804,6 +804,16 @@ impl Engine {
         self.shadows.follow(&self.device, &self.shadow, &self.cards);
     }
 
+    // Use the same pipeline caches as draw. Bind groups for depth and
+    // lighting must still be made against the actual presentation targets.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn prepare_pipelines(&mut self, city_lights: bool, weather: bool) -> Result<()> {
+        if self.scene.is_none() { return Err("load a scene first".into()); }
+        if weather { self.support([false; 3], Rare { weather: true, ..self.rare_tiles.get() }); }
+        if city_lights { self.city.prepare_pass(&self.device, self.samples, self.depth); }
+        Ok(())
+    }
+
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub fn load(&mut self, scene: Scene) -> Result<()> {
         Ok(self.load_with((scene, Vec::new()), None, Some(crate::DEFAULT_ATLAS_BUDGET_BYTES), |_| Ok(None::<&[u8]>))?)
@@ -1214,9 +1224,10 @@ impl Engine {
         let wall_light = if enclosed {
             self.detail.wall_light.update(&self.queue, c, [fx.wall_shelter, fx.wall_bounce], || scene.buffers().filter_map(|tile| tile.light.as_ref()))
         } else { [[0.; 4]; 2] };
-        // The lens flags share a uniform slot. The still already integrates jittered samples.
+        // Live and lens flags share a uniform slot. Stills use full shading and integrate jittered samples.
         let edge_aa = fx.edge_aa && self.samples == 1 && capture.is_none() && bokeh.is_none();
-        let lens_flags = u8::from(fx.agx) | (u8::from(edge_aa) << 1);
+        let compact = fx.compact_shading && self.samples == 1 && capture.is_none();
+        let lens_flags = u8::from(fx.agx) | (u8::from(edge_aa) << 1) | (u8::from(compact) << 2);
         let uniforms = View {
             vp: vp.to_cols_array(), light_vp: light.to_cols_array(),
             eye: eye.extend(focal_pixels).to_array(),
@@ -1391,7 +1402,7 @@ impl Engine {
                 .map(|(tile, bounds, range, near)| {
                     let dist = eye.map_or(0u32, |e| e.distance_squared(e.clamp(bounds.min, bounds.max)).to_bits());
                     (&tile.streams, &tile.instances, range, near, dist)
-                }), visible, eye, passage);
+                }), visible, eye, passage, compact.then_some(focal_pixels));
             if eye.is_some() { set.moving().draw(pass, &self.shared, [(&self.moving, &self.poses, 0..count)], visible, eye); }
             counts
         };

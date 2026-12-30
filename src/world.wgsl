@@ -773,6 +773,8 @@ fn plainSky(ray: vec3f, clear: f32) -> vec4f {
 const CLOUD_BASE = 900.0;
 const CLOUD_RANGE = 64000.0;
 
+fn compactShading() -> bool { return (u32(view.look.z) & 4u) != 0u; }
+
 fn legacySlab(z: f32, dz: f32, depth: f32) -> vec2f {
     if (abs(dz) < 0.000001) {
         return vec2f(0, select(0.0, CLOUD_RANGE, z >= CLOUD_BASE && z <= CLOUD_BASE + depth));
@@ -861,9 +863,10 @@ fn flatClouds(ray: vec3f) -> vec4f {
     let d = (CLOUD_BASE - view.eye.z) / ray.z;
     if (d < 0.0 || d > CLOUD_RANGE) { return vec4f(0); }
     let place = view.eye.xy + ray.xy * d;
-    let cloudy = cloudAt(place, 5);
+    let cloudy = cloudAt(place, select(5, 4, compactShading()));
     let cover = cloudy.x;
-    let thick = max(cloudy.y, cloudAt(place + view.sun.xy * 130.0, 3).y);
+    if (compactShading() && cover == 0.0) { return vec4f(0); }
+    let thick = max(cloudy.y, cloudAt(place + view.sun.xy * 130.0, select(3, 2, compactShading())).y);
     let toward = max(0.0, dot(ray, view.sun.xyz));
     let lit = view.direct.xyz * (0.13 + 0.12 * exp(-2.2 * thick) + 0.35 * pow(toward, 24.0) * (1.0 - cover));
     let cloud = view.weather.fog.rgb * mix(1.0, 0.46, thick * cover) + lit;
@@ -2153,9 +2156,18 @@ struct Cover {
 fn leafCover(style: u32, card: vec2f, plant: vec2f, seed: u32, width: f32, facing: f32) -> Cover {
     let c = card - vec2f(0.5);
     let shape = u32(cards[style].form.x);
+    if (compactShading() && facing == 0.0) { return Cover(0, 0, 0.5, vec2f(0.5), vec2f(0)); }
     if (shape == BLADES) {
         let even = cards[style].accent.w;
         let ends = 1.0 - 0.62 * (1.0 - even) * c.x * c.x * 4.0;
+        // Only the two row envelopes contribute at this scale. Omit the
+        // individual stem bends, plumes and line coverage between them.
+        if (compactShading() && width >= 0.09) {
+            let rows = vec2f(card.x * 7.0, 0) + plant * 13.0;
+            let up = card.y / ends;
+            let cover = 0.7 * (1.0 - smoothstep(0.25, 0.78, up + 0.6 * min(mottling(rows), mottling(rows + vec2f(0, 1)))));
+            return Cover(cover, min(1.0, 1.6 * up), 0.5, vec2f(0.5), vec2f(0));
+        }
         var best = vec3f(0, 0, 0.5);
         for (var i = 0; i < 2; i++) {
             let row = f32(i);
@@ -2196,7 +2208,13 @@ fn leafCover(style: u32, card: vec2f, plant: vec2f, seed: u32, width: f32, facin
     let full = fullness(style, plant);
     var cover = rosettes(c, full, facing, seed, width);
     if (cover.alpha > 0.99 || (full > 0.6 && width > 0.012 + 0.15 * (1.0 - full))) { return cover; }
-    let twigs = twigCover(c, seed, width) * facing;
+    var twigs = 0.0;
+    if (compactShading() && width >= 0.1) {
+        // Keep the main winter stem. Secondary forks are below a pixel.
+        twigs = stroke(abs(c.x), 0.011, width, 0.52) * facing * step(-0.43, c.y);
+    } else {
+        twigs = twigCover(c, seed, width) * facing;
+    }
     let alpha = max(cover.alpha, twigs);
     cover.part = cover.alpha / max(alpha, 0.001);
     cover.alpha = alpha;
@@ -2210,7 +2228,10 @@ fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
     let r = 2.0 * length(c);
     if (full <= 0.0 || r > 1.05) { return best; }
     let spread = unpack4x8unorm(seed);
-    if (width >= 0.24) {
+    // On small screens the shoots on a distant spray are already less
+    // than two pixels apart. Blend to the same filtered crown earlier.
+    let coarse = select(0.24, 0.064, compactShading());
+    if (width >= coarse) {
         if (r >= 0.95) { return best; }
         let uneven = 0.75 * full + 0.9 * mottling(c * 4.0 + spread.zy * 37.0) * smoothstep(0.0, 0.3, full);
         let mass = clamp(uneven, 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, r)) * facing;
@@ -2279,7 +2300,7 @@ fn rosettes(c: vec2f, full: f32, facing: f32, seed: u32, width: f32) -> Cover {
         }
         best.alpha = max(best.alpha, cover);
     }
-    let blend = smoothstep(0.1, 0.24, width);
+    let blend = smoothstep(select(0.1, 0.035, compactShading()), coarse, width);
     if (blend > 0.0) {
         let uneven = 0.75 * full + 0.9 * mottling(c * 4.0 + spread.zy * 37.0) * smoothstep(0.0, 0.3, full);
         let mass = clamp(uneven, 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.95, r)) * facing;
@@ -2346,7 +2367,7 @@ fn shadedLeaves(s: Surface, cover: Cover, interpolated: vec3f) -> Shaded {
     var bump = vec3f(cover.tilt, 0);
     if (!spray) { bump = 0.35 * vec3f(mottling(s.params * 9.0 + s.uv * 11.0), mottling(s.params.yx * 9.0 + 4.0), 0.0); }
     let n = normalize(s.n + bump);
-    if ((s.effect.w & 4u) != 0u) {
+    if ((s.effect.w & 4u) != 0u && view.weather.surface.y > 0.0) {
         let laid = view.weather.surface.y * smoothstep(-0.1, 0.65, s.n.z + 0.7 * mottling(s.params * 6.0 + s.uv * 5.0));
         color = mix(color, vec3f(0.8, 0.86, 0.94), laid * select(0.66, mix(0.3, 0.88, kind), spray));
     }
@@ -2530,7 +2551,7 @@ fn background(p: vec4f) -> vec4f {
         if (view.extra.w > 1.0) { return vec4f(sky.rgb,-1.0); }
         return vec4f(sky.rgb, select(1.0, 1.0 - sky.a, view.veil.w > 0.0));
     }
-    let steps = select(40, 0, view.air.z > 0.0);
+    let steps = select(select(40, 16, compactShading()), 0, view.air.z > 0.0);
     let sky = skyLight(ray, select(view.eye.z, view.volume.y, view.extra.w > 0.0), steps, grain(p.xy));
     let signal = saturate(sky.a * view.display.w / 6.0);
     let color = mix(legacyAirColor(ray), sky.rgb, view.display.w);

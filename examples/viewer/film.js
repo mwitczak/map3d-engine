@@ -40,7 +40,7 @@ export function createFilm({ scenes = [], scene, loop }, query) {
       else query.set('t', 0);
     },
     advance(interval) {
-      if (running) time = (time + Math.min(0.1, interval / 1000)) % loop;
+      if (running) time = (time + interval / 1000) % loop;
     },
     veil(fade, ready) { return ready ? (running ? 1 - fade : 0) : 1; },
   };

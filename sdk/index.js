@@ -469,7 +469,7 @@ export class AtlasBudgetError extends RangeError {
 
 /** Call `request()` to refresh a still or `dispose()` to stop early. */
 export function runPage(canvas, options) {
-  return startPage(canvas, options, createRenderer);
+  return startPage(canvas, options, createRenderer, renderer => verifiedExchanges.get(renderer).sceneRevision);
 }
 
 export async function createRenderer(canvas, {
@@ -563,6 +563,9 @@ export async function createRenderer(canvas, {
       throw issue;
     }
     exchange.atlas = atlas === false ? false : undefined;
+    // Both synchronous and foliage loads arrive here only after success.
+    // Individual tile edits do not restart the frame timing window.
+    exchange.sceneRevision++;
     facts.load(scene);
     log?.tiles('load', scene.tiles.map(tile => tile.id), start);
     pending.clear();
@@ -681,6 +684,11 @@ export async function createRenderer(canvas, {
     get facts() { return facts.current; },
     get uploading() { return pending.size !== 0; },
     get samples() { return activeSamples; },
+    preparePipelines({ cityLights = false, weather = false } = {}) {
+      if (typeof cityLights !== 'boolean' || typeof weather !== 'boolean')
+        throw new TypeError('Expected boolean cityLights and weather options');
+      live().prepare_pipelines(cityLights, weather);
+    },
     setSamples(count) {
       live();
       checkSamples(count);
@@ -842,7 +850,7 @@ export async function createRenderer(canvas, {
       }
     },
   };
-  const exchange = { replaceTiles: api.replaceTiles, atlasBudgetBytes, atlas: undefined };
+  const exchange = { replaceTiles: api.replaceTiles, atlasBudgetBytes, atlas: undefined, sceneRevision: 0 };
   verifiedExchanges.set(api, exchange);
   return api;
 }

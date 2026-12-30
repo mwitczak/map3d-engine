@@ -10,7 +10,7 @@ const vertexLimit = 24_000_000;
 
 run({
   title: 'City', scenes: SCENES, help: 'Select a building for details.',
-  tier: 'medium', look: 'outdoor-v1',
+  tier: 'medium', look: 'outdoor-v1', cityLights: true,
   scene: LENGTH, loop: LOOP, reach: 320, area: 260, vertexLimit,
   frameAt(city, ...args) {
     const result = frameAt(city, ...args);
@@ -18,7 +18,7 @@ run({
     city.pending = city.follow(city.camera.eye);
     return result;
   },
-  async open(renderer, say, fail, { time, choice, signal, compact }) {
+  async open(renderer, say, fail, { time, choice, signal, compact, phone }) {
     await say('Reading the map…');
     const data = await (await fetch('./city.json', { signal })).json();
     await say('Building the city…');
@@ -32,9 +32,8 @@ run({
     city.follow = follow(buildings, fail, compact ? 16 : 8);
     await city.follow(frameAt(city, time, 1.6, choice).frame.camera.eye);
     const label = document.querySelector('#building');
-    selectBuilding(document.querySelector('canvas'), buildings, architecture.plans, () => city.camera, (text, pick) => {
-      label.textContent = pick ? pick.sourceKey + ' · ' + text : '';
-    }, signal);
+    selectBuilding(document.querySelector('canvas'), buildings, architecture.plans, () => city.camera,
+      label, { signal, phone, sourceKey: true });
     return city;
   },
 });

@@ -127,7 +127,7 @@ const request = () => page.request();
 
 function picture({interval,resized,aspect}) {
   if (busy) return;
-  if (playing) time+=Math.min(0.2,interval/1000);
+  if (playing) time+=interval/1000;
   const picture=frame(land,mode,view,time,aspect,reset||resized);
   if (session.compact) {
     const medium=picture.dynamics.environment.medium;
@@ -275,12 +275,12 @@ try {
       return lookAround();
     },
     frame:picture,
+    sceneKey:()=>key+'/'+mode,
     onDraw(info,input) {
       current=input;
       if (info.requested || info.resized || reset) markers();
       reset=false;
-      document.body.dataset.drawn=key;
-      const exposure=ui.presented(info,input);
+      const exposure=ui.presented(info,input,undefined,key);
       if (exposure) {
         pause();
         reset=true;

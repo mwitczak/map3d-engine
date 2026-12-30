@@ -1,5 +1,6 @@
 import { Tiles, clamp, cutLayers, frame, house, leaning, levelled, mix, noise, random, step } from '@map3d/kit';
 import { consumeTiles } from '../viewer/tiles.js';
+import { groupPlants } from '../viewer/vegetation.js';
 import { church } from './buildings.js';
 import { CROPS, FAR_CROPS, TREE } from './pack.js';
 
@@ -182,8 +183,8 @@ export function createLand(season) {
   return generateLand(season, false).next().value;
 }
 
-export function phoneLand(season, { farOnly = false, initial = true } = {}) {
-  return generateLand(season, true, farOnly, initial);
+export function phoneLand(season, options) {
+  return generateLand(season, true, options);
 }
 
 function* flush(tiles, prefix) {
@@ -193,12 +194,20 @@ function* flush(tiles, prefix) {
   yield* consumeTiles(batch);
 }
 
-function* generateLand(season, compact, farOnly = false, initial = true) {
+function* generateLand(season, compact, { phone = compact, farOnly = false, initial = true } = {}) {
   const next = random(7), tiles = new Tiles(170), wide = new Tiles(1100);
-  const pos = levelled3((u, v) => {
+  const terrain = levelled3((u, v) => {
     const [x, y] = across(u + drift(u, v), v);
     return [x, y, height(x, y)];
   }, 10);
+  // Different crops and the river bank split the same lane at different
+  // points. Put every extra edge vertex on the coarser line on both sides.
+  const pos = phone ? (u, v) => {
+    if (!LANES.includes(v) || u % 20 === 0) return terrain(u, v);
+    const left = Math.floor(u / 20) * 20, t = (u - left) / 20;
+    const a = terrain(left, v), b = terrain(left + 20, v);
+    return a.map((n, i) => mix(n, b[i], t));
+  } : terrain;
   const east = (u, v) => pos(u, v)[0], north = (u, v) => pos(u, v)[1];
   const depth = levelled((u, v) => 1 + 0.45 * sway(u / 14 + 40, v / 23, 2), 10);
   const point = (u, v, k, w = 0) => {
@@ -271,8 +280,11 @@ function* generateLand(season, compact, farOnly = false, initial = true) {
   const cell = (u0, u1, v0, v1, k, material, tall, into) => {
     const mid = pos((u0 + u1) / 2, (v0 + v1) / 2);
     const open = (u, v) => { const p = pos(u, v); return settled(p[0], p[1]) < -2.5 && forest(p[0], p[1]) < -2.5 && roadBeyond(p[0], p[1], 6.5); };
-    const near = !roadBeyond(mid[0], mid[1], 14) && !(open(u0, v0) && open(u1, v0) && open(u0, v1) && open(u1, v1));
-    const parts = near ? Math.ceil((v1 - v0) / 2) : 1, columns = near ? Math.ceil((u1 - u0) / 2) : 1;
+    const coarse = phone && Math.max(u1 - u0, v1 - v0) > 10;
+    const near = !roadBeyond(mid[0], mid[1], coarse ? 21 : 14) &&
+      !(open(u0, v0) && open(u1, v0) && open(u0, v1) && open(u1, v1) && (!coarse || roadBeyond(mid[0], mid[1], 7)));
+    const spacing = phone && mid[0] ** 2 + mid[1] ** 2 > 850 ** 2 ? 3 : 2;
+    const parts = near ? Math.ceil((v1 - v0) / spacing) : 1, columns = near ? Math.ceil((u1 - u0) / spacing) : 1;
     for (let n = 0; n < columns; n++) for (let i = 0, next; i < parts; i = next) {
       const s = n / columns, t = (n + 1) / columns, [c, d] = [mix(u0, u1, s), mix(u0, u1, t)], [left, right] = [mix(k.left, k.right, s), mix(k.left, k.right, t)];
       const free = i => open(c, mix(v0, v1, i / parts)) && open(d, mix(v0, v1, i / parts));
@@ -294,12 +306,18 @@ function* generateLand(season, compact, farOnly = false, initial = true) {
       fields.push({ ...strip, plan: crop });
       // Keep individual furrows in the three low passes over the fields.
       const detailed = v0 >= 112 && v0 < 900 && strip.to > -100 && strip.from < 300;
-      const pattern = compact && !detailed ? { ...crop, wide: 10, track: undefined } : crop;
-      const v = [v0, v0 + LANE - FRINGE, v0 + LANE, v0 + LANE + 0.6, ...steps(v0 + LANE + 0.6, v1 - LANE - 0.6, 10).slice(1), v1 - LANE, v1 - LANE + FRINGE, v1];
+      const pitch = phone && !detailed ? 20 : 10;
+      const pattern = compact && !detailed ? { ...crop, wide: phone ? 16 : 10, track: undefined } : crop;
+      // Share the same north/south samples across strip boundaries. Keep
+      // the fine profile across the low passes and the banks of each lane.
+      const grid = steps(v0 + LANE + 0.6, v1 - LANE - 0.6, 10).slice(1);
+      const along = phone ? grid.filter((v, j) => j === grid.length - 1 || v % 20 === 0 ||
+        (v >= 250 && v <= 430) || (v >= 570 && v <= 710)) : grid;
+      const v = [v0, v0 + LANE - FRINGE, v0 + LANE, v0 + LANE + 0.6, ...along, v1 - LANE, v1 - LANE + FRINGE, v1];
       const edges = [strip.from + strip.margin, strip.to - strip.margin, v0 + LANE, v1 - LANE];
       const fringe = (u, w) => clamp(1 - Math.max(edges[0] - u, u - edges[1], edges[2] - w, w - edges[3]) / FRINGE);
       for (const [a, b, material, left, right] of rows(strip, pattern)) {
-        for (const [u0, u1] of steps(a, b, 10).slice(1).map((to, n, all) => [n ? all[n - 1] : a, to])) {
+        for (const [u0, u1] of steps(a, b, pitch).slice(1).map((to, n, all) => [n ? all[n - 1] : a, to])) {
           const at = u => b === a ? left : mix(left, right, (u - a) / (b - a));
           for (let j = 1; j < v.length; j++) {
             const lane = j < 3 || j > v.length - 3, grass = lane || material === 'verge';
@@ -387,13 +405,16 @@ function* generateLand(season, compact, farOnly = false, initial = true) {
     if (farOnly) return;
     if (initial) {
       plantTrees({ next, tiles, wide, fields, point, compact });
+      if (phone) groupPlants(wide);
       yield* flush(wide, 'fixed/forest');
       const free = settle({ next, tiles });
       plantVerges(tiles, free);
+      if (phone) groupPlants(tiles);
       yield* flush(tiles, 'fixed/village');
     }
     // A separate seed keeps the crop layout independent of the first season.
     plantCrops({ next: random(809), tiles, fields, pos, compact });
+    if (phone) groupPlants(tiles);
     yield* flush(tiles, 'near/crops');
     return;
   }

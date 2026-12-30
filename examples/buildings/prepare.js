@@ -58,19 +58,47 @@ export function follow(district, onError, spacing = 8) {
   };
 }
 
+const names = new Map(Object.entries({
+  'historic.main': 'Tenement', 'historic.rear': 'Rear wing', 'historic.brick': 'Brick tenement',
+  'house.row': 'Terraced house', 'service.market': 'Market', 'service.pavilion': 'Shop',
+  'public.school': 'School', 'public.gym': 'Sports hall', 'farm.barn': 'Barn', 'farm.byre': 'Cowshed',
+  estate: 'Apartment block', panel: 'Apartment block', house: 'House', rural: 'House', garage: 'Garage',
+  farm: 'Farm building', industrial: 'Industrial building', public: 'Public building',
+}));
+
 // Supply the last displayed camera. Drags over four CSS pixels do not select a building.
-export function selectBuilding(canvas, district, plans, currentCamera, show, signal) {
+export function selectBuilding(canvas, district, plans, currentCamera, label, { signal, phone, sourceKey, onSelect }) {
   const index = new Map(plans.map(p => [p.key, p]));
-  let down;
+  let down, timer;
+  function hide() {
+    clearTimeout(timer);
+    label.textContent = '';
+  }
+  if (phone) {
+    signal.addEventListener('abort', hide, { once: true });
+    label.addEventListener('click', hide, { signal });
+  }
   canvas.addEventListener('pointerdown', e => { down = e.isPrimary && [e.clientX, e.clientY]; }, { signal });
   canvas.addEventListener('click', event => {
     const camera = currentCamera();
     if (!camera || !down || Math.hypot(event.clientX - down[0], event.clientY - down[1]) > 4) return;
+    down = undefined;
+    if (phone && label.textContent) return hide();
     const rect = canvas.getBoundingClientRect();
     const ray = screenRay(camera, rect, [event.clientX - rect.x, event.clientY - rect.y]);
     const pick = district.stream.pickRay(ray)?.building;
-    if (!pick) return show('');
-    const plan = index.get(pick.key);
-    show([pick.archetype, plan.levels + (plan.levels === 1 ? ' floor' : ' floors'), plan.roof.shape, pick.detail].join(' · '), pick);
+    onSelect?.();
+    const plan = pick && index.get(pick.key);
+    if (!plan) return hide();
+    const floors = plan.levels + (plan.levels === 1 ? ' floor' : ' floors');
+    if (phone) {
+      const name = names.get(pick.archetype) ?? names.get(pick.archetype.split('.')[0]) ?? 'Building';
+      clearTimeout(timer);
+      label.textContent = name + ' · ' + floors;
+      timer = setTimeout(hide, 3200);
+    } else {
+      label.textContent = (sourceKey ? pick.sourceKey + ' · ' : '') +
+        [pick.archetype, floors, plan.roof.shape, pick.detail].join(' · ');
+    }
   }, { signal });
 }

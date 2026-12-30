@@ -25,7 +25,7 @@ if (ui.graphics.phone) {
 }
 
 function picture({ interval, aspect, quality }) {
-  if (state.running) state.time = (state.time + Math.min(0.1, interval / 1000)) % 86400;
+  if (state.running) state.time = (state.time + interval / 1000) % 86400;
   const tier = quality.tier;
   const preset = tier === 'low' ? 'compact' : tier === 'medium' ? 'balanced' : 'ultra';
   return withMoorings(frameAt(tier ? { ...state, quality: preset } : state, aspect));
@@ -124,10 +124,10 @@ const page = ui.run({
     return () => { withMoorings = undefined; };
   },
   frame: picture,
+  sceneKey: () => state.view,
   onDraw(info, frame) {
     if (!document.body.dataset.drawn) ui.busy('');
-    document.body.dataset.drawn = state.view;
-    return ui.presented(info, frame);
+    return ui.presented(info, frame, undefined, state.view);
   },
   onError(error) {
     state.running = false;

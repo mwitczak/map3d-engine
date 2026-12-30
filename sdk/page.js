@@ -1,17 +1,19 @@
 import { applyLook, limitFrame, scaleLens, tierCanvasSize, tierRendererOptions } from './tiers.js';
 import { framePacer, pageCapabilities, pageQuality } from './automatic.js';
+import { frameMonitor } from './completion.js';
 
 const webgpuHelp = 'WebGPU is required. Use HTTPS or localhost and a WebGPU browser. On iPhone and iPad use iOS 26 or later.';
 
 export function startPage(canvas, {
   look, facts, disable, tier = look === undefined ? undefined : 'medium', limitFrames = true,
   rendererOptions, pixelRatio = Infinity, maxPixels = Infinity, size, maxFps, loading,
-  recoverDevice = tier === 'auto', onRecover,
+  recoverDevice = tier === 'auto', onRecover, trackGpu = false, onFirstFrame, sceneKey,
   continuous = true, setup, frame, onDraw, onError = error => console.error(error),
-}, createRenderer) {
+}, createRenderer, sceneRevision) {
   const doc = canvas.ownerDocument, win = doc.defaultView;
   const lifetime = new AbortController();
   const pacer = framePacer();
+  const capabilities = pageCapabilities(win);
   let active, quality, recovered = false;
 
   function dispose() {
@@ -40,7 +42,9 @@ export function startPage(canvas, {
   // disposed device cannot stop its replacement or publish another frame.
   function open() {
     const controller = new AbortController(), { signal } = controller;
-    let renderer, observer, cleanup, handle, last, presented, nextSamples, busySince;
+    const clock = () => (win.performance ?? performance).now();
+    let renderer, observer, monitor, cleanup, handle, last, presented, nextSamples, busySince;
+    let previousSamples, previousScene, previousRevision;
     let ready = false, drawing = false, requested = true, resized = false, idle = true, waited = false;
 
     function cancel() {
@@ -51,12 +55,20 @@ export function startPage(canvas, {
       if (signal.aborted) return;
       controller.abort();
       cancel();
+      monitor?.close();
       observer?.disconnect();
       try { cleanup?.(); }
       finally { renderer?.dispose(); }
     }
     function report(error) {
       if (!signal.aborted) fail(error);
+    }
+    function firstFrame(reason) {
+      if (signal.aborted) return;
+      // Do not advance an entire film by the time spent behind its loader.
+      if (reason !== 'unavailable' && clock() - last > 100) last = presented = undefined;
+      try { onFirstFrame(reason); }
+      catch (error) { report(error); }
     }
     function schedule() {
       if (ready && !drawing && !signal.aborted && !doc.hidden && handle === undefined)
@@ -66,14 +78,15 @@ export function startPage(canvas, {
       requested = true;
       schedule();
     }
-    function restart() {
+    function restart(clear = false) {
       last = presented = busySince = undefined;
       pacer.reset();
+      monitor.interrupt(clear);
       quality.reset();
     }
     function retier() {
       nextSamples = quality.base?.renderer.samples;
-      restart();
+      restart(true);
       request();
     }
     function resize() {
@@ -99,12 +112,22 @@ export function startPage(canvas, {
     async function draw(now) {
       handle = undefined;
       if (signal.aborted || doc.hidden) return;
-      if (!pacer.accepts(now, quality.fps)) { schedule(); return; }
+      // Leave both the deadline and the motion clock alone. When the queue
+      // drains, build a fresh frame from the latest input on the next RAF.
+      if (!pacer.ready(now, quality.fps)) { schedule(); return; }
+      // Only the first opportunity after a pause or capture can end it.
+      // Delays on subsequent callbacks belong to the simulation clock.
       if ((idle || waited) && now - last > Math.max(100, 2000 / (quality.fps ?? 60))) {
         last = presented = undefined;
         quality.reset();
       }
-      waited = false;
+      idle = waited = false;
+      if (monitor.blocked()) {
+        if (monitor.stalled()) lose(new Error('GPU queue stopped responding.'));
+        else schedule();
+        return;
+      }
+      pacer.accepts(now, quality.fps);
       drawing = true;
       let animate = false;
       try {
@@ -133,17 +156,26 @@ export function startPage(canvas, {
           if (info.quality.scale !== 1) output = scaleLens(output, info.quality.scale);
           // Keep the entire draw inside the animation callback, including on WebKit.
           if (renderer.draw(output) && !signal.aborted) {
+            const scene = sceneKey?.(), revision = sceneRevision?.(renderer);
+            const changed = previousSamples !== undefined &&
+              (scene !== previousScene || revision !== previousRevision || renderer.samples !== previousSamples);
+            previousScene = scene;
+            previousRevision = revision;
+            previousSamples = renderer.samples;
             const busy = loading?.() || renderer.uploading;
             // Frequent short tile edits must not discard all the observations
             // between them. A longer scene change starts a fresh window.
             if (busy) busySince ??= now;
-            if (busy || resized) info.drawInterval = 0;
-            if (resized || (!busy && busySince !== undefined && now - busySince > 500)) quality.reset();
+            const loaded = !busy && busySince !== undefined && now - busySince > 500;
+            if (changed || loaded) monitor.interrupt(true);
+            if (busy || resized || changed || loaded) info.drawInterval = 0;
+            if (resized || changed || loaded) quality.reset();
             if (!busy) busySince = undefined;
             presented = busy ? undefined : now;
             resized = false;
+            monitor.submit(info, !busy);
+            if (signal.aborted) return;
             const pending = onDraw?.(info, output);
-            if (!signal.aborted && info.quality === quality.state) quality.sample(info.drawInterval);
             if (pending && typeof pending.then === 'function') {
               // A long capture breaks observation. An immediately resolved
               // callback must preserve the pacing deadline and elapsed time.
@@ -153,9 +185,11 @@ export function startPage(canvas, {
           } else {
             requested = true;
             presented = undefined;
+            monitor.interrupt();
           }
         } else {
           presented = undefined;
+          monitor.interrupt();
           if (!signal.aborted) quality.reset();
         }
         if (!signal.aborted) animate = typeof continuous === 'function' ? continuous() : continuous;
@@ -171,7 +205,9 @@ export function startPage(canvas, {
     async function start() {
       if (!win.navigator.gpu) throw new Error(webgpuHelp);
       if (typeof frame !== 'function') throw new TypeError('Expected a frame function');
-      quality ??= pageQuality(pageCapabilities(win), tier, maxFps);
+      quality ??= pageQuality(capabilities, tier, maxFps);
+      monitor = frameMonitor(canvas, quality, clock, trackGpu || capabilities.mobile || capabilities.tablet,
+        onFirstFrame && firstFrame);
       win.addEventListener('pagehide', event => { if (!event.persisted) dispose(); }, { signal });
       win.addEventListener('resize', request, { signal });
       doc.addEventListener('visibilitychange', () => {
@@ -204,12 +240,13 @@ export function startPage(canvas, {
       ready = true;
       schedule();
     }
-    active = { request, dispose: close, restart, retier };
+    active = { request, dispose: close, restart, retier, stats: () => monitor?.stats() ?? null };
     start().catch(report);
   }
   open();
   return {
     request() { active.request(); },
+    frameStats() { return active.stats(); },
     setTier(value) {
       if (lifetime.signal.aborted) return;
       quality.select(value);
@@ -218,7 +255,7 @@ export function startPage(canvas, {
     setMaxFps(value) {
       if (lifetime.signal.aborted) return;
       quality.setMaxFps(value);
-      active.restart();
+      active.restart(true);
       active.request();
     },
     dispose, signal: lifetime.signal,

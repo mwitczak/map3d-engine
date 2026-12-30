@@ -194,6 +194,7 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
     noticeTimer = setTimeout(() => { get('notice').textContent = ''; }, 2500);
   }
   function busy(message, { changing = false } = {}) {
+    if (!message && body.classList.contains('starting')) return;
     if (message) document.querySelector('dialog[open]')?.close();
     body.classList.toggle('loading', !!message);
     body.classList.toggle('changing', changing);
@@ -269,13 +270,14 @@ export function viewer(title, { dock = '', help = '', keys = {}, filename, photo
   }
 
   // Canvas copies must start in the presentation task before the browser releases the texture.
-  function presented(info, frame, tiles) {
+  function presented(info, frame, tiles, name = 'yes') {
+    graphics.drawn(name);
     request = info.request;
     if (pending === undefined) return;
-    const samples = pending, name = filename();
+    const samples = pending, file = filename();
     pending = undefined;
-    if (samples) return capture = expose(info, frame, name, samples, tiles);
-    savePicture(name, { canvas }).catch(error => notice(error.message)).finally(() => canSave(available));
+    if (samples) return capture = expose(info, frame, file, samples, tiles);
+    savePicture(file, { canvas }).catch(error => notice(error.message)).finally(() => canSave(available));
   }
   busy(output.textContent);
   return { set, hour, playing, busy, fail, notice, presented, canSave, run: graphics.run, graphics, get capture() { return capture; },

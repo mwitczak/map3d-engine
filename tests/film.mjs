@@ -6,7 +6,7 @@ import { consumeTiles } from '../examples/viewer/tiles.js';
 import { localImports } from '../scripts/local-imports.mjs';
 
 localImports('kit', 'engine');
-const { qualityChoice, frameRates } = await import('../examples/viewer/quality.js');
+const { qualityChoice, frameRates, openingScreen } = await import('../examples/viewer/quality.js');
 const city = await import('../examples/city/film.js');
 const lakeIsland = await import('../examples/lake-island/film.js');
 const village = await import('../examples/village/film.js');
@@ -22,9 +22,81 @@ test('viewer presets respect valid URL overrides, saved choices and desktop defa
   assert.equal(qualityChoice('ultra', 'bad', false), undefined);
 });
 
-test('local readout uses mean frame time and the slowest one percent of draws', () => {
-  assert.match(frameRates([]), /Waiting/);
-  assert.equal(frameRates([...Array(99).fill(20), 100]), '48.1 fps mean · 10.0 fps 1% low');
+test('queue health and screen presentation are distinct from completion throughput', () => {
+  const rates = frameRates({ supported: true, submittedFps: 30, finishedFps: 30, lowFps: 12.5,
+    behind: true, inFlight: 9, medianLatencyMs: 280 });
+  assert.match(rates, /GPU BEHIND · 9 in flight/);
+  assert.match(rates, /Finished 30.0 fps · 1% low 12.5 fps/);
+  assert.match(rates, /Submitted 30.0 fps · Screen rate unknown/);
+  assert.match(rates, /Median latency 280 ms/);
+  assert.match(frameRates({ supported: false }), /GPU completions unavailable/);
+});
+
+test('a submitted picture stays behind the loading screen until the renderer releases it', () => {
+  const classes = new Set(), body = {
+    dataset: {}, classList: { add: name => classes.add(name), remove: name => classes.delete(name) },
+  };
+  const messages = [], busy = text => messages.push(text);
+  const first = new AbortController(), screen = openingScreen(body, busy, first.signal);
+  screen.drawn('lake');
+  screen.drawn('lake');
+  assert(classes.has('starting'));
+  assert.equal(body.dataset.drawn, undefined);
+  assert.equal(messages.length, 1);
+  screen.reveal();
+  assert(!classes.has('starting'));
+  assert.equal(messages.at(-1), '');
+  assert.equal(body.dataset.drawn, 'lake');
+  screen.drawn('shore');
+  assert.equal(body.dataset.drawn, 'shore');
+  first.abort();
+  const lost = new AbortController(), stale = openingScreen(body, busy, lost.signal);
+  stale.drawn('lost');
+  lost.abort();
+  stale.reveal();
+  assert(!classes.has('starting'));
+  assert.equal(body.dataset.drawn, 'shore');
+  const immediate = openingScreen(body, busy, new AbortController().signal);
+  immediate.reveal();
+  immediate.drawn('city');
+  assert.equal(body.dataset.drawn, 'city');
+  assert.equal(messages.length, 3);
+});
+
+test('the film clock includes all elapsed time when the queue drains', () => {
+  const film = player(lakeIsland, new URLSearchParams());
+  film.advance(350);
+  assert.equal(film.time, 0.35);
+});
+
+test('phone forests keep full stems up close and use seasonal cards on the horizon', async () => {
+  for (const { pack, phonePack } of [await import('../examples/lake-island/pack.js'), await import('../examples/village/pack.js')]) {
+    const before = structuredClone(pack.models);
+    const { models, materials } = phonePack();
+    assert.deepEqual(pack.models, before);
+    for (const [id, model] of Object.entries(models)) {
+      if (model.distant) {
+        const next = models[model.distant.model];
+        assert(next && (!next.distant || next.distant.from > model.distant.from), id);
+      }
+      if (id.startsWith('grove')) assert.equal(model.parts.length, 6);
+      if (!/^(beech|oak|alder|birch|linden|maple|willow|fruit|spruce|pine)\d$/.test(id)) continue;
+      const solid = p => p.shape !== 'card';
+      assert.deepEqual(model.parts.filter(solid), before[id].parts.filter(solid));
+      const levels = [model];
+      while (levels.at(-1).distant) {
+        assert(levels.length < 4, id);
+        levels.push(models[levels.at(-1).distant.model]);
+      }
+      assert.equal(levels.length, 4);
+      const far = levels.at(-1).parts;
+      assert.equal(far.length, id.startsWith('spruce') ? 5 : 3);
+      assert(far.some(p => p.tilt > 0) && far.some(p => p.tilt < 0));
+      assert(far.every(p => p.shape === 'card' && p.material === id.slice(0, -1) && materials[p.material]
+        && p.center.every(Number.isFinite) && p.size.every(n => n > 0 && Number.isFinite(n))), id);
+    }
+    assert.equal(models.shrub1Far.parts.length, 3);
+  }
 });
 
 test('a single-use tile list releases each batch before building the next one', () => {

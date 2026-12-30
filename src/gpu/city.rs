@@ -100,6 +100,13 @@ pub(super) struct City {
 }
 
 impl City {
+    pub fn prepare_pass(&mut self, device: &Device, samples: u32, depth: super::Depth) {
+        if self.pass.as_ref().is_none_or(|p| p.samples != samples) {
+            self.pass = Some(Pass::new(device, samples, depth));
+            self.groups = None;
+        }
+    }
+
     pub fn emission(&self, city: [f32; 4]) -> [f32; 4] {
         self.streets.as_ref().filter(|_| city[2] > 0.).map_or([0.; 4], |g| g.emission)
     }
@@ -213,10 +220,7 @@ impl City {
         let has_lamps = points + regular > 0;
         let has_rooms = scene.visible_tiles(clip).any(|tile| !tile.windows.is_empty());
         if !has_air && !has_lamps && !has_rooms { return; }
-        if self.pass.as_ref().is_none_or(|p| p.samples != samples) {
-            self.pass = Some(Pass::new(device, samples, depth));
-            self.groups = None;
-        }
+        self.prepare_pass(device, samples, depth);
         let pipelines = self.pass.as_ref().unwrap();
         let groups = self.groups.get_or_insert_with(|| {
             let optics = optics.entries();

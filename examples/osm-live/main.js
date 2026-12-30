@@ -80,7 +80,6 @@ function present(info, picture) {
     $('#point').hidden = !p?.visible;
     if (p?.visible) Object.assign($('#point').style, { left: p.x + 'px', top: p.y + 'px' });
   }
-  document.body.dataset.drawn = 'yes';
   return ui.presented(info, picture, map.pending);
 }
 

@@ -20,12 +20,18 @@ export function pageCapabilities(win = globalThis) {
 // compensate with a pair of closely spaced submissions.
 export function framePacer() {
   let due, previous;
+  function ready(now, fps) {
+    if (!fps || due === undefined) return true;
+    const period = 1000 / fps, tolerance = Math.min(2, period * 0.1);
+    return now + tolerance >= due && now - previous >= period * 0.78;
+  }
   return {
+    ready,
     reset() { due = previous = undefined; },
     accepts(now, fps) {
       if (!fps) return true;
-      const period = 1000 / fps, tolerance = Math.min(2, period * 0.1);
-      if (due !== undefined && (now + tolerance < due || now - previous < period * 0.78)) return false;
+      if (!ready(now, fps)) return false;
+      const period = 1000 / fps;
       const drift = due === undefined ? 0 : now - due;
       due = (drift > period * 0.25 ? now : now - drift) + period;
       previous = now;
@@ -49,10 +55,10 @@ function effectsProfile(base, step) {
 // after a long stable run, then back off if the probe immediately fails.
 export function pageQuality(device, initial, maxFps) {
   let base, profile, state, fps;
-  let automatic, step, elapsed, late, count, stable, warmup, probe, wait;
-
+  let automatic, step, elapsed, late, count, stable, warmup, probe, wait, blocked, behind;
   function reset() {
-    elapsed = late = count = stable = 0;
+    elapsed = late = count = stable = blocked = 0;
+    behind = false;
     warmup = 500;
   }
   function change(next) {
@@ -81,30 +87,40 @@ export function pageQuality(device, initial, maxFps) {
     // Pressure can already have pushed the old device below step three.
     change(recovery ? Math.min(floor, Math.max(3, step + 1)) : 0);
   }
-  function sample(ms) {
-    if (!automatic || !ms) return;
+  function sample(ms, feedback) {
+    if (!automatic || (!feedback && !ms)) return;
+    if (feedback?.behind) {
+      behind = true;
+      stable = 0;
+    }
     if (warmup > 0) { warmup -= ms; return; }
     const period = 1000 / fps;
     // Clip isolated hitches. A single stall must not trigger a resize.
     elapsed += Math.min(ms, 3 * period);
     if (ms > period * 1.2) late++;
+    if (feedback?.skipped) blocked++;
     count++;
     if (elapsed < 1200 || count < 10) return;
     const mean = elapsed / count;
-    if (mean > period * 1.09 || late >= count * 0.2) {
+    // Paired completions can have a healthy mean. Repeated missed submission
+    // opportunities after a drain are pressure even at the target rate.
+    const misses = late >= count * 0.2 && (!feedback || mean > period * 1.04);
+    const saturated = blocked >= Math.max(3, count * 0.12);
+    if (saturated || mean > period * 1.09 || misses) {
       if (probe) wait = Math.min(120_000, wait * 2);
       probe = false;
       stable = 0;
       if (step < floor) change(step + 1);
     } else {
-      stable = mean <= period * 1.025 && late <= count * 0.04 ? stable + elapsed : 0;
+      stable = !behind && !blocked && mean <= period * 1.025 && late <= count * 0.04 ? stable + elapsed : 0;
       if (stable >= 6000) probe = false;
       if (step && stable >= wait) {
         probe = true;
         change(step - 1);
       }
     }
-    elapsed = late = count = 0;
+    elapsed = late = count = blocked = 0;
+    behind = false;
   }
   select(initial);
   return {

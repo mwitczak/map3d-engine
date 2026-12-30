@@ -98,10 +98,17 @@ export function run(options) {
     look: demo.look, pixelRatio: Number(query.get('ratio') ?? 1.5),
     rendererOptions: { ...(demo.vertexLimit && { vertexLimit: demo.vertexLimit }), timings },
     loading: () => !!world?.pending,
+    sceneKey: () => [Math.floor(film.position), film.choice.season, film.choice.weather].join('/'),
     async setup({ renderer, signal, fail, compact }) {
       ready = undefined;
-      const next = await demo.open(renderer, say, fail, { time: film.time, choice: film.choice, signal, compact });
+      const next = await demo.open(renderer, say, fail, { time: film.time, choice: film.choice, signal, compact, phone: ui.graphics.phone });
       signal.throwIfAborted();
+      const weather = demo.scenes?.some(scene => scene.season === 'winter' || WEATHER[scene.weather]?.wet > 0 || scene.weather === 'snow');
+      if (demo.cityLights || weather) {
+        await say('Preparing lighting and weather…');
+        signal.throwIfAborted();
+        renderer.preparePipelines({ cityLights: demo.cityLights, weather });
+      }
       world = next;
       const detach = control(signal);
       return () => {
@@ -114,8 +121,7 @@ export function run(options) {
     frame: picture,
     onDraw(info, frame) {
       if (!ready) return;
-      document.body.dataset.drawn = 'yes';
-      if (timings) report(info.renderer, info.interval);
+      if (timings && !document.body.classList.contains('starting')) report(info.renderer, info.interval);
       return ui.presented(info, frame, world.pending);
     },
     onError(error) { veil.style.opacity = '1'; ui.fail(error); },

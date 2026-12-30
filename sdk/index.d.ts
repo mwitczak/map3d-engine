@@ -695,6 +695,8 @@ export interface RenderEffects {
   wireAa?: boolean;
   /** Smooth high-contrast steps in a single-sample live view without lens blur. Default false. */
   edgeAa?: boolean;
+  /** Adapt plant detail in small groups, cull subpixel batches and reduce cloud and bounded-water sampling in single-sample live views. Default false. */
+  compactShading?: boolean;
   /** Use the AgX film curve instead of the default one. */
   agx?: boolean;
   /** Strength of the colour table from `renderer.setLut`, 0..1. Without a table it changes nothing. Default 0. */
@@ -983,7 +985,7 @@ export interface LookFacts extends Partial<SceneFacts> {
 }
 export type LookEffect = 'sky' | 'bloom' | 'sunVeil' | 'relief' | 'reflections' | 'mirror' | 'wetMirror' |
   'weatherShelter' | 'nearShadowRange' | 'softShadows' | 'groundVariation' | 'groundContact' | 'groundCover' |
-  'wallShelter' | 'wallBounce' | 'crownShading' | 'shadeTint' | 'waves' | 'wireAa' | 'edgeAa' | 'cloudDepth' | 'fogGlow' |
+  'wallShelter' | 'wallBounce' | 'crownShading' | 'shadeTint' | 'waves' | 'wireAa' | 'edgeAa' | 'compactShading' | 'cloudDepth' | 'fogGlow' |
   'surfaceDetail' | 'volumetrics' | 'cityLights' | 'giProbes' | 'depthOfField' | 'autoExposure' | 'lut';
 export interface LookOptions {
   /** Default medium. */
@@ -1020,6 +1022,8 @@ export interface StreamingRenderer extends Renderer {
   /** Nominal job payload on the GPU, zero when released. */
   captureBytes(): number;
   readonly samples: 1 | 4;
+  /** After loading a scene, create optional city light and wet/snowy ground pipelines at the active sample count. Does not draw. */
+  preparePipelines(options?: { cityLights?: boolean; weather?: boolean }): void;
   /** Change edge quality on the next nonzero draw, keeping the scene and pending edits. */
   setSamples(count: 1 | 4): void;
   /** Active output limit relative to SDR white. Returns 1 on an SDR fallback. */
@@ -1111,6 +1115,19 @@ export interface PageQuality {
   /** Multiplier on both sides of the base drawing buffer. */
   readonly scale: number;
 }
+export interface PageFrameStats {
+  /** Queue completions can be observed. This does not measure screen presentation. */
+  supported: boolean;
+  /** Excessive queue depth or latency, even if both rates look healthy. */
+  behind: boolean;
+  submittedFps: number | null;
+  finishedFps: number | null;
+  /** FPS from the slowest 1% of completions, or submissions without queue feedback. */
+  lowFps: number | null;
+  /** Includes delivery of the queue callback. */
+  medianLatencyMs: number | null;
+  inFlight: number | null;
+}
 export interface Page {
   /** Queue one frame. Repeated requests before the next frame coalesce. */
   request(): void;
@@ -1118,6 +1135,8 @@ export interface Page {
   setTier(value: PageTier): void;
   /** Set a draw cap from 1 through 240. Omit the value to restore the profile default. */
   setMaxFps(value?: number): void;
+  /** Local rolling statistics. Missing measurements are null. */
+  frameStats(): PageFrameStats | null;
   /** Aborted on disposal or terminal failure. Remains live across a recovery. */
   readonly signal: AbortSignal;
   dispose(): void;
@@ -1152,6 +1171,12 @@ export interface PageOptions {
   tier?: PageTier;
   /** Draw cap in frames per second, 1..240. Auto defaults to 30 on phones and tablets. */
   maxFps?: number;
+  /** Also track queue completion on fixed desktop profiles. Auto and mobile pages already track it. */
+  trackGpu?: boolean;
+  /** Stable identifier for the current scene. A change starts a fresh timing window after a successful draw. */
+  sceneKey?: () => string | number;
+  /** Once per renderer, after its first successful draw completes, if observation fails, or after 30 seconds. */
+  onFirstFrame?: (reason: 'completed' | 'unavailable' | 'timeout') => void;
   /** Ignore intervals during application loading in addition to SDK tile uploads. */
   loading?: () => boolean;
   /** Reopen once at lower settings on device loss. Defaults to true for an initial 'auto' tier. */

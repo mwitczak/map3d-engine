@@ -27,6 +27,7 @@ html:has(body:not(.catalogue)), body:not(.catalogue) { overscroll-behavior: none
 body:not(.catalogue) canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab }
 body:not(.catalogue) canvas:active { cursor: grabbing }
 canvas.empty { opacity: 0 }
+.starting canvas { opacity: 0; pointer-events: none }
 .wide { position: fixed; left: 50%; top: 50%; translate: -50% -50%; width: max(100vw, 100dvh * 16 / 9); height: max(100dvh, 100vw * 9 / 16) }
 #veil, #peaks { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
 #veil { background: #0a0f10; opacity: 0 }
@@ -142,6 +143,11 @@ body:not(.loading) #progress, #notice { bottom: calc(var(--bottom) + var(--hit) 
   position: fixed; top: calc(var(--top) + var(--hit) + 8px); left: var(--left);
   max-width: var(--space); padding: 7px 10px; white-space: pre-line; pointer-events: none;
   font: 600 14px/1.35 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+#stats > span { display: block }
+#stats.behind > span:first-child::first-line { color: #a62013; font-weight: 800 }
+@media (min-width: 640px) and (max-height: 480px) {
+  #stats { display: grid; grid-template-columns: auto auto; gap: 14px }
 }
 .loading #stats, [data-error] #stats { display: none }
 body:has(#stats) #status.map { visibility: hidden }

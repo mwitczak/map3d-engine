@@ -1,5 +1,6 @@
 import { Tiles, clamp, field, frame, fromBase64, house, inside, layCell, leaning, levelled, mix, noise, random, refine, shoreField, step, toSegment } from '@map3d/kit';
 import { TREE } from './pack.js';
+import { groupPlants } from '../viewer/vegetation.js';
 
 const terrain = ({ heights, ...grid }) => field({ ...grid, values: Float32Array.from(fromBase64(heights, Int16Array), v => v === -32768 ? NaN : v / 50) });
 
@@ -17,7 +18,7 @@ function lakeFloor([halfWidth, halfHeight], shore, spacing) {
   return { origin: [-halfWidth, -halfHeight], columnStep: [spacing, 0], columns, rows, depth, exposure, bounded: true };
 }
 
-export function createLandscape(data, compact = false) {
+export function createLandscape(data, compact = false, phone = compact) {
   const next = random(20), vary = noise(5);
   const [nx, ny] = data.near.half, [fx, fy] = data.far.half;
   const coasts = [data.island, ...data.islets];
@@ -30,7 +31,16 @@ export function createLandscape(data, compact = false) {
     if (d < 0) return -lakeDepth(d);
     return mix(0.05, Math.max(0.35, Number.isFinite(h) ? h : 6), step(0, 9, d));
   };
-  const flat = levelled(exact, GROUND_STEP), ground = (x, y) => isNear(x, y) ? flat(x, y) : exact(x, y);
+  // Sample the coarser inland surface on the fine grid through the
+  // transition. The two sides of each shared edge then have equal heights.
+  const pitchInland = phone ? 2 * GROUND_STEP : GROUND_STEP;
+  const inland = levelled(exact, pitchInland);
+  const flat = phone ? levelled((x, y) => {
+    const d = nearShore(x, y);
+    if (d >= 36) return inland(x, y);
+    return d <= 20 ? exact(x, y) : mix(exact(x, y), inland(x, y), step(20, 36, d));
+  }, GROUND_STEP) : inland;
+  const ground = (x, y) => isNear(x, y) ? flat(x, y) : exact(x, y);
   const boxes = data.areas.map(a => {
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (let i = 0; i < a.points.length; i++) {
@@ -75,7 +85,7 @@ export function createLandscape(data, compact = false) {
     return false;
   };
 
-  const tiles = new Tiles(170), wide = new Tiles(1000);
+  const tiles = new Tiles(phone ? 240 : 170), wide = new Tiles(phone ? 1500 : 1000);
   const square = (x, y, w, height, h = w) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([a, b]) => [a, b, height(a, b)]);
   const known = kind => {
     const places = new Map();
@@ -93,9 +103,10 @@ export function createLandscape(data, compact = false) {
           : hasArea(yardBoxes, x, y) ? (vary(x / 60, y / 60) > 0.05 ? 'meadow' : 'grass') : 'forestFloor';
   });
 
-  refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: GROUND_STEP },
+  refine({ minX: -nx, minY: -ny, maxX: nx, maxY: ny, step: pitchInland },
     (x, y, size) => {
       const d = nearShore(x + size / 2, y + size / 2);
+      if (size > GROUND_STEP) return d >= -32 && d < 48;
       return d >= -24 && size > (compact ? 2.5 : 1.5) && Math.abs(d) < size * 1.1;
     },
     (x, y, size) => {
@@ -130,6 +141,14 @@ export function createLandscape(data, compact = false) {
     const size = tall / TREE, broad = size * (0.88 + 0.3 * next()) * mix(1.45, 1, step(4, 18, tall));
     const yaw = next() * Math.PI * 2;
     if (compact && d > 65 && tall < 16 && i % 2) continue;
+    // Keep species, location, size and yaw. One mesh per species in each
+    // stand lets all its trees share the same draw and distance levels.
+    if (phone) {
+      const species = model.slice(0, -1);
+      const variants = species === 'beech' ? 3 : species === 'spruce' ? 1 : 2;
+      const stand = 7 * Math.floor(x / tiles.size) + 5 * Math.floor(y / tiles.size);
+      model = species + (1 + Math.abs(stand) % variants);
+    }
     tiles.plant(model, [x, y, dry - 0.2], yaw, [broad, broad, size]);
     count++;
   }
@@ -208,6 +227,10 @@ export function createLandscape(data, compact = false) {
     for (let s = -length / 2 + 0.3; s < length / 2; s += 2.6) for (const k of [-0.72, 0.72]) tiles.plant('pile', place(s, k, -0.7), 0, [1, 1, 1]);
   }
   data.buildings.forEach((ring, n) => cottage(tiles.at(...ring[0]), ring, ground, n));
+  if (phone) {
+    groupPlants(tiles);
+    groupPlants(wide);
+  }
   const built = [...tiles.list('near'), ...wide.list('far')];
   tiles.shapes.clear();
   tiles.plants.clear();

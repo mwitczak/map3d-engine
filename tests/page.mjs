@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { getTier, limitFrame, loadScene, packSource, packTile, pageCapabilities, pickTier, runPage, tierCanvasSize, tierRendererOptions } from '../sdk/index.js';
 import { startPage } from '../sdk/page.js';
 import { framePacer, pageQuality } from '../sdk/automatic.js';
+import { queueBehind } from '../sdk/completion.js';
 
 const tile = id => ({ id, meshes: [], instances: [] });
 const pack = { id: 'plain', version: '1.0.0', format: 1, models: {}, materials: {} };
@@ -160,7 +161,8 @@ function browser() {
   return {
     win, canvas, renderer, frames, draws, errors,
     start(options, factory = create) {
-      return startPage(canvas, { frame: () => ({}), onError: error => errors.push(error), ...options }, factory);
+      return startPage(canvas, { frame: () => ({}), onError: error => errors.push(error), ...options },
+        factory, renderer => renderer.sceneRevision);
     },
     tick(now = 100) {
       assert.equal(frames.size, 1);
@@ -339,6 +341,385 @@ function phone() {
   Object.assign(b.canvas, { clientWidth: 390, clientHeight: 844 });
   return b;
 }
+
+// Drive the RAF and the queue independently. Waiting for the queue inside
+// the RAF would deadlock this clock. No wall-clock sleeps or GPU are needed.
+function withQueue(service = 8, delay = 0) {
+  const b = phone(), jobs = [];
+  let now = 0, end = 0, peak = 0, issued = 0;
+  const queue = {
+    onSubmittedWorkDone() {
+      const id = issued++;
+      end = Math.max(end, now) + (typeof service === 'function' ? service(id) : service);
+      const due = end + (typeof delay === 'function' ? delay(id) : delay);
+      return new Promise((resolve, reject) => {
+        jobs.push({ due, resolve, reject });
+        peak = Math.max(peak, jobs.length);
+      });
+    },
+  };
+  b.win.performance = { now: () => now };
+  b.canvas.getContext = () => ({ getConfiguration: () => ({ device: { queue } }) });
+  async function finish(until) {
+    jobs.sort((a, b) => a.due - b.due);
+    while (jobs.length && jobs[0].due <= until) {
+      now = jobs[0].due;
+      jobs.shift().resolve();
+      await Promise.resolve();
+    }
+    now = until;
+  }
+  async function tick(stamp) {
+    await finish(stamp);
+    await b.tick(stamp);
+  }
+  async function run(first, last) {
+    for (let i = first; i <= last; i++) await tick(i * 1000 / 60);
+  }
+  return { ...b, jobs, finish, tick, run, occupy(until) { end = until; }, get peak() { return peak; } };
+}
+
+test('cold shader work releases the loader on the first fence and starts timing on the first normal one', async () => {
+  const b = withQueue(id => [12_000, 4000][id] ?? 8), ready = [], recovered = [], frames = [];
+  let loading = false;
+  const page = b.start({
+    tier: 'auto', loading: () => loading, onRecover: error => recovered.push(error),
+    onFirstFrame(reason) { ready.push(reason); loading = false; },
+    onDraw(info) { frames.push(info); if (!ready.length) loading = true; },
+  });
+  await setImmediate();
+  await b.run(0, 8);
+  await b.tick(11_999);
+  assert(loading);
+  assert.equal(b.draws.length, 2);
+  assert.equal(page.frameStats().submittedFps, null);
+  await b.finish(12_000);
+  assert(!loading);
+  assert.deepEqual(ready, ['completed']);
+  assert.equal(page.frameStats().inFlight, 1);
+  await b.tick(15_999);
+  assert.equal(b.draws.length, 2);
+  await b.tick(16_000);
+  assert.equal(frames[2].interval, 0);
+  assert.equal(page.frameStats().medianLatencyMs, null);
+  await b.finish(16_008);
+  const first = page.frameStats();
+  assert.equal(first.medianLatencyMs, 8);
+  assert.equal(first.submittedFps, null);
+  assert.equal(first.finishedFps, null);
+  assert.equal(first.lowFps, null);
+  await b.run(961, 1140);
+  await b.finish(19_050);
+  const stats = page.frameStats();
+  for (const key of ['submittedFps', 'finishedFps', 'lowFps']) assert.equal(Math.round(stats[key]), 30);
+  assert.equal(stats.medianLatencyMs, 8);
+  assert(frames.every(info => info.quality.step === 0));
+  assert.deepEqual(ready, ['completed']);
+  assert.deepEqual(recovered, []);
+  assert.deepEqual(b.errors, []);
+  page.dispose();
+});
+
+test('no startup samples enter either rate even without a loading callback', async () => {
+  const b = withQueue(id => id === 0 ? 12_000 : id === 1 ? 4000 : 8);
+  const page = b.start({ tier: 'auto' });
+  await setImmediate();
+  await b.run(0, 7);
+  assert.equal(page.frameStats().submittedFps, null);
+  await b.tick(12_100);
+  await b.tick(16_000);
+  const stats = page.frameStats();
+  for (const key of ['submittedFps', 'finishedFps', 'lowFps', 'medianLatencyMs']) assert.equal(stats[key], null, key);
+  await b.finish(16_008);
+  assert.equal(page.frameStats().medianLatencyMs, 8);
+  await b.run(961, 980);
+  await b.finish(16_350);
+  const settled = page.frameStats();
+  for (const key of ['submittedFps', 'finishedFps', 'lowFps']) assert.equal(Math.round(settled[key]), 30);
+  page.dispose();
+});
+
+test('scene, load and sample changes restore the longer startup grace period', async () => {
+  for (const change of ['scene', 'load', 'replace', 'samples']) {
+    const b = withQueue(), recovered = [], ready = [];
+    let scene = 'day', loading = false, step;
+    const page = b.start({
+      tier: 'auto', sceneKey: () => scene, loading: () => loading,
+      onFirstFrame: reason => ready.push(reason), onRecover: error => recovered.push(error),
+      onDraw(info) { step = info.quality.step; },
+    });
+    await setImmediate();
+    await b.run(0, 120);
+    await b.finish(2010);
+    if (change === 'scene') scene = 'night';
+    if (change === 'load') loading = true;
+    if (change === 'replace') b.renderer.sceneRevision = 1;
+    if (change === 'samples') b.renderer.setSamples(4);
+    b.occupy(26_000);
+    await b.run(122, 130);
+    await b.tick(24_100);
+    assert.deepEqual(recovered, [], change);
+    loading = false;
+    await b.tick(26_050);
+    await b.run(1564, 1740);
+    assert.equal(step, 0);
+    assert.equal(Math.round(page.frameStats().lowFps), 30);
+    assert.deepEqual(ready, ['completed']);
+    assert.deepEqual(b.errors, []);
+    page.dispose();
+  }
+});
+
+test('a still can leave the loader without another RAF or a working queue', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const reason of ['unavailable', 'timeout', 'completed']) {
+    const b = reason === 'unavailable' ? phone() : withQueue(8);
+    const ready = [];
+    const page = b.start({ continuous: false, tier: 'auto', onFirstFrame: value => ready.push(value) });
+    await setImmediate();
+    await b.tick(0);
+    assert.equal(b.frames.size, 0);
+    if (reason === 'completed') await b.finish(8);
+    if (reason === 'timeout') assert.deepEqual(ready, []);
+    t.mock.timers.tick(30_001);
+    assert.deepEqual(ready, [reason]);
+    if (reason === 'timeout') await b.finish(8);
+    assert.deepEqual(ready, [reason]);
+    page.dispose();
+  }
+});
+
+test('a fixed desktop page can observe readiness without probing every draw', async () => {
+  const b = withQueue(500), ready = [];
+  Object.assign(b.win.navigator, { userAgent: '', maxTouchPoints: 0 });
+  const page = b.start({ tier: 'medium', onFirstFrame: result => ready.push(result) });
+  await setImmediate();
+  await b.run(0, 12);
+  assert.equal(b.draws.length, 13);
+  assert.equal(b.jobs.length, 1);
+  await b.finish(500);
+  assert.deepEqual(ready, ['completed']);
+  assert.equal(page.frameStats().supported, false);
+  page.dispose();
+});
+
+test('a fast queue with a constant notification delay keeps its cadence and quality', async () => {
+  const b = withQueue(8, 28);
+  let step;
+  const page = b.start({ tier: 'auto', onDraw(info) { step = info.quality.step; } });
+  await setImmediate();
+  await b.run(0, 360);
+  assert.equal(b.draws.length, 181);
+  assert.equal(b.peak, 2);
+  assert.equal(step, 0);
+  await b.finish(6050);
+  const stats = page.frameStats();
+  assert.equal(stats.inFlight, 0);
+  assert(!stats.behind);
+  assert.equal(Math.round(stats.medianLatencyMs), 36);
+  for (const key of ['submittedFps', 'finishedFps', 'lowFps']) assert.equal(Math.round(stats[key]), 30);
+  page.dispose();
+});
+
+test('paired completion notifications count both frames without a false slowdown', async () => {
+  const b = withQueue(8, id => id % 2 ? 0 : 1000 / 30), steps = [];
+  const page = b.start({ tier: 'auto', onDraw(info) { steps.push(info.quality.step); } });
+  await setImmediate();
+  await b.run(0, 358);
+  await b.finish(6040);
+  const stats = page.frameStats();
+  assert.equal(steps.length, 180);
+  assert(steps.every(step => step === 0));
+  assert.equal(Math.round(stats.finishedFps), 30);
+  assert.equal(Math.round(stats.lowFps), 15);
+  assert.equal(stats.inFlight, 0);
+  page.dispose();
+});
+
+test('rising latency can request a drain before reaching the absolute limit', async () => {
+  const b = withQueue(8, id => id < 6 ? 0 : 49), draws = [];
+  const page = b.start({ tier: 'auto', onDraw(info) { draws.push(info); } });
+  await setImmediate();
+  await b.run(0, 180);
+  assert(draws.some(info => info.interval > 50));
+  assert(draws.every(info => info.quality.step === 0));
+  assert.equal(b.peak, 2);
+  page.dispose();
+});
+
+test('a late completion affects the slowest percent even when submissions stay regular', async () => {
+  const b = withQueue(6, id => id === 10 ? 25 : 0);
+  const page = b.start({ tier: 'low', maxFps: 30 });
+  await setImmediate();
+  await b.run(0, 200);
+  await b.finish(3350);
+  const stats = page.frameStats();
+  assert.equal(Math.round(stats.submittedFps), 30);
+  assert.equal(Math.round(stats.finishedFps), 30);
+  assert.equal(Math.round(stats.lowFps), Math.round(1000 / (1000 / 30 + 25)));
+  page.dispose();
+});
+
+test('steady animation callbacks cannot build a queue on a persistently slow GPU', async () => {
+  const b = withQueue(56), steps = [];
+  let elapsed = 0, last;
+  const page = b.start({ tier: 'auto', frame({ interval, now, quality }) {
+    last = now;
+    elapsed += interval;
+    steps.push(quality.step);
+    return {};
+  } });
+  await setImmediate();
+  await b.run(0, 360);
+  assert.equal(b.peak, 2);
+  assert(b.draws.length < 120);
+  assert(steps.at(-1) > 0);
+  assert(page.frameStats().finishedFps < 22);
+  assert.equal(Math.round(elapsed), Math.round(last));
+  assert.deepEqual(b.errors, []);
+  page.dispose();
+});
+
+test('an inherited backlog drains completely before more work, without penalising a recovered GPU', async () => {
+  const b = withQueue(30), times = [];
+  const page = b.start({ tier: 'auto', async onDraw(info) { times.push(info); } });
+  await setImmediate();
+  // Nine frames of work already on the device, at 30 completions per second.
+  b.occupy(9 * 1000 / 30);
+  await b.run(0, 18);
+  assert.equal(b.draws.length, 2);
+  assert(page.frameStats().behind);
+  await b.tick(345);
+  assert.equal(page.frameStats().inFlight, 1);
+  assert.equal(b.draws.length, 2);
+  await b.run(22, 240);
+  assert(times[2].interval > 300);
+  assert(times.every(i => i.quality.step === 0));
+  assert(!page.frameStats().behind);
+  b.occupy(4300);
+  await b.run(241, 252);
+  assert(page.frameStats().behind);
+  await b.run(253, 420);
+  assert(times.every(i => i.quality.step === 0));
+  assert.equal(b.peak, 2);
+  page.dispose();
+});
+
+test('a rejected completion signal returns to callback pacing', async () => {
+  const b = withQueue(10), ready = [];
+  const page = b.start({ tier: 'auto', onFirstFrame: result => ready.push(result) });
+  await setImmediate();
+  await b.tick(0);
+  b.jobs.shift().reject(new Error('unavailable'));
+  await Promise.resolve();
+  await b.run(1, 120);
+  assert.equal(b.draws.length, 61);
+  const stats = page.frameStats();
+  assert.equal(stats.supported, false);
+  assert.equal(stats.finishedFps, null);
+  assert.equal(stats.inFlight, null);
+  assert.deepEqual(ready, ['unavailable']);
+  assert.equal(Math.round(stats.submittedFps), 30);
+  assert.deepEqual(b.errors, []);
+  page.dispose();
+});
+
+test('matched input and output rates cannot qualify a deep queue for an upgrade', () => {
+  const q = pageQuality({ mobile: true }, 'auto');
+  for (let i = 0; i < 34; i++) q.sample(50);
+  assert.equal(q.state.step, 1);
+  assert(!queueBehind(2, 36, 30));
+  assert(queueBehind(2, 260, 30));
+  assert(queueBehind(9, 36, 30));
+  for (let i = 0; i < 1200; i++) q.sample(1000 / 30, { behind: queueBehind(9, 280, 30) });
+  assert.equal(q.state.step, 1);
+  for (let i = 0; i < 90; i++) q.sample(1000 / 30, { skipped: i % 4 === 0 });
+  assert(q.state.step > 1);
+});
+
+test('returning to the foreground drains old submissions without timing the pause', async () => {
+  const b = withQueue(30), times = [];
+  const page = b.start({ tier: 'auto', onDraw(info) { times.push(info); } });
+  await setImmediate();
+  b.occupy(1000);
+  await b.run(0, 2);
+  b.hidden(true);
+  b.hidden(false);
+  await b.tick(1040);
+  assert.equal(b.draws.length, 2);
+  await b.tick(1080);
+  assert.equal(times.at(-1).interval, 0);
+  assert.equal(page.frameStats().finishedFps, null);
+  page.dispose();
+});
+
+test('one unresolved fence is covered by a later one and cannot leak unlimited observers', async () => {
+  const b = withQueue(8, id => !id ? Infinity : 0);
+  const page = b.start({ tier: 'auto' });
+  await setImmediate();
+  await b.run(0, 240);
+  assert(b.peak <= 3);
+  assert.equal(b.draws.length, 121);
+  assert.equal(b.jobs.length, 2);
+  page.dispose();
+});
+
+test('a warm queue that stops progressing has a shorter recovery deadline', async () => {
+  const b = withQueue(), recovered = [];
+  const page = b.start({ tier: 'auto', onRecover: error => recovered.push(error) });
+  await setImmediate();
+  await b.run(0, 120);
+  await b.finish(2010);
+  b.occupy(50_000);
+  await b.run(122, 130);
+  await b.tick(21_600);
+  assert.deepEqual(recovered, []);
+  await b.tick(22_400);
+  await setImmediate();
+  assert.equal(recovered.length, 1);
+  page.dispose();
+});
+
+test('a wedged queue takes the single recovery path instead of submitting indefinitely', async () => {
+  const b = withQueue(5, () => Infinity), recovered = [];
+  const page = b.start({ tier: 'auto', onRecover(error) { recovered.push(error); b.jobs.length = 0; } });
+  await setImmediate();
+  await b.run(0, 179);
+  assert.equal(b.draws.length, 2);
+  assert.equal(b.jobs.length, 2);
+  await b.tick(59_000);
+  assert.deepEqual(recovered, []);
+  await b.tick(60_500);
+  await setImmediate();
+  assert.match(recovered[0].message, /queue/);
+  assert.equal(page.frameStats().inFlight, null);
+  await b.run(3631, 3640);
+  await b.tick(121_000);
+  assert.equal(recovered.length, 1);
+  assert.equal(b.errors.length, 1);
+  assert(page.signal.aborted);
+  assert.equal(b.draws.length, 4);
+});
+
+test('late queue results on a lost device cannot update the replacement', async () => {
+  const b = withQueue(40), ready = [];
+  const page = b.start({ tier: 'auto', onFirstFrame: result => ready.push(result) });
+  await setImmediate();
+  await b.run(0, 2);
+  b.lose(new Error('device lost'));
+  await setImmediate();
+  b.jobs.pop().reject(new Error('cancelled'));
+  await b.finish(100);
+  assert.deepEqual(ready, []);
+  assert.equal(page.frameStats().medianLatencyMs, null);
+  await b.tick(110);
+  assert.equal(page.frameStats().inFlight, 1);
+  await b.finish(170);
+  assert.deepEqual(ready, ['completed']);
+  assert.equal(page.frameStats().medianLatencyMs, 40);
+  assert.deepEqual(b.errors, []);
+  page.dispose();
+});
 
 test('phone selection works without Client Hints, memory, timestamps or an adapter query', () => {
   const { win } = phone();

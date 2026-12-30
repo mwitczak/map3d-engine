@@ -127,14 +127,18 @@ fn waveMoments(anchor: vec2f, depth: f32, pixel: WavePixel, index: u32) -> Waves
     let base = slopeBase(index);
     let size = f32(textureDimensions(waveMap).x);
     let extent = pixel.major;
-    let count = select(3u,5u,ocean.surface.z > 0.0);
+    // Let the mip chain carry unresolved slope variance on small inland
+    // waves. Keep both spectra through the transition into sheltered water.
+    let lake = boundedWater && compactShading() && sea.wind.w <= 0.2;
+    let count = select(select(3u,5u,ocean.surface.z > 0.0),1u,lake);
     let stretch = (1.0-smoothstep(0.44,0.84,pixel.minor/extent))
         * smoothstep(1.0,2.0,extent*size/sea.span.y);
     let width = mix(extent, max(pixel.minor,extent/f32(count)), stretch);
     let levels = log2(vec2f(width*size)/sea.span.xy);
     let taps = select(count,1u,stretch == 0.0 || width >= sea.span.x);
     let step = vec2f(dot(pixel.step,u),dot(pixel.step,across(u))) * (stretch/f32(count));
-    let resolved = 1.0-smoothstep(1.0,3.0,extent*size/sea.span.x);
+    let resolved = (1.0-smoothstep(1.0,3.0,extent*size/sea.span.x))
+        * select(1.0,1.0-smoothstep(0.03,0.12,extent),lake);
     var ripples = vec4f(0);
     for (var j = 2u; j < 4u; j++) {
         let span = sea.span[j];
@@ -182,7 +186,7 @@ fn waveMoments(anchor: vec2f, depth: f32, pixel: WavePixel, index: u32) -> Waves
             let uv = p/span + 0.5/size + vec2f(0.13,-0.05)*peaks.x*sea.wind.w;
             let level = log2(extent * size / span);
             micro = textureSampleLevel(waveMap, oceanRepeat, uv, 0, level).xyz;
-            if (level < 2.0) {
+            if (level < 2.0 && !lake) {
                 let offset = vec2f(2.0*uv.x+uv.y,2.0*uv.y-uv.x);
                 let small = textureSampleLevel(waveMap, oceanRepeat, offset, 0, level+1.16);
                 let detail = 0.68 * (1.0-smoothstep(-0.75,2.0,level));
@@ -419,6 +423,11 @@ fn breakers(p: vec2f, bed: f32, bedWidth: f32, waves: Waves, height: f32,
     let q = vec2f(dot(p,wind)-0.039*speed*ocean.surface.w,dot(p,across(wind)));
     let gale = smoothstep(11.0,35.0,speed);
     var filtered = foamDetail(saturate(crest.z),2.1*gust);
+    // Offshore, the filtered foam fraction already includes the crests.
+    // Keep the moving wash and the resolved foam close to the camera.
+    if (boundedWater && compactShading() && height <= 0.2 && waves.resolved == 0.0 && depth - 0.5*width >= 2.4) {
+        return filtered;
+    }
     var surf = 0.0;
     if (depth - 0.5*width < 2.4 && depth + 0.5*width > -0.39) {
         let shallow = shoreStep(-0.08,0.22,depth,width) - shoreStep(0.9,2.4,depth,width);
@@ -470,6 +479,7 @@ fn oceanLight(s: SeaPoint) -> vec4f {
     let bedWidth = fwidth(bed.x);
     // WGSL derivatives require uniform control flow before a divergent discard.
     if (boundedWater && outsideSurvey(s.p.xy)) { discard; }
+    if (boundedWater && compactShading() && bed.x < -1.0 - bedWidth) { discard; }
     let open = ocean.waves[0].wind;
     let lee = ocean.waves[1].wind;
     let h = mix(lee.w, open.w, bed.y);
@@ -530,7 +540,10 @@ fn oceanLight(s: SeaPoint) -> vec4f {
         let refraction = refract(-eye,n,0.7502);
         let bottom = s.p.xy + refraction.xy * depth / max(0.4,-refraction.z);
         let sand = seaNoise(bottom*0.11,extent*0.11) + 0.55*seaNoise(bottom*0.41,extent*0.41);
-        let meadow = smoothstep(0.03,0.28,seaNoise(bottom*0.037,extent*0.037) + sand*0.4) * (1.0-bed.y);
+        var meadow = 0.0;
+        if (bed.y < 1.0) {
+            meadow = smoothstep(0.03,0.28,seaNoise(bottom*0.037,extent*0.037) + sand*0.4) * (1.0-bed.y);
+        }
         let floorColor = mix(vec3f(0.42,0.338,0.214), vec3f(0.032,0.076,0.044), meadow);
         let lightNet = (1.0 + 0.24 * sand) * (1.0 + 0.38*smoothstep(0.18,0.70,moments.w));
         color = mix(color, floorColor * lightNet, exp(-ocean.loss.rgb * path));

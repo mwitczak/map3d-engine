@@ -1,7 +1,12 @@
 import { bench, bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, finish, grove, part, shrub, tallGrass, turf, weeds, withDistance, year } from '@map3d/kit';
+import { forestModels } from '../viewer/vegetation.js';
 
 /** Reference height of tree models in metres. */
 export const TREE = 20;
+
+export function phonePack() {
+  return { ...pack, models: forestModels(models, { linden, maple, birch, willow, fruit, pine, spruce }) };
+}
 
 const colors = {
   road: [0.43, 0.41, 0.37], worn: [0.405, 0.386, 0.348], shoulder: [0.43, 0.40, 0.33], verge: [0.40, 0.46, 0.22], yard: [0.41, 0.47, 0.24], forestFloor: [0.31, 0.29, 0.18], bank: [0.36, 0.42, 0.2], bed: [0.16, 0.17, 0.13],

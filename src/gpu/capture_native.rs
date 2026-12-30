@@ -310,6 +310,12 @@ fn night_capture_uses_its_own_depth_after_single_sample_live_view() {
     let size = extent(128, 72).unwrap();
     let mut engine = setup(scene, size, 512, false);
     engine.reconfigure(size, 1, FORMAT, false).unwrap();
+    let before = engine.frames;
+    engine.prepare_pipelines(false, false).unwrap();
+    assert!(!engine.pipeline.rare().weather);
+    for _ in 0..2 { engine.prepare_pipelines(true, true).unwrap(); }
+    assert!(engine.pipeline.rare().weather && engine.cutaway.rare().weather);
+    assert_eq!(engine.frames, before);
     let lamp_red = |rgba: &[u8], size: Extent3d| {
         let center = size.height / 2 * size.width + size.width / 2;
         let right = center + size.height / 4;

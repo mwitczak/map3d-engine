@@ -1346,11 +1346,35 @@ const page = runPage(canvas, {
   Fixed tier profiles keep their original definitions.
 - `onDraw` receives `drawInterval` in milliseconds between eligible draws.
   Zero marks a break in the data. Hidden pages, resizes, SDK tile uploads,
-  skipped frames, pauses and a true `loading()` are excluded. The controller
-  warms up for 0.5 s, then looks for repeated late frames over at least
-  1.2 s. A regular 30 Hz callback stream meets the phone budget. A quality
-  increase needs at least 24 s of steady draws. Failed probes extend the
-  wait up to two minutes.
+  failed draws, pauses and a true `loading()` are excluded.
+- Auto and mobile pages observe `GPUQueue.onSubmittedWorkDone()` after each
+  draw. Use `trackGpu: true` to opt in on a fixed desktop profile. With two
+  page frames outstanding the scheduler defers the next draw, keeping the
+  latest input and the motion time accumulated since the last frame. Drawing
+  stays synchronous in the animation callback. Without a usable queue signal
+  the controller uses the eligible draw intervals as before.
+- A loading screen can use `onFirstFrame(reason)` once per renderer. The
+  first successful draw starts an independent observation. The reason is
+  `'completed'` when its work finishes, `'unavailable'` if observation is
+  unavailable or fails, or `'timeout'` after 30 seconds without a result.
+  Even a still with no further animation requests gets this notification.
+  Disposal cancels it. A fixed desktop profile needs only this one observation.
+  Keep synchronous canvas copies in `onDraw`.
+- During startup, long shader compilation delays do not count towards
+  either rate, latency history or Auto. Timing begins with a normal
+  completion. A consistently slower queue can establish its cadence after
+  draining. To mark scene changes, supply `sceneKey` returning a stable
+  string or number. A new key, changed sample count, new renderer scene
+  or extended load starts a fresh observation window.
+- Auto tolerates a small constant notification delay. It drains a backlog
+  before judging sustained cost. After a 0.5 s warmup it checks completion
+  intervals and missed submission opportunities over at least 1.2 s.
+  Persistent pressure lowers resolution. High latency prevents a quality
+  increase even at the target rate. An increase needs at least 24 s of
+  steady operation. Failed probes extend the wait up to two minutes.
+  During active drawing, 20 seconds blocked without progress triggers the
+  device recovery policy. Startup allows 60 seconds before normal timing
+  begins. A device loss notification always takes effect immediately.
 - `page.setTier('low')`, for example, changes the buffer size, live effects
   and sample count. Use `page.setTier('auto')` to resume adaptation. Neither
   operation reloads the scene. The controller leaves the sample count alone
@@ -1371,9 +1395,14 @@ choices where storage is available. A valid `?tier=auto|low|medium|high`
 overrides that choice for a visit. With neither, phones and tablets start in
 Auto and computers use each demo's original preset. Phones keep the 30 fps
 cap in manual modes. Add `?stats=1` or `&stats=1` to display local statistics.
-Mean fps uses up to 600 eligible intervals. The 1% low uses the mean duration
-of the slowest 1% of those intervals. The panel samples known GPU bytes at
-draw time and shows a separate tile peak. The readout sends no telemetry.
+The panel reads `page.frameStats()` for submitted and finished rates, median
+time from submission to notification and frames in flight. These rates
+cannot tell how many frames reached the screen. **GPU BEHIND** flags excess
+latency or queue depth even when both rates match. Up to 600 eligible
+intervals contribute to each rate. The 1% low uses the mean of the slowest
+1% of finished intervals, falling back to submissions when completions are
+unavailable. Missing measurements are `null`. GPU bytes are sampled at draw
+time with a separate tile peak. The readout sends no telemetry.
 
 ### Outdoor look
 
@@ -1489,6 +1518,15 @@ reports the active count. Switching recreates scene pipelines and render
 targets, so use it for user preferences or sustained changes in device
 load. The device, tile buffers and pending edits survive the switch.
 
+After loading a scene, call
+`renderer.preparePipelines({ cityLights: true, weather: true })` during
+setup if later shots use city lights or wet and snowy ground blends.
+Both options default to false. This creates the requested pipelines for
+the active sample count without drawing a frame or waiting for the queue.
+Repeated calls reuse them. A change of sample count can require new
+pipelines. Call outside an active capture. Other scenes can leave creation
+until first use.
+
 ### Close views of actors
 
 Use `createRenderer(canvas, { closeView: true })` when the camera rides on
@@ -1556,6 +1594,7 @@ replaces it even at radius zero, which keeps the whole image sharp.
 | `sky` | 0 to 1, 0 | V1 blend towards a directional sky with a sun or moon disc. V2 draws its physical sky even at zero. |
 | `wireAa` | Boolean, true | Keep thin overhead wires steady instead of flickering in the distance |
 | `edgeAa` | Boolean, false | Smooth high-contrast steps using four neighbours in the lens pass. Applies to single-sample live frames without lens blur. |
+| `compactShading` | Boolean, false | Filter distant foliage, cull subpixel plant groups, select plant detail in smaller groups and reduce sampling of legacy clouds and small waves on bounded water. Applies to single-sample live frames. Phone demos enable it on the low profile. |
 | `depthOfField` | Object, absent | Blur with separate layers in front of the focus and behind it |
 | `autoExposure` | Object, absent | Measure the picture and correct its exposure over time |
 | `lut` | 0 to 1, 0 | Strength of the colour table from `renderer.setLut` |

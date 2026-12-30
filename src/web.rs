@@ -280,6 +280,11 @@ impl CanvasRenderer {
 
     pub fn tile_corners(&self) -> usize { self.engine.tile_corners() }
 
+    pub fn prepare_pipelines(&mut self, city_lights: bool, weather: bool) -> Result<(), JsValue> {
+        if self.capture.is_some() { return Err("capture already active".into()); }
+        Ok(self.engine.prepare_pipelines(city_lights, weather)?)
+    }
+
     pub fn draw_tile_prefix(&mut self, prefix: String) { self.engine.draw_tile_prefix = prefix; }
 
     pub fn draw_ranges(&self) -> Result<String, JsValue> {

@@ -75,7 +75,7 @@ function plant(data, blocks, tileAt, seed) {
   return { barriers, free: ([x, y]) => occupied.free(x, y, 0.45) };
 }
 
-export async function estate(data, seed, compact = false) {
+export async function estate(data, seed, compact = false, phone = compact) {
   const { half } = data, size = 2 * half / 3;
   const sheets = Array.from({ length: 9 }, (_, i) => ({
     id: 'estate/' + i, x: (i % 3 - 1) * size, y: (Math.floor(i / 3) - 1) * size,
@@ -115,8 +115,10 @@ export async function estate(data, seed, compact = false) {
         meshes.push(...tracks.meshes(id + '/tram', { ground }));
         instances.push(...tracks.masts(id + '/wire', { ground, free }));
       }
-      if (compact) phoneInstances(instances);
-      instances.sort((a, b) => a.model < b.model ? -1 : a.model > b.model ? 1 : 0);
+      if (compact) phoneInstances(instances, phone ? id : undefined);
+      if (phone) {
+        for (const mesh of meshes) if (!mesh.id.startsWith(id + '/')) mesh.id = id + '/roof/' + mesh.id;
+      } else instances.sort((a, b) => a.model < b.model ? -1 : a.model > b.model ? 1 : 0);
       yield { id, meshes, instances, light };
     }
   }

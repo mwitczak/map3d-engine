@@ -60,7 +60,7 @@ export function drive(title, stops, start, preset, query) {
 
   function picture({ interval, aspect }) {
     if (driving) {
-      time += Math.min(0.1, interval / 1000);
+      time += interval / 1000;
       const x = time * 9.8 - 32 - 416;
       if (x > 1020) stop();
       else orbit = orbitFrom({ eye: [x - 11, -2.7, 5], target: [x + 25, 2.8, 1.8] });
@@ -98,10 +98,8 @@ export function drive(title, stops, start, preset, query) {
       signal.throwIfAborted();
       district = opened;
       app = next;
-      selectBuilding(canvas, district, architecture.plans, () => presented?.camera, text => {
-        stop();
-        label.textContent = text;
-      }, signal);
+      selectBuilding(canvas, district, architecture.plans, () => presented?.camera,
+        label, { signal, phone: ui.graphics.phone, onSelect: stop });
       const detach = controls();
       return () => {
         detach();
@@ -109,11 +107,11 @@ export function drive(title, stops, start, preset, query) {
       };
     },
     frame: picture,
+    sceneKey: () => selected,
     onDraw(info, frame) {
       presented = frame;
       if (document.body.classList.contains('loading')) ui.busy('');
-      document.body.dataset.drawn = selected;
-      return ui.presented(info, frame, pending);
+      return ui.presented(info, frame, pending, selected);
     },
     onError: ui.fail,
   });

@@ -1,4 +1,5 @@
 import { bramble, broadleafTree, clump, coniferTree, deciduous, evergreen, fern, finish, grove, lighter, part, reeds, shrub, tallGrass, turf, weeds, withDistance } from '@map3d/kit';
+import { forestModels } from '../viewer/vegetation.js';
 
 /** Reference height of tree models in metres. */
 export const TREE = 20;
@@ -83,3 +84,11 @@ export const pack = {
   weather: { wet: ['shore', 'sand', 'path', 'plank', 'roof', 'slate', 'forestFloor'], snow: [...ground, ...leaves, ...needles, ...herbs, 'reed', 'sedge', 'roof', 'slate', 'plank'] },
   lighting: { fixtures: {}, emitters: { lit: { trigger: 'night', radiance: [4.2, 2.4, 0.9], reach: 0 } } },
 };
+
+export function phonePack() {
+  const plants = forestModels(models, { beech, oak, alder, birch, pine, spruce });
+  plants.reeds = { ...models.reeds, distant: { model: 'reedsFar', from: 125 } };
+  plants.reedsFar = clump('reed', 2.65, 2.4, 1);
+  plants.sedge = { ...models.sedge, distant: { model: 'sedgeFar', from: 95 } };
+  return { ...pack, models: plants };
+}

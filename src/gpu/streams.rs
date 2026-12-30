@@ -413,18 +413,20 @@ impl Pipelines {
     pub fn draw<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                     items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>)>,
                     visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>) -> crate::DrawRanges {
-        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false, 0)), visible, eye, None)
+        self.draw_around(pass, shared, items.into_iter().map(|(streams, instances, range)| (streams, instances, range, false, 0)), visible, eye, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_around<'a>(&self, pass: &mut RenderPass, shared: &Streams,
                            items: impl IntoIterator<Item = (&'a Streams, &'a Instances, Range<u32>, bool, u32)>,
-                           visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>) -> crate::DrawRanges {
+                           visible: impl Fn(&Bounds) -> bool + Copy, eye: Option<Vec3>, passage: Option<(&Self, Passage)>,
+                           compact_focal: Option<f32>) -> crate::DrawRanges {
         let mut counts = crate::DrawRanges::default();
         let mut active = None;
         let near = |b: &Bounds| passage.is_some_and(|(_, p)| p.meets(b));
         let mut ordered = Vec::new();
         for (streams, instances, range, inside, tile_dist) in items {
-            for (draw, is_near) in instances.draws(range, visible, near, eye, self.cover) {
+            for (draw, is_near) in instances.draws_at(range, visible, near, eye, self.cover, compact_focal) {
                 let cut = is_near || inside;
                 let set = passage.filter(|_| cut).map_or(self, |(set, _)| set);
                 let kind = match draw {

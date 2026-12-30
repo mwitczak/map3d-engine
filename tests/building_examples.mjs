@@ -6,7 +6,46 @@ import '../scripts/buildings/examples.mjs';
 import { sdk as engine } from './support/wasm.mjs';
 import { Buildings } from '../city/index.js';
 
-const { prepare, follow } = await import('../examples/buildings/prepare.js');
+const { prepare, follow, selectBuilding } = await import('../examples/buildings/prepare.js');
+
+test('phone labels dismiss on the next tap or timeout, desktop inspection stays detailed', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const building = { key: 'main', sourceKey: 'w42', archetype: 'historic.main', detail: 'near' };
+  const plan = { key: 'main', levels: 4, roof: { shape: 'hipped' } };
+  const district = { stream: { pickRay: () => ({ building }) } };
+  const camera = { eye: [0, 0, 1], target: [0, 1, 1], up: [0, 0, 1], fovY: 1 };
+  const label = new EventTarget(), canvas = new EventTarget();
+  canvas.getBoundingClientRect = () => ({ width: 100, height: 100, x: 0, y: 0 });
+  function tap(dx = 0) {
+    canvas.dispatchEvent(Object.assign(new Event('pointerdown'), { isPrimary: true, clientX: 50, clientY: 50 }));
+    canvas.dispatchEvent(Object.assign(new Event('click'), { clientX: 50 + dx, clientY: 50 }));
+  }
+  const listen = phone => {
+    const control = new AbortController();
+    selectBuilding(canvas, district, [plan], () => camera, label, { signal: control.signal, phone, sourceKey: true });
+    return control;
+  };
+  const phone = listen(true);
+  tap();
+  assert.equal(label.textContent, 'Tenement · 4 floors');
+  tap(9);
+  assert.equal(label.textContent, 'Tenement · 4 floors');
+  tap();
+  assert.equal(label.textContent, '');
+  plan.levels = 1;
+  tap();
+  assert.equal(label.textContent, 'Tenement · 1 floor');
+  t.mock.timers.tick(3500);
+  assert.equal(label.textContent, '');
+  tap();
+  phone.abort();
+  assert.equal(label.textContent, '');
+  const desktop = listen(false);
+  tap();
+  t.mock.timers.tick(4000);
+  assert.equal(label.textContent, 'w42 · historic.main · 1 floor · hipped · near');
+  desktop.abort();
+});
 
 test('phone estate fits the low profile including expanded poses and keeps the foreground galleries', async t => {
   const { estate } = await import('../examples/estate/estate.js');
@@ -15,10 +54,14 @@ test('phone estate fits the low profile including expanded poses and keeps the f
   const { packs, tiles } = await estate(data, seed, true);
   const scene = { format: 1, generator: 1, seed, packs, materials: {}, models: {}, tiles: [] };
   const meter = await engine.createGeometryMeter(scene, { atlasBudgetBytes: tier.renderer.atlasBudgetBytes });
-  let count = 0, corners = 0, bytes = 0, galleries = 0, full = 0, far = 0;
+  let count = 0, corners = 0, bytes = 0, galleries = 0, full = 0, far = 0, ranges = 0;
   try {
     for (const tile of tiles) {
       const cost = meter.measure(tile);
+      const { building, ground, model, foliage } = cost.ranges;
+      ranges += building + ground + model + foliage;
+      assert(tile.meshes.every(m => m.id.startsWith(tile.id + '/')));
+      assert(tile.instances.every(p => p.id.startsWith(tile.id + '/poses/' + p.model + ':')));
       corners += cost.logicalCorners;
       bytes += cost.gpuBytes;
       if (tile.meshes.some(m => m.id.includes('/blocks/' + data.waves[0].key + '/') && m.id.endsWith('/galleries'))) galleries++;
@@ -28,7 +71,7 @@ test('phone estate fits the low profile including expanded poses and keeps the f
       }
       count++;
     }
-    t.diagnostic(JSON.stringify({ corners, bytes, full, far }));
+    t.diagnostic(JSON.stringify({ corners, bytes, full, far, ranges }));
     assert.equal(count, 9);
     assert.equal(galleries, 1);
     assert(full > 0 && far > full);
